@@ -136,6 +136,22 @@ class LocalSourceFeaturesTest {
         assertTrue(responses.all { it.closed && it.getRequestProperty("Authorization") == null && it.getRequestProperty("Cookie") == null })
     }
 
+    @Test fun githubLatestSourceResolvesAgainWithoutReusingItsCachedRedirect() {
+        val requests = mutableListOf<URL>()
+        val link = SourceUpdateLink("https://github.com/example/pack/releases/latest/download/pack.zip")
+        val downloader = LocalSourceDownload({ url ->
+            requests += url
+            if (url.path.contains("/latest/")) {
+                assertTrue(url.query.matches(Regex("bybus_refresh=[0-9]+")))
+                Response(url, 302, headers = mapOf("Location" to "https://github.com/example/pack/releases/download/v2/pack.zip"))
+            } else Response(url, bytes = byteArrayOf(1, 2, 3))
+        })
+        downloader.fetch(link, "old", temp.root.toPath().resolve("first.zip"))
+        downloader.fetch(link, "old", temp.root.toPath().resolve("second.zip"))
+        assertNotEquals(requests[0], requests[2])
+        assertEquals(requests[1], requests[3])
+    }
+
     @Test fun badDownloadsAndFailedSupplementLeaveWholeRegistryAndValidatorsUnchanged() {
         val source = subscribed()
         val before = cache.resolve("sources/sources.json").readText()

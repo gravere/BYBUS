@@ -15,8 +15,12 @@ class PublicMetadataCacheTest {
     @Test fun manualRetryBypassesPersistedFailureTtlAndOldRedirectValidator() {
         val file = folder.root.toPath().resolve("cache.json")
         var calls = 0
-        fun cache() = PublicMetadataCache(file, url, 30_000, 1024, {}, { 1_000_000 }) { _, tag ->
+        fun cache() = PublicMetadataCache(file, url, 30_000, 1024, {}, { 1_000_000 }) { address, tag ->
             calls++
+            if (calls > 1) {
+                assertTrue(address.startsWith("$url?bybus_refresh="))
+                assertEquals(url, FreshMetadataRequest.original(address))
+            }
             when (calls) {
                 1 -> throw java.net.SocketTimeoutException()
                 2 -> PublicMetadataResponse(200, "ok", "v2")

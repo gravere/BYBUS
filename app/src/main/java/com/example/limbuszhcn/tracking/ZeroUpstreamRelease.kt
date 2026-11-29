@@ -36,10 +36,11 @@ internal object ZeroUpstreamRelease {
     }
 
     private fun read(address: String): Page {
-        var url = address
+        var url = com.example.limbuszhcn.update.FreshMetadataRequest.address(address)
         val deadline = System.nanoTime() + 20_000_000_000L
         repeat(4) {
-            require(url.matches(Regex(Regex.escape(ZeroGitHub.RELEASES) + "/(?:latest|tag/[0-9]{1,18}|expanded_assets/[0-9]{1,18})")))
+            val original = com.example.limbuszhcn.update.FreshMetadataRequest.original(url)
+            require(original.matches(Regex(Regex.escape(ZeroGitHub.RELEASES) + "/(?:latest|tag/[0-9]{1,18}|expanded_assets/[0-9]{1,18})")))
             val connection = URL(url).openConnection() as HttpURLConnection
             try {
                 connection.instanceFollowRedirects = false; connection.useCaches = false
@@ -67,7 +68,7 @@ internal object ZeroUpstreamRelease {
                         bytes.write(buffer, 0, count)
                     }
                 }
-                return Page(url, bytes.toString("UTF-8"))
+                return Page(original, bytes.toString("UTF-8"))
             } finally { connection.disconnect() }
         }
         throw IOException("发布地址跳转过多")

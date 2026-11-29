@@ -17,6 +17,11 @@ internal class LocalSourceDownload(
     fun fetch(link: SourceUpdateLink, revision: String, target: Path,
         progress: (Int, Int) -> Unit = { _, _ -> }): Result {
         var address = SourceUpdateLink.downloadUrl(link.url)
+        val initial = java.net.URI(address)
+        if (initial.host == "github.com" && initial.rawQuery == null &&
+            initial.path.matches(Regex("/[^/]+/[^/]+/releases/latest/download/[^/]+"))) {
+            address = com.example.limbuszhcn.update.FreshMetadataRequest.address(address)
+        }
         val started = System.nanoTime()
         val seen = hashSetOf<String>()
         fun active() {

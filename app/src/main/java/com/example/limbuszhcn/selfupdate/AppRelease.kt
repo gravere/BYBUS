@@ -26,11 +26,11 @@ internal object AppReleases {
         val uri = URI(url)
         if (uri.scheme != "https" || uri.rawUserInfo != null || uri.port !in listOf(-1, 443) || uri.fragment != null) return false
         when (uri.host) {
-            "raw.githubusercontent.com" -> url == AppUpdateHistory.URL
+            "raw.githubusercontent.com" -> com.example.limbuszhcn.update.FreshMetadataRequest.original(url) == AppUpdateHistory.URL
             "api.github.com" -> uri.path == "$API_PATH/latest" ||
                 uri.path.matches(Regex("$API_PATH/assets/[1-9][0-9]*"))
-            "github.com" -> uri.rawQuery == null && (uri.path == "/$REPOSITORY/releases/latest/download/$MANIFEST" ||
-                uri.path.matches(Regex("/$REPOSITORY/releases/download/v[0-9]+(?:\\.[0-9]+){1,2}-build\\.[1-9][0-9]*/(?:${Regex.escape(MANIFEST)}|${Regex.escape(APK)}|BYBUS-update-[1-9][0-9]*-to-[1-9][0-9]*\\.delta)")))
+            "github.com" -> com.example.limbuszhcn.update.FreshMetadataRequest.original(url) == NOTICE ||
+                (uri.rawQuery == null && uri.path.matches(Regex("/$REPOSITORY/releases/download/v[0-9]+(?:\\.[0-9]+){1,2}-build\\.[1-9][0-9]*/(?:${Regex.escape(MANIFEST)}|${Regex.escape(APK)}|BYBUS-update-[1-9][0-9]*-to-[1-9][0-9]*\\.delta)")))
             "release-assets.githubusercontent.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com" -> true
             else -> false
         }

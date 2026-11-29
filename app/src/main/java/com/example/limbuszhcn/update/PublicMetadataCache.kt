@@ -39,7 +39,7 @@ internal class PublicMetadataCache(private val file: Path, private val url: Stri
             // An old validator on a mutable /latest redirect can itself return 304.
             // Explicit refresh must receive a current body, not validate that old redirect.
             val validator = if (force) null else etag
-            val response = fetch(url, validator)
+            val response = fetch(if (force) FreshMetadataRequest.address(url) else url, validator)
             if (response.status !in listOf(200, 304)) throw UpdateHttpException(response.status, response.retryMillis)
             val text = if (response.status == 304) {
                 if (validator == null) throw IOException("更新服务返回了无效的缓存结果，请重试")
@@ -89,7 +89,7 @@ internal class PublicMetadataCache(private val file: Path, private val url: Stri
             val uri = java.net.URI(url)
             uri.scheme == "https" && uri.rawUserInfo == null && uri.port in listOf(-1, 443) && uri.fragment == null &&
                 (com.example.limbuszhcn.selfupdate.AppReleases.allowed(url) ||
-                 url == com.example.limbuszhcn.tracking.ZeroGitHub.FEED)
+                 FreshMetadataRequest.original(url) == com.example.limbuszhcn.tracking.ZeroGitHub.FEED)
         }.getOrDefault(false)
 
         private fun read(address: String, etag: String?, maxBytes: Int): PublicMetadataResponse {
