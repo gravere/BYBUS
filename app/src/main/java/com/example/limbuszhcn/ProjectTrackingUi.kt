@@ -47,10 +47,9 @@ internal fun ZeroProjectSummary(tracking: ProjectTrackingState) {
                 HorizontalDivider(Modifier.padding(vertical = 12.dp), color = C.Line)
                 Text("发布于 ${time(release.publishedAtMillis, full = true)}",
                     color = C.Muted, style = MaterialTheme.typography.bodySmall)
-                if (github.issue != null) Text("上次获取的版本", color = C.Muted,
-                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
-            } ?: Text(if (github.loading) "正在读取最新发布…" else "暂时无法连接 GitHub",
-                color = C.Muted, style = MaterialTheme.typography.bodySmall)
+            }
+            Spacer(Modifier.height(8.dp))
+            NetworkCheckStatus(github.loading, github.issue != null, github.checkedAtMillis, github.snapshot != null)
         } else if (snapshot != null) {
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(percent(snapshot.translatedFraction), style = MaterialTheme.typography.headlineSmall,
@@ -194,8 +193,8 @@ private fun GitHubDetails(state: GitHubTrackerState, onOpenLink: (String) -> Uni
             Text(release.tag, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Medium)
             Text(time(release.publishedAtMillis, full = true), color = C.Muted, style = MaterialTheme.typography.bodyMedium)
         }
-        DetailRow("同步时间", time(release.fetchedAtMillis, full = true))
     }
+    NetworkCheckStatus(state.loading, state.issue != null, state.checkedAtMillis, state.snapshot != null)
     if (state.issue != null || state.snapshot == null) {
         DetailCard(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
             Text(if (state.loading) "正在读取发布记录" else if (state.snapshot == null) "暂时无法获取更新" else "本次未能刷新",

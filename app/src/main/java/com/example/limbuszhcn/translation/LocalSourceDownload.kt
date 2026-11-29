@@ -36,6 +36,7 @@ internal class LocalSourceDownload(
                     connection.connectTimeout = 8_000
                     connection.readTimeout = 12_000
                     connection.useCaches = false
+                    connection.setRequestProperty("Cache-Control", "no-cache")
                     connection.setRequestProperty("User-Agent", "BYBUS-Translation-Update")
                     connection.setRequestProperty("Accept", "application/octet-stream, application/zip, application/x-7z-compressed")
                     connection.setRequestProperty("Accept-Encoding", "identity")

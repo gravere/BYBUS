@@ -26,6 +26,7 @@ internal object AppReleases {
         val uri = URI(url)
         if (uri.scheme != "https" || uri.rawUserInfo != null || uri.port !in listOf(-1, 443) || uri.fragment != null) return false
         when (uri.host) {
+            "raw.githubusercontent.com" -> url == AppUpdateHistory.URL
             "api.github.com" -> uri.path == "$API_PATH/latest" ||
                 uri.path.matches(Regex("$API_PATH/assets/[1-9][0-9]*"))
             "github.com" -> uri.rawQuery == null && (uri.path == "/$REPOSITORY/releases/latest/download/$MANIFEST" ||

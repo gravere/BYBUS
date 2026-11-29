@@ -4,4 +4,6 @@ package com.example.limbuszhcn;
 public final class NativeSyscallProbe {
     static { System.loadLibrary("bybus_syscall_probe"); }
     public static native String check();
+    public static native String hookCheck();
+    public static native String hookVariantsCheck();
 }

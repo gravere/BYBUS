@@ -73,6 +73,8 @@ def digest(path):
 sha = digest(apk)
 reuse = describe(apk)
 notes = (root/'docs/release-notes.md').read_text(encoding='utf-8')
+history = json.loads((root/'docs/update-history.json').read_text('utf8'))['versions']
+assert any(v['versionCode']==code and v['versionName']==version and v['notes']==update_summary(notes) for v in history), 'Run scripts/update-release-history.py before packaging'
 manifest = dict(schemaVersion=1, packageName=identity[1], versionName=version, versionCode=code,
                 minSdk=min_sdk, apkName=compat_apk.name, size=apk.stat().st_size, sha256=sha,
                 deltas=[], reuse=reuse, notes=update_summary(notes))

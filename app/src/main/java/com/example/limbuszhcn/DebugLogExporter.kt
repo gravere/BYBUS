@@ -267,7 +267,7 @@ internal class DebugLogExporter(private val context: Context) {
             "LimbusZhCN:I", "LimbusSIG:I", "GameMemory:I", "GameNetwork:I", "PackageQueries:I", "LimbusJNI:I", "GameExit:I", "GameFault:I", "GameStartup:I",
             "NativeEngine:I", "AndroidRuntime:E", "libc:F", "*:S"
         )
-        val result = exportLogReader.read({ ProcessBuilder(command).redirectErrorStream(true).start() }) {
+        val result = exportLogReader.read({ ProcessBuilder(appLogcatArguments(command, Build.VERSION.SDK_INT)).redirectErrorStream(true).start() }) {
             boundedDiagnosticTail(it, MAX_LOGCAT_BYTES, MAX_LOG_LINES)
         }
         if (result.status !in setOf("available", "incomplete")) return "logcat collection failed: ${result.status}\n"
@@ -283,7 +283,7 @@ internal class DebugLogExporter(private val context: Context) {
     private fun collectGameStartup(): String {
         val command = listOf("logcat", "-d", "-b", "main", "-v", "epoch",
             "--uid=${Process.myUid()}", "-t", "6000", "Unity:I", "LimbusVA:I", "AppSealing:E", "LimbusIntegrity:W", "*:S")
-        val result = startupLogReader.read({ ProcessBuilder(command).redirectErrorStream(true).start() }) { lines ->
+        val result = startupLogReader.read({ ProcessBuilder(appLogcatArguments(command, Build.VERSION.SDK_INT)).redirectErrorStream(true).start() }) { lines ->
             lines.take(6000).mapNotNull(::safeGameTimelineMarker).toList().takeLast(256)
         }
         if (result.status !in setOf("available", "incomplete")) return "startup_markers_unavailable status=${result.status}\n"
@@ -297,7 +297,7 @@ internal class DebugLogExporter(private val context: Context) {
         val command = listOf("logcat", "-d", "-b", "main", "-b", "crash", "-v", "epoch",
             "--uid=${Process.myUid()}", "-t", "6000", "chromium:E", "cr_JniAndroid:E",
             "System.err:W", "AndroidRuntime:E", "*:S")
-        val result = javaFaultLogReader.read({ ProcessBuilder(command).redirectErrorStream(true).start() }) { lines ->
+        val result = javaFaultLogReader.read({ ProcessBuilder(appLogcatArguments(command, Build.VERSION.SDK_INT)).redirectErrorStream(true).start() }) { lines ->
             lines.take(6000).mapNotNull(::safeJavaFaultMarker).toList().takeLast(512)
         }
         return "scope=own-uid; types, fixed categories and methods only; correlate pid and time\n" +
@@ -669,7 +669,7 @@ internal fun readGameLog(started: Long, filters: List<String>, onStatus: (String
     parse: (Sequence<String>) -> List<String>): List<String> {
     val since = "${started / 1000}.${(started % 1000).toString().padStart(3, '0')}"
     val args = listOf("logcat", "-d", "-b", "main", "-v", "epoch", "-T", since, "--uid=${Process.myUid()}") + filters + "*:S"
-    val result = gameLogReader.read({ ProcessBuilder(args).redirectErrorStream(true).start() }, parse)
+    val result = gameLogReader.read({ ProcessBuilder(appLogcatArguments(args, Build.VERSION.SDK_INT)).redirectErrorStream(true).start() }, parse)
     onStatus(result.status)
     return result.lines
 }
@@ -753,3 +753,7 @@ private val BINARY_SENSITIVE_PATTERNS = listOf(
     API_KEY_VALUE,
     EMAIL_ADDRESS
 )
+
+/** Android 8–11 logcat does not accept --uid; logd enforces the calling app UID. */
+internal fun appLogcatArguments(args: List<String>, sdk: Int): List<String> =
+    if (sdk >= 31) args else args.filterNot { it.startsWith("--uid=") }

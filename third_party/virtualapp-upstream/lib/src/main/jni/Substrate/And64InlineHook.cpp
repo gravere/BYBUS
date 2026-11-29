@@ -65,7 +65,7 @@ static inline size_t __trampoline_capacity_bytes(size_t count) {
 
 
 typedef uint32_t *__restrict *__restrict instruction;
-typedef struct
+typedef struct context
 {
     struct fix_info
     {
@@ -432,7 +432,7 @@ static void __fix_instructions(uint32_t *__restrict inp, int32_t count, uint32_t
     static constexpr uint_fast64_t mask = 0x03ffffffu; // 0b00000011111111111111111111111111
     auto callback  = reinterpret_cast<int64_t>(inp);
     auto pc_offset = static_cast<int64_t>(callback - reinterpret_cast<int64_t>(outp)) >> 2;
-    if (llabs(pc_offset) >= (mask >> 1)) {
+    if (llabs(pc_offset) >= static_cast<int64_t>(mask >> 1)) {
         if ((reinterpret_cast<uint64_t>(outp + 2) & 7u) != 0u) {
             outp[0] = A64_NOP;
             ++outp;
@@ -453,131 +453,164 @@ static void __fix_instructions(uint32_t *__restrict inp, int32_t count, uint32_t
 //-------------------------------------------------------------------------
 
 #if !defined(A64_RELOCATOR_TEST)
-extern "C" {
-#define __attribute                __attribute__
-#define aligned(x)                 __aligned__(x)
-#define __intval(p)                reinterpret_cast<intptr_t>(p)
-#define __uintval(p)               reinterpret_cast<uintptr_t>(p)
-#define __ptr(p)                   reinterpret_cast<void *>(p)
-#define __countof(x)               static_cast<intptr_t>(sizeof(x) / sizeof((x)[0])) // must be signed
-#define __atomic_increase(p)       __sync_add_and_fetch(p, 1)
-#define __sync_cmpswap(p, v, n)    __sync_bool_compare_and_swap(p, v, n)
-#define __predict_true(exp)        __builtin_expect((exp) != 0, 1)
-static int __make_rwx(void *address, size_t length) {
-    runtime_page::Span pages;
-    if (!runtime_page::span(__uintval(address), length, runtime_page::size(), pages)) {
-        errno = EINVAL;
-        return -1;
-    }
-    return ::mprotect(__ptr(pages.start), pages.length, PROT_READ | PROT_WRITE | PROT_EXEC);
-}
+#include <cstdio>
+#include <vector>
+#include <algorithm>
+#include <sys/auxv.h>
 
-//-------------------------------------------------------------------------
-
-// Both ends are page-isolated on 4 KB and 16 KB kernels. Padding belongs to
-// the pool, so mprotect never changes unrelated adjacent data permissions.
-static constexpr size_t kTrampolineWords = A64_MAX_INSTRUCTIONS * 10u + 6u;
-struct alignas(runtime_page::kMaxSupported) TrampolinePool {
-    uint32_t instructions[A64_MAX_BACKUPS][kTrampolineWords];
+namespace {
+struct CodeMapping { uintptr_t start, end; int protection; };
+static pthread_mutex_t hook_lock = PTHREAD_MUTEX_INITIALIZER;
+struct HookLock {
+    int error = errno;
+    HookLock() { pthread_mutex_lock(&hook_lock); }
+    ~HookLock() { pthread_mutex_unlock(&hook_lock); errno = error; }
 };
-static TrampolinePool __insns_pool;
-static bool __pool_ready = false;
-static pthread_once_t __pool_once = PTHREAD_ONCE_INIT;
-
-//-------------------------------------------------------------------------
-
-static void initialize_pool() {
-    __pool_ready = __make_rwx(&__insns_pool, sizeof(__insns_pool)) == 0;
+static bool branch_reaches(uintptr_t from, uintptr_t to) {
+    const auto delta = static_cast<int64_t>(to) - static_cast<int64_t>(from);
+    return !(delta & 3) && delta >= -(int64_t(1) << 27) && delta < (int64_t(1) << 27);
+}
+static std::vector<CodeMapping> code_mappings() {
+    std::vector<CodeMapping> result;
+    FILE *maps = fopen("/proc/self/maps", "re");
+    if (!maps) return result;
+    char line[1024], mode[5]; unsigned long start, end;
+    while (fgets(line, sizeof(line), maps)) {
+        if (sscanf(line, "%lx-%lx %4s", &start, &end, mode) != 3 || end <= start) continue;
+        const int protection = (mode[0] == 'r' ? PROT_READ : 0) | (mode[1] == 'w' ? PROT_WRITE : 0) |
+                (mode[2] == 'x' ? PROT_EXEC : 0);
+        result.push_back({start, end, protection});
+    }
+    fclose(maps);
+    return result;
+}
+// Never MAP_FIXED: a concurrent loader may occupy a previously observed gap.
+// Each installed relay is immutable RX and lives for the process lifetime.
+static uint32_t *allocate_near(uintptr_t target, const std::vector<CodeMapping> &maps) {
+    const size_t page = runtime_page::size();
+    const uintptr_t reach = (uintptr_t(1) << 27) - page;
+    const uintptr_t low = target > reach ? target - reach : page;
+    const uintptr_t high = target + reach;
+    std::vector<uintptr_t> candidates;
+    uintptr_t previous = low;
+    for (const auto &map : maps) {
+        if (map.end <= low) continue;
+        const uintptr_t end = std::min(map.start, high);
+        const uintptr_t aligned = (previous + page - 1) & ~(page - 1);
+        if (end > aligned && end - aligned >= page) {
+            const uintptr_t preferred = target & ~(page - 1);
+            candidates.push_back(std::max(aligned, std::min(preferred, (end - page) & ~(page - 1))));
+        }
+        previous = std::max(previous, map.end);
+        if (previous >= high) break;
+    }
+    std::sort(candidates.begin(), candidates.end(), [target](uintptr_t a, uintptr_t b) {
+        return llabs(static_cast<int64_t>(a) - static_cast<int64_t>(target)) <
+                llabs(static_cast<int64_t>(b) - static_cast<int64_t>(target));
+    });
+    for (const auto address : candidates) {
+        void *page_memory = mmap(reinterpret_cast<void *>(address), page, PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (page_memory == MAP_FAILED) continue;
+        auto ptr = reinterpret_cast<uintptr_t>(page_memory);
+        if (branch_reaches(target, ptr) && branch_reaches(ptr + 256, target))
+            return static_cast<uint32_t *>(page_memory);
+        munmap(page_memory, page);
+    }
+    return nullptr;
+}
+static bool is_bti(uint32_t instruction) {
+    return instruction == 0xd503245fu || instruction == 0xd503249fu || instruction == 0xd50324dfu;
+}
+static bool mapping_protection(uintptr_t address, int &protection) {
+    // BTI in the instruction stream is also valid on an unguarded mapping.
+    // Preserve the kernel's actual flags instead of enabling BTI for a whole page
+    // merely because one entry contains a landing instruction.
+    const auto capabilities = getauxval(AT_HWCAP2);
+    if (!(capabilities & ((1UL << 17) | (1UL << 18)))) return true;
+    FILE *smaps = fopen("/proc/self/smaps", "re");
+    if (!smaps) return false;
+    char line[1024], mode[5]; unsigned long start, end;
+    bool selected = false, found = false;
+    while (fgets(line, sizeof(line), smaps)) {
+        if (sscanf(line, "%lx-%lx %4s", &start, &end, mode) == 3) {
+            if (selected) break;
+            selected = start <= address && address < end;
+        } else if (selected && strncmp(line, "VmFlags:", 8) == 0) {
+            char *save = nullptr;
+            for (char *flag = strtok_r(line + 8, " \t\r\n", &save); flag;
+                    flag = strtok_r(nullptr, " \t\r\n", &save)) {
+                if (strcmp(flag, "bt") == 0) protection |= 0x10; // PROT_BTI
+                if (strcmp(flag, "mt") == 0) protection |= 0x20; // PROT_MTE
+            }
+            found = true;
+            break;
+        }
+    }
+    fclose(smaps);
+    return found;
 }
 
-//-------------------------------------------------------------------------
-
-static uint32_t *FastAllocateTrampoline()
-{
-    static_assert((kTrampolineWords * sizeof(uint32_t)) % 8 == 0, "8-byte align");
-    static volatile int32_t __index = -1;
-
-    if (pthread_once(&__pool_once, initialize_pool) != 0 || !__pool_ready) return NULL;
-
-    int32_t i = __atomic_increase(&__index);
-    if (__predict_true(i >= 0 && i < __countof(__insns_pool.instructions))) {
-        return __insns_pool.instructions[i];
-    } //if
-
-    return NULL;
-}
-
-//-------------------------------------------------------------------------
-
-A64_JNIEXPORT void *A64HookFunctionV(void *const symbol, void *const replace,
-                                     void *const rwx, const uintptr_t rwx_size)
-{
-    static constexpr uint_fast64_t mask = 0x03ffffffu; // 0b00000011111111111111111111111111
-
-    if (!symbol || !replace || (__uintval(symbol) & 3u) || (__uintval(replace) & 3u)) return NULL;
-    uint32_t *trampoline = static_cast<uint32_t *>(rwx), *original = static_cast<uint32_t *>(symbol);
-
-    static_assert(A64_MAX_INSTRUCTIONS >= 5, "please fix A64_MAX_INSTRUCTIONS!");
-    auto pc_offset = static_cast<int64_t>(__intval(replace) - __intval(symbol)) >> 2;
-    if (llabs(pc_offset) >= (mask >>1)) {
-        int32_t count = (reinterpret_cast<uint64_t>(original + 2) & 7u) != 0u ? 5 : 4;
-        if (trampoline) {
-            if (rwx_size < __trampoline_capacity_bytes(count)) {
-                return NULL;
-            } //if
-        } //if
-
-        if (__make_rwx(original, count * sizeof(uint32_t)) == 0) {
-            if (trampoline) __fix_instructions(original, count, trampoline);
-            if (count == 5) {
-                original[0] = A64_NOP;
-                ++original;
-            } //if
-            original[0] = 0x58000051u; // LDR X17, #0x8
-            original[1] = 0xd61f0220u; // BR X17
-            *reinterpret_cast<int64_t *>(original + 2) = __intval(replace);
-            __flush_cache(symbol, count * sizeof(uint32_t));
-
-        } else {
-            trampoline = NULL;
-        } //if
-    } else {
-        if (trampoline) {
-            if (rwx_size < __trampoline_capacity_bytes(1)) {
-                return NULL;
-            } //if
-        } //if
-
-        if (__make_rwx(original, 1 * sizeof(uint32_t)) == 0) {
-            if (trampoline) __fix_instructions(original, 1, trampoline);
-            __sync_cmpswap(original, *original, 0x14000000u | (pc_offset & mask)); // "B" ADDR_PCREL26
-            __flush_cache(symbol, 1 * sizeof(uint32_t));
-
-        } else {
-            trampoline = NULL;
-        } //if
-    } //if
-
+static void *install_hook(void *symbol, void *replace, void **published, void *provided, size_t capacity) {
+    HookLock lock;
+    if (!symbol || !replace || (reinterpret_cast<uintptr_t>(symbol) & 3u) ||
+            (reinterpret_cast<uintptr_t>(replace) & 3u)) return nullptr;
+    const auto maps = code_mappings();
+    auto address = reinterpret_cast<uintptr_t>(symbol);
+    const auto mapping = std::find_if(maps.begin(), maps.end(), [address](const CodeMapping &m) {
+        return m.start <= address && address + 8 <= m.end && (m.protection & (PROT_READ | PROT_EXEC)) == (PROT_READ | PROT_EXEC);
+    });
+    if (mapping == maps.end()) return nullptr;
+    auto original = static_cast<uint32_t *>(symbol);
+    const bool bti = is_bti(*original);
+    if (bti) ++original; // Keep the indirect-call landing instruction at the public entry.
+    address = reinterpret_cast<uintptr_t>(original);
+    uint32_t *relay = allocate_near(address, maps);
+    if (!relay) return nullptr; // No unsafe multi-instruction fallback.
+    const size_t page = runtime_page::size();
+    // The trampoline starts with BTI c; its relocated instruction and direct return
+    // branch are built before any thread can reach the replacement.
+    auto trampoline = provided ? static_cast<uint32_t *>(provided) : relay + 8;
+    if (provided && ((reinterpret_cast<uintptr_t>(provided) & 3u) ||
+            capacity < __trampoline_capacity_bytes(1) + 4)) {
+        munmap(relay, page); return nullptr;
+    }
+    trampoline[0] = 0xd503245fu;
+    __fix_instructions(original, 1, trampoline + 1);
+    if (provided) __flush_cache(trampoline, __trampoline_capacity_bytes(1) + 4);
+    relay[0] = 0x58000051u; // ldr x17, +8
+    relay[1] = 0xd61f0220u; // br x17; preserves the incoming LR
+    *reinterpret_cast<uintptr_t *>(relay + 2) = reinterpret_cast<uintptr_t>(replace);
+    __flush_cache(relay, page);
+    if (mprotect(relay, page, PROT_READ | PROT_EXEC) != 0) { munmap(relay, page); return nullptr; }
+    runtime_page::Span pages;
+    if (!runtime_page::span(address, sizeof(uint32_t), page, pages)) { munmap(relay, page); return nullptr; }
+    int original_protection = mapping->protection;
+    if (!mapping_protection(address, original_protection)) { munmap(relay, page); return nullptr; }
+    if (mprotect(reinterpret_cast<void *>(pages.start), pages.length, original_protection | PROT_WRITE) != 0) {
+        munmap(relay, page); return nullptr;
+    }
+    const auto offset = (static_cast<int64_t>(reinterpret_cast<uintptr_t>(relay)) - address) >> 2;
+    const uint32_t branch = 0x14000000u | (static_cast<uint32_t>(offset) & 0x03ffffffu);
+    if (published) __atomic_store_n(published, static_cast<void *>(trampoline), __ATOMIC_RELEASE);
+    // Only one naturally aligned instruction changes. A thread already in a syscall
+    // can still return to the original +12 tail; that tail is never overwritten.
+    __atomic_store_n(original, branch, __ATOMIC_RELEASE);
+    __flush_cache(original, sizeof(uint32_t));
+    // Once published, the relay must remain mapped even if restoring permissions fails.
+    mprotect(reinterpret_cast<void *>(pages.start), pages.length, original_protection);
     return trampoline;
 }
+} // namespace
 
-//-------------------------------------------------------------------------
-
-A64_JNIEXPORT void A64HookFunction(void *const symbol, void *const replace, void **result)
-{
-    void *trampoline = NULL;
-    if (result != NULL) {
-        trampoline = FastAllocateTrampoline();
-        *result = trampoline;
-        if (trampoline == NULL) return;
-    } //if
-    trampoline = A64HookFunctionV(symbol, replace, trampoline,
-                                 sizeof(__insns_pool.instructions[0]));
-    if (trampoline == NULL && result != NULL) {
-        *result = NULL;
-    } //if
+extern "C" {
+A64_JNIEXPORT void *A64HookFunctionV(void *symbol, void *replace, void *rwx, uintptr_t rwx_size) {
+    return install_hook(symbol, replace, nullptr, rwx, rwx_size);
+}
+A64_JNIEXPORT void A64HookFunction(void *symbol, void *replace, void **result) {
+    if (result) *result = nullptr;
+    install_hook(symbol, replace, result, nullptr, 0);
 }
 }
-
 #endif // !defined(A64_RELOCATOR_TEST)
 #endif // defined(__aarch64__) || defined(A64_RELOCATOR_TEST)

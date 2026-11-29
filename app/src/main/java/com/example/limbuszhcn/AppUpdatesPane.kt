@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.Dp
 import com.example.limbuszhcn.selfupdate.AppUpdateState
 import com.example.limbuszhcn.selfupdate.categorizedReleaseNotes
 import com.example.limbuszhcn.selfupdate.ReleaseNoteCategory
+import com.example.limbuszhcn.selfupdate.AppUpdateHistory
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import kotlinx.coroutines.delay
@@ -42,6 +43,7 @@ internal fun AppUpdatesPane(state: AppUpdateState, onCheck: () -> Unit, onOpenPa
                 enabled = !state.busy && retryRemaining == 0L, busy = state.busy && state.checking)
             ActionIconButton(Glyph.External, "GitHub 发行页面", onOpenPage)
         }
+        NetworkCheckStatus(state.networkChecking, state.networkFailed, state.checkedAtMillis, state.release != null)
         Surface(color = C.AccentSoft.copy(alpha = .45f), shape = RoundedCornerShape(20.dp)) {
             Row(Modifier.fillMaxWidth().toggleable(state.automaticUpdates, role = Role.Switch,
                 onValueChange = onAutomaticUpdates).padding(horizontal = 16.dp, vertical = 14.dp),
@@ -65,9 +67,12 @@ internal fun AppUpdatesPane(state: AppUpdateState, onCheck: () -> Unit, onOpenPa
             }
         }
         if (release != null && release.versionCode >= state.installedCode) {
-            val points = remember(release.notes) { categorizedReleaseNotes(release.notes) }
-            if (points.isNotEmpty()) {
-                DetailSection("更新内容") {
+            val versions = remember(state.history, state.installedCode, release) {
+                AppUpdateHistory.between(state.history, state.installedCode, release)
+            }
+            versions.forEach { version ->
+                val points = remember(version.notes) { categorizedReleaseNotes(version.notes) }
+                if (points.isNotEmpty()) DetailSection(version.versionName) {
                     Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         points.forEach { point ->
                             Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
@@ -80,6 +85,8 @@ internal fun AppUpdatesPane(state: AppUpdateState, onCheck: () -> Unit, onOpenPa
                     }
                 }
             }
+            if (state.historyFailed) Text("历史记录暂未刷新，可重试查看完整更新内容。",
+                color = C.Muted, style = MaterialTheme.typography.bodySmall)
         }
         state.error?.let {
             val seconds = (retryRemaining + 999) / 1000

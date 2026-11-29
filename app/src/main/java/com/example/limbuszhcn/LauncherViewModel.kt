@@ -45,12 +45,19 @@ internal class LauncherViewModel(application: Application) : AndroidViewModel(ap
     fun confirmAiCancellation() = coordinator.confirmAiCancellation()
     fun refresh() {
         refreshStatus(preserveFailure = false)
+        refreshProject(force = true)
     }
     fun resumeRefresh() = refreshStatus(preserveFailure = true)
+    private var checkedOpening = -1L
+    fun refreshGitHubOnOpen(opening: Long) {
+        if (closed.get() || checkedOpening == opening) return
+        checkedOpening = opening
+        trackerWorker.execute { github.refresh(force = true) }
+    }
     private fun refreshStatus(preserveFailure: Boolean) {
         coordinator.refresh(preserveFailure)
         coordinator.checkGameUpdate()
-        refreshProject()
+        if (projectState.source == ProjectSource.ParaTranz && preserveFailure) refreshProject()
     }
     fun refreshProject(force: Boolean = false) {
         if (projectState.loading || closed.get()) return

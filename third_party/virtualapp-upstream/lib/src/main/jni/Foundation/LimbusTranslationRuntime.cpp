@@ -2990,6 +2990,7 @@ struct TextRowBinding {
     const void *target = nullptr, *counter = nullptr;
 };
 TextRowBinding g_skill_label_owner, g_material_label_owner, g_exp_gain_owner;
+TextRowBinding g_tutorial_label_owner, g_card_title_owner, g_card_upper_title_owner;
 const void *g_text_owner_info = nullptr, *g_text_margin_set_info = nullptr;
 const void *g_text_relative_bounds_info = nullptr;
 const void *g_tmp_measuring_field = nullptr;
@@ -3285,10 +3286,12 @@ void fit_fixed_tmp_label(void *instance, void *managed_text, const std::string &
     for (int32_t i = 0; chars && i < length; ++i)
         han |= (chars[i] >= 0x3400 && chars[i] <= 0x9fff) || (chars[i] >= 0xf900 && chars[i] <= 0xfaff);
     float desired = baseline;
-    const bool eligible = (material_name || is_exp_counter_caption(instance)) &&
-            single && han && count_visible_codepoints(text) <= (material_name ? 128 : 12) &&
-            text.find_first_of("<\r\n") == std::string::npos && rect.height > 0 &&
-            rect.height <= baseline * 1.8f && rect.width >= baseline &&
+    const bool card_title = text_layout_owner(instance, g_card_title_owner) ||
+            text_layout_owner(instance, g_card_upper_title_owner);
+    const bool plain_label = single && text.find_first_of("<\r\n") == std::string::npos;
+    const bool eligible = (material_name || card_title || is_exp_counter_caption(instance)) &&
+            (plain_label || card_title) && han && count_visible_codepoints(text) <= (card_title || material_name ? 128 : 12) &&
+            rect.height > 0 && (card_title || rect.height <= baseline * 1.8f) && rect.width >= baseline &&
             std::isfinite(rect.width) && fixed_label_dimensions(instance);
     if (eligible && g_fixed_label_preferred_info && g_fixed_label_margin_info &&
             g_fixed_label_size_info && g_runtime_invoke && g_object_unbox) {
@@ -3374,18 +3377,20 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
     const bool fitted = has_content_fitted_height(instance);
     const bool interactive = has_wrap && !original_wrap && !fitted && !explicit_break && visible <= 48 &&
             original_overflow < 4 && rect.height > size * 1.8f && has_interactive_text_owner(instance);
-    const bool single = (material_name && !explicit_break && !managed_flow) || limbus_text_provenance::single_line_label(visible, explicit_break,
-            has_wrap && !original_wrap, rect.height, size, original_overflow, fitted, interactive);
-    const bool title = !managed_flow && explicit_break && read_unity_object_name(instance) == "[Text]GroupName";
-    const bool body = fitted || explicit_break || visible > 48 || rect.height > size * 1.8f || original_wrap;
+    const bool tutorial = text_layout_owner(instance, g_tutorial_label_owner);
+    const bool single = !tutorial && ((material_name && !explicit_break && !managed_flow) || limbus_text_provenance::single_line_label(visible, explicit_break,
+            has_wrap && !original_wrap, rect.height, size, original_overflow, fitted, interactive));
+    const bool title = !managed_flow && (text_layout_owner(instance, g_card_title_owner) ||
+            text_layout_owner(instance, g_card_upper_title_owner));
+    const bool body = tutorial || fitted || explicit_break || visible > 48 || rect.height > size * 1.8f || original_wrap;
     if (has_wrap) {
-        const int32_t desired = managed_flow ? original_mode : tmp_wrapping_mode(original_mode, !(title || single) && body);
+        const int32_t desired = managed_flow || title ? original_mode : tmp_wrapping_mode(original_mode, !single && body);
         if (current_wrap != desired) write_tmp_wrapping(instance, desired);
         state.wrapping.record(desired);
     }
     if (has_overflow) {
-        const int32_t desired = (title || (!single && body &&
-                (original_overflow == 1 || original_overflow == 3))) ? 0 : original_overflow;
+        const int32_t desired = (!title && !single && body &&
+                (original_overflow == 1 || original_overflow == 3)) ? 0 : original_overflow;
         if (current_overflow != desired) invoke_int_setter(g_tmp_set_overflow_mode_info, instance, desired);
         state.overflow.record(desired);
     }
@@ -3422,7 +3427,7 @@ void *apply_tmp_component_layout_markup(void *instance, void *managed_text) {
     for (char &c : markup) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     if (markup.find("<line-height=") != std::string::npos) return managed_text;
     std::string component_name = read_unity_object_name(instance);
-    if (component_name != "[Text]GroupName") {
+    if (!text_layout_owner(instance, g_card_title_owner) && !text_layout_owner(instance, g_card_upper_title_owner)) {
         return managed_text;
     }
     const std::string original_text = text;
@@ -4614,7 +4619,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
     const char *language_font_names[] = {"TextMeshProLanguageSetter", "TextMeshProLanguageSetterWithStatus",
                                         "FontSetter", "FontTypesCategorySetter", "FixedFontSetter", "PretendardFontSetter"};
     void *localized_layout_classes[2] = {}, *localized_layout_item_classes[2] = {};
-    void *skill_label_class = nullptr, *material_label_class = nullptr, *rect_utility_class = nullptr;
+    void *skill_label_class = nullptr, *material_label_class = nullptr, *rect_utility_class = nullptr, *card_title_class = nullptr;
     void *exp_gauge_class = nullptr;
     const char *localized_layout_names[] = {"TextSizeByLocalize", "TextMarginByLocalize"};
     const char *localized_layout_item_names[] = {"TextChangeInfoByLocalize", "TextMarginInfoByLocalize"};
@@ -4740,6 +4745,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
             if (!language_font_classes[slot]) language_font_classes[slot] = class_from_name(image, "UtilityUI", language_font_names[slot]);
         if (!skill_label_class) skill_label_class = class_from_name(image, "BattleUI.BattleUnit.SkillInfoUI", "SkillAndCoinUI");
         if (!material_label_class) material_label_class = class_from_name(image, "MainUI", "GrowthIngredientsItem");
+        if (!card_title_class) card_title_class = class_from_name(image, "MainUI", "PersonalitySlotTextInfo");
         if (!exp_gauge_class) exp_gauge_class = class_from_name(image, "MainUI", "ExpGaugeUI");
         if (!rect_utility_class) rect_utility_class = class_from_name(image, "UnityEngine", "RectTransformUtility");
         for (size_t slot = 0; slot < 2; ++slot) {
@@ -5675,6 +5681,12 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
         g_text_relative_bounds_info = diagnostic_method(rect_utility_class, "CalculateRelativeRectTransformBounds",
                 "UnityEngine.Transform,UnityEngine.Transform", "UnityEngine.Bounds", true);
         if (class_get_type && type_get_object && g_text_owner_info) {
+            g_tutorial_label_owner.target = choice_field(g_start_tutorial.owner_class, "tmp_description", "TMPro.TextMeshProUGUI");
+            if (g_tutorial_label_owner.target) g_tutorial_label_owner.type = type_get_object(class_get_type(g_start_tutorial.owner_class));
+            g_card_title_owner.target = choice_field(card_title_class, "txt_groupName", "TMPro.TextMeshProUGUI");
+            g_card_upper_title_owner.target = choice_field(card_title_class, "txt_groupNameUpper", "TMPro.TextMeshProUGUI");
+            if (g_card_title_owner.target) g_card_title_owner.type = type_get_object(class_get_type(card_title_class));
+            if (g_card_upper_title_owner.target) g_card_upper_title_owner.type = type_get_object(class_get_type(card_title_class));
             g_skill_label_owner.target = choice_field(skill_label_class, "tmp_skillName", "TMPro.TextMeshProUGUI");
             if (g_skill_label_owner.target) g_skill_label_owner.type = type_get_object(class_get_type(skill_label_class));
             g_material_label_owner.target = choice_field(material_label_class, "tmp_name", "TMPro.TextMeshProUGUI");

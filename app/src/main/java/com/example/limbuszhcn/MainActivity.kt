@@ -144,6 +144,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             androidx.compose.runtime.LaunchedEffect(resumed.value, appUpdater.openingGeneration) {
+                if (resumed.value) model.refreshGitHubOnOpen(appUpdater.openingGeneration)
                 if (resumed.value) while (true) {
                     appUpdater.checkForNotice()
                     kotlinx.coroutines.delay(appUpdater.nextNoticeDelay())

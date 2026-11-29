@@ -208,7 +208,7 @@ class GitHubProjectRepositoryTest {
         wall = deadline; tick += 3_600_000
         assertNull(restarted.refresh(true).issue)
         assertEquals(2, calls)
-        assertFalse(Files.exists(file.resolveSibling("github.json.public.retry")))
+        assertFalse(Files.exists(file.resolveSibling("github.json.upstream.retry")))
     }
 
     @Test fun missingRetryHeadersBackOffAcrossRestartsWithoutRewritingGoodData() {
@@ -231,7 +231,7 @@ class GitHubProjectRepositoryTest {
 
     @Test fun invalidRetryCacheCannotDisableRefresh() {
         val file = folder.root.toPath().resolve("github.json")
-        val retry = file.resolveSibling("github.json.public.retry")
+        val retry = file.resolveSibling("github.json.upstream.retry")
         for (bad in listOf("partial", """{"schema":1,"retryAt":${now + 999_999_999},"attempts":1}""",
             """{"schema":1,"retryAt":${now + 60_000},"attempts":99}""")) {
             Files.write(retry, bad.toByteArray())

@@ -29,7 +29,8 @@ internal data class GitHubTrackerState(
     val snapshot: GitHubSnapshot? = null,
     val loading: Boolean = false,
     val issue: ProjectIssue? = null,
-    val retryAtMillis: Long? = null
+    val retryAtMillis: Long? = null,
+    val checkedAtMillis: Long = 0
 )
 
 /** Each source owns its result: a late request cannot replace the other source's data or selection. */
@@ -87,17 +88,16 @@ internal class GitHubProjectRepository(
     private var result: GitHubTrackerState? = null
     private var lastAttempt: Long? = null
     private var rateLimitAttempts = 0
-    // A REST quota window from an older app must not block the independent static feed.
-    private val retryCache = cache.resolveSibling(cache.fileName.toString() + ".public.retry")
-    private val publicFeed = com.example.limbuszhcn.update.PublicMetadataCache(
-        cache.resolveSibling(cache.fileName.toString() + ".http"), ZeroGitHub.FEED, 30_000, 32 * 1024,
-        { ZeroReleaseFeed.release(it, clock()) }, clock)
+    // A REST quota window from an older app must not block the upstream publication endpoint.
+    private val retryCache = cache.resolveSibling(cache.fileName.toString() + ".upstream.retry")
     private var releaseMetadata: String? = null
     private val listeners = CopyOnWriteArrayList<(GitHubTrackerState) -> Unit>()
 
     init {
         // Delete only the obsolete REST wait; keep translations, snapshots and the new endpoint's wait.
-        runCatching { Files.deleteIfExists(cache.resolveSibling(cache.fileName.toString() + ".retry")) }
+        for (obsolete in listOf(".retry", ".public.retry")) {
+            runCatching { Files.deleteIfExists(cache.resolveSibling(cache.fileName.toString() + obsolete)) }
+        }
     }
 
     fun observe(listener: (GitHubTrackerState) -> Unit): () -> Unit {
@@ -143,7 +143,7 @@ internal class GitHubProjectRepository(
         if (!force && current.issue == null && age != null && age in 0 until 5 * 60_000) return publish(current)
         publish(current.copy(loading = true, issue = null, retryAtMillis = null))
         lastAttempt = elapsed()
-        val response = try { fetch?.invoke() ?: ZeroReleaseFeed.release(publicFeed.get(force), clock()) } catch (error: Exception) {
+        val response = try { fetch?.invoke() ?: ZeroUpstreamRelease.fetch() } catch (error: Exception) {
             val http = error as? com.example.limbuszhcn.selfupdate.UpdateHttpException
             val failure = error as? ProjectFetchException ?: http?.takeIf { it.retryAfterMillis > 0 }?.let {
                 ProjectFetchException(ProjectIssue.RateLimited, clock() + it.retryAfterMillis)
@@ -190,7 +190,7 @@ internal class GitHubProjectRepository(
         release.put("assets", selected)
         releaseMetadata = release.toString()
         runCatching { writeProjectCache(cache, saved.toString()) }
-        return publish(GitHubTrackerState(snapshot))
+        return publish(GitHubTrackerState(snapshot, checkedAtMillis = clock()))
     }
 
     /** Share the five-minute validated snapshot with the home page and concurrent launch checks. */

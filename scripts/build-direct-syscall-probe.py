@@ -14,6 +14,6 @@ end = source.index('static void *allocate_limbus_branch_trampoline(', start)
 output = root/'app/build/generated/jniProbe/arm64-v8a/libbybus_syscall_probe.so'
 output.parent.mkdir(parents=True, exist_ok=True)
 subprocess.run([str(compiler), '--target=aarch64-linux-android26', '-shared', '-fPIC', '-O2', '-std=c++17',
-    '-Wall', '-Wextra', '-Werror', '-fno-exceptions', '-fno-rtti', '-nostdlib++', '-I'+str(generated),
-    '-Wl,-z,max-page-size=16384', str(root/'scripts/jni-direct-syscall-probe.cpp'), '-o', str(output)], check=True)
+    '-Wall', '-Wextra', '-Werror', '-fno-exceptions', '-fno-rtti', '-static-libstdc++', '-I'+str(generated),
+    '-Wl,-z,max-page-size=16384', str(root/'scripts/jni-direct-syscall-probe.cpp'), str(root/'scripts/jni-inline-hook-probe.cpp'), str(root/'third_party/virtualapp-upstream/lib/src/main/jni/Substrate/And64InlineHook.cpp'), str(root/'third_party/virtualapp-upstream/lib/src/main/jni/Foundation/RuntimePage.cpp'), '-o', str(output)], check=True)
 print(output)

@@ -24,8 +24,14 @@ internal class AppUpdateRepository @JvmOverloads constructor(private val directo
         File(directory, "public-manifest.json").toPath(), AppReleases.NOTICE, 30_000, 32 * 1024,
         { AppRelease.fromManifest(JSONObject(it)) }) else null
     private val apk get() = File(directory, AppReleases.APK)
+    private val history = if (transport == null) com.example.limbuszhcn.update.PublicMetadataCache(
+        File(directory, "release-history.json").toPath(), AppUpdateHistory.URL, 30_000, AppUpdateHistory.MAX_BYTES,
+        { AppUpdateHistory.parse(it) }) else null
 
-    fun checkNotice(): Long = check().versionCode
+    fun history(force: Boolean = false): List<AppVersionNotes> = AppUpdateHistory.parse(history?.get(force)
+        ?: readJson(AppUpdateHistory.URL, AppUpdateHistory.MAX_BYTES, binary = false))
+
+    fun checkNotice(): Long = check(force = true).versionCode
 
     fun check(force: Boolean = false): AppRelease {
         return AppRelease.fromManifest(JSONObject(metadata?.get(force)

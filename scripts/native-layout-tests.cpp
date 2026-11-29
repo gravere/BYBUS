@@ -28,7 +28,7 @@ struct Control {
     bool announcer=false,choice=false,ruby=false,fitted=false;
     bool clickable=false,reflection_error=false;
     bool fitter=false,measure_error=false,reenter=false,measuring=false;
-    Control *skill_owner=nullptr,*material_owner=nullptr,*exp_owner=nullptr,*label=nullptr,*counter=nullptr;
+    Control *skill_owner=nullptr,*material_owner=nullptr,*exp_owner=nullptr,*label=nullptr,*counter=nullptr,*tutorial_owner=nullptr,*card_owner=nullptr;
     float bounds[6]={300,0,0,50,20,0},local_rect[4]={0,-20,400,40};
     float margins[4]={0,0,0,0},preferred[2]={0,0},glyph_em=2;
     int measurements=0;
@@ -45,7 +45,7 @@ int g_tmp_get_wrapping_mode_info=Wrap,g_tmp_set_wrapping_mode_info=Wrap;
 int g_tmp_set_overflow_mode_info=Overflow,g_tmp_get_overflow_mode_info=Overflow;
 int g_tmp_get_auto_sizing_info=AutoSize,base_field;
 const void *g_tmp_base_size_field=&base_field;
-int measuring_field,label_field,counter_field,skill_type,material_type,exp_type;
+int measuring_field,label_field,counter_field,skill_type,material_type,exp_type,tutorial_type,card_type;
 void field_get(void *i,const void *field,void *out) {
     auto c=static_cast<Control *>(i);
     if(field==&measuring_field){*static_cast<bool *>(out)=c->measuring;return;}
@@ -82,7 +82,7 @@ void *invoke_component(int key,void *i,void **args,void **error) {
     if(key==107)return static_cast<Control *>(args[1])->bounds;
     auto c=static_cast<Control *>(i);
     if(c->reflection_error){*error=c;return nullptr;}
-    if(key==104){assert(args[1]&&*static_cast<bool *>(args[1]));return args[0]==&skill_type?c->skill_owner:args[0]==&exp_type?c->exp_owner:c->material_owner;}
+    if(key==104){assert(args[1]&&*static_cast<bool *>(args[1]));return args[0]==&skill_type?c->skill_owner:args[0]==&exp_type?c->exp_owner:args[0]==&tutorial_type?c->tutorial_owner:args[0]==&card_type?c->card_owner:c->material_owner;}
     if(key==105){std::copy(static_cast<float *>(args[0]),static_cast<float *>(args[0])+4,c->margins);return nullptr;}
     if(key==106)return c->local_rect;
     if(key==103){assert(args[0]==g_content_fitter_runtime_type);return c->fitter?i:nullptr;}
@@ -144,6 +144,22 @@ int main() {
     g_skill_label_owner={&skill_type,&label_field,nullptr};
     g_material_label_owner={&material_type,&label_field,&counter_field};
     g_exp_gain_owner={&exp_type,&label_field,nullptr};
+    g_tutorial_label_owner={&tutorial_type,&label_field,nullptr};
+    g_card_title_owner={&card_type,&label_field,nullptr};
+    Control tutorial_owner,tutorial;
+    tutorial_owner.label=&tutorial;tutorial.tutorial_owner=&tutorial_owner;tutorial.rect={580,48};
+    tutorial.values[Size]=30;tutorial.values[Base]=30;tutorial.values[AutoSize]=0;tutorial.values[Wrap]=0;
+    apply(tutorial,"干得漂亮。现在，按下右侧的齿轮，您的罪人将使用其行动槽中装备的技能参战。");
+    assert(tutorial.values[Wrap]==1&&tutorial.values[Size]==30);
+    Control card_owner,card;card_owner.label=&card;card.card_owner=&card_owner;card.rect={180,60};
+    card.values[Size]=30;card.values[AutoSize]=0;card.values[Wrap]=1;card.glyph_em=7;
+    auto long_card=codec.from_bytes("高级定制::\n红派B2F线团之巢");
+    apply_translated_tmp_style(&card,&long_card,card.tmp);
+    assert(card.values[Size]>25&&card.values[Size]<26&&card.values[Wrap]==1);
+    float fit=card.values[Size];apply_translated_tmp_style(&card,&long_card,card.tmp);
+    assert(card.values[Size]==fit); // no repeated shrinking
+    card.card_owner=nullptr;apply_translated_tmp_style(&card,&long_card,card.tmp);
+    assert(card.values[Size]==30); // recycled outside the title role
     Control skill_owner,skill;
     skill_owner.label=&skill;skill.skill_owner=&skill_owner;
     skill.values[Size]=36;skill.values[AutoSize]=0;skill.values[Wrap]=1;skill.values[Overflow]=3;
@@ -324,7 +340,7 @@ int main() {
     assert(body.values[Overflow]==2);
     Control fitted;fitted.fitted=true;apply(fitted,"饰品内容决定高度。");assert(fitted.values[Wrap]==1);
     Control lines;apply(lines,"第一行<br>第二行");assert(lines.values[Wrap]==1);
-    Control title;title.name="[Text]GroupName";title.values[Spacing]=4;
+    Control title,title_owner;title.name="[Text]GroupName";title.values[Spacing]=4;title.card_owner=&title_owner;title_owner.label=&title;
     apply(title,"第一行\n第二行");assert(title.values[Spacing]==0);
     for(const auto *name:{"黎明事务所\n收尾人","高级定制::\n黑派\n品牌经理","<line-height=110%>保留\n原排版", "<LINE-HEIGHT=110%>保留\n原排版"}) {
         auto value=codec.from_bytes(name);
@@ -335,7 +351,7 @@ int main() {
     auto collapsed=codec.from_bytes("黎明事务所 收尾人");
     auto *restored=static_cast<std::u16string *>(apply_tmp_component_layout_markup(&title,&collapsed));
     assert(codec.to_bytes(*restored)=="黎明事务所\n收尾人");
-    title.name="ordinary";apply(title,"中文正文");assert(title.values[Spacing]==4);
+    title.name="ordinary";title.card_owner=nullptr;apply(title,"中文正文");assert(title.values[Spacing]==4);
     assert(apply_tmp_component_layout_markup(&title,&collapsed)==&collapsed);
     for(int mode:{0,1,2,3,4,5,6}) {
         Control c;c.rect.height=180;c.values[Overflow]=mode;apply(c,"正文排版。");
