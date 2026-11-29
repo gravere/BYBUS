@@ -36,9 +36,15 @@ internal class PublicMetadataCache(private val file: Path, private val url: Stri
             try { validate(it); return it } catch (_: Exception) { checkedAt = 0 }
         }
         try {
-            val response = fetch(url, etag)
+            // An old validator on a mutable /latest redirect can itself return 304.
+            // Explicit refresh must receive a current body, not validate that old redirect.
+            val validator = if (force) null else etag
+            val response = fetch(url, validator)
             if (response.status !in listOf(200, 304)) throw UpdateHttpException(response.status, response.retryMillis)
-            val text = if (response.status == 304) body ?: throw IOException("更新缓存已失效") else response.text
+            val text = if (response.status == 304) {
+                if (validator == null) throw IOException("更新服务返回了无效的缓存结果，请重试")
+                body ?: throw IOException("更新缓存已失效")
+            } else response.text
             require(text.toByteArray(Charsets.UTF_8).size <= maxBytes) { "更新信息过大" }
             validate(text)
             body = text
