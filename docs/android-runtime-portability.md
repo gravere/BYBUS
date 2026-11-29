@@ -39,3 +39,19 @@ Google 登录使用 BYBUS 容器内的独立账号环境。内置 Google 组件�
 各次发行的具体验证范围见 [Release 说明](https://github.com/gravere/BYBUS/releases)。
 
 依据：[Android 页大小指南](https://developer.android.com/guide/practices/page-sizes)。
+
+## ARM64 native entry publication
+
+An inline hook changes one aligned instruction through a nearby immutable relay;
+the function tail stays intact for threads already inside a system call. Keep
+both explicit BTI and PACIASP/PACIBSP landing instructions at the public entry.
+For a preserved PAC entry, the relay authenticates the incoming link register
+before entering the replacement, and the original-function trampoline replays
+the matching signing instruction. Preserve the mapping's actual BTI/MTE flags.
+
+A caller-supplied trampoline must be close enough for a direct return to the
+original function body. Reject an out-of-range buffer before publishing a hook.
+`scripts/native-hook-pac-tests.cpp` exercises protected and unprotected PAC A/B,
+BTI plus PAC, BTI-only, caller buffers, platform `dlsym`, and a thread returning
+from an in-flight system call. Run it on ARM hardware with BTI enabled; emulator
+startup alone does not exercise the protected landing-instruction contract.

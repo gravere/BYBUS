@@ -562,8 +562,12 @@ static void *install_hook(void *symbol, void *replace, void **published, void *p
     });
     if (mapping == maps.end()) return nullptr;
     auto original = static_cast<uint32_t *>(symbol);
-    const bool bti = is_bti(*original);
-    if (bti) ++original; // Keep the indirect-call landing instruction at the public entry.
+    const uint32_t landing = *original;
+    const bool pac = landing == 0xd503233fu || landing == 0xd503237fu; // PACIASP / PACIBSP
+    const bool bti = is_bti(landing);
+    // PACIASP/PACIBSP are also valid BTI call landing pads. Preserve them at
+    // the public entry, then undo their LR signing before the replacement.
+    if (bti || pac) ++original;
     address = reinterpret_cast<uintptr_t>(original);
     uint32_t *relay = allocate_near(address, maps);
     if (!relay) return nullptr; // No unsafe multi-instruction fallback.
@@ -572,15 +576,26 @@ static void *install_hook(void *symbol, void *replace, void **published, void *p
     // branch are built before any thread can reach the replacement.
     auto trampoline = provided ? static_cast<uint32_t *>(provided) : relay + 8;
     if (provided && ((reinterpret_cast<uintptr_t>(provided) & 3u) ||
-            capacity < __trampoline_capacity_bytes(1) + 4)) {
+            capacity < __trampoline_capacity_bytes(1) + (pac ? 8 : 4))) {
+        munmap(relay, page); return nullptr;
+    }
+    const uintptr_t trampoline_address = reinterpret_cast<uintptr_t>(trampoline);
+    const size_t trampoline_capacity = __trampoline_capacity_bytes(1) + (pac ? 8 : 4);
+    if (provided && (!branch_reaches(trampoline_address, address + 4) ||
+            !branch_reaches(trampoline_address + trampoline_capacity, address + 4))) {
+        // The final branch returns inside the original function, not to its
+        // landing pad. Keep every possible relocation size within direct reach.
         munmap(relay, page); return nullptr;
     }
     trampoline[0] = 0xd503245fu;
-    __fix_instructions(original, 1, trampoline + 1);
-    if (provided) __flush_cache(trampoline, __trampoline_capacity_bytes(1) + 4);
-    relay[0] = 0x58000051u; // ldr x17, +8
-    relay[1] = 0xd61f0220u; // br x17; preserves the incoming LR
-    *reinterpret_cast<uintptr_t *>(relay + 2) = reinterpret_cast<uintptr_t>(replace);
+    if (pac) trampoline[1] = landing; // Sign the trampoline caller before the original epilogue authenticates it.
+    __fix_instructions(original, 1, trampoline + (pac ? 2 : 1));
+    if (provided) __flush_cache(trampoline, __trampoline_capacity_bytes(1) + (pac ? 8 : 4));
+    relay[0] = pac ? (landing == 0xd503233fu ? 0xd50323bfu : 0xd50323ffu) : A64_NOP; // AUTIASP / AUTIBSP
+    relay[1] = 0x58000071u; // ldr x17, +12
+    relay[2] = 0xd61f0220u; // br x17; passes the unsigned incoming LR to the replacement
+    relay[3] = A64_NOP; // Keep the pointer naturally aligned.
+    *reinterpret_cast<uintptr_t *>(relay + 4) = reinterpret_cast<uintptr_t>(replace);
     __flush_cache(relay, page);
     if (mprotect(relay, page, PROT_READ | PROT_EXEC) != 0) { munmap(relay, page); return nullptr; }
     runtime_page::Span pages;

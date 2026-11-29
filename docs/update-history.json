@@ -2,6 +2,11 @@
   "schema": 1,
   "versions": [
     {
+      "versionCode": 193,
+      "versionName": "v1.0.137",
+      "notes": "- 修复：更新后游戏无法启动、Google 服务异常的问题。\n- 修复：部分旧系统点击启动后，BYBUS 一起退出的问题。"
+    },
+    {
       "versionCode": 192,
       "versionName": "v1.0.136",
       "notes": "- 修复：手动刷新和打开应用时及时检查更新。\n- 新增：按版本查看更新内容，显示联网检查状态。\n- 修复：部分设备的 Google 组件闪退。\n- 优化：教程提示和编队名称的文字排版。"

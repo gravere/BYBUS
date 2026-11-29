@@ -172,13 +172,15 @@ public class ProviderHook implements InvocationHandler {
         try {
             String name = method.getName();
             if ("call".equals(name)) {
-                if (BuildCompat.isQ()) {
-                    start = 2;
+                Class<?>[] params = method.getParameterTypes();
+                int n = params.length;
+                if (n >= 3 && params[n - 3] == String.class && params[n - 2] == String.class && params[n - 1] == Bundle.class) {
+                    String methodName = (String) args[n - 3];
+                    String arg = (String) args[n - 2];
+                    Bundle extras = (Bundle) args[n - 1];
+                    return call(methodBox, methodName, arg, extras);
                 }
-                String methodName = (String) args[start];
-                String arg = (String) args[start + 1];
-                Bundle extras = (Bundle) args[start + 2];
-                return call(methodBox, methodName, arg, extras);
+                return methodBox.call();
             } else if ("insert".equals(name)) {
                 Uri url = (Uri) args[start];
                 ContentValues initialValues = (ContentValues) args[start + 1];

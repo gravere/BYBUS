@@ -80,6 +80,15 @@ service, with no permanent foreground notification or global freezer exemption.
 
 ## Verification boundaries
 
+Provider `call` arguments are decoded from the reflected trailing
+`String method, String argument, Bundle extras` signature. Android 11 adds an
+attribution tag before the authority; newer systems use an attribution object.
+Neither changes the trailing payload. Do not infer its position from the SDK
+level, and do not infer the `Bundle` position from non-null argument values.
+Unknown signatures pass through to the original provider with its normal errors.
+`ProviderCallSignatureTest` exercises the production proxy with each signature,
+nullable extras, preserved caller arguments, and provider permission failures.
+
 Exercise stable and unstable clients, cached acquisition, release, system and
 virtual routes, permission failures, derived contexts and missing capabilities.
 Use an instrumented fixture that rejects a virtual calling package in the OEM
