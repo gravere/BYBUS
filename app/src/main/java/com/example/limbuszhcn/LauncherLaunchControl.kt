@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -46,6 +47,7 @@ internal enum class LaunchAction(val title: String, val symbol: LaunchSymbol, va
 
 private data class LaunchContent(val title: String, val symbol: LaunchSymbol, val busy: Boolean)
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun LaunchButton(action: LaunchAction, enabled: Boolean, step: Int,
     animated: Boolean, feedback: OperationFeedback? = null, status: String = "", progressText: String = "", progressFraction: Float? = null, onClick: () -> Unit) {
@@ -165,9 +167,9 @@ internal fun LaunchButton(action: LaunchAction, enabled: Boolean, step: Int,
                     LaunchPhaseGlyph(item.symbol, phase, animated && item.busy,
                         if (item.symbol != LaunchSymbol.Cancelled && (enabled || busy)) accent else C.Muted, Modifier.size(22.dp))
                     Spacer(Modifier.width(10.dp))
-                    Text(item.title, Modifier.weight(1f, fill = false), textAlign = TextAlign.Center,
+                    Text(item.title, Modifier.weight(1f, fill = false).basicMarquee(iterations = Int.MAX_VALUE), textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.labelLarge, maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Clip)
                 }
             }
             if (busy && progressText.isNotBlank()) Text(progressText, style = MaterialTheme.typography.labelMedium,

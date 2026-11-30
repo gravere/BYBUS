@@ -13,18 +13,20 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-/** Only the public notice body's exact SetData argument enters this store. No response headers or accounts. */
+/** Exact notice and mail display text only; no response headers, account data or reward state. */
 internal class NoticeTexts(private val cache: Path) {
     private val root = cache.resolve("notice-texts")
-    fun key(language: GameTextLanguage, body: String): String =
-        "${language.code}/${language.code.uppercase()}_BYBUS_NOTICE_${language.code}_${AiTranslationJob.digest(body)}.json"
-    fun capture(language: GameTextLanguage, body: String) {
+    fun key(language: GameTextLanguage, body: String, kind: String = "NOTICE"): String {
+        require(kind in KINDS)
+        return "${language.code}/${language.code.uppercase()}_BYBUS_${kind}_${language.code}_${AiTranslationJob.digest(body)}.json"
+    }
+    fun capture(language: GameTextLanguage, body: String, kind: String = "NOTICE") {
         val chunks = chunks(body) ?: return
-        val path = root.resolve(key(language, body))
+        val path = root.resolve(key(language, body, kind))
         if (Files.isRegularFile(path)) return
         TranslationSources.writeAtomic(path, document(chunks).toString())
         // Public announcements are bounded and replaceable; never touch user packages or task snapshots.
-        Files.list(path.parent).use { files -> files.filter { Files.isRegularFile(it) }.sorted(
+        Files.list(path.parent).use { files -> files.filter { Files.isRegularFile(it) && it.fileName.toString().contains("_BYBUS_${kind}_") }.sorted(
             compareByDescending<Path> { Files.getLastModifiedTime(it).toMillis() }.thenBy { it.fileName.toString() })
             .skip(200).forEach { Files.deleteIfExists(it) } }
     }
@@ -32,17 +34,18 @@ internal class NoticeTexts(private val cache: Path) {
         val folder = root.resolve(language.code)
         if (!Files.isDirectory(folder)) return emptyMap()
         return Files.list(folder).use { files -> files.filter { Files.isRegularFile(it) &&
-            it.fileName.toString().matches(Regex("${language.code.uppercase()}_BYBUS_NOTICE_${language.code}_[a-f0-9]{64}\\.json")) }
-            .limit(200).toArray().map { it as Path }.associateBy { "${language.code}/${it.fileName}" } }
+            it.fileName.toString().matches(Regex("${language.code.uppercase()}_BYBUS_(?:NOTICE|MAIL)_${language.code}_[a-f0-9]{64}\\.json")) }
+            .limit(400).toArray().map { it as Path }.associateBy { "${language.code}/${it.fileName}" } }
     }
     fun resource(key: String): Path? {
         val language = GameTextLanguage.fromCode(key.substringBefore('/')) ?: return null
         if (key != "${language.code}/${key.substringAfterLast('/')}" || !isResource(key) ||
-            !key.substringAfter('/').startsWith("${language.code.uppercase()}_BYBUS_NOTICE_${language.code}_")) return null
+            KINDS.none { key.substringAfter('/').startsWith("${language.code.uppercase()}_BYBUS_${it}_${language.code}_") }) return null
         return root.resolve(key).takeIf(Files::isRegularFile)
     }
     companion object {
-        fun isResource(path: String) = path.substringAfterLast('/').matches(Regex("(?:JP|EN|KR)_BYBUS_NOTICE_(jp|en|kr)_[a-f0-9]{64}\\.json"))
+        private val KINDS = setOf("NOTICE", "MAIL")
+        fun isResource(path: String) = path.substringAfterLast('/').matches(Regex("(?:JP|EN|KR)_BYBUS_(?:NOTICE|MAIL)_(jp|en|kr)_[a-f0-9]{64}\\.json"))
         /** Preserve exact concatenation, paragraph boundaries and complete markup tokens. */
         fun chunks(body: String): List<String>? {
             if (body.isBlank() || body.length > 128 * 1024 || '\u0000' in body) return null
@@ -96,15 +99,16 @@ internal class NoticeRuntime(private val cache: Path, snapshot: LiveTranslationS
     }
     override fun close() { worker.shutdown(); worker.awaitTermination(2, TimeUnit.SECONDS) }
     @Synchronized fun translate(code: String, original: String): String? {
-        val language = GameTextLanguage.fromCode(code) ?: return null
+        val kind = if (code.startsWith("MAIL:")) "MAIL" else "NOTICE"
+        val language = GameTextLanguage.fromCode(code.removePrefix("MAIL:")) ?: return null
         val parts = NoticeTexts.chunks(original) ?: return null
-        val key = notices.key(language, original)
+        val key = notices.key(language, original, kind)
         // Only bounded public text is queued; no paid request or disk write on the game UI thread.
         if (seen.add(key)) {
             synchronized(seen) {
                 while (seen.size > 400) seen.remove(seen.first())
             }
-            try { worker.execute { runCatching { notices.capture(language, original) }.onFailure { seen.remove(key) } } }
+            try { worker.execute { runCatching { notices.capture(language, original, kind) }.onFailure { seen.remove(key) } } }
             catch (_: java.util.concurrent.RejectedExecutionException) { seen.remove(key) }
         }
         if (answers.containsKey(key)) return answers[key]

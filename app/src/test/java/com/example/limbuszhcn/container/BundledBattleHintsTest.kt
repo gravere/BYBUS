@@ -9,6 +9,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BundledBattleHintsTest {
+    @Test fun maintenanceTextCanBePreparedBeforeDownloadedResourcesExist() {
+        val original = """{"dataList":[{"id":"serverstate_regularcheck","content":"The server is currently under routine maintenance."}]}"""
+        val translated = """{"dataList":[{"id":"serverstate_regularcheck","content":"服务器正在例行维护。"}]}"""
+        val source = BundledBattleHints.parse(fixture(original,"EN_ErrorCodeMsg"))!!
+        val compiler = TranslationIndexCompiler()
+        TranslationJsonPairer.pair("en/${source.first}",source.second,translated).records.forEach(compiler::add)
+        assertEquals("服务器正在例行维护。",compiler.compile("source","archive").uniqueEntries[
+            "The server is currently under routine maintenance."])
+    }
     @Test fun acceptsUnityAlignmentButNeverTrailingPayloadOrTruncation() {
         for (padding in 0..3) {
             var text = """{"dataList":[{"id":1,"content":"Login"}]}"""

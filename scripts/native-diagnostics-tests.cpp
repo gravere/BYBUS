@@ -84,7 +84,13 @@ int main() {
     bounded.record(limbus_termination::Exit, 19, 1, 0, 2);
     const auto limited = read("bounded.log");
     assert(limited.size() == 10 * 384 && limited.find("event=6 value=19") != std::string::npos);
-    for (int n = 0; n < 100; ++n) bounded.record(limbus_termination::Fault, SIGSEGV, 1, 0, -1);
+    for (int n = 0; n < 100; ++n) {
+        bounded.record(limbus_termination::Fault, SIGSEGV, 1, n, -1);
+        bounded.record(limbus_termination::FaultReturn, SIGSEGV, 1, 1000+n, -1);
+    }
+    assert(read("bounded.log").find("event=8 value=11 target=1 caller=99 disposition=-1") != std::string::npos);
+    assert(read("bounded.log").find("event=10 value=11 target=1 caller=1099 disposition=-1") != std::string::npos);
+    assert(read("bounded.log").size() <= 96 * 384);
     bounded.record(limbus_termination::UnhandledFault, SIGSEGV, 1, 456, 3);
     assert(read("bounded.log").find("event=9 value=11 target=1 caller=456 disposition=3") != std::string::npos);
     for (const char *name : {"index.bin", "bad.bin", "short.bin", "link.bin", "termination.log", "bounded.log", "fork_coverage.log"}) unlink(name);

@@ -21,7 +21,7 @@ void pthread_mutex_unlock(std::mutex *m) { m->unlock(); }
 int id_property,wrap_property,overflow_property,body_field,format_field,rect_property,parent_property,preferred_method,extent_method,rect_class;
 const void *g_object_get_instance_id_info=&id_property,*g_tmp_set_word_wrapping_info=&wrap_property,
     *g_tmp_get_overflow_mode_info=&overflow_property,*g_tmp_set_overflow_mode_info=&overflow_property,*g_notice_body_field=&body_field,
-    *g_notice_format_field=&format_field,*g_notice_extra_fields[]={&body_field,&body_field,&body_field},
+    *g_notice_format_field=&format_field,*g_notice_extra_fields[]={&body_field,&body_field,&body_field,&body_field,&body_field,&body_field},
     *g_tmp_get_rect_transform_info=&rect_property,*g_transform_get_parent_info=&parent_property,*g_component_get_transform_info=&rect_property,
     *g_notice_preferred_info=&preferred_method,*g_notice_set_extent_info=&extent_method;
 const void *g_tmp_get_word_wrapping_info=&wrap_property,*g_tmp_get_wrapping_mode_info=&wrap_property,*g_tmp_set_wrapping_mode_info=&wrap_property;
@@ -56,7 +56,8 @@ void *invoke(const void *info,void *instance,void **args,void **) {
 }
 auto g_runtime_invoke=invoke;auto g_object_unbox=target;
 std::u16string raw=u"公開のお知らせ",chinese=u"公开公告",unknown=u"Notice on Reinforced Monitoring for Unauthorized Account Creation";
-void *translated_notice_body(void *source) {return source==&raw?&chinese:source;}
+bool mail_channel=false;
+void *translated_notice_body(void *source,bool mail=false) {mail_channel=mail;return source==&raw?&chinese:source;}
 void *translate_notice_component(void *,void *);
 void *received=nullptr;
 void original(void *owner,void *source,const void *) {
@@ -69,7 +70,10 @@ void title_original(void *owner,void *source,const void *method) {
     original(owner,translate_notice_component(static_cast<Object *>(owner)->body,source),method);
 }
 using setter=void (*)(void *,void *,const void *);
-setter g_original_notice_extra[]={title_original,title_original,title_original};
+void mail_original(void *owner,void *source,const void *) {
+    received=translate_notice_component(static_cast<Object *>(owner)->body,source);
+}
+setter g_original_notice_extra[]={title_original,title_original,title_original,mail_original,mail_original,mail_original};
 #include "runtime-notice-under-test.inc"
 int main() {
     Object parent{9},body{12},other{13},owner{4};owner.body=&body;body.parent=&parent;parent.width=360;
@@ -90,5 +94,15 @@ int main() {
     assert(!is_notice_text(&other));
     ++body.id; assert(!is_notice_text(&body));
     prepare_notice_body(&other);assert(!other.wrap);
+    body.wrap=0;body.overflow=3;body.height=120;
+    replacement_notice_extra<3>(&owner,&raw,nullptr);
+    assert(mail_channel && received==&chinese && is_notice_text(&body,&chinese,true));
+    assert(!body.wrap && body.overflow==3 && body.height==120); // Keep the mail row's own layout.
+    replacement_notice_extra<4>(&owner,&unknown,nullptr);
+    assert(mail_channel && received==&unknown && !is_notice_text(&body,&chinese,true));
+    replacement_notice_extra<5>(&owner,&raw,nullptr);
+    assert(mail_channel && received==&chinese);
+    replacement_notice_extra<0>(&owner,&raw,nullptr);
+    assert(!mail_channel); // Reused notice object must not retain the mail channel.
     puts("Notice: scoped titles, unknown preservation, wrapped measurement, body sizing, formatted font proof and recycled identity passed");
 }

@@ -476,7 +476,8 @@ int main() {
     // A language owner cannot turn numeric/unknown progress into wide Chinese
     // glyphs. Even the deferred-owner path must request restoration on reuse.
     Component counter{903, &japanese_font}; counter.language_owned = true; counter.material = &normal;
-    for (const auto *value : {"0/??", "??/??", "23/45", "<color=#ebcaa2>0</color><color=#a16a3b>/??</color>"}) {
+    for (const auto *value : {"0/??", "??/??", "23/45", "<color=#ebcaa2>0</color><color=#a16a3b>/??</color>",
+                             "E.G.O", "LV 44", "<color=#ffffff>E.G.O</color>", "SEASON 8", "Unknown English"}) {
         auto count_text = codec.from_bytes(value); counter.text = &count_text;
         const int before_restore = restore_calls;
         assert(prepare_tmp_text(&counter, &count_text, false) == &count_text);

@@ -19,6 +19,10 @@
 #include "LimbusResourceBridge.h"
 #include "RuntimePage.h"
 #include "../Substrate/SubstrateHook.h"
+#if defined(__aarch64__)
+#include "../Substrate/And64InlineHook.hpp"
+#include "LimbusLoaderImport.h"
+#endif
 
 #include <android/log.h>
 #include <algorithm>
@@ -28,6 +32,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <mutex>
 #include <initializer_list>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -101,7 +106,8 @@ void append_native_metadata(const char *name, const char *entry) {
         if (fseek(file, 0, SEEK_END) == 0) {
             long size = ftell(file);
             std::string tail;
-            if (size >= 0 && size + static_cast<long>(strlen(entry)) + 128 > 32768) {
+            const long limit = !strcmp(name, "font-observe.log") ? 131072 : 32768;
+            if (size >= 0 && size + static_cast<long>(strlen(entry)) + 128 > limit) {
                 // Keep recent complete rows; stopping at the cap hid later game pages.
                 char buffer[16384];
                 if (fseek(file, std::max(0L, size - static_cast<long>(sizeof(buffer))), SEEK_SET) == 0) {
@@ -112,7 +118,7 @@ void append_native_metadata(const char *name, const char *entry) {
                     if (ftruncate(fileno(file), 0) == 0) { rewind(file); size = 0; }
                 }
             }
-            if (size >= 0 && size + static_cast<long>(strlen(entry)) + 128 <= 32768) {
+            if (size >= 0 && size + static_cast<long>(strlen(entry)) + 128 <= limit) {
                 if (size == 0) {
                     char request[80] = {};
                     FILE *token = fopen((root + "/launch.request").c_str(), "r");
@@ -129,6 +135,23 @@ void append_native_metadata(const char *name, const char *entry) {
     }
     pthread_mutex_unlock(&g_diagnostic_lock);
 }
+struct NativeStartupTiming {
+    const char *phase;
+    int64_t started;
+    static int64_t now() {
+        timespec time{};
+        clock_gettime(CLOCK_MONOTONIC, &time);
+        return time.tv_sec * 1000LL + time.tv_nsec / 1000000;
+    }
+    explicit NativeStartupTiming(const char *value) : phase(value), started(now()) {}
+    ~NativeStartupTiming() {
+        const auto ended = now();
+        char line[160];
+        snprintf(line, sizeof(line), "pid=%d phase=%s atMs=%lld elapsedMs=%lld", getpid(), phase,
+                 static_cast<long long>(ended), static_cast<long long>(ended - started));
+        append_native_metadata("startup-timing.log", line);
+    }
+};
 limbus_index::Table g_index;
 std::shared_ptr<limbus_index::File> g_index_mapping, g_live_mapping;
 std::unordered_map<std::string, std::string> g_terms;
@@ -296,15 +319,15 @@ tmp_set_text_fn g_original_choice_set_text = nullptr;
 tmp_set_text_fn g_original_notice_set_data = nullptr;
 const void *g_notice_body_field = nullptr;
 const void *g_notice_format_field = nullptr;
-const void *g_notice_extra_fields[3] = {};
-tmp_set_text_fn g_original_notice_extra[3] = {};
+const void *g_notice_extra_fields[6] = {};
+tmp_set_text_fn g_original_notice_extra[6] = {};
 const void *g_notice_preferred_info = nullptr;
 const void *g_notice_set_extent_info = nullptr;
 void *g_notice_rect_class = nullptr;
 struct NoticeTextState {
     int32_t id; std::string translated;
     std::string formatted, source;
-    bool dynamic = false, body = true;
+    bool dynamic = false, body = true, mail = false;
     limbus_managed::Ref retained;
     NoticeTextState(int32_t value = 0, std::string text = {}) : id(value), translated(std::move(text)) {}
 };
@@ -558,6 +581,7 @@ bool translate_embedded_terms(const std::string &source, std::string *output) {
     output->clear();
     output->reserve(source.size());
     bool changed = false;
+    std::string unmatched;
     for (size_t offset = 0; offset < source.size();) {
         // TMP rich-text markup is control data, not display text.  In
         // particular, an ASCII term such as "or" must never rewrite the tail
@@ -626,12 +650,19 @@ bool translate_embedded_terms(const std::string &source, std::string *output) {
             offset = best_end;
             changed = true;
         } else {
+            unmatched.push_back(source[offset]);
             output->push_back(source[offset++]);
         }
     }
     // 短术语只作为格式化后文本的补充通道。若替换后仍残留假名，说明当前文本
     // 只命中了局部词条；拒绝输出半中文半日文的碎片，等待完整映射或后续词表覆盖。
-    if (changed && contains_japanese_kana(source) && contains_japanese_kana(*output)) {
+    std::u16string remaining;
+    const bool unreadable = changed && !utf8_to_utf16(unmatched, &remaining);
+    const bool foreign_words = std::any_of(remaining.begin(), remaining.end(), [](char16_t c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= 0xac00 && c <= 0xd7af) || (c >= 0x1100 && c <= 0x11ff) || (c >= 0x3130 && c <= 0x318f);
+    });
+    if (changed && (unreadable || foreign_words || (contains_japanese_kana(source) && contains_japanese_kana(*output)))) {
         output->clear();
         return false;
     }
@@ -1030,10 +1061,21 @@ void translate_display_string_collection(void *collection, bool array, const std
     }
 }
 
+std::unordered_map<void *, const void *> g_localized_validators;
+bool missing_localized_model(void *instance) {
+    if (!instance || !g_object_get_class || !g_runtime_invoke || !g_object_unbox) return false;
+    const auto binding = g_localized_validators.find(g_object_get_class(instance));
+    if (binding == g_localized_validators.end()) return false;
+    void *exception = nullptr;
+    void *boxed = g_runtime_invoke(binding->second, instance, nullptr, &exception);
+    const auto value = boxed && !exception ? static_cast<bool *>(g_object_unbox(boxed)) : nullptr;
+    return !value || !*value;
+}
+
 void translate_object_string_fields(void *instance, bool story_dialog = false,
                                     std::vector<std::string> *translated_fields = nullptr,
                                     const std::string &object_context = {}) {
-    if (instance == nullptr || g_object_get_class == nullptr || g_class_get_parent == nullptr ||
+    if (instance == nullptr || missing_localized_model(instance) || g_object_get_class == nullptr || g_class_get_parent == nullptr ||
         g_class_get_fields == nullptr || g_field_get_name == nullptr ||
         g_field_get_type == nullptr || g_field_get_value == nullptr ||
         g_field_set_value == nullptr || g_type_get_name == nullptr || g_il2cpp_free == nullptr) {
@@ -1554,9 +1596,13 @@ void *replacement_skill_level(void *instance, int32_t level, const void *method)
 // that argument. Preserve identity before the UI model becomes an unscoped string.
 acquisition0_fn g_original_ui_text_implicit = nullptr;
 void *replacement_ui_text_implicit(void *data, const void *method) {
-    if (!data) {
+    if (!data || missing_localized_model(data)) {
         static std::atomic<bool> missing_recorded{false};
         if (!missing_recorded.exchange(true)) append_native_metadata("font-state.log", "startup_ui_model=missing");
+        // A missing optional record is a sentinel used by the caller, not a
+        // localized model. Preserve its exact value (including null) so game
+        // presence checks run before the eventual display-text boundary.
+        return g_original_ui_text_implicit(data, method);
     }
     std::vector<std::string> fields;
     translate_object_graph(data, &fields);
@@ -1665,17 +1711,20 @@ acquisition1_fn g_acquisition1[kAcquisitionSlots] = {};
 acquisition2_fn g_acquisition2[kAcquisitionSlots] = {};
 
 void *invoke_acquisition0(size_t slot, void *instance, const void *method) {
+    if (missing_localized_model(instance)) return g_acquisition0[slot](instance, method);
     std::vector<std::string> fields;
     translate_object_graph(instance, &fields);
     return finish_formatted_translation(g_acquisition0[slot](instance, method), fields);
 }
 void *invoke_acquisition1(size_t slot, void *instance, void *arg0, const void *method) {
+    if (missing_localized_model(instance)) return g_acquisition1[slot](instance, arg0, method);
     std::vector<std::string> fields;
     translate_object_graph(instance, &fields);
     return finish_formatted_translation(g_acquisition1[slot](instance, arg0, method), fields);
 }
 void *invoke_acquisition2(size_t slot, void *instance, void *arg0, void *arg1,
                           const void *method) {
+    if (missing_localized_model(instance)) return g_acquisition2[slot](instance, arg0, arg1, method);
     std::vector<std::string> fields;
     translate_object_graph(instance, &fields);
     return finish_formatted_translation(g_acquisition2[slot](instance, arg0, arg1, method), fields);
@@ -1852,7 +1901,7 @@ bool ensure_tmp_font() {
     // Early resource workers / unavailable TMP settings do not spend the retry budget.
     if (exception || !fallback_list) return false;
     ++g_font_attempts;
-    g_font_ready = prepare_tmp_font(fallback_list);
+    { NativeStartupTiming timing("chinese_font"); g_font_ready = prepare_tmp_font(fallback_list); }
     LT_LOGI("CJK font attempt=%u ready=%d threadCheck=%s", g_font_attempts, g_font_ready,
             g_current_thread_is_main_info ? "unity-api" : "init-thread-fallback");
     write_runtime_receipt((g_index.empty() && !g_live_resources) ? "no_index" :
@@ -2482,6 +2531,32 @@ int material_keyword(void *material, const char *keyword) {
     return unboxed ? (*static_cast<uint8_t *>(unboxed) ? 1 : 0) : -1;
 }
 
+// Explicit, short-lived own-app diagnostics. Never collect displayed strings,
+// account fields or persist an always-on UI walk in ordinary game sessions.
+bool font_observation_requested() {
+    timespec clock{};
+    clock_gettime(CLOCK_BOOTTIME, &clock);
+    const uint64_t now = clock.tv_sec * 1000ull + clock.tv_nsec / 1000000;
+    static uint64_t next = 0, until = 0;
+    if (now >= next) {
+        next = now + 1000;
+        until = 0;
+        std::string path(g_active_pointer);
+        const auto slash = path.rfind('/');
+        if (slash != path.npos) {
+            path.resize(slash);
+            FILE *file = fopen((path + "/font-observe.until").c_str(), "r");
+            if (file) {
+                unsigned long long value = 0;
+                if (fscanf(file, "%llu", &value) == 1 && value > now && value - now <= 300000)
+                    until = value;
+                fclose(file);
+            }
+        }
+    }
+    return now < until;
+}
+
 void observe_popup_font(void *instance, void *managed_text, bool legacy) {
     if (!instance || !managed_text || !g_string_length || !g_string_chars || !g_class_get_method) return;
     const auto length = g_string_length(managed_text);
@@ -2509,6 +2584,8 @@ void observe_popup_font(void *instance, void *managed_text, bool legacy) {
              text == "难度" || text.find("采光") != text.npos || text.find("推荐等级") != text.npos ||
              text.find("额外奖励") != text.npos || text.find("每日加成") != text.npos) kind = 12;
     if (choice_text) kind = 11;
+    const bool requested = font_observation_requested();
+    if (!kind && requested) kind = 13;
     if (!kind) return;
     const auto shape = popup_text_shape(text);
     const bool proof = is_translated_managed_string(managed_text) ||
@@ -2524,7 +2601,7 @@ void observe_popup_font(void *instance, void *managed_text, bool legacy) {
     const auto input = shape + (proof ? "+" : "-");
     // Event typing changes its input every frame. Keep metadata sampling off
     // that hot path even when the next visible character changes the shape.
-    if (millis < sample.next_ms && (choice_text || sample.input == input)) return;
+    if (millis < sample.next_ms && (choice_text || requested || sample.input == input)) return;
     sample.input = input;
     sample.next_ms = millis + 5000;
     TmpComponentState saved;
@@ -2584,9 +2661,25 @@ void observe_popup_font(void *instance, void *managed_text, bool legacy) {
             read_material_number(source_material, "_GradientScale"), read_material_number(source_material, "_UnderlayOffsetX"),
             read_material_number(source_material, "_UnderlayOffsetY"), read_material_number(source_material, "_UnderlaySoftness"),
             read_material_number(source_material, "_UnderlayDilate"), shape.c_str());
+    if (requested) {
+        auto clean_name = [](std::string value) {
+            value.resize(std::min<size_t>(value.size(), 80));
+            for (char &c : value) if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || strchr("_-.[]", c))) c = '_';
+            return value;
+        };
+        const auto node = clean_name(read_unity_object_name(instance));
+        const auto parent = clean_name(read_unity_parent_name(instance));
+        char identity[256];
+        snprintf(identity, sizeof(identity), "component=%p node=%s parent=%s source_wrap=%d source_overflow=%d",
+                instance, node.c_str(), parent.c_str(), saved_state ? saved.wrapping.original : -1,
+                saved_state ? saved.overflow.original : -1);
+        append_native_metadata("font-observe.log", identity);
+        append_native_metadata("font-observe.log", row);
+    }
     if (sample.last == row) return;
     sample.last = row;
-    append_native_metadata("font-state.log", row);
+    if (kind != 13) append_native_metadata("font-state.log", row);
 }
 
 bool unity_object_alive(void *instance) {
@@ -3720,9 +3813,10 @@ void *prepare_tmp_text(void *instance, void *managed_text, bool restore_untransl
             if (!notice) replacement = apply_tmp_component_layout_markup(instance, replacement);
             if (instance == g_language_font_update_target) return replacement;
             if (!notice && !choice_proof && replacement == managed_text &&
-                    limbus_font_proof::numeric_display(source)) {
-                // Counter glyph widths and alignment belong to the game, even
-                // when its language component also owns this reused TMP target.
+                    ((!source.empty() && !needs_fallback) || limbus_font_proof::numeric_display(source))) {
+                // Unchanged Latin decorations (E.G.O, Lv, etc.) and counters
+                // retain the game's face, widths and layout. Language ownership
+                // alone must not turn these into wider Chinese-font labels.
                 restore_tmp_component_state(instance);
                 refresh_localized_layout(instance, replacement);
                 return replacement;
@@ -4030,7 +4124,7 @@ void prepare_notice_body(void *target) {
     if (!target) return;
     pthread_mutex_lock(&g_font_state_lock);
     auto found = g_notice_texts.find(target);
-    const bool registered = found != g_notice_texts.end();
+    const bool registered = found != g_notice_texts.end() && !found->second.mail;
     pthread_mutex_unlock(&g_font_state_lock);
     if (!registered) return;
     // Run before SetData measures preferredHeight, including after TMP restores an original style.
@@ -4072,7 +4166,7 @@ void reflow_notice_body(void *target) {
     g_runtime_invoke(g_notice_set_extent_info, transform, height_args, &exception);
 }
 
-void *translated_notice_body(void *source) {
+void *translated_notice_body(void *source, bool mail = false) {
     if (!source || !g_live_resources || !g_notice_bridge_method || !g_string_length || !g_string_chars || !g_string_new_utf16) return source;
     const auto code = g_language_codes.find(g_observed_language.load());
     const int32_t length = g_string_length(source);
@@ -4081,7 +4175,8 @@ void *translated_notice_body(void *source) {
     if (!retained) return source;
     LimbusResourceJniScope jni;
     if (!jni.valid()) return source;
-    auto language = jni.env->NewStringUTF(code->second);
+    const std::string channel = std::string(mail ? "MAIL:" : "") + code->second;
+    auto language = jni.env->NewStringUTF(channel.c_str());
     auto original = jni.env->NewString(reinterpret_cast<const jchar *>(g_string_chars(retained->get())), length);
     if (!language || !original || jni.env->ExceptionCheck()) return source;
     auto result = static_cast<jstring>(jni.env->CallStaticObjectMethod(nativeEngineClass, g_notice_bridge_method, language, original));
@@ -4106,7 +4201,7 @@ void *translate_notice_component(void *target, void *source) {
     if (length <= 0 || length > 128 * 1024 || !utf16_to_utf8(g_string_chars(source), length, &raw)) return source;
     if (raw == state.translated) return source;
     if (raw == state.source) return state.retained ? state.retained->get() : source;
-    void *replacement = translated_notice_body(source);
+    void *replacement = translated_notice_body(source, state.mail);
     auto retained = replacement != source ? limbus_managed::retain(g_gc, replacement) : nullptr;
     std::string translated;
     if (retained && !utf16_to_utf8(g_string_chars(retained->get()), g_string_length(retained->get()), &translated)) retained.reset();
@@ -4127,7 +4222,7 @@ void replacement_notice_extra(void *instance, void *source, const void *method) 
     if (target && invoke_int_getter(g_object_get_instance_id_info, target, &id) && id) {
         pthread_mutex_lock(&g_font_state_lock);
         if (g_notice_texts.size() >= 256 && !g_notice_texts.count(target)) g_notice_texts.erase(g_notice_texts.begin());
-        NoticeTextState state(id); state.dynamic = true; state.body = Slot == 2;
+        NoticeTextState state(id); state.dynamic = true; state.body = Slot == 2; state.mail = Slot >= 3;
         g_notice_texts[target] = std::move(state);
         pthread_mutex_unlock(&g_font_state_lock);
     }
@@ -4502,6 +4597,24 @@ bool locate_runtime_symbol(const void *symbol, limbus_runtime::ModuleOwner &owne
 }
 
 bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_domain) {
+#if defined(__aarch64__)
+    struct HookMetricsReceipt {
+        A64HookMetrics before{};
+        HookMetricsReceipt() { A64ReadHookMetrics(&before); }
+        ~HookMetricsReceipt() {
+            A64HookMetrics after{}; A64ReadHookMetrics(&after);
+            char line[240];
+            snprintf(line, sizeof(line), "pid=%d phase=hook_mapping calls=%llu mapsUs=%llu protectionUs=%llu reads=%llu pages=%llu reused=%llu",
+                    getpid(), (unsigned long long)(after.calls-before.calls),
+                    (unsigned long long)(after.maps_us-before.maps_us),
+                    (unsigned long long)(after.protection_us-before.protection_us),
+                    (unsigned long long)(after.protection_reads-before.protection_reads),
+                    (unsigned long long)(after.relay_pages-before.relay_pages),
+                    (unsigned long long)(after.reused_slots-before.reused_slots));
+            append_native_metadata("startup-timing.log", line);
+        }
+    } hook_metrics_receipt;
+#endif
     typedef void *(*domain_get_fn)();
     typedef const void **(*domain_get_assemblies_fn)(const void *, size_t *);
     typedef const void *(*assembly_get_image_fn)(const void *);
@@ -4628,7 +4741,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
     void *choice_gift_class = nullptr;
     void *choice_button_class = nullptr;
     void *notice_body_class = nullptr;
-    void *notice_extra_classes[3] = {};
+    void *notice_extra_classes[6] = {};
     void *ui_text_class = nullptr;
     void *tmp_font_class = nullptr;
     void *unity_font_class = nullptr;
@@ -4783,6 +4896,9 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
         if (!notice_extra_classes[0]) notice_extra_classes[0] = class_from_name(image, "", "NoticeUITitleButtonScrollViewItem");
         if (!notice_extra_classes[1]) notice_extra_classes[1] = class_from_name(image, "MainUI.NoticeUI", "NoticeUITitleButton");
         if (!notice_extra_classes[2]) notice_extra_classes[2] = class_from_name(image, "MainUI.NoticeUI", "NoticeUIContentHyperLink");
+        if (!notice_extra_classes[3]) notice_extra_classes[3] = class_from_name(image, "MainUI", "MailWaitingItem");
+        if (!notice_extra_classes[4]) notice_extra_classes[4] = class_from_name(image, "", "MailHistoryDetailView");
+        if (!notice_extra_classes[5]) notice_extra_classes[5] = class_from_name(image, "MainUI.MailUI", "MailHistoryItem");
         if (!content_fitter_class)
             content_fitter_class = class_from_name(image, "UnityEngine.UI", "ContentSizeFitter");
         if (!tmp_wrapping_class)
@@ -4894,6 +5010,15 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
             }
             if (!model) continue;
             g_localized_models.insert(model);
+            const void *valid = class_get_method_from_name(model, "IsValid", 0);
+            uint32_t valid_flags = 0;
+            if (valid && !method_is_generic(valid) && method_get_param_count(valid) == 0 &&
+                    !(method_get_flags(valid, &valid_flags) & 0x0010u)) {
+                char *result = type_get_name(method_get_return_type(valid));
+                if (result && strcmp(result, "System.Boolean") == 0)
+                    g_localized_validators.emplace(model, valid);
+                if (result) il2cpp_free(result);
+            }
             table_models.emplace(owner, model);
             for (const void *entry : methods) {
                 uint32_t flags = 0;
@@ -5707,8 +5832,8 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
         g_choice_button_result_field = choice_field(choice_button_class, "_activeResultDesc", "TMPro.TextMeshProUGUI");
         g_notice_body_field = choice_field(notice_body_class, "tmp_main", "TMPro.TextMeshProUGUI");
         g_notice_format_field = choice_field(notice_body_class, "textFormat", "System.String");
-        for (size_t slot = 0; slot < 3; ++slot) {
-            const char *name = slot == 0 ? "tmp_title" : slot == 1 ? "tmp_text" : "tmp_main";
+        for (size_t slot = 0; slot < 6; ++slot) {
+            const char *name = slot == 0 || slot == 3 ? "tmp_title" : slot == 1 ? "tmp_text" : slot == 2 ? "tmp_main" : "tmp_mailTitle";
             void *klass = notice_extra_classes[slot];
             for (int depth = 0; klass && depth < 5 && !g_notice_extra_fields[slot]; ++depth, klass = g_class_get_parent(klass))
                 for (const char *type : {"TMPro.TextMeshProUGUI", "TMPro.TMP_Text"})
@@ -5758,13 +5883,17 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
             hook_choice_method(notice_body_class, "SetData", "System.String", "System.Void",
                     reinterpret_cast<void *>(replacement_notice_set_data), reinterpret_cast<void **>(&g_original_notice_set_data));
         void *notice_replacements[] = {reinterpret_cast<void *>(replacement_notice_extra<0>),
-            reinterpret_cast<void *>(replacement_notice_extra<1>), reinterpret_cast<void *>(replacement_notice_extra<2>)};
-        for (size_t slot = 0; slot < 3; ++slot) if (g_notice_extra_fields[slot])
-            hook_choice_method(notice_extra_classes[slot], "SetData", slot < 2 ? "Notice" : "System.String", "System.Void",
+            reinterpret_cast<void *>(replacement_notice_extra<1>), reinterpret_cast<void *>(replacement_notice_extra<2>),
+            reinterpret_cast<void *>(replacement_notice_extra<3>), reinterpret_cast<void *>(replacement_notice_extra<4>),
+            reinterpret_cast<void *>(replacement_notice_extra<5>)};
+        for (size_t slot = 0; slot < 6; ++slot) if (g_notice_extra_fields[slot])
+            hook_choice_method(notice_extra_classes[slot], "SetData", slot < 2 ? "Notice" : slot == 2 ? "System.String" : slot == 3 ? "Mail" : "Server.MailLog", "System.Void",
                 notice_replacements[slot], reinterpret_cast<void **>(&g_original_notice_extra[slot]));
         append_native_metadata("font-state.log", ("notice_scopes=" + std::to_string(g_original_notice_extra[0] != nullptr) +
             "," + std::to_string(g_original_notice_extra[1] != nullptr) + "," + std::to_string(g_original_notice_extra[2] != nullptr) +
             " reflow=" + std::to_string(g_notice_preferred_info && g_notice_set_extent_info)).c_str());
+        append_native_metadata("font-state.log", ("mail_scopes=" + std::to_string(g_original_notice_extra[3] != nullptr) +
+            "," + std::to_string(g_original_notice_extra[4] != nullptr) + "," + std::to_string(g_original_notice_extra[5] != nullptr)).c_str());
         if (g_choice_content_field) {
             hook_choice_method(choice_scroll_class, "ReadingContent", "System.String,System.Boolean",
                     "System.Collections.IEnumerator", reinterpret_cast<void *>(replacement_choice_content<0>),
@@ -6426,9 +6555,11 @@ void *replacement_il2cpp_init(const char *domain_name) {
     const auto original = g_original_il2cpp_init;
     const auto resolver = g_il2cpp_symbols;
     pthread_mutex_unlock(&g_lock);
-    void *domain = original(domain_name);
+    void *domain = nullptr;
+    { NativeStartupTiming timing("engine_domain"); domain = original(domain_name); }
     g_unity_init_thread = pthread_self();
-    const bool resolved = resolver.ready() && report_il2cpp_resolver(resolver, true);
+    bool resolved = false;
+    { NativeStartupTiming timing("translation_hooks"); resolved = resolver.ready() && report_il2cpp_resolver(resolver, true); }
     pthread_mutex_lock(&g_lock);
     g_resolver_reported = resolved;
     write_runtime_receipt((g_index.empty() && !g_live_resources) ? "no_index"
@@ -6438,8 +6569,7 @@ void *replacement_il2cpp_init(const char *domain_name) {
     return domain;
 }
 
-void *replacement_unity_dlsym(void *handle, const char *name) {
-    void *resolved = g_original_unity_dlsym(handle, name);
+void *complete_il2cpp_lookup(void *handle, const char *name, void *resolved) {
     if (name != nullptr && strcmp(name, "il2cpp_init") == 0 && resolved != nullptr &&
         resolved != reinterpret_cast<void *>(replacement_il2cpp_init)) {
         pthread_mutex_lock(&g_lock);
@@ -6455,7 +6585,21 @@ void *replacement_unity_dlsym(void *handle, const char *name) {
     return resolved;
 }
 
+void *replacement_unity_dlsym(void *handle, const char *name) {
+    return complete_il2cpp_lookup(handle,name,g_original_unity_dlsym(handle,name));
+}
+
+#if defined(__aarch64__)
+limbus_loader::Lookup g_original_loader_dlsym=nullptr;
+void *replacement_loader_dlsym(void *handle,const char *name,const void *caller) {
+    const auto original=__atomic_load_n(&g_original_loader_dlsym,__ATOMIC_ACQUIRE);
+    return complete_il2cpp_lookup(handle,name,original(handle,name,caller));
+}
+#endif
+
 bool install_global_dlsym_lifecycle_hook() {
+    static std::mutex lifecycle_lock;
+    const std::lock_guard<std::mutex> serialized(lifecycle_lock);
     pthread_mutex_lock(&g_lock);
     if (g_probe_started) {
         pthread_mutex_unlock(&g_lock);
@@ -6464,10 +6608,37 @@ bool install_global_dlsym_lifecycle_hook() {
     pthread_mutex_unlock(&g_lock);
     void *target = dlsym(RTLD_DEFAULT, "dlsym");
     if (target == nullptr) return false;
-    hook_limbus_owned_function(target, reinterpret_cast<void *>(replacement_unity_dlsym),
+    bool imported=false;
+#if defined(__aarch64__)
+    if(auto slot=limbus_loader::dlsym_slot(target)) {
+        void *original=__atomic_load_n(slot,__ATOMIC_ACQUIRE);
+        Dl_info owner{};
+        if(original&&dladdr(original,&owner)&&owner.dli_fname) {
+            const char *base=strrchr(owner.dli_fname,'/');base=base?base+1:owner.dli_fname;
+            if(!strcmp(base,"linker64")||!strcmp(base,"linker")) {
+                g_original_unity_dlsym=reinterpret_cast<dlsym_fn>(target);
+                imported=A64ReplaceImport(slot,original,reinterpret_cast<void *>(replacement_loader_dlsym),
+                        reinterpret_cast<void **>(&g_original_loader_dlsym))!=0;
+                if(!imported)g_original_unity_dlsym=nullptr;
+            }
+        }
+    }
+#endif
+    if(!imported)hook_limbus_owned_function(target, reinterpret_cast<void *>(replacement_unity_dlsym),
                    reinterpret_cast<void **>(&g_original_unity_dlsym));
     if (g_original_unity_dlsym == nullptr) {
         LT_LOGW("Unable to hook dlsym lifecycle target=%p", target);
+#if defined(__aarch64__)
+        A64HookMetrics metrics{}; A64ReadHookMetrics(&metrics);
+        char line[256];
+        snprintf(line, sizeof(line), "pid=%d phase=lifecycle_failure reason=%d errno=%d maps=%llu pages=%llu reused=%llu candidates=%llu attempts=%llu returned=%llx", getpid(),
+                metrics.failure, metrics.error, (unsigned long long)metrics.map_count,
+                (unsigned long long)metrics.relay_pages,(unsigned long long)metrics.reused_slots,
+                (unsigned long long)metrics.candidates,(unsigned long long)metrics.attempts,
+                (unsigned long long)metrics.last_mapping);
+        append_native_metadata("startup-timing.log", line);
+        LT_LOGW("%s", line);
+#endif
         return false;
     }
     pthread_mutex_lock(&g_lock);
@@ -6477,6 +6648,8 @@ bool install_global_dlsym_lifecycle_hook() {
         snprintf(g_il2cpp_path, sizeof(g_il2cpp_path), "%s/libil2cpp.so", real_lib_dir);
     }
     pthread_mutex_unlock(&g_lock);
+    char route[96];snprintf(route,sizeof(route),"pid=%d phase=lifecycle route=%s",getpid(),imported?"loader_import":"inline");
+    append_native_metadata("startup-timing.log",route);
     LT_LOGI("Hooked dlsym lifecycle target=%p trampoline=%p",
             target, reinterpret_cast<void *>(g_original_unity_dlsym));
     return true;
@@ -6499,6 +6672,7 @@ void configure_limbus_translation_runtime(const char *active_index_pointer, bool
         LT_LOGW("Reject invalid active index pointer");
         return;
     }
+    NativeStartupTiming timing("translation_prepare");
     pthread_mutex_lock(&g_lock);
     snprintf(g_active_pointer, sizeof(g_active_pointer), "%s", active_index_pointer);
     g_configured = true;
@@ -6514,7 +6688,8 @@ void configure_limbus_translation_runtime(const char *active_index_pointer, bool
     g_live_mapping.reset();
     g_package_line_breaks.clear();
     g_term_trie.clear();
-    const bool loaded = load_active_index();
+    bool loaded = false;
+    { NativeStartupTiming index_timing("translation_index"); loaded = load_active_index(); }
     {
         std::string trace_path(g_active_pointer);
         const auto slash = trace_path.rfind('/');
@@ -6535,7 +6710,8 @@ void configure_limbus_translation_runtime(const char *active_index_pointer, bool
         LimbusResourceJniScope jni;
         if (jni.valid()) g_resource_bridge_method = jni.env->GetStaticMethodID(nativeEngineClass,
                 "translateLimbusResource", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
-        g_live_resources = jni.valid() && g_resource_bridge_method && load_live_font_catalogue();
+        { NativeStartupTiming catalogue_timing("translation_catalogue");
+          g_live_resources = jni.valid() && g_resource_bridge_method && load_live_font_catalogue(); }
         if (jni.valid()) {
             g_notice_bridge_method = jni.env->GetStaticMethodID(nativeEngineClass,
                     "translateLimbusNotice", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");

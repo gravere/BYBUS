@@ -11,6 +11,12 @@ for signature in ("bool remember_translated_text(", "void *translate_managed_str
     pieces.append(source[start:end])
 output = pathlib.Path(sys.argv[1])
 output.mkdir(parents=True, exist_ok=True)
+start = source.index("acquisition0_fn g_original_ui_text_implicit =")
+end = source.index("\ntypedef void (*ui_loader_fn)", start)
+conversion = source[start:end]
+start = source.index("std::unordered_map<void *, const void *> g_localized_validators;")
+end = source.index("\nvoid translate_object_string_fields(", start)
+(output / "runtime-ui-conversion-under-test.inc").write_text(source[start:end] + conversion, encoding="utf-8")
 start = source.index("        auto has_inline_hook_space =")
 end = source.index("        std::unordered_map<void *, std::pair<int, size_t>> table_addresses;", start)
 (output / "runtime-core-text-binding.inc").write_text(source[start:end], encoding="utf-8")

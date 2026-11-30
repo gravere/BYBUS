@@ -260,7 +260,7 @@ private class VirtualAppBridge(
     fun ensureGoogleAppsInstalled(): List<String> {
         requireAvailable()
         val microgConfig = MicrogContainerConfig(context)
-        val microgApks = microgConfig.microgApks()
+        val microgApks = measureStartup("google_bundled_files") { microgConfig.microgApks() }
         if (microgApks.isEmpty()) {
             throw ContainerRuntimeUnavailableException(
                 "内置 microG 组件不可用，请重新安装完整的汉化器 APK"
@@ -268,7 +268,7 @@ private class VirtualAppBridge(
         }
         // Validate the whole set before stopping any process or replacing a package. Reading the
         // installed APK avoids PackageManager's intentional guest-facing signature compatibility.
-        val components = microgApks.map { apk -> apk to readMicrogIdentity(apk) }
+        val components = measureStartup("google_bundled_identity") { microgApks.map { apk -> apk to readMicrogIdentity(apk) } }
             .sortedBy { MicrogUpgradePolicy.packages.indexOf(it.second.packageName) }
         require(components.map { it.second.packageName } == MicrogUpgradePolicy.packages) {
             "Google 组件不完整，未更改已有数据"
@@ -277,13 +277,13 @@ private class VirtualAppBridge(
             target.packageName to VirtualCore.get().getInstalledAppInfo(target.packageName, 0)
                 ?.let { File(it.apkPath) }
         }
-        val changes = components.filter { (_, target) ->
+        val changes = measureStartup("google_installed_identity") { components.filter { (_, target) ->
             MicrogUpgradePolicy.needsInstall(target, previous[target.packageName]?.let(::readMicrogIdentity))
-        }
-        val nativeRepairs = components.filter { (apk, identity) ->
+        } }
+        val nativeRepairs = measureStartup("google_native_validation") { components.filter { (apk, identity) ->
             identity.packageName !in changes.map { it.second.packageName } &&
                 !nativeDeployment(identity.packageName).isComplete(listOf(apk.toPath()))
-        }
+        } }
         if (changes.isNotEmpty() || nativeRepairs.isNotEmpty()) {
             stopExistingGameProcess(LocalContainerRuntime.GAME_PACKAGE)
             MicrogUpgradePolicy.packages.forEach(::stopExistingGameProcess)
@@ -333,7 +333,7 @@ private class VirtualAppBridge(
         microgConfig.markMigrationCompleted(installedApks)
         // New installs and existing disabled defaults share the same verified provider path.
         // Start registration now; the launch worker separately waits with a fixed deadline.
-        GooglePaymentSetup(context).ensureEnabled()
+        measureStartup("google_services_ready") { GooglePaymentSetup(context).ensureEnabled() }
         return components.map { it.second.packageName }
     }
 

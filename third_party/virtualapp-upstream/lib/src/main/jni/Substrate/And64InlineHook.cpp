@@ -457,9 +457,40 @@ static void __fix_instructions(uint32_t *__restrict inp, int32_t count, uint32_t
 #include <vector>
 #include <algorithm>
 #include <sys/auxv.h>
+#include <time.h>
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 namespace {
 struct CodeMapping { uintptr_t start, end; int protection; };
+static thread_local A64HookMetrics hook_metrics{};
+static uint64_t hook_now_us() {
+    timespec time{}; clock_gettime(CLOCK_MONOTONIC, &time);
+    return time.tv_sec * 1000000ULL + time.tv_nsec / 1000;
+}
+struct HookTiming {
+    uint64_t &total; uint64_t started = hook_now_us();
+    explicit HookTiming(uint64_t &value) : total(value) {}
+    ~HookTiming() { total += hook_now_us() - started; }
+};
+// The hook engine needs the kernel's own current mappings, never the guest's
+// redirected proc view. Opening only these two fixed self paths also avoids
+// repeatedly materializing the container's synthetic maps files during startup.
+static FILE *kernel_mappings(bool details) {
+    const char *path = details ? "/proc/self/smaps" : "/proc/self/maps";
+    register long x0 asm("x0") = AT_FDCWD;
+    register long x1 asm("x1") = reinterpret_cast<long>(path);
+    register long x2 asm("x2") = O_RDONLY | O_CLOEXEC;
+    register long x3 asm("x3") = 0;
+    register long x8 asm("x8") = __NR_openat;
+    asm volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x8) : "memory", "cc");
+    if (x0 < 0) { errno = static_cast<int>(-x0); return nullptr; }
+    const int fd = static_cast<int>(x0);
+    FILE *stream = fdopen(fd, "re");
+    if (!stream) close(fd);
+    return stream;
+}
 static pthread_mutex_t hook_lock = PTHREAD_MUTEX_INITIALIZER;
 struct HookLock {
     int error = errno;
@@ -471,8 +502,9 @@ static bool branch_reaches(uintptr_t from, uintptr_t to) {
     return !(delta & 3) && delta >= -(int64_t(1) << 27) && delta < (int64_t(1) << 27);
 }
 static std::vector<CodeMapping> code_mappings() {
+    HookTiming timing(hook_metrics.maps_us);
     std::vector<CodeMapping> result;
-    FILE *maps = fopen("/proc/self/maps", "re");
+    FILE *maps = kernel_mappings(false);
     if (!maps) return result;
     char line[1024], mode[5]; unsigned long start, end;
     while (fgets(line, sizeof(line), maps)) {
@@ -485,8 +517,7 @@ static std::vector<CodeMapping> code_mappings() {
     return result;
 }
 // Never MAP_FIXED: a concurrent loader may occupy a previously observed gap.
-// Each installed relay is immutable RX and lives for the process lifetime.
-static uint32_t *allocate_near(uintptr_t target, const std::vector<CodeMapping> &maps) {
+static uint32_t *allocate_near_page(uintptr_t target, const std::vector<CodeMapping> &maps) {
     const size_t page = runtime_page::size();
     const uintptr_t reach = (uintptr_t(1) << 27) - page;
     const uintptr_t low = target > reach ? target - reach : page;
@@ -508,9 +539,18 @@ static uint32_t *allocate_near(uintptr_t target, const std::vector<CodeMapping> 
         return llabs(static_cast<int64_t>(a) - static_cast<int64_t>(target)) <
                 llabs(static_cast<int64_t>(b) - static_cast<int64_t>(target));
     });
+    // The maps snapshot is only a hint: concurrent loader/unloader activity can
+    // change its gaps. Let the kernel also choose an address, then enforce the
+    // same branch range before keeping it. These calls never replace mappings.
+    for (uintptr_t hint : {target & ~(page - 1), low & ~(page - 1), high & ~(page - 1), uintptr_t(0)})
+        if (std::find(candidates.begin(), candidates.end(), hint) == candidates.end()) candidates.push_back(hint);
+    hook_metrics.candidates = candidates.size();
+    hook_metrics.attempts = hook_metrics.last_mapping = 0;
     for (const auto address : candidates) {
+        ++hook_metrics.attempts;
         void *page_memory = mmap(reinterpret_cast<void *>(address), page, PROT_READ | PROT_WRITE,
                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        hook_metrics.last_mapping = reinterpret_cast<uintptr_t>(page_memory);
         if (page_memory == MAP_FAILED) continue;
         auto ptr = reinterpret_cast<uintptr_t>(page_memory);
         if (branch_reaches(target, ptr) && branch_reaches(ptr + 256, target))
@@ -519,17 +559,79 @@ static uint32_t *allocate_near(uintptr_t target, const std::vector<CodeMapping> 
     }
     return nullptr;
 }
+// Android's zygote library range may have only a few free pages. Consuming one
+// whole page per hook exhausts it before the later lifecycle hooks are installed.
+// Append into owned, disjoint slots. Published instructions never change and
+// remain executable while an unused slot is populated under hook_lock.
+constexpr size_t relay_slot_bytes = 128;
+static_assert(32 + (1 * 10 + 6) * sizeof(uint32_t) + 8 <= relay_slot_bytes,
+              "relay and largest one-instruction trampoline must fit");
+struct RelayPage { uint32_t *memory; size_t used; };
+static std::vector<RelayPage> relay_pages;
+struct RelaySlot {
+    size_t index = SIZE_MAX;
+    uint32_t *memory = nullptr;
+    bool writable = false, committed = false;
+    bool acquire(uintptr_t target, const std::vector<CodeMapping> &maps) {
+        const size_t page = runtime_page::size();
+        for (size_t i = 0; i < relay_pages.size(); ++i) {
+            auto &entry = relay_pages[i];
+            const auto start = reinterpret_cast<uintptr_t>(entry.memory) + entry.used;
+            if (entry.used + relay_slot_bytes > page || !branch_reaches(target, start) ||
+                    !branch_reaches(start + relay_slot_bytes, target)) continue;
+            if (mprotect(entry.memory, page, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) continue;
+            index = i; memory = reinterpret_cast<uint32_t *>(start); writable = true;
+            entry.used += relay_slot_bytes; ++hook_metrics.reused_slots;
+            return true;
+        }
+        auto allocated = allocate_near_page(target, maps);
+        if (!allocated) return false;
+        index = relay_pages.size(); memory = allocated; writable = true;
+        relay_pages.push_back({allocated, relay_slot_bytes}); ++hook_metrics.relay_pages;
+        return true;
+    }
+    bool seal() {
+        if (mprotect(relay_pages[index].memory, runtime_page::size(), PROT_READ | PROT_EXEC) != 0)
+            return false;
+        writable = false;
+        return true;
+    }
+    ~RelaySlot() {
+        if (index == SIZE_MAX || committed) return;
+        const int error = errno;
+        auto &entry = relay_pages[index];
+        entry.used -= relay_slot_bytes;
+        if (entry.used == 0) {
+            munmap(entry.memory, runtime_page::size());
+            relay_pages.erase(relay_pages.begin() + index);
+        } else if (writable) {
+            mprotect(entry.memory, runtime_page::size(), PROT_READ | PROT_EXEC);
+        }
+        errno = error;
+    }
+};
 static bool is_bti(uint32_t instruction) {
     return instruction == 0xd503245fu || instruction == 0xd503249fu || instruction == 0xd50324dfu;
 }
+static int extra_protection(char *flags) {
+    int extra = 0; char *save = nullptr;
+    for (char *flag = strtok_r(flags, " \t\r\n", &save); flag;
+            flag = strtok_r(nullptr, " \t\r\n", &save)) {
+        if (strcmp(flag, "bt") == 0) extra |= 0x10;
+        if (strcmp(flag, "mt") == 0) extra |= 0x20;
+    }
+    return extra;
+}
 static bool mapping_protection(uintptr_t address, int &protection) {
+    HookTiming timing(hook_metrics.protection_us);
     // BTI in the instruction stream is also valid on an unguarded mapping.
     // Preserve the kernel's actual flags instead of enabling BTI for a whole page
     // merely because one entry contains a landing instruction.
     const auto capabilities = getauxval(AT_HWCAP2);
     if (!(capabilities & ((1UL << 17) | (1UL << 18)))) return true;
-    FILE *smaps = fopen("/proc/self/smaps", "re");
+    FILE *smaps = kernel_mappings(true);
     if (!smaps) return false;
+    ++hook_metrics.protection_reads;
     char line[1024], mode[5]; unsigned long start, end;
     bool selected = false, found = false;
     while (fgets(line, sizeof(line), smaps)) {
@@ -537,12 +639,7 @@ static bool mapping_protection(uintptr_t address, int &protection) {
             if (selected) break;
             selected = start <= address && address < end;
         } else if (selected && strncmp(line, "VmFlags:", 8) == 0) {
-            char *save = nullptr;
-            for (char *flag = strtok_r(line + 8, " \t\r\n", &save); flag;
-                    flag = strtok_r(nullptr, " \t\r\n", &save)) {
-                if (strcmp(flag, "bt") == 0) protection |= 0x10; // PROT_BTI
-                if (strcmp(flag, "mt") == 0) protection |= 0x20; // PROT_MTE
-            }
+            protection |= extra_protection(line + 8);
             found = true;
             break;
         }
@@ -553,14 +650,20 @@ static bool mapping_protection(uintptr_t address, int &protection) {
 
 static void *install_hook(void *symbol, void *replace, void **published, void *provided, size_t capacity) {
     HookLock lock;
+    ++hook_metrics.calls;
+    hook_metrics.failure = hook_metrics.error = 0;
+    auto refuse = [](int reason) -> void * {
+        hook_metrics.failure = reason; hook_metrics.error = errno; return nullptr;
+    };
     if (!symbol || !replace || (reinterpret_cast<uintptr_t>(symbol) & 3u) ||
-            (reinterpret_cast<uintptr_t>(replace) & 3u)) return nullptr;
+            (reinterpret_cast<uintptr_t>(replace) & 3u)) return refuse(1);
     const auto maps = code_mappings();
+    hook_metrics.map_count = maps.size();
     auto address = reinterpret_cast<uintptr_t>(symbol);
     const auto mapping = std::find_if(maps.begin(), maps.end(), [address](const CodeMapping &m) {
         return m.start <= address && address + 8 <= m.end && (m.protection & (PROT_READ | PROT_EXEC)) == (PROT_READ | PROT_EXEC);
     });
-    if (mapping == maps.end()) return nullptr;
+    if (mapping == maps.end()) return refuse(2);
     auto original = static_cast<uint32_t *>(symbol);
     const uint32_t landing = *original;
     const bool pac = landing == 0xd503233fu || landing == 0xd503237fu; // PACIASP / PACIBSP
@@ -569,15 +672,16 @@ static void *install_hook(void *symbol, void *replace, void **published, void *p
     // the public entry, then undo their LR signing before the replacement.
     if (bti || pac) ++original;
     address = reinterpret_cast<uintptr_t>(original);
-    uint32_t *relay = allocate_near(address, maps);
-    if (!relay) return nullptr; // No unsafe multi-instruction fallback.
+    RelaySlot relay_slot;
+    if (!relay_slot.acquire(address, maps)) return refuse(3); // No unsafe multi-instruction fallback.
+    uint32_t *relay = relay_slot.memory;
     const size_t page = runtime_page::size();
     // The trampoline starts with BTI c; its relocated instruction and direct return
     // branch are built before any thread can reach the replacement.
     auto trampoline = provided ? static_cast<uint32_t *>(provided) : relay + 8;
     if (provided && ((reinterpret_cast<uintptr_t>(provided) & 3u) ||
             capacity < __trampoline_capacity_bytes(1) + (pac ? 8 : 4))) {
-        munmap(relay, page); return nullptr;
+        return refuse(4);
     }
     const uintptr_t trampoline_address = reinterpret_cast<uintptr_t>(trampoline);
     const size_t trampoline_capacity = __trampoline_capacity_bytes(1) + (pac ? 8 : 4);
@@ -585,7 +689,7 @@ static void *install_hook(void *symbol, void *replace, void **published, void *p
             !branch_reaches(trampoline_address + trampoline_capacity, address + 4))) {
         // The final branch returns inside the original function, not to its
         // landing pad. Keep every possible relocation size within direct reach.
-        munmap(relay, page); return nullptr;
+        return refuse(5);
     }
     trampoline[0] = 0xd503245fu;
     if (pac) trampoline[1] = landing; // Sign the trampoline caller before the original epilogue authenticates it.
@@ -596,14 +700,14 @@ static void *install_hook(void *symbol, void *replace, void **published, void *p
     relay[2] = 0xd61f0220u; // br x17; passes the unsigned incoming LR to the replacement
     relay[3] = A64_NOP; // Keep the pointer naturally aligned.
     *reinterpret_cast<uintptr_t *>(relay + 4) = reinterpret_cast<uintptr_t>(replace);
-    __flush_cache(relay, page);
-    if (mprotect(relay, page, PROT_READ | PROT_EXEC) != 0) { munmap(relay, page); return nullptr; }
+    __flush_cache(relay, relay_slot_bytes);
+    if (!relay_slot.seal()) return refuse(6);
     runtime_page::Span pages;
-    if (!runtime_page::span(address, sizeof(uint32_t), page, pages)) { munmap(relay, page); return nullptr; }
+    if (!runtime_page::span(address, sizeof(uint32_t), page, pages)) return refuse(7);
     int original_protection = mapping->protection;
-    if (!mapping_protection(address, original_protection)) { munmap(relay, page); return nullptr; }
+    if (!mapping_protection(address, original_protection)) return refuse(8);
     if (mprotect(reinterpret_cast<void *>(pages.start), pages.length, original_protection | PROT_WRITE) != 0) {
-        munmap(relay, page); return nullptr;
+        return refuse(9);
     }
     const auto offset = (static_cast<int64_t>(reinterpret_cast<uintptr_t>(relay)) - address) >> 2;
     const uint32_t branch = 0x14000000u | (static_cast<uint32_t>(offset) & 0x03ffffffu);
@@ -612,6 +716,7 @@ static void *install_hook(void *symbol, void *replace, void **published, void *p
     // can still return to the original +12 tail; that tail is never overwritten.
     __atomic_store_n(original, branch, __ATOMIC_RELEASE);
     __flush_cache(original, sizeof(uint32_t));
+    relay_slot.committed = true;
     // Once published, the relay must remain mapped even if restoring permissions fails.
     mprotect(reinterpret_cast<void *>(pages.start), pages.length, original_protection);
     return trampoline;
@@ -619,6 +724,27 @@ static void *install_hook(void *symbol, void *replace, void **published, void *p
 } // namespace
 
 extern "C" {
+// Replace a resolved, aligned data import atomically. Keep the actual mapping's
+// flags and publish the callable original before another thread sees the slot.
+A64_JNIEXPORT int A64ReplaceImport(void **slot, void *expected, void *replacement, void **original) {
+    HookLock lock;
+    const auto address=reinterpret_cast<uintptr_t>(slot);
+    if(!slot||!expected||!replacement||!original||(address&(alignof(void *)-1)))return 0;
+    const auto maps=code_mappings();
+    const auto mapping=std::find_if(maps.begin(),maps.end(),[address](const CodeMapping &m){
+        return address>=m.start&&address+sizeof(void *)<=m.end&&(m.protection&PROT_READ)&&!(m.protection&PROT_EXEC);
+    });
+    if(mapping==maps.end()||__atomic_load_n(slot,__ATOMIC_ACQUIRE)!=expected)return 0;
+    int protection=mapping->protection;runtime_page::Span pages;
+    if(!mapping_protection(address,protection)||!runtime_page::span(address,sizeof(void *),runtime_page::size(),pages) ||
+            mprotect(reinterpret_cast<void *>(pages.start),pages.length,protection|PROT_WRITE))return 0;
+    __atomic_store_n(original,expected,__ATOMIC_RELEASE);
+    const bool changed=__atomic_compare_exchange_n(slot,&expected,replacement,false,__ATOMIC_RELEASE,__ATOMIC_ACQUIRE);
+    mprotect(reinterpret_cast<void *>(pages.start),pages.length,protection);
+    if(!changed)__atomic_store_n(original,static_cast<void *>(nullptr),__ATOMIC_RELEASE);
+    return changed?1:0;
+}
+A64_JNIEXPORT void A64ReadHookMetrics(A64HookMetrics *metrics) { if (metrics) *metrics = hook_metrics; }
 A64_JNIEXPORT void *A64HookFunctionV(void *symbol, void *replace, void *rwx, uintptr_t rwx_size) {
     return install_hook(symbol, replace, nullptr, rwx, rwx_size);
 }

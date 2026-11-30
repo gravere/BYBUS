@@ -146,6 +146,27 @@ int main() {
     assert(!fonts.contains("• 初始经费 +玩家名字\n• 主题卡包出现数量 +1"));
     assert(!fonts.contains("• <font=Unknown>初始经费 +150</font>"));
     assert(!fonts.contains("• 初始经费 +150\n•"));
+    // Actual new-mode status row: three complete released templates, joined
+    // after formatting. No substring, numeric-only or unrelated-label evidence.
+    fonts.add("第{0}图式");
+    fonts.add("人格等级 {0}");
+    fonts.add("构筑力 {0}");
+    const std::string status_row = "第2图式  ·  人格等级 44  ·  构筑力 236";
+    assert(fonts.contains(status_row));
+    assert(fonts.contains("第3图式 · 人格等级 50 · 构筑力 999"));
+    assert(fonts.contains("<color=yellow>第2图式</color> · 人格等级 <b>44</b> · 构筑力 236"));
+    assert(fonts.contains("<color=yellow>" + status_row + "</color>"));
+    assert(!fonts.contains_atomic(status_row));
+    for (const auto value : {"第2图式 · 未知文字 · 构筑力 236", "第2图式 · 44 · 构筑力 236",
+                            "第2图式 · 人格等级 44 附加内容", "第2图式 · ", " · 第2图式",
+                            "第2图式 ·  · 构筑力 236", "第2图式 · 人格等级 玩家名字",
+                            "<noparse>第2图式 · 人格等级 44</noparse>",
+                            "<font=Other>第2图式</font> · 人格等级 44"})
+        assert(!fonts.contains(value));
+    std::string many_status_parts = "第1图式";
+    for (int i = 1; i < 16; ++i) many_status_parts += " · 第1图式";
+    assert(fonts.contains(many_status_parts));
+    assert(!fonts.contains(many_status_parts + " · 第1图式"));
     fonts.add("脑啡肽模块");
     fonts.add("纺锤采光 ({0})");
     fonts.add("暴食");
@@ -155,6 +176,7 @@ int main() {
     assert(fonts.contains("纺锤采光 (暴食) - 5"));
     assert(fonts.contains("<color=yellow>纺锤采光 (暴食) - 5</color><br>是否跳过战斗？"));
     assert(!fonts.contains_atomic("纺锤采光 (暴食) - 5"));
+    assert(!fonts.contains("纺锤采光 (暴食) - 5 · 第2图式"));
     assert(!fonts.contains("纺锤采光 (未知名称) - 5\n是否跳过战斗？"));
     assert(!fonts.contains("纺锤采光 (暴食) - 5\n未知的确认句"));
     for (const auto suffix : {"", "-5", "5.0", "5/6", "5000000", "玩家名字", "5附加内容", "5 - 6"})

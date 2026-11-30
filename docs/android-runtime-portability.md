@@ -55,3 +55,16 @@ original function body. Reject an out-of-range buffer before publishing a hook.
 BTI plus PAC, BTI-only, caller buffers, platform `dlsym`, and a thread returning
 from an in-flight system call. Run it on ARM hardware with BTI enabled; emulator
 startup alone does not exercise the protected landing-instruction contract.
+
+Hook placement reads the kernel's current mappings through two fixed self paths,
+not the guest-facing redirected maps. BTI/MTE protection is still read afresh
+for each modified mapping. Relay pages reserve disjoint 128-byte slots and never
+rewrite a published slot; unsupported writable permissions fail safely.
+
+For Android's loaded `libdl.so`, the lifecycle boundary can use its verified
+`__loader_dlsym` import. The slot is found through bounded ELF dynamic metadata,
+checked against the linker, and replaced atomically while preserving the caller
+argument and original symbol results/errors. Unsupported layouts retain the
+checked inline path. This does not change game initialization order or resource
+paths. Mapping isolation and import contracts are covered by
+`native-hook-mapping-tests.cpp` and `native-loader-import-tests.cpp`.

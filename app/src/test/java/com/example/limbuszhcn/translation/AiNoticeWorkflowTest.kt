@@ -15,6 +15,33 @@ import java.nio.file.Files
 class AiNoticeWorkflowTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun mailAndNoticesKeepSeparateExactTranslationAndCoverageIdentities() {
+        val cache = Files.createDirectories(temp.root.toPath().resolve("mail"))
+        val notices = NoticeTexts(cache)
+        val original = "Maintenance compensation"
+        val language = GameTextLanguage.English
+        notices.capture(language, original)
+        notices.capture(language, original, "MAIL")
+        assertEquals(2, notices.resources(language).size)
+        assertNotEquals(notices.key(language, original), notices.key(language, original, "MAIL"))
+        val archive = cache.resolve("input.zip")
+        java.util.zip.ZipOutputStream(Files.newOutputStream(archive)).use {
+            it.putNextEntry(java.util.zip.ZipEntry(notices.key(language, original, "MAIL")))
+            it.write(NoticeTexts.document(listOf("维护补偿")).toString().toByteArray()); it.closeEntry()
+        }
+        val pack = LocalTranslationArchive(cache).extract(archive, "local-${archive.sha256()}")
+        val snapshot = LiveTranslationStore(cache).prepare(pack.directory, pack.manifest) { GameTextLanguage.Japanese.resourceKey(it) }
+        NoticeRuntime(cache, snapshot).use {
+            assertEquals("维护补偿", it.translate("MAIL:en", original))
+            assertNull(it.translate("en", original))
+            assertNull(it.translate("MAIL:kr", original))
+            assertNull(it.translate("MAIL:en", "$original changed"))
+        }
+        assertTrue(TranslationInspection(NoticeGameStorage(ContainerWorkspaceStorage(
+            Files.createDirectories(cache.resolve("Localize")), language = { GameTextLanguageState(language,"en") }),cache), pack)
+            .sharedTranslations().isEmpty())
+    }
+
     @Test fun aMissingOrInvalidChunkDoesNotDiscardOtherVerifiedNoticeText() {
         val cache = Files.createDirectories(temp.root.toPath().resolve("partial"))
         val first = "Notice body. ".repeat(440) + "\n"

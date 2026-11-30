@@ -7,7 +7,7 @@ import java.util.zip.ZipFile
 
 /** Read-only startup tables. Unsupported Unity layouts are deliberately ignored. */
 internal object BundledBattleHints {
-    val tableNames = setOf("MainUIText", "LoginUIText", "BattleHint",
+    val tableNames = setOf("MainUIText", "LoginUIText", "ErrorCodeMsg", "BattleHint",
         "BattleHint_NormalBattle", "BattleHint_AbnorBattle")
     private val names = SOURCE_TEXT_LOCALES.flatMap { language ->
         tableNames.map { name -> "${language.uppercase(java.util.Locale.ROOT)}_$name" }

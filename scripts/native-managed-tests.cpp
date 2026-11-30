@@ -403,6 +403,10 @@ int main() {
     assert(!translate_embedded_terms("OtherRupture Count", &translated));
     assert(translate_embedded_terms("<color=red>진동 폭발</color>", &translated));
     assert(translated == "<color=red>震颤爆发</color>");
+    assert(!translate_embedded_terms("A new mode gains Rupture Count after battle", &translated));
+    assert(!translate_embedded_terms("새로운 진동 폭발 효과", &translated));
+    assert(translate_embedded_terms("<color=red>Rupture Count</color> +2", &translated));
+    assert(translated == "<color=red>破裂层数</color> +2");
     assert(!translate_embedded_terms("<noparse>Rupture Count</noparse>", &translated));
     assert(!translate_embedded_terms("[命中时] +2 破裂层数", &translated));
     // Names in the translation source use full-width unknown-name markers.

@@ -1865,6 +1865,8 @@ static void limbus_sigsegv_guard(int sig, siginfo_t *info, void *context) {
 #if defined(__aarch64__)
     limbus_termination::trace.record(limbus_termination::Fault, sig, info ? info->si_code : 0,
             context ? static_cast<ucontext_t *>(context)->uc_mcontext.pc : 0, -1);
+    limbus_termination::trace.record(limbus_termination::FaultReturn, sig, info ? info->si_code : 0,
+            context ? static_cast<ucontext_t *>(context)->uc_mcontext.regs[30] : 0, -1);
 #endif
     if (info != nullptr && info->si_code <= 0) return;
     uintptr_t pc = 0;

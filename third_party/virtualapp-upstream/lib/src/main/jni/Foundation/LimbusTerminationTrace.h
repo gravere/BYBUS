@@ -14,14 +14,14 @@
 
 namespace limbus_termination {
 enum Event { Ready = 0, Kill = 1, Raise = 2, Tkill = 3, Tgkill = 4,
-    PthreadKill = 5, Exit = 6, Syscall = 7, Fault = 8, UnhandledFault = 9 };
+    PthreadKill = 5, Exit = 6, Syscall = 7, Fault = 8, UnhandledFault = 9, FaultReturn = 10 };
 // No data from strings, registers, paths, accounts or game resources.
 // Existing hooks only observe; return values and signal handling stay unchanged.
 class Trace {
     std::atomic<int> fd_{-1};
     struct SharedCounters {
         std::atomic<unsigned> total;
-        std::atomic<unsigned> events[10];
+        std::atomic<unsigned> events[11];
     };
     SharedCounters *shared_ = nullptr;
     static char *text(char *p, const char *value) {
@@ -47,7 +47,7 @@ public:
         if (mem == MAP_FAILED) return false;
         SharedCounters *counters = new (mem) SharedCounters{};
         counters->total.store(0, std::memory_order_relaxed);
-        for (int i = 0; i < 10; ++i) counters->events[i].store(0, std::memory_order_relaxed);
+        for (int i = 0; i < 11; ++i) counters->events[i].store(0, std::memory_order_relaxed);
         shared_ = counters;
         int fd = ::open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (fd < 0) {
@@ -75,9 +75,15 @@ public:
         // Shared counters survive fork so children inherit sequence and category limits.
         // Reserve space across event classes: a noisy forwarded signal cannot
         // consume the slots needed to record exit/abort or a native fault.
-        if (shared_->events[event].fetch_add(1, std::memory_order_relaxed) < 8) {
-            const unsigned sequence = shared_->total.fetch_add(1, std::memory_order_relaxed);
-            if (sequence < 80) {
+        const unsigned event_sequence = shared_->events[event].fetch_add(1, std::memory_order_relaxed);
+        const bool fault = event == Fault || event == FaultReturn;
+        if (fault || event_sequence < 8) {
+            const unsigned sequence = fault ? event_sequence : shared_->total.fetch_add(1, std::memory_order_relaxed);
+            // ART implicit null checks fill the first slots during startup. Retain
+            // the last fault PC/LR before delegating: a downstream crash handler
+            // may terminate and never return to our UnhandledFault recording.
+            const unsigned slot = fault ? (event == Fault ? 80 : 88) + sequence % 8 : sequence;
+            if (fault || sequence < 80) {
                 struct timespec wall{}, mono{};
                 clock_gettime(CLOCK_REALTIME, &wall);
                 clock_gettime(CLOCK_MONOTONIC, &mono);
@@ -97,7 +103,7 @@ public:
                 // rely on a Java callback, logcat retention or process shutdown.
                 memset(p, ' ', sizeof(buffer) - size_t(p - buffer));
                 buffer[sizeof(buffer) - 1] = '\n';
-                (void)pwrite(fd, buffer, sizeof(buffer), off_t(sequence) * sizeof(buffer));
+                (void)pwrite(fd, buffer, sizeof(buffer), off_t(slot) * sizeof(buffer));
             }
         }
         errno = saved_errno;

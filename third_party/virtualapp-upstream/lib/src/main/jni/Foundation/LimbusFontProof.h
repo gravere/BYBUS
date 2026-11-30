@@ -307,6 +307,21 @@ public:
         if (contains_atomic(rendered)) return true;
         if (rendered.size() > 2048 || has_literal_region(rendered) ||
             rendered.find_first_of("\r\n") != rendered.npos) return false;
+        // Status rows join complete localized labels/templates with a spaced
+        // middle dot. Every segment must independently match the released pack;
+        // a known prefix, translated term or numeric suffix is never enough.
+        const std::string_view separator = " · ";
+        if (rendered.find(separator) != rendered.npos) {
+            size_t count = 0;
+            for (size_t start = 0; start <= rendered.size();) {
+                const auto end = rendered.find(separator, start);
+                const auto part = rendered.substr(start, end == rendered.npos ? rendered.npos : end - start);
+                if (++count > 16 || part.size() > 512 || !contains_atomic(part)) return false;
+                if (end == rendered.npos) return count >= 2;
+                start = end + separator.size();
+            }
+            return false;
+        }
         // The game appends a numeric stage to a complete translated dungeon
         // name. Keep this proof separate: it cannot authorize nested suffixes.
         const auto split = rendered.rfind(" - ");

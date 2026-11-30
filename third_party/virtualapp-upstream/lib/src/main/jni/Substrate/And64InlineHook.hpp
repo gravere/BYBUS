@@ -40,6 +40,15 @@ void A64HookFunction(void *const symbol, void *const replace, void **result);
 void *A64HookFunctionV(void *const symbol, void *const replace,
                        void *const rwx, const uintptr_t rwx_size);
 
+struct A64HookMetrics {
+    uint64_t calls, maps_us, protection_us, protection_reads;
+    int failure, error;
+    uint64_t map_count, relay_pages, reused_slots, candidates, attempts, last_mapping;
+};
+void A64ReadHookMetrics(struct A64HookMetrics *metrics);
+int A64ReplaceImport(void **slot, void *expected, void *replacement, void **original);
+
 #ifdef __cplusplus
 }
+
 #endif
