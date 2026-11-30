@@ -13,6 +13,34 @@ import kotlin.io.path.writeText
 import kotlin.io.path.readText
 
 class LiveTranslationTest {
+    @Test fun allDeclaredTutorialTablesKeepIdentityWhenJapaneseTextIsShared() {
+        val families = listOf("TutorialDesc", "TutorialDesc0-4", "TutorialPopUpDesc",
+            "TutorialNewUpperSkillInfoUI", "TutorialDesc_Ab", "TutorialRenewalDesc", "TutorialRenewalMainUIDesc")
+        val models = ReleasedModelFields()
+        val compiler = TranslationIndexCompiler()
+        for (locale in listOf("jp", "en", "kr")) {
+            for ((index, family) in families.withIndex()) {
+                val path = "$locale/${locale.uppercase()}_$family.json"
+                val original = """{"dataList":[{"id":"tutorial_$index","content":"情報を最大限表示する設定です。"}]}"""
+                val translated = """{"dataList":[{"id":"tutorial_$index","content":"最大信息显示设置 $index。"}]}"""
+                models.add(path, translated)
+                val records = TranslationJsonPairer.pair(path, original, translated).records
+                assertEquals("@tutorial:tutorial_$index", records.single().stableId)
+                records.forEach(compiler::add)
+            }
+        }
+        assertEquals(families.size, models.fields().size)
+        families.indices.forEach { index ->
+            assertEquals("最大信息显示设置 $index。", models.fields()["@tutorial:tutorial_$index\u001fcontent"])
+        }
+        assertNull(compiler.compile("release", "hash").uniqueEntries["情報を最大限表示する設定です。"])
+        for (family in listOf("TutorialMainUIText", "TutorialMirrorDungeon", "Skills_Tutorial")) {
+            assertTrue(ReleasedModelFields().apply {
+                add("jp/JP_$family.json", """{"dataList":[{"id":"tutorial_0","content":"其他表。"}]}""")
+            }.fields().isEmpty())
+        }
+    }
+
     @Test fun firstRunTutorialAndSpeakerModelsAreAvailableWithoutOriginalResources() {
         val fields = ReleasedModelFields().apply {
             add("jp/JP_TutorialRenewalDesc.json", """{"dataList":[{"id":"tuto_00_01_01_02","content":"首先请确认仪表盘。"}]}""")

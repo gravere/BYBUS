@@ -50,7 +50,8 @@ inline void **dlsym_slot(void *public_dlsym) {
     const auto base=reinterpret_cast<uintptr_t>(info.dli_fbase);
     Image image{};
     if (!loaded_image(base, image)) return nullptr;
-    if (!image.contains(reinterpret_cast<uintptr_t>(public_dlsym),4,PF_R|PF_X)) return nullptr;
+    // Ownership verification does not read code. Android 10 may use PF_X-only text.
+    if (!image.contains(reinterpret_cast<uintptr_t>(public_dlsym),4,PF_X)) return nullptr;
     const Elf64_Dyn *dynamic=nullptr; size_t dynamic_count=0;
     for(size_t i=0;i<image.count;++i) {
         const auto &p=image.headers[i];
@@ -119,7 +120,7 @@ inline void **dlsym_slot(void *public_dlsym) {
 inline bool loader_contains(uintptr_t interpreter, void *address) {
     Image image{};
     return address && loaded_image(interpreter, image) &&
-            image.contains(reinterpret_cast<uintptr_t>(address), 4, PF_R | PF_X);
+            image.contains(reinterpret_cast<uintptr_t>(address), 4, PF_X);
 }
 
 enum class ImportStatus { missing_slot, unverified_loader, ready, replace_failed };

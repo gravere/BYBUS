@@ -150,6 +150,7 @@ void positioned_original(void *owner, void *data, TutorialPosition position, con
     assert(position.x == 1.25f && position.y == -3.5f && position.z == 0.125f);
     if (positioned_calls_set_text) replacement_start_tutorial_text(owner, data, method);
     else presenter_original(owner, data, method);
+    ruby_layout_prepared = false; // The outer call applies its layout after SetText.
 }
 void test_start_tutorial_presenter() {
     int target, button;
@@ -181,6 +182,7 @@ void test_start_tutorial_presenter() {
             replacement_start_tutorial_position(&owner, &data, {1.25f, -3.5f, 0.125f}, story_asset_method);
             assert(text(component_text[&target]) == translated);
             assert(text(component_text[&button]) == "Dashboard");
+            assert(ruby_layout_prepared);
         }
     }
     assert(!handles.empty() && handles.size() >= handles_before);
@@ -409,6 +411,12 @@ int main() {
     assert(translated == "<color=red>破裂层数</color> +2");
     assert(!translate_embedded_terms("<noparse>Rupture Count</noparse>", &translated));
     assert(!translate_embedded_terms("[命中时] +2 破裂层数", &translated));
+    g_terms = {{"Laceration", "ChargeRougeAlly"}, {"ChargeRougeAlly", "Laceration"}, {"On Hit", "命中时"}};
+    rebuild_term_trie();
+    assert(!translate_embedded_terms("若目标的[Laceration]强度不低于7级", &translated));
+    assert(!translate_embedded_terms("[ChargeRougeAlly] +1", &translated));
+    assert(translate_embedded_terms("[On Hit] [Laceration] +1", &translated));
+    assert(translated == "[命中时] [Laceration] +1");
     // Names in the translation source use full-width unknown-name markers.
     // The same bytes in progress counters must not acquire those global rules.
     g_terms = {{"??", "？？"}, {"???", "？？？"}};

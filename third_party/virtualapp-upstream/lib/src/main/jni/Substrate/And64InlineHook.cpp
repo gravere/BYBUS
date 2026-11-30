@@ -661,9 +661,34 @@ static void *install_hook(void *symbol, void *replace, void **published, void *p
     hook_metrics.map_count = maps.size();
     auto address = reinterpret_cast<uintptr_t>(symbol);
     const auto mapping = std::find_if(maps.begin(), maps.end(), [address](const CodeMapping &m) {
-        return m.start <= address && address + 8 <= m.end && (m.protection & (PROT_READ | PROT_EXEC)) == (PROT_READ | PROT_EXEC);
+        return m.start <= address && address + 8 <= m.end && (m.protection & PROT_EXEC);
     });
     if (mapping == maps.end()) return refuse(2);
+    int original_protection = mapping->protection;
+    if (!mapping_protection(address, original_protection)) return refuse(8);
+    // Android 10 system libraries can have execute-only text. Inspecting their
+    // instructions requires temporary read permission, including PC-relative
+    // literals in the same segment. Restore the exact flags on every exit; an
+    // executable segment is not a missing mapping merely because it lacks 'r'.
+    struct ReadableCode {
+        const CodeMapping &mapping;
+        int protection;
+        bool changed = false;
+        ReadableCode(const CodeMapping &value, int flags) : mapping(value), protection(flags) {}
+        bool acquire() {
+            if (protection & PROT_READ) return true;
+            changed = mprotect(reinterpret_cast<void *>(mapping.start), mapping.end - mapping.start,
+                               protection | PROT_READ) == 0;
+            return changed;
+        }
+        ~ReadableCode() {
+            if (!changed) return;
+            const int error = errno;
+            mprotect(reinterpret_cast<void *>(mapping.start), mapping.end - mapping.start, protection);
+            errno = error;
+        }
+    } readable{*mapping, original_protection};
+    if (!readable.acquire()) return refuse(16);
     auto original = static_cast<uint32_t *>(symbol);
     const uint32_t landing = *original;
     const bool pac = landing == 0xd503233fu || landing == 0xd503237fu; // PACIASP / PACIBSP
@@ -704,9 +729,7 @@ static void *install_hook(void *symbol, void *replace, void **published, void *p
     if (!relay_slot.seal()) return refuse(6);
     runtime_page::Span pages;
     if (!runtime_page::span(address, sizeof(uint32_t), page, pages)) return refuse(7);
-    int original_protection = mapping->protection;
-    if (!mapping_protection(address, original_protection)) return refuse(8);
-    if (mprotect(reinterpret_cast<void *>(pages.start), pages.length, original_protection | PROT_WRITE) != 0) {
+    if (mprotect(reinterpret_cast<void *>(pages.start), pages.length, original_protection | PROT_READ | PROT_WRITE) != 0) {
         return refuse(9);
     }
     const auto offset = (static_cast<int64_t>(reinterpret_cast<uintptr_t>(relay)) - address) >> 2;

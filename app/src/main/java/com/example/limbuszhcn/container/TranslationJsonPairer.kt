@@ -360,7 +360,7 @@ internal object TranslationJsonPairer {
 
     private fun String.isSkillNumber(): Boolean = length in 1..18 && all { it in '0'..'9' }
     private val SKILL_CHILD_FIELDS = setOf("levellist", "coinlist", "coindescs")
-    private val NUMBERED_TUTORIAL_DESC = Regex("TutorialDesc[0-9]+\\.json")
+    private val NUMBERED_TUTORIAL_DESC = Regex("TutorialDesc[0-9]+(?:-[0-9]+)?\\.json")
 
     private fun tableIdentity(path: String, id: String): String {
         return when {
@@ -371,7 +371,11 @@ internal object TranslationJsonPairer {
             belongsTo(path, "Characters") -> "@character:$id"
             belongsTo(path, "ScenarioModelCodes") -> "@scenario-model:$id"
             sourceTableName(path).let { name ->
+                // RemoteLocalizeFileList.tutorialDesc supplies TextDataSet._tutorialDesc;
+                // TutorialMainUIText and TutorialMirrorDungeon belong to the UI table.
                 name == "TutorialRenewalDesc.json" || name == "TutorialDesc.json" ||
+                    name == "TutorialRenewalMainUIDesc.json" || name == "TutorialPopUpDesc.json" ||
+                    name == "TutorialNewUpperSkillInfoUI.json" ||
                     name.startsWith("TutorialDesc_") ||
                     NUMBERED_TUTORIAL_DESC.matches(name)
             } -> "@tutorial:$id"

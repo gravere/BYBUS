@@ -57,7 +57,7 @@ namespace limbus_termination { Trace trace; }
 namespace {
 
 const unsigned char kIndexMagic[] = {'L', 'Z', 'T', 'I', '1', 0};
-const uint32_t kIndexSchema = 9;
+const uint32_t kIndexSchema = 10;
 const uint32_t kMaxEntries = 1000000;
 const uint32_t kMaxStringBytes = 16 * 1024 * 1024;
 
@@ -4096,6 +4096,9 @@ void apply_start_tutorial_text(void *owner, const std::string &key) {
     // The game's data object, position, animation and progress are unchanged.
     if (translated != source) replacement_tmp_set_text(target, translated, g_tmp_set_text_info);
     if (is_translated_managed_string(translated)) {
+        // SetTextAndPosition can restore a no-wrap preset after its nested
+        // SetText call. Reapply the target's layout even when text is unchanged.
+        finalize_tmp_text(target, translated);
         static std::atomic<uint64_t> applied{0};
         const auto count = applied.fetch_add(1) + 1;
         if (count == 1 || count % 50 == 0) {

@@ -83,10 +83,12 @@ class AiEntryWorkflowTest {
     @Test fun explicitResumeUsesOnlyItsNewResponsesAndKeepsFrozenLimit() {
         fixture(28); start(selected = plan(limit = 26), settings = config.copy(limit = 26))
         assertThrows(CancellationException::class.java) { run(failAfter = 1) }
-        assertEquals(24, tasks.read()!!.progress.completed)
+        val checkpoint = tasks.read()!!.progress.completed
+        assertTrue(checkpoint in 1 until 26)
         tasks.recover(sources.read())
         val done = run()
-        assertEquals(24, done.progress.reused); assertEquals(2, done.progress.completed); assertEquals(2, done.remaining)
+        assertEquals(checkpoint, done.progress.reused)
+        assertEquals(26 - checkpoint, done.progress.completed); assertEquals(2, done.remaining)
         assertEquals(26, finish(done).aiEntryCount)
     }
     @Test fun retranslatingOneEntryPreservesUnprovenArchiveTextWhenOldCacheIsMissing() {

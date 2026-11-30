@@ -78,3 +78,11 @@ The import regression must use the same ownership gate as production and also
 run after the production IO hooks. A slot-only replacement test misses rejected
 initialization. Lifecycle failures publish `hooks_failed` plus the failed stage,
 rather than leaving the receipt indefinitely at `index_loaded`.
+
+Android 10 may map system-library text as execute-only. ELF symbol ownership
+requires an executable segment, not a readable one. Before inspecting inline
+instructions, temporarily add read permission to that exact mapping, then restore
+its original flags on success and refusal. Header/data reads still require readable
+segments. `native-hook-xom-tests.cpp` covers execute-only installation, failure
+restoration, landing instructions, function tails and adjacent page permissions;
+software fixtures do not establish compatibility with every vendor firmware.

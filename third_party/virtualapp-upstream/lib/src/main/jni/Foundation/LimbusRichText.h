@@ -51,6 +51,18 @@ inline size_t literal_end(std::string_view text, size_t offset) {
     return text.size();
 }
 inline size_t protected_end(std::string_view text, size_t offset) {
+    // These are game formatter keys, even when a cached glossary contains an
+    // erroneous key-to-key translation. Leave their exact identity untouched.
+    if (offset < text.size() && text[offset] == '[') {
+        const size_t end = text.find(']', offset + 1);
+        if (end != text.npos && end > offset + 1 && end - offset <= 257) {
+            auto id = text.substr(offset + 1, end - offset - 1);
+            auto letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'; };
+            bool valid = letter(id.front());
+            for (char c : id) valid &= letter(c) || (c >= '0' && c <= '9') || c == '.' || c == ':' || c == '-';
+            if (valid) return end + 1;
+        }
+    }
     auto tag = tag_at(text, offset);
     if (tag.end && !tag.closing && equal_ascii(tag.name, "noparse"))
         return literal_end(text, tag.end);

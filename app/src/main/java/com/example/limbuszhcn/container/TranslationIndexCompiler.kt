@@ -20,7 +20,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.outputStream
 import kotlin.io.path.writeText
 
-internal const val TRANSLATION_COMPILER_REVISION = "full-locales-20"
+internal const val TRANSLATION_COMPILER_REVISION = "full-locales-21"
 internal val SOURCE_TEXT_LOCALES = listOf("jp", "en", "kr")
 
 /**
@@ -115,7 +115,7 @@ internal class TranslationIndexCompiler {
      * @param archiveSha256 汉化归档 SHA-256。
      * @param candidateSourceFileCount 候选译文 JSON 数量。
      * @param availableSourceFileCount 单种语言中有效配对文件数的最大值。
-     * @return 可写入 schema 9 二进制文件的不可变索引。
+     * @return 可写入 schema 10 二进制文件的不可变索引。
      */
     fun compile(
         version: String,
@@ -294,16 +294,16 @@ internal class TranslationIndexCompiler {
             )?.let(::add)
             val sourceBracketTerms = SQUARE_BRACKET_CONTENT.findAll(source)
                 .map { match -> match.groupValues[1] }
+                .filterNot(CONTROL_ID::matches)
                 .toList()
             val translationBracketTerms = SQUARE_BRACKET_CONTENT.findAll(translation)
                 .map { match -> match.groupValues[1] }
+                .filterNot(CONTROL_ID::matches)
                 .toList()
-            if (sourceBracketTerms.size == translationBracketTerms.size) {
-                // 游戏格式化器可能只输出方括号内部的可见名称。同步派生内部术语，
-                // 让所有同类标签在格式化后仍能二次汉化，而不是只修某个页面或角色。
-                sourceBracketTerms.zip(translationBracketTerms).forEach { (sourceTerm, translationTerm) ->
-                    candidateTerm(sourceTerm, translationTerm, phrases = true)?.let(::add)
-                }
+            if (sourceBracketTerms.size == 1 && translationBracketTerms.size == 1) {
+                // Formatter keys are not words. Multiple visible labels can also
+                // be reordered, so their positions cannot establish term identity.
+                candidateTerm(sourceBracketTerms.single(), translationBracketTerms.single(), phrases = true)?.let(::add)
             }
         }
     }
@@ -333,6 +333,7 @@ internal class TranslationIndexCompiler {
         translationValue: String,
         phrases: Boolean = false
     ): Pair<String, String>? {
+        if (CONTROL_TOKEN.containsMatchIn(sourceValue) || CONTROL_TOKEN.containsMatchIn(translationValue)) return null
         val normalizedSource = sourceValue.trim().stripPairedBrackets()
         val normalizedTranslation = translationValue.trim().stripPairedBrackets()
         return (normalizedSource to normalizedTranslation).takeIf {
@@ -393,6 +394,8 @@ internal class TranslationIndexCompiler {
             RegexOption.IGNORE_CASE
         )
         private val SQUARE_BRACKET_CONTENT = Regex("\\[([^\\[\\]]+)]")
+        private val CONTROL_ID = Regex("[A-Za-z_][A-Za-z0-9_.:-]*")
+        private val CONTROL_TOKEN = Regex("\\[[A-Za-z_][A-Za-z0-9_.:-]*]")
         private val LEADING_BULLET = Regex("^\\s*[-·•]\\s*")
         private val CLAUSE_DELIMITERS = setOf('、', '，', ',', '：', ':')
         private const val CANONICAL_GLOSSARY_PRIORITY = 3
@@ -617,7 +620,7 @@ internal class TranslationIndexStore(private val root: Path) {
         const val INDEX_FILE = "index.bin"
         private const val MANIFEST_FILE = "manifest.properties"
         // 稀疏上下文只保存同文异译；完整原文必须参与键，绝不按裸 id 替换。
-        private const val INDEX_SCHEMA = 9
+        private const val INDEX_SCHEMA = 10
         private val COUNT_KEYS = listOf("uniqueEntryCount", "termEntryCount", "contextualEntryCount",
             "sourceRecordCount", "conflictCount", "dominantEntryCount", "candidateSourceFileCount", "availableSourceFileCount")
         private val INDEX_MAGIC = byteArrayOf('L'.code.toByte(), 'Z'.code.toByte(), 'T'.code.toByte(), 'I'.code.toByte(), '1'.code.toByte(), 0)

@@ -76,7 +76,10 @@ class AiNoticeNumberTest {
             client.translate(listOf(AiText("one", "Confirm")), onUsage = usages::add)
         }
         assertEquals(1, calls); assertEquals(1, usages.size); assertFalse(usages.single().known)
-        assertTrue(error.message!!.contains("连接已中断")); assertTrue(error.message!!.contains("已保存"))
+        assertTrue(error.message!!.contains("连接中断"))
+        assertTrue(error.message!!.contains("本批未完成"))
+        assertTrue(error.message!!.contains("已完成的译文保留"))
+        assertTrue(error.message!!.contains("可稍后继续"))
         assertFalse(error.message!!.contains("private")); assertNull(error.cause)
     }
 }

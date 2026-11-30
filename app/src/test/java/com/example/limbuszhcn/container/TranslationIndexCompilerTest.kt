@@ -14,6 +14,29 @@ import kotlin.io.path.inputStream
 import kotlin.io.path.readText
 
 class TranslationIndexCompilerTest {
+    @Test fun reorderedGameTokensNeverBecomeGlobalGlossaryEntries() {
+        val source = """{"dataList":[{"id":"test","summary":"[Laceration] [ChargeRougeAlly]"}]}"""
+        val target = """{"dataList":[{"id":"test","summary":"[ChargeRougeAlly] [Laceration]"}]}"""
+        val compiler = TranslationIndexCompiler()
+        TranslationJsonPairer.pair("jp/JP_BattleKeywords.json", source, target).records.forEach(compiler::add)
+        compiler.add(TranslationIndexRecord("jp/JP_BattleKeywords.json", "bleed", "name", "出血", "流血", "@battle-keyword:Laceration"))
+        val index = compiler.compile("v", "archive")
+        assertNull(index.termEntries["Laceration"])
+        assertNull(index.termEntries["ChargeRougeAlly"])
+        assertEquals("流血", index.termEntries["出血"])
+        // Whole identified sentences still retain the translator's token order.
+        assertEquals("[ChargeRougeAlly] [Laceration]", index.uniqueEntries["[Laceration] [ChargeRougeAlly]"])
+    }
+
+    @Test fun reorderedVisibleLabelsCannotCreatePositionBasedGlossary() {
+        val index = TranslationIndexCompiler().apply {
+            add(record("BattleKeywords.json", "multi", "summary", "[攻撃時] と [命中時]", "[命中时]与[攻击时]"))
+            add(record("BattleKeywords.json", "single", "summary", "[使用時] [Laceration] +1", "[使用时] [Laceration] +1"))
+        }.compile("v", "archive")
+        assertNull(index.termEntries["攻撃時"])
+        assertNull(index.termEntries["命中時"])
+        assertEquals("使用时", index.termEntries["使用時"])
+    }
     @Test
     fun skillConditionsKeepSkillLevelAndCoinIdentity() {
         val source = """{"dataList":[{"id":100,"levelList":[{"level":1,"desc":"同じ説明","coinlist":[{"coindescs":[{"desc":"条件"}]}]},{"level":4,"desc":"同じ説明"}]},{"id":200,"levelList":[{"level":1,"desc":"同じ説明"}]}]}"""
@@ -292,11 +315,11 @@ class TranslationIndexCompilerTest {
         val indexFile = TranslationIndexStore(root).activate(compiled)
 
         assertTrue(indexFile.exists())
-        assertTrue(indexFile.parent.fileName.toString().contains("-s9-"))
+        assertTrue(indexFile.parent.fileName.toString().contains("-s10-"))
         assertEquals(indexFile.toString().replace('\\', '/'), root.resolve("active-index.path").readText().trim())
         DataInputStream(indexFile.inputStream()).use { input ->
             assertEquals("LZTI1\u0000", String(input.readNBytes(6), Charsets.US_ASCII))
-            assertEquals(9, input.readInt())
+            assertEquals(10, input.readInt())
             assertEquals(1, input.readInt())
             assertEquals(1, input.readInt())
             assertEquals(0, input.readInt()) // No redundant contexts for unambiguous text.
@@ -456,12 +479,12 @@ class TranslationIndexCompilerTest {
         val old = root.resolve("versions/old-s8/index.bin")
         Files.createDirectories(old.parent)
         java.io.DataOutputStream(Files.newOutputStream(old)).use { output ->
-            output.write("LZTI1\u0000".toByteArray()); output.writeInt(8)
+            output.write("LZTI1\u0000".toByteArray()); output.writeInt(9)
             output.writeInt(0); output.writeInt(0)
         }
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(old))
             .joinToString("") { "%02x".format(it) }
-        Files.write(old.parent.resolve("manifest.properties"), "schema=8\nversion=old\nindexSha256=$hash\n".toByteArray())
+        Files.write(old.parent.resolve("manifest.properties"), "schema=9\nversion=old\nindexSha256=$hash\n".toByteArray())
         Files.write(root.resolve("active-index.path"), old.toString().toByteArray())
         val store = TranslationIndexStore(root)
         assertNull(store.activeManifest())
