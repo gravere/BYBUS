@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/auxv.h>
 
 // Read only the already loaded Android libdl image. No linker-list traversal,
 // private offsets, executable allocation or file/section-table dependency.
@@ -29,18 +30,26 @@ struct Image {
     }
 };
 
+inline bool loaded_image(uintptr_t base, Image &image) {
+    if (!base || base > UINTPTR_MAX - 4096) return false;
+    const auto *elf = reinterpret_cast<const Elf64_Ehdr *>(base);
+    if (memcmp(elf->e_ident, ELFMAG, SELFMAG) || elf->e_ident[EI_CLASS] != ELFCLASS64 ||
+            elf->e_ident[EI_DATA] != ELFDATA2LSB || elf->e_type != ET_DYN ||
+            elf->e_machine != EM_AARCH64 || elf->e_phentsize != sizeof(Elf64_Phdr) ||
+            !elf->e_phnum || elf->e_phnum > 64 || elf->e_phoff > 4096 ||
+            elf->e_phoff + elf->e_phnum * sizeof(Elf64_Phdr) > 4096) return false;
+    image = {base, reinterpret_cast<const Elf64_Phdr *>(base + elf->e_phoff), elf->e_phnum};
+    return image.contains(base, elf->e_phoff + elf->e_phnum * sizeof(Elf64_Phdr), PF_R);
+}
+
 inline void **dlsym_slot(void *public_dlsym) {
     Dl_info info{};
     if (!public_dlsym || !dladdr(public_dlsym,&info) || !info.dli_fbase || !info.dli_fname) return nullptr;
     const char *name=strrchr(info.dli_fname,'/');
     if (strcmp(name?name+1:info.dli_fname,"libdl.so")) return nullptr;
     const auto base=reinterpret_cast<uintptr_t>(info.dli_fbase);
-    const auto *elf=reinterpret_cast<const Elf64_Ehdr *>(base);
-    if (memcmp(elf->e_ident,ELFMAG,SELFMAG) || elf->e_ident[EI_CLASS]!=ELFCLASS64 ||
-            elf->e_ident[EI_DATA]!=ELFDATA2LSB || elf->e_type!=ET_DYN || elf->e_machine!=EM_AARCH64 ||
-            elf->e_phentsize!=sizeof(Elf64_Phdr) || !elf->e_phnum || elf->e_phnum>64 ||
-            elf->e_phoff>4096 || elf->e_phoff+elf->e_phnum*sizeof(Elf64_Phdr)>4096) return nullptr;
-    Image image{base,reinterpret_cast<const Elf64_Phdr *>(base+elf->e_phoff),elf->e_phnum};
+    Image image{};
+    if (!loaded_image(base, image)) return nullptr;
     if (!image.contains(reinterpret_cast<uintptr_t>(public_dlsym),4,PF_R|PF_X)) return nullptr;
     const Elf64_Dyn *dynamic=nullptr; size_t dynamic_count=0;
     for(size_t i=0;i<image.count;++i) {
@@ -101,5 +110,55 @@ inline void **dlsym_slot(void *public_dlsym) {
         }
     }
     return slot;
+}
+
+// Bionic creates a synthetic soinfo for ld-android.so. Several released Android
+// versions copy its symbol table and load bias but not its base/size, so dladdr
+// can return 0 for a genuine __loader_dlsym. Verify against the kernel's loaded
+// interpreter instead of requiring a vendor-specific dladdr filename.
+inline bool loader_contains(uintptr_t interpreter, void *address) {
+    Image image{};
+    return address && loaded_image(interpreter, image) &&
+            image.contains(reinterpret_cast<uintptr_t>(address), 4, PF_R | PF_X);
+}
+
+enum class ImportStatus { missing_slot, unverified_loader, ready, replace_failed };
+inline const char *status_name(ImportStatus status) {
+    switch (status) {
+        case ImportStatus::missing_slot: return "missing_slot";
+        case ImportStatus::unverified_loader: return "unverified_loader";
+        case ImportStatus::ready: return "ready";
+        case ImportStatus::replace_failed: return "replace_failed";
+    }
+    return "unknown";
+}
+
+struct Import {
+    void **slot = nullptr;
+    void *original = nullptr;
+    ImportStatus status = ImportStatus::missing_slot;
+};
+
+inline Import resolve_dlsym_import(void *public_dlsym) {
+    Import result{};
+    result.slot = dlsym_slot(public_dlsym);
+    if (!result.slot) return result;
+    result.original = __atomic_load_n(result.slot, __ATOMIC_ACQUIRE);
+    result.status = ImportStatus::unverified_loader;
+    if (loader_contains(getauxval(AT_BASE), result.original)) {
+        result.status = ImportStatus::ready;
+    } else if (result.original) {
+        // Native bridges may expose a guest linker different from AT_BASE.
+        // Keep the earlier strict ownership path for that environment.
+        Dl_info owner{};
+        if (dladdr(result.original, &owner) && owner.dli_fname) {
+            const char *name = strrchr(owner.dli_fname, '/');
+            name = name ? name + 1 : owner.dli_fname;
+            if ((!strcmp(name, "linker64") || !strcmp(name, "linker")) &&
+                    loader_contains(reinterpret_cast<uintptr_t>(owner.dli_fbase), result.original))
+                result.status = ImportStatus::ready;
+        }
+    }
+    return result;
 }
 } // namespace limbus_loader

@@ -68,3 +68,13 @@ argument and original symbol results/errors. Unsupported layouts retain the
 checked inline path. This does not change game initialization order or resource
 paths. Mapping isolation and import contracts are covered by
 `native-hook-mapping-tests.cpp` and `native-loader-import-tests.cpp`.
+
+Do not require `dladdr(__loader_dlsym)` to return a linker filename. Bionic's
+synthetic loader record can omit its mapping base/size even when the import is
+valid. Resolve the exact import and verify its target lies in an executable
+segment of the kernel-provided `AT_BASE` interpreter; retain the strict loaded
+linker check for native bridges. This path requires no nearby executable relay.
+The import regression must use the same ownership gate as production and also
+run after the production IO hooks. A slot-only replacement test misses rejected
+initialization. Lifecycle failures publish `hooks_failed` plus the failed stage,
+rather than leaving the receipt indefinitely at `index_loaded`.

@@ -728,21 +728,28 @@ extern "C" {
 // flags and publish the callable original before another thread sees the slot.
 A64_JNIEXPORT int A64ReplaceImport(void **slot, void *expected, void *replacement, void **original) {
     HookLock lock;
+    hook_metrics.failure=hook_metrics.error=0;
+    auto refuse=[](int reason,int error) { hook_metrics.failure=reason;hook_metrics.error=error;return 0; };
     const auto address=reinterpret_cast<uintptr_t>(slot);
-    if(!slot||!expected||!replacement||!original||(address&(alignof(void *)-1)))return 0;
+    if(!slot||!expected||!replacement||!original||(address&(alignof(void *)-1)))return refuse(10,EINVAL);
     const auto maps=code_mappings();
     const auto mapping=std::find_if(maps.begin(),maps.end(),[address](const CodeMapping &m){
         return address>=m.start&&address+sizeof(void *)<=m.end&&(m.protection&PROT_READ)&&!(m.protection&PROT_EXEC);
     });
-    if(mapping==maps.end()||__atomic_load_n(slot,__ATOMIC_ACQUIRE)!=expected)return 0;
+    if(mapping==maps.end())return refuse(11,EFAULT);
+    if(__atomic_load_n(slot,__ATOMIC_ACQUIRE)!=expected)return refuse(12,EAGAIN);
     int protection=mapping->protection;runtime_page::Span pages;
-    if(!mapping_protection(address,protection)||!runtime_page::span(address,sizeof(void *),runtime_page::size(),pages) ||
-            mprotect(reinterpret_cast<void *>(pages.start),pages.length,protection|PROT_WRITE))return 0;
+    if(!mapping_protection(address,protection))return refuse(13,errno);
+    if(!runtime_page::span(address,sizeof(void *),runtime_page::size(),pages))return refuse(14,EINVAL);
+    if(mprotect(reinterpret_cast<void *>(pages.start),pages.length,protection|PROT_WRITE))return refuse(15,errno);
     __atomic_store_n(original,expected,__ATOMIC_RELEASE);
     const bool changed=__atomic_compare_exchange_n(slot,&expected,replacement,false,__ATOMIC_RELEASE,__ATOMIC_ACQUIRE);
     mprotect(reinterpret_cast<void *>(pages.start),pages.length,protection);
-    if(!changed)__atomic_store_n(original,static_cast<void *>(nullptr),__ATOMIC_RELEASE);
-    return changed?1:0;
+    if(!changed) {
+        __atomic_store_n(original,static_cast<void *>(nullptr),__ATOMIC_RELEASE);
+        return refuse(12,EAGAIN);
+    }
+    return 1;
 }
 A64_JNIEXPORT void A64ReadHookMetrics(A64HookMetrics *metrics) { if (metrics) *metrics = hook_metrics; }
 A64_JNIEXPORT void *A64HookFunctionV(void *symbol, void *replace, void *rwx, uintptr_t rwx_size) {

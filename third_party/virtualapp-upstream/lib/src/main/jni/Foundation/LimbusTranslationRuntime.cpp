@@ -6610,18 +6610,25 @@ bool install_global_dlsym_lifecycle_hook() {
     if (target == nullptr) return false;
     bool imported=false;
 #if defined(__aarch64__)
-    if(auto slot=limbus_loader::dlsym_slot(target)) {
-        void *original=__atomic_load_n(slot,__ATOMIC_ACQUIRE);
-        Dl_info owner{};
-        if(original&&dladdr(original,&owner)&&owner.dli_fname) {
-            const char *base=strrchr(owner.dli_fname,'/');base=base?base+1:owner.dli_fname;
-            if(!strcmp(base,"linker64")||!strcmp(base,"linker")) {
-                g_original_unity_dlsym=reinterpret_cast<dlsym_fn>(target);
-                imported=A64ReplaceImport(slot,original,reinterpret_cast<void *>(replacement_loader_dlsym),
-                        reinterpret_cast<void **>(&g_original_loader_dlsym))!=0;
-                if(!imported)g_original_unity_dlsym=nullptr;
-            }
+    auto loader_import = limbus_loader::resolve_dlsym_import(target);
+    if (loader_import.status == limbus_loader::ImportStatus::ready) {
+        g_original_unity_dlsym=reinterpret_cast<dlsym_fn>(target);
+        imported=A64ReplaceImport(loader_import.slot,loader_import.original,
+                reinterpret_cast<void *>(replacement_loader_dlsym),
+                reinterpret_cast<void **>(&g_original_loader_dlsym))!=0;
+        if(!imported) {
+            g_original_unity_dlsym=nullptr;
+            loader_import.status=limbus_loader::ImportStatus::replace_failed;
         }
+    }
+    if (!imported) {
+        A64HookMetrics metrics{}; A64ReadHookMetrics(&metrics);
+        char line[192];
+        snprintf(line,sizeof(line),"pid=%d phase=lifecycle_import status=%s reason=%d errno=%d",
+                getpid(),limbus_loader::status_name(loader_import.status),
+                loader_import.status==limbus_loader::ImportStatus::replace_failed?metrics.failure:0,
+                loader_import.status==limbus_loader::ImportStatus::replace_failed?metrics.error:0);
+        append_native_metadata("startup-timing.log",line);
     }
 #endif
     if(!imported)hook_limbus_owned_function(target, reinterpret_cast<void *>(replacement_unity_dlsym),
@@ -6639,6 +6646,9 @@ bool install_global_dlsym_lifecycle_hook() {
         append_native_metadata("startup-timing.log", line);
         LT_LOGW("%s", line);
 #endif
+        pthread_mutex_lock(&g_lock);
+        write_runtime_receipt("hooks_failed");
+        pthread_mutex_unlock(&g_lock);
         return false;
     }
     pthread_mutex_lock(&g_lock);
