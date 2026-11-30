@@ -4,13 +4,11 @@ import android.content.ClipData;
 import android.content.Context;
 import android.os.Build;
 import android.os.IInterface;
-import android.text.TextUtils;
 
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.hook.base.BinderInvocationProxy;
-import com.lody.virtual.client.hook.base.ReplaceLastPkgMethodProxy;
-import com.lody.virtual.helper.compat.BuildCompat;
-import com.lody.virtual.helper.utils.VLog;
+import com.lody.virtual.client.hook.base.StaticMethodProxy;
+import com.lody.virtual.helper.compat.ClipboardMethodCompat;
 
 import java.lang.reflect.Method;
 
@@ -25,8 +23,6 @@ import com.xdja.zs.VAppPermissionManager;
  * @see ClipboardManager
  */
 public class ClipBoardStub extends BinderInvocationProxy {
-    private static final String TAG = ClipBoardStub.class.getSimpleName();
-
     public ClipBoardStub() {
         super(getInterface(), Context.CLIPBOARD_SERVICE);
     }
@@ -55,6 +51,8 @@ public class ClipBoardStub extends BinderInvocationProxy {
             addMethodProxy(new ClipBoardMethodProxy("setPrimaryClip"));
             addMethodProxy(new ClipBoardMethodProxy("getPrimaryClipDescription"));
             addMethodProxy(new ClipBoardMethodProxy("hasPrimaryClip"));
+            addMethodProxy(new ClipBoardMethodProxy("hasHnPrimaryClip"));
+            addMethodProxy(new ClipBoardMethodProxy("clearPrimaryClip"));
             addMethodProxy(new ClipBoardMethodProxy("addPrimaryClipChangedListener"));
             addMethodProxy(new ClipBoardMethodProxy("removePrimaryClipChangedListener"));
             addMethodProxy(new ClipBoardMethodProxy("hasClipboardText"));
@@ -74,48 +72,47 @@ public class ClipBoardStub extends BinderInvocationProxy {
         }
     }
 
-    private class ClipBoardMethodProxy extends ReplaceLastPkgMethodProxy {
+    private class ClipBoardMethodProxy extends StaticMethodProxy {
         public ClipBoardMethodProxy(String name) {
             super(name);
         }
 
         @Override
+        public boolean beforeCall(Object who, Method method, Object... args) {
+            String name = method.getName();
+            if ("addPrimaryClipChangedListener".equals(name)
+                    || "removePrimaryClipChangedListener".equals(name)) {
+                ClipboardMethodCompat.rewriteListenerCaller(method, args, getAppPkg(), getHostPkg());
+            }
+            return true;
+        }
+
+        @Override
         public Object call(Object who, Method method, Object... args) throws Throwable {
-            String appPkg = getAppPkg();
-            VLog.e(TAG, getMethodName() + " appPkg: " + appPkg);
+            String operation = ClipboardMethodCompat.operation(method);
+            if (operation == null) return super.call(who, method, args);
             VAppPermissionManager vAppPermissionManager = VAppPermissionManager.get();
-            switch (getMethodName()) {
+            // Keep copy, presence, description and clear on the same virtual clipboard.
+            // Do not log ClipData: it can contain login or account-transfer information.
+            switch (operation) {
                 case "getPrimaryClip":
-                    ClipData data = vAppPermissionManager.getClipData();
-                    VLog.e(TAG, getMethodName() + " ClipData: " + (data == null ? "cache ClipData is null" : data.toString()));
-                    return data;
+                    return vAppPermissionManager.getClipData();
                 case "setPrimaryClip":
-                    for (Object arg : args) {
-                        if (arg == null) {
-                            continue;
-                        }
-                        if (arg instanceof ClipData) {
-                            ClipData clipData = (ClipData) arg;
-                            CharSequence text = clipData.getItemAt(0).toString();
-                            if (TextUtils.isEmpty(text)) {
-                                VLog.e(TAG, getMethodName() + " clip data is null do not cache");
-                                continue;
-                            }
-                            VLog.e(TAG, getMethodName() + " cache ClipData: " + clipData.toString());
-                            vAppPermissionManager.cacheClipData(clipData);
-                        }
-                    }
-                    VLog.e(TAG, getMethodName() + " call Primary Clip Changed Listener");
+                    if (args == null || args.length == 0 || !(args[0] instanceof ClipData))
+                        throw new IllegalArgumentException("ClipData is required");
+                    vAppPermissionManager.cacheClipData((ClipData) args[0]);
+                    vAppPermissionManager.callPrimaryClipChangedListener();
+                    return null;
+                case "clearPrimaryClip":
+                    vAppPermissionManager.cacheClipData(null);
                     vAppPermissionManager.callPrimaryClipChangedListener();
                     return null;
                 case "hasPrimaryClip":
+                    return vAppPermissionManager.getClipData() != null;
                 case "hasClipboardText":
-                    ClipData clipData = vAppPermissionManager.getClipData();
-                    VLog.e(TAG, getMethodName() + " clipData: " + (clipData != null));
-                    return clipData != null;
+                    return ClipboardMethodCompat.hasText(vAppPermissionManager.getClipData());
                 case "getPrimaryClipDescription":
                     ClipData cd = vAppPermissionManager.getClipData();
-                    VLog.e(TAG, getMethodName() + " clipData: " + (cd != null));
                     return cd == null ? null : cd.getDescription();
                 case "addPrimaryClipChangedListener":
                     for (Object arg : args) {
@@ -124,13 +121,11 @@ public class ClipBoardStub extends BinderInvocationProxy {
                         }
                         if (arg instanceof IOnPrimaryClipChangedListener.Stub) {
                             IOnPrimaryClipChangedListener listener = (IOnPrimaryClipChangedListener) arg;
-                            VLog.e(TAG, getMethodName() + " addPrimaryClipChangedListener ok");
                             vAppPermissionManager.cachePrimaryClipChangedListener(listener);
                         }
                     }
                     return super.call(who, method, args);
                 case "removePrimaryClipChangedListener":
-                    VLog.e(TAG, getMethodName() + " removePrimaryClipChangedListener ok");
                     vAppPermissionManager.removePrimaryClipChangedListener();
                     return super.call(who, method, args);
                 default:

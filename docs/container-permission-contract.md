@@ -43,6 +43,13 @@ build 79 的实际诊断仍出现 70036；新路径的验证不能代替该设�
 自动在下一次启动编译全量索引。安全提示中断首次下载时，缺少全量资源不能单独
 证明目录错误，不得通过降低配对覆盖门槛来宣称汉化已就绪。
 
+剪贴板的读取、存在性、描述、写入和清除共用容器缓存。MagicOS 的
+`hasHnPrimaryClip` 与标准 `hasPrimaryClip` 使用相同结果；无障碍框架为输入框
+查询“可粘贴”时，也不能带游戏包名穿透到真实系统剪贴板。此路径不读取系统
+剪贴板、不记录正文、不吞掉其他系统权限错误。仍需送达系统的监听注册按
+`IClipboard` 参数签名仅替换 callingPackage，保留 attributionTag、userId 和
+deviceId；未知接口保持原调用，系统权限不变。
+
 Google 账号服务继续使用 `MicrogAuthenticatorCompat` 的局部 Binder 边界：仅确切
 GoogleLoginService、同宿主 UID 和确切账号管理服务 PID 可通过账号回调检查。
 这不向游戏、其他访客或宿主授予系统账号权限。不修改游戏 APK、保护错误码或退出逻辑。
