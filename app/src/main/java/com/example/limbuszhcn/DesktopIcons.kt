@@ -12,6 +12,7 @@ import android.net.Uri
 import android.util.AtomicFile
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.UUID
 
 internal enum class DesktopIconStyle(val label: String, val alias: String, val drawable: Int) {
     Default("深绿", "LauncherDefault", R.mipmap.ic_launcher),
@@ -29,10 +30,27 @@ internal class DesktopIcons(private val context: Context) {
     private val pm = context.packageManager
     private val shortcuts get() = context.getSystemService(ShortcutManager::class.java)
     private val directory get() = File(context.filesDir, "desktop-icon").apply { mkdirs() }
-    private val draft get() = File(directory, "custom.png")
     private val pinned get() = File(directory, "pinned.png")
+    val images get() = DesktopImageStore(directory)
     val preferences get() = context.getSharedPreferences("desktop-icon", Context.MODE_PRIVATE)
     val pinSupported get() = shortcuts?.isRequestPinShortcutSupported == true
+
+    fun customName(): String = preferences.getString("custom_name", null)?.takeIf { it.isNotBlank() } ?: "BYBUS"
+
+    fun renameCustom(raw: String) = synchronized(LOCK) {
+        val name = raw.trim()
+        require(name.codePointCount(0, name.length) in 1..24 && name.none {
+            Character.isISOControl(it) || it == '\u2028' || it == '\u2029'
+        }) { "请输入 1–24 个字的桌面名称" }
+        if (isCustomPinned()) {
+            val bitmap = if (pinned.exists()) AtomicFile(pinned).openRead().use { BitmapFactory.decodeStream(it) } else null
+            check(requireNotNull(shortcuts).updateShortcuts(listOf(shortcut(bitmap, selected(), name)))) {
+                "桌面名称暂时无法更新，请稍后重试"
+            }
+            shortcuts?.enableShortcuts(listOf(CUSTOM_ID))
+        }
+        preferences.edit().putString("custom_name", name).apply()
+    }
 
     fun selected(): DesktopIconStyle = DesktopIconStyle.entries.firstOrNull(::enabled) ?: DesktopIconStyle.Default
     private fun enabled(style: DesktopIconStyle): Boolean = when (pm.getComponentEnabledSetting(style.component(context))) {
@@ -86,11 +104,7 @@ internal class DesktopIcons(private val context: Context) {
         }
     }
 
-    fun readCustom(): Bitmap? = runCatching {
-        AtomicFile(draft).openRead().use { input ->
-            if (input.channel.size() > 2 * 1024 * 1024) null else BitmapFactory.decodeStream(input)
-        }
-    }.getOrNull()
+    fun readCustom(): Bitmap? = images.current()?.bitmap()
 
     fun importImage(uri: Uri): Bitmap {
         val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
@@ -105,38 +119,103 @@ internal class DesktopIcons(private val context: Context) {
             output.toByteArray()
         } ?: error("无法读取所选图片")
         val png = com.example.limbuszhcn.translation.TranslationIcon.normalize(bytes, 384)
-        atomicWrite(draft, png)
+        images.import(png)
         return requireNotNull(readCustom()) { "图片读取失败" }
     }
 
-    private fun shortcut(bitmap: Bitmap, style: DesktopIconStyle) = ShortcutInfo.Builder(context, CUSTOM_ID)
-        .setShortLabel("BYBUS")
-        .setLongLabel("BYBUS")
+    // Some launchers deduplicate by activity + label, not shortcut ID. Keep the custom
+    // entry distinct from the preset application entry, without hiding either of them.
+    internal fun shortcut(bitmap: Bitmap?, style: DesktopIconStyle, name: String = customName()) = ShortcutInfo.Builder(context, CUSTOM_ID)
+        .setShortLabel(name)
+        .setLongLabel(name)
         .setActivity(style.component(context))
-        .setIcon(Icon.createWithAdaptiveBitmap(bitmap))
-        .setIntent(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+        .setIcon(if (bitmap == null) Icon.createWithResource(context, style.drawable) else Icon.createWithBitmap(bitmap))
+        .setIntent(Intent(context, MainActivity::class.java).setAction(CUSTOM_DESKTOP_ACTION)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
         .build()
 
-    fun requestCustom(): String {
+    fun requestCustom(): String = synchronized(LOCK) {
         check(pinSupported) { "当前桌面不支持添加自定义图标，可以使用上面的内置样式" }
-        val image = requireNotNull(readCustom()) { "请先选择图片" }
+        val source = requireNotNull(images.current()) { "请先选择图片" }
+        val image = requireNotNull(source.bitmap()) { "图片读取失败，请重新选择" }
         val manager = requireNotNull(shortcuts)
         val entry = shortcut(image, selected())
         val alreadyPinned = manager.pinnedShortcuts.any { it.id == CUSTOM_ID }
-        if (alreadyPinned) check(manager.updateShortcuts(listOf(entry))) { "桌面暂时无法更新图标，请稍后重试" }
-        atomicWrite(pinned, draft.readBytes())
-        val callback = PendingIntent.getBroadcast(context, 742,
-            Intent(context, DesktopIconReceiver::class.java).setAction(PINNED_ACTION),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        check(manager.requestPinShortcut(entry, callback.intentSender)) { "桌面未接受添加请求，请检查桌面设置" }
-        return if (alreadyPinned) "已更新自定义图标；若桌面弹出确认，请允许添加。" else "请在桌面的提示中确认添加。"
+        if (alreadyPinned) {
+            check(manager.updateShortcuts(listOf(entry))) { "桌面暂时无法更新图标，请稍后重试" }
+            manager.enableShortcuts(listOf(CUSTOM_ID))
+            atomicWrite(pinned, source.file.readBytes())
+            preferences.edit().putString("applied_image", source.id).remove("pending_request")
+                .remove("pending_image").putLong("pinned_at", System.currentTimeMillis()).apply()
+            "已更新桌面上的自选图标"
+        } else {
+            // Some OEM launchers silently discard a new entry with the app's label.
+            // Only the initial add request needs a distinct label; after confirmation
+            // update this same shortcut to the name the user chose, including BYBUS.
+            val initialName = customName().let { name ->
+                if (name == pm.getApplicationLabel(context.applicationInfo).toString()) "$name · 自选" else name
+            }
+            val token = UUID.randomUUID().toString()
+            preferences.edit().putString("pending_request", token).putString("pending_image", source.id)
+                .putLong("requested_at", System.currentTimeMillis()).commit()
+            val callback = PendingIntent.getBroadcast(context, 742,
+                Intent(context, DesktopIconReceiver::class.java).setAction(PINNED_ACTION)
+                    .setData(Uri.parse("bybus://desktop-pin/$token")).putExtra("request", token),
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE)
+            if (!manager.requestPinShortcut(shortcut(image, selected(), initialName), callback.intentSender)) {
+                preferences.edit().remove("pending_request").remove("pending_image").apply()
+                callback.cancel()
+                error("桌面未接受添加请求，请检查桌面设置")
+            }
+            if (preferences.contains("pending_request")) "等待桌面确认添加" else "自选图标已添加到桌面"
+        }
+    }
+
+    fun isCustomPinned() = shortcuts?.pinnedShortcuts?.any { it.id == CUSTOM_ID } == true
+
+    fun confirmPin(token: String?) = synchronized(LOCK) {
+        // A delayed confirmation must never restore a picture the user has since cleared/deleted.
+        if (token == null || token != preferences.getString("pending_request", null)) {
+            reattachCustom(selected())
+            return@synchronized
+        }
+        val source = preferences.getString("pending_image", null)?.let(images::find)
+        if (source == null) { restorePreset(); return@synchronized }
+        atomicWrite(pinned, source.file.readBytes())
+        reattachCustom(selected())
+        preferences.edit().putString("applied_image", source.id).remove("pending_request")
+            .remove("pending_image").putLong("pinned_at", System.currentTimeMillis()).apply()
+    }
+
+    fun clearCustom() = synchronized(LOCK) {
+        images.history()
+        restorePreset()
+        images.clear()
+    }
+
+    fun deleteImage(id: String) = synchronized(LOCK) {
+        val legacyApplied = isCustomPinned() && pinned.isFile && pinned.length() <= 2 * 1024 * 1024 &&
+            images.find(id)?.file?.readBytes()?.contentEquals(pinned.readBytes()) == true
+        if (images.current()?.id == id || legacyApplied || preferences.getString("applied_image", null) == id ||
+            preferences.getString("pending_image", null) == id) restorePreset()
+        images.delete(id)
+    }
+
+    private fun restorePreset() {
+        val manager = shortcuts
+        if (isCustomPinned()) {
+            check(requireNotNull(manager).updateShortcuts(listOf(shortcut(null, selected())))) { "桌面图标恢复失败，请稍后重试" }
+            manager.enableShortcuts(listOf(CUSTOM_ID))
+        }
+        AtomicFile(pinned).delete()
+        preferences.edit().remove("applied_image").remove("pending_request").remove("pending_image")
+            .remove("pinned_at").apply()
     }
 
     private fun reattachCustom(style: DesktopIconStyle) {
         val manager = shortcuts ?: return
         if (manager.pinnedShortcuts.none { it.id == CUSTOM_ID }) return
-        val bitmap = AtomicFile(pinned).openRead().use { BitmapFactory.decodeStream(it) } ?: error("自定义图标无法读取")
+        val bitmap = if (pinned.exists()) AtomicFile(pinned).openRead().use { BitmapFactory.decodeStream(it) } else null
         check(manager.updateShortcuts(listOf(shortcut(bitmap, style)))) { "自定义桌面入口暂时无法更新" }
         manager.enableShortcuts(listOf(CUSTOM_ID))
     }
@@ -160,7 +239,14 @@ class DesktopIconReceiver : BroadcastReceiver() {
         val icons = DesktopIcons(context)
         when (intent.action) {
             Intent.ACTION_MY_PACKAGE_REPLACED -> runCatching { icons.repairEntry() }
-            DesktopIcons.PINNED_ACTION -> icons.preferences.edit().putLong("pinned_at", System.currentTimeMillis()).apply()
+            DesktopIcons.PINNED_ACTION -> {
+                val pending = goAsync()
+                java.util.concurrent.Executors.newSingleThreadExecutor().let { executor -> executor.execute {
+                    try { icons.confirmPin(intent.getStringExtra("request")) }
+                    catch (error: Exception) { android.util.Log.w("BybusDesktopIcon", "Pin confirmation failed", error) }
+                    finally { pending.finish(); executor.shutdown() }
+                } }
+            }
         }
     }
 }

@@ -2,6 +2,11 @@
   "schema": 1,
   "versions": [
     {
+      "versionCode": 196,
+      "versionName": "v1.0.140",
+      "notes": "- 修复：自选图片图标无法添加，支持改名、历史图片切换与删除。\n- 优化：打开 BYBUS 时跟随手机和平板方向。"
+    },
+    {
       "versionCode": 195,
       "versionName": "v1.0.139",
       "notes": "- 修复：部分设备更新后汉化无法加载的问题。\n- 优化：汉化加载异常时显示明确状态。"

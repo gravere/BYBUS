@@ -6,10 +6,13 @@ import org.junit.Test
 class LauncherEntryPolicyTest {
     @Test fun desktopTapRoutesToExistingSession() {
         assertTrue(shouldResumeLauncherEntry("android.intent.action.MAIN", true, false, false))
+        assertTrue(shouldResumeLauncherEntry(CUSTOM_DESKTOP_ACTION, false, false, false))
     }
     @Test fun historyAndRecreationDoNotCauseReturnLoop() {
         assertFalse(shouldResumeLauncherEntry("android.intent.action.MAIN", true, true, false))
         assertFalse(shouldResumeLauncherEntry("android.intent.action.MAIN", true, false, true))
+        assertFalse(shouldResumeLauncherEntry(CUSTOM_DESKTOP_ACTION, false, true, false))
+        assertFalse(shouldResumeLauncherEntry(CUSTOM_DESKTOP_ACTION, false, false, true))
     }
     @Test fun managementAndOtherEntriesStayInHost() {
         for (action in listOf(null, MANAGE_BYBUS_ACTION, "io.github.gravere.bybus.UPDATE", "android.intent.action.VIEW"))
