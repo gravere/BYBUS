@@ -23,6 +23,13 @@ struct StartTutorialBinding {
 } g_start_tutorial;
 using TextFn = void (*)(void *, void *, const void *);
 using PositionFn = void (*)(void *, void *, TutorialPosition, const void *);
+using InitFn = void (*)(void *, int32_t, void *, const void *);
+InitFn g_original_tutorial_init=nullptr;
+void replacement_tutorial_init(void *,int32_t,void *,const void *) {}
+bool stage_is_enum=true;
+Class battle{"", "TutorialUIManager", {}, {}};
+Class stage{"", "TUTORIAL_STAGE", {{"value__", "System.Int32", 0}}, {}};
+Class *position_class=nullptr;
 TextFn g_original_start_tutorial_text;
 PositionFn g_original_start_tutorial_position;
 void replacement_start_tutorial_text(void *, void *, const void *) {}
@@ -52,6 +59,7 @@ const void *result(const void *entry) { return static_cast<const Method *>(entry
 
 void bind(Class &presenter, Class &data, Class &vector, bool space = true, bool occupied = false) {
     g_start_tutorial = {};
+    g_original_tutorial_init = nullptr;
     g_original_start_tutorial_text = nullptr;
     g_original_start_tutorial_position = nullptr;
     auto class_from_name = [&](void *, const char *ns, const char *name) -> void * {
@@ -78,13 +86,19 @@ void bind(Class &presenter, Class &data, Class &vector, bool space = true, bool 
     auto type_get_name = +[](const void *type) -> char * { return strdup(static_cast<const char *>(type)); };
     auto il2cpp_free = free;
     auto class_from_type = +[](const void *type) -> void * { return const_cast<void *>(type); };
-    auto method_get_param = [&](const void *, unsigned index) -> const void * { assert(index == 1); return &vector; };
+    position_class=&vector;
+    auto method_get_param = +[](const void *, unsigned index) -> const void * { return index==0?&stage:position_class; };
+    auto class_is_enum=+[](void *klass) {return klass==&stage&&stage_is_enum;};
+    void *battle_tutorial_class=&battle;
     auto has_inline_hook_space = [&](void *, void *) { return space; };
     std::unordered_set<void *> acquisition_pointers;
-    if (occupied) for (auto *method : presenter.methods) acquisition_pointers.insert(method->pointer);
+    if (occupied) for (auto *klass : {&presenter,&battle}) for(auto *method:klass->methods) acquisition_pointers.insert(method->pointer);
     auto hook_limbus_owned_function = [](void *pointer, void *, void **original) { *original = pointer; };
     Resolver resolver;
 #include "runtime-start-tutorial-binding.inc"
+    {
+#include "runtime-battle-tutorial-binding.inc"
+    }
 }
 int main() {
     Class presenter{"StartTutorial", "StartTutorialDescriptionTextObject", {{"tmp_description", "TMPro.TextMeshProUGUI", 24}}, {}};
@@ -111,5 +125,19 @@ int main() {
     bind(presenter, data, vector, false); assert(!g_original_start_tutorial_text && !g_original_start_tutorial_position);
     bind(presenter, data, vector, true, true); assert(!g_original_start_tutorial_text && !g_original_start_tutorial_position);
     bind(presenter, data, vector); assert(g_original_start_tutorial_text && g_original_start_tutorial_position);
+    Method init{reinterpret_cast<void *>(0x3000), "InitTutorialUI", "TUTORIAL_STAGE,BattleCamManager", "System.Void", 134, false, &battle};
+    battle.methods={&init};
+    bind(presenter,data,vector);assert(g_original_tutorial_init);
+    init.flags|=0x10;bind(presenter,data,vector);assert(!g_original_tutorial_init);init.flags=134;
+    init.generic=true;bind(presenter,data,vector);assert(!g_original_tutorial_init);init.generic=false;
+    init.result="System.String";bind(presenter,data,vector);assert(!g_original_tutorial_init);init.result="System.Void";
+    init.owner=&data;bind(presenter,data,vector);assert(!g_original_tutorial_init);init.owner=&battle;
+    init.signature="System.Int64,BattleCamManager";bind(presenter,data,vector);assert(!g_original_tutorial_init);init.signature="TUTORIAL_STAGE,BattleCamManager";
+    stage_is_enum=false;bind(presenter,data,vector);assert(!g_original_tutorial_init);stage_is_enum=true;
+    stage.fields[0].type="System.Int64";bind(presenter,data,vector);assert(!g_original_tutorial_init);stage.fields[0].type="System.Int32";
+    bind(presenter,data,vector,false);assert(!g_original_tutorial_init);
+    bind(presenter,data,vector,true,true);assert(!g_original_tutorial_init);
+    bind(presenter,data,vector);assert(g_original_tutorial_init);
+    puts("Battle tutorial init binding: exact signature, enum ABI, instance, return, owner, duplicate and space checks passed");
     puts("First-battle bindings: class/field/method contracts, Vector3 ABI and duplicate/short entry guards passed");
 }

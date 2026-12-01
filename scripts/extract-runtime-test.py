@@ -17,6 +17,9 @@ conversion = source[start:end]
 start = source.index("std::unordered_map<void *, const void *> g_localized_validators;")
 end = source.index("\nvoid translate_object_string_fields(", start)
 (output / "runtime-ui-conversion-under-test.inc").write_text(source[start:end] + conversion, encoding="utf-8")
+start = source.index("    if (!story_dialog && object_context.empty() && !stable_id.empty()) {")
+end = source.index("\n    for (void *klass = g_object_get_class(instance);", start)
+(output / "runtime-model-scope-call.inc").write_text(source[start:end], encoding="utf-8")
 start = source.index("        auto has_inline_hook_space =")
 end = source.index("        std::unordered_map<void *, std::pair<int, size_t>> table_addresses;", start)
 (output / "runtime-core-text-binding.inc").write_text(source[start:end], encoding="utf-8")
@@ -27,6 +30,9 @@ end = source.index("\nvoid prepare_notice_body(void *target) {", start)
 start = source.index("            auto hook_text_presenter =")
 end = source.index("            auto hook_ui_loader =", start)
 presenter_binding = source[start:end]
+(output / "runtime-battle-tutorial-binding.inc").write_text(presenter_binding, encoding="utf-8")
+# The earlier first-battle presenter fixture has no battle-stage enum dependency.
+presenter_binding = presenter_binding[:presenter_binding.index("            const void *tutorial_init =")]
 start = source.index("            g_start_tutorial.target = choice_field(")
 end = source.index("            const void *implicit_method =", start)
 (output / "runtime-start-tutorial-binding.inc").write_text(presenter_binding + source[start:end], encoding="utf-8")

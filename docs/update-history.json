@@ -2,6 +2,11 @@
   "schema": 1,
   "versions": [
     {
+      "versionCode": 200,
+      "versionName": "v1.0.144",
+      "notes": "- 修复：第一章战斗教程、视角提示等部分文字仍显示原文的问题。"
+    },
+    {
       "versionCode": 199,
       "versionName": "v1.0.143",
       "notes": "- 修复：人格同步、E.G.O 解析的材料名称溢出、重叠和偏高。\n- 修复：部分新手教程漏译、对话文字超出边框。"

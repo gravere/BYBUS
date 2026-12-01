@@ -1074,6 +1074,8 @@ bool missing_localized_model(void *instance) {
     return !value || !*value;
 }
 
+std::string tutorial_model_context(void *instance, const std::string &id);
+
 void translate_object_string_fields(void *instance, bool story_dialog = false,
                                     std::vector<std::string> *translated_fields = nullptr,
                                     const std::string &object_context = {}) {
@@ -1106,6 +1108,10 @@ void translate_object_string_fields(void *instance, bool story_dialog = false,
             stable_id = "@character:" + stable_id;
         else if (g_scenario_model_text_class && klass == g_scenario_model_text_class)
             stable_id = "@scenario-model:" + stable_id;
+        else {
+            const auto tutorial = tutorial_model_context(instance, stable_id);
+            if (!tutorial.empty()) stable_id = tutorial;
+        }
     }
     for (void *klass = g_object_get_class(instance); klass != nullptr;
          klass = g_class_get_parent(klass)) {
@@ -1322,6 +1328,10 @@ struct LocalizedTableLoad {
         : field(field), owner(owner), get_list(get_list), scope(scope) {}
 };
 std::vector<LocalizedTableLoad> g_localized_loads;
+struct TutorialModelLookup {
+    void *model = nullptr, *table = nullptr;
+    const void *field = nullptr, *get_data = nullptr, *get_list = nullptr;
+} g_tutorial_model_lookup;
 LocalizedModelScope discover_localized_table_scope(void *table);
 
 LocalizedModelScope localized_table_scope(void *table) {
@@ -1453,11 +1463,109 @@ LocalizedModelScope discover_localized_table_scope(void *table) {
     }
     if (!found || ambiguous) return LocalizedModelScope::Generic;
     pthread_mutex_lock(&g_font_state_lock);
+    const auto previous = g_localized_table_scopes.find(table);
+    const bool changed = !previous || *previous != scope;
     g_localized_table_scopes.put(table, 0, scope);
     pthread_mutex_unlock(&g_font_state_lock);
-    if (scope == LocalizedModelScope::Tutorial)
+    if (changed && scope == LocalizedModelScope::Tutorial)
         append_native_metadata("font-state.log", "tutorial_table_scope=resolved_live");
     return scope;
+}
+
+std::string tutorial_model_context(void *instance, const std::string &id) {
+    // A model can reach op_Implicit/GetText without passing a patched generic
+    // table getter (e.g. a caller retaining a model during remote loading).
+    // Recover its namespace at the common model boundary, not from JP text or
+    // an id prefix: other UI tables use the very same TextData_UI class.
+    static thread_local bool resolving = false;
+    const auto &lookup = g_tutorial_model_lookup;
+    const auto &binding = g_startup_localization;
+    if (resolving || !instance || id.empty() || !lookup.model || !lookup.table ||
+            !lookup.field || !lookup.get_data || !binding.data_instance ||
+            !binding.data_class || !binding.static_value || !g_object_get_class ||
+            !g_field_get_value || !g_runtime_invoke || !is_unity_main_thread() ||
+            g_object_get_class(instance) != lookup.model) return {};
+    const auto context = "@tutorial:" + id;
+    if (!g_model_fields.count(context + '\x1f' + "content")) return {};
+    struct Guard { bool &active; explicit Guard(bool &value) : active(value) { active = true; }
+        ~Guard() { active = false; } } guard(resolving);
+    auto model = limbus_managed::retain(g_gc, instance);
+    void *data = nullptr;
+    binding.static_value(binding.data_instance, &data);
+    if (!model || !data || g_object_get_class(data) != binding.data_class) return {};
+    auto data_root = limbus_managed::retain(g_gc, data);
+    if (!data_root) return {};
+    void *table = nullptr;
+    g_field_get_value(data_root->get(), lookup.field, &table);
+    if (!table || g_object_get_class(table) != lookup.table) return {};
+    auto table_root = limbus_managed::retain(g_gc, table);
+    // Recheck current field identity, including aliases, rather than reuse a
+    // negative/obsolete table cache after a language or remote-resource reload.
+    if (!table_root || discover_localized_table_scope(table_root->get()) != LocalizedModelScope::Tutorial)
+        return {};
+    auto key = limbus_managed::retain(g_gc, new_managed_string(id));
+    if (!key) return {};
+    void *args[] = {key->get()}, *exception = nullptr;
+    void *found = g_runtime_invoke(lookup.get_data, table_root->get(), args, &exception);
+    if (exception || found != model->get()) return {};
+    static std::atomic<uint64_t> recovered{0};
+    const auto count = recovered.fetch_add(1) + 1;
+    if (count == 1 || count % 100 == 0) {
+        char event[96];
+        snprintf(event, sizeof(event), "tutorial_model_scope=verified count=%llu",
+                 static_cast<unsigned long long>(count));
+        append_native_metadata("font-state.log", event);
+    }
+    return context;
+}
+
+void prepare_current_tutorial_localization() {
+    // Tutorial processes can copy content directly into their StringBuilder,
+    // without calling a patchable model formatter. Prepare the actual current
+    // tutorial table before any process is initialized, while IDs still exist.
+    // Only this table is visited; no file reads, reloads or changes to game flow.
+    static thread_local bool preparing = false;
+    const auto &lookup = g_tutorial_model_lookup;
+    const auto &binding = g_startup_localization;
+    if (preparing || !g_live_resources || !is_unity_main_thread() ||
+            !lookup.field || !lookup.table || !lookup.get_list || !binding.data_instance ||
+            !binding.data_class || !binding.static_value || !g_field_get_value ||
+            !g_object_get_class || !g_runtime_invoke || !ensure_tmp_font()) return;
+    struct Guard { bool &active; explicit Guard(bool &value) : active(value) { active = true; }
+        ~Guard() { active = false; } } guard(preparing);
+    void *data = nullptr;
+    binding.static_value(binding.data_instance, &data);
+    if (!data || g_object_get_class(data) != binding.data_class) return;
+    auto data_root = limbus_managed::retain(g_gc, data);
+    if (!data_root) return;
+    void *table = nullptr;
+    g_field_get_value(data_root->get(), lookup.field, &table);
+    if (!table || g_object_get_class(table) != lookup.table) return;
+    auto table_root = limbus_managed::retain(g_gc, table);
+    if (!table_root || discover_localized_table_scope(table_root->get()) != LocalizedModelScope::Tutorial)
+        return;
+    void *exception = nullptr;
+    void *list = g_runtime_invoke(lookup.get_list, table_root->get(), nullptr, &exception);
+    if (exception || !list) return;
+    prepare_localized_list(list, LocalizedModelScope::Tutorial);
+    static std::atomic<uint32_t> records{0};
+    if (records.fetch_add(1) < 8)
+        append_native_metadata("font-state.log", "tutorial_preflight=current_table");
+}
+typedef void (*tutorial_init_fn)(void *, int32_t, void *, const void *);
+tutorial_init_fn g_original_tutorial_init = nullptr;
+void replacement_tutorial_init(void *instance, int32_t stage, void *camera, const void *method) {
+    auto owner = limbus_managed::retain(g_gc, instance);
+    auto camera_root = limbus_managed::retain(g_gc, camera);
+    // Do not introduce managed calls while an original argument cannot be
+    // retained. Preserve the original null/exception behavior in that case.
+    if (!owner || (camera && !camera_root)) {
+        g_original_tutorial_init(instance, stage, camera, method);
+        return;
+    }
+    prepare_current_tutorial_localization();
+    g_original_tutorial_init(owner->get(), stage,
+            camera_root ? camera_root->get() : camera, method);
 }
 thread_local unsigned g_localization_load_depth = 0;
 struct LocalizationLoadScope {
@@ -5154,6 +5262,21 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                             table_models.at(target.owner) == ui_text_data_class;
                     g_localized_loads.push_back({field.first, target.owner, target.method,
                             tutorial ? LocalizedModelScope::Tutorial : LocalizedModelScope::Generic});
+                    if (tutorial) {
+                        // table_targets already checks the closed model return,
+                        // instance ABI and exact System.String GetData argument.
+                        for (const auto &getter : table_targets) {
+                            if (getter.owner == target.owner && getter.abi == 0 &&
+                                    !strcmp(method_get_name(getter.method), "GetData")) {
+                                g_tutorial_model_lookup.model = ui_text_data_class;
+                                g_tutorial_model_lookup.table = target.owner;
+                                g_tutorial_model_lookup.field = field.first;
+                                g_tutorial_model_lookup.get_data = getter.method;
+                                g_tutorial_model_lookup.get_list = target.method;
+                                break;
+                            }
+                        }
+                    }
                     break;
                 }
             }
@@ -6503,6 +6626,17 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                 hook_limbus_owned_function(pointer, replacement, original);
                 if (*original) acquisition_pointers.insert(pointer);
             };
+            const void *tutorial_init = find_method_by_signature(battle_tutorial_class,
+                    "InitTutorialUI", "TUTORIAL_STAGE,BattleCamManager");
+            void *tutorial_stage = tutorial_init && class_from_type && method_get_param ?
+                    class_from_type(method_get_param(tutorial_init, 0)) : nullptr;
+            if (tutorial_stage && class_is_enum && class_is_enum(tutorial_stage) &&
+                    choice_field(tutorial_stage, "value__", "System.Int32")) {
+                hook_text_presenter(battle_tutorial_class, "InitTutorialUI", "TUTORIAL_STAGE,BattleCamManager",
+                        reinterpret_cast<void *>(replacement_tutorial_init), reinterpret_cast<void **>(&g_original_tutorial_init));
+            }
+            append_native_metadata("font-state.log", g_original_tutorial_init ?
+                    "tutorial_init_preflight=1" : "tutorial_init_preflight=0");
             auto hook_ui_loader = [&](void *klass, ui_loader_fn replacement, ui_loader_fn *original) {
                 hook_text_presenter(klass, "SetText", "", reinterpret_cast<void *>(replacement), reinterpret_cast<void **>(original));
             };
@@ -6563,6 +6697,8 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
             }
             append_native_metadata("font-state.log", g_original_ui_text_implicit ?
                     "ui_text_implicit=1" : "ui_text_implicit=0");
+            append_native_metadata("font-state.log", g_tutorial_model_lookup.get_data ?
+                    "tutorial_model_lookup=1" : "tutorial_model_lookup=0");
             for (const AcquisitionTarget &target : acquisition_targets) {
                 void *iterator = nullptr;
                 const void *method = nullptr;

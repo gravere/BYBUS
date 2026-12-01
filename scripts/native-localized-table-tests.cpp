@@ -10,7 +10,8 @@ bool main_thread=true;
 bool is_unity_main_thread() { return main_thread; }
 std::unordered_map<int32_t, const char *> g_language_codes;
 void append_native_metadata(const char *,const char *) {}
-void *keep(void *p,bool) {return p;}
+void *retain_failure=nullptr;
+void *keep(void *p,bool) {return p==retain_failure?nullptr:p;}
 void *target(void *p) {return p;}
 void release(void *) {}
 limbus_managed::GcApi g_gc{keep,keep,target,release};
@@ -19,6 +20,12 @@ std::mutex g_font_state_lock;
 #define pthread_mutex_unlock(p) (p)->unlock()
 int table_class,unrelated_class,model_class,list_class,count_method,item_method,method_identity,key_identity;
 int first_field, second_field, load_list_method, dataset_class, instance_field;
+int lookup_method, tutorial_list_method;
+std::unordered_map<std::string, std::string> g_model_fields;
+void *g_buf_text_class=nullptr,*g_battle_keyword_text_class=nullptr,*g_skill_tag_text_class=nullptr;
+void *g_gift_category_text_class=nullptr,*g_character_text_class=nullptr,*g_scenario_model_text_class=nullptr;
+std::string tutorial_model_context(void *,const std::string &);
+void *new_managed_string(const std::string &) { return &key_identity; }
 struct Object {void *klass; int32_t translations=0;};
 Object table{&table_class},other{&unrelated_class},a{&model_class},b{&model_class};
 Object c{&model_class},d{&model_class};
@@ -42,13 +49,34 @@ bool ensure_tmp_font() {return font_ready;}
 std::unordered_map<void *, std::string> contexts;
 std::string read_text_object_id(void *) { return "same"; }
 void translate_object_graph(void *p,void *,const std::string &context={}) {
-    ++static_cast<Object *>(p)->translations; contexts[p]=context;
+    void *instance=p; bool story_dialog=false;
+    const auto &object_context=context;
+    std::string stable_id=context.empty()?"same":context;
+#include "runtime-model-scope-call.inc"
+    ++static_cast<Object *>(p)->translations; contexts[p]=stable_id;
 }
 const void *get_method(void *k,const char *name,int) {
     assert(k==&list_class);return std::string(name)=="get_Count"?&count_method:&item_method;
 }
 auto g_class_get_method=get_method;
+void *lookup_result=nullptr;
+bool lookup_exception=false,lookup_reentrant=false;
+bool tutorial_list_exception=false;
+List *tutorial_list=nullptr;
+int lookup_calls=0,tutorial_list_calls=0;
 void *invoke(const void *m,void *p,void **args,void **exception) {
+    if(m==&tutorial_list_method) {
+        ++tutorial_list_calls;
+        assert(!args);
+        if(tutorial_list_exception)*exception=&tutorial_list_method;
+        return tutorial_list;
+    }
+    if(m==&lookup_method) {
+        ++lookup_calls;assert(args&&args[0]==&key_identity);
+        if(lookup_reentrant) translate_object_graph(lookup_result,nullptr);
+        if(lookup_exception)*exception=&lookup_method;
+        return lookup_result;
+    }
     if(m==&load_list_method) {assert(p==&table&&!args);return &loaded;}
     assert(!*exception);auto &l=*static_cast<List *>(p);static int32_t count;
     if(m==&count_method){count=l.models.size();return &count;}
@@ -61,6 +89,13 @@ auto g_object_unbox=unbox;
 void *get_ref(void *,void *key,const void *method) {assert(key==&key_identity&&method==&method_identity);return &a;}
 void *get_int(void *,int32_t key,const void *method) {assert(key==-123&&method==&method_identity);return &b;}
 void *get_list(void *,const void *method) {assert(method==&method_identity);return &list;}
+int init_calls=0;
+Object *expected_prepared=nullptr;
+void init(void *instance,int32_t stage,void *camera,const void *method) {
+    assert(instance==&other&&stage==11&&camera==&a&&method==&method_identity);
+    if(expected_prepared)assert(contexts[expected_prepared]=="@tutorial:same");
+    ++init_calls;
+}
 int main() {
     g_localized_models.insert(&model_class);
     for(int abi=0;abi<3;++abi)g_localized_tables[abi][0].owners.insert(&table_class);
@@ -118,5 +153,84 @@ int main() {
     assert(localized_table_scope(&aliased)==LocalizedModelScope::Generic);
     set.klass=&unrelated_class;Object wrong_dataset{&table_class};set.first=&wrong_dataset;
     assert(localized_table_scope(&wrong_dataset)==LocalizedModelScope::Generic);
+    // Actual production model-field entry point. No GetData/GetList prepare has
+    // happened for these objects: op_Implicit and GetText share this entry point.
+    // The two tables can contain the same id and exactly the same JP sentence.
+    Object tutorial{&model_class},plain_ui{&model_class};
+    g_tutorial_model_lookup.model=&model_class;
+    g_tutorial_model_lookup.table=&table_class;
+    g_tutorial_model_lookup.field=&first_field;
+    g_tutorial_model_lookup.get_data=&lookup_method;
+    g_model_fields["@tutorial:same\x1f" "content"]="specific translation";
+    set.klass=&dataset_class;set.first=&replacement;set.second=&ordinary;
+    lookup_result=&tutorial;
+    translate_object_graph(&tutorial,nullptr);
+    assert(contexts[&tutorial]=="@tutorial:same");
+    translate_object_graph(&plain_ui,nullptr);
+    assert(contexts[&plain_ui]=="same");
+    // A load may not be ready on the first read. Never cache that miss.
+    lookup_result=nullptr;translate_object_graph(&tutorial,nullptr);
+    assert(contexts[&tutorial]=="same");
+    lookup_result=&tutorial;translate_object_graph(&tutorial,nullptr);
+    assert(contexts[&tutorial]=="@tutorial:same");
+    lookup_exception=true;translate_object_graph(&tutorial,nullptr);
+    assert(contexts[&tutorial]=="same");lookup_exception=false;
+    // Aliasing a formerly valid table must not reuse a stale Tutorial receipt.
+    set.second=set.first;translate_object_graph(&tutorial,nullptr);
+    assert(contexts[&tutorial]=="same");set.second=&ordinary;
+    main_thread=false;const auto calls=lookup_calls;
+    translate_object_graph(&tutorial,nullptr);
+    assert(contexts[&tutorial]=="same"&&lookup_calls==calls);main_thread=true;
+    // runtime_invoke can enter an already hooked GetData. Reentry is bounded.
+    lookup_reentrant=true;translate_object_graph(&tutorial,nullptr);
+    assert(contexts[&tutorial]=="@tutorial:same"&&lookup_calls==calls+1);
+    lookup_reentrant=false;
+    // A resource reload replacing the table invalidates old model membership.
+    set.first=&wrong_dataset;lookup_result=&plain_ui;
+    translate_object_graph(&tutorial,nullptr);assert(contexts[&tutorial]=="same");
+    translate_object_graph(&plain_ui,nullptr);assert(contexts[&plain_ui]=="@tutorial:same");
+    // Ordinary identities without a package tutorial record do no extra work.
+    g_model_fields.clear();const auto before=lookup_calls;
+    translate_object_graph(&plain_ui,nullptr);assert(contexts[&plain_ui]=="same"&&lookup_calls==before);
+    // Real tutorial init boundary: the consumer reads a stored field directly,
+    // with no GetData/op_Implicit/GetText call during its initialization.
+    Object first_read{&model_class},last_read{&model_class},late_read{&model_class};
+    List chapter{{&list_class},{&first_read,&last_read}};
+    g_original_tutorial_init=init;
+    g_tutorial_model_lookup.get_list=&tutorial_list_method;
+    tutorial_list=&chapter;set.first=&replacement;set.second=&ordinary;
+    g_live_resources=true;
+    font_ready=false;replacement_tutorial_init(&other,11,&a,&method_identity);
+    assert(init_calls==1&&last_read.translations==0); // Original flow still runs.
+    font_ready=true;expected_prepared=&last_read;
+    replacement_tutorial_init(&other,11,&a,&method_identity);
+    assert(init_calls==2&&first_read.translations==1&&last_read.translations==1);
+    replacement_tutorial_init(&other,11,&a,&method_identity);
+    assert(last_read.translations==1); // No duplicate processing on re-entry.
+    chapter.models.push_back(&late_read);expected_prepared=&late_read;
+    replacement_tutorial_init(&other,11,&a,&method_identity);
+    assert(late_read.translations==1); // Late table population is not cached out.
+    Object replaced_read{&model_class};chapter.models={&replaced_read};expected_prepared=nullptr;
+    set.first=&wrong_dataset;set.second=&wrong_dataset;
+    replacement_tutorial_init(&other,11,&a,&method_identity);
+    assert(replaced_read.translations==0); // Ambiguous alias preserves source.
+    set.second=&ordinary;tutorial_list_exception=true;
+    replacement_tutorial_init(&other,11,&a,&method_identity);
+    assert(replaced_read.translations==0);tutorial_list_exception=false;
+    main_thread=false;replacement_tutorial_init(&other,11,&a,&method_identity);
+    assert(replaced_read.translations==0);main_thread=true;
+    expected_prepared=&replaced_read;
+    replacement_tutorial_init(&other,11,&a,&method_identity);
+    assert(replaced_read.translations==1); // Replaced table is prepared afresh.
+    // Failed argument retention preserves original calls without introducing
+    // a managed table traversal while an input is unprotected.
+    expected_prepared=nullptr;
+    const auto previous_init=init_calls,previous_lists=tutorial_list_calls;
+    retain_failure=&other;replacement_tutorial_init(&other,11,&a,&method_identity);
+    retain_failure=&a;replacement_tutorial_init(&other,11,&a,&method_identity);
+    retain_failure=nullptr;
+    assert(init_calls==previous_init+2&&tutorial_list_calls==previous_lists);
     puts("Production typed retrieval: pre-getter processing, shared-body isolation, repeat order, font failure and load completion passed");
+    puts("Direct UI model: tutorial membership, same-id isolation, reload, alias, exception, worker and reentry passed");
+    puts("Tutorial initialization: direct-field consumer order, late population, repeat, reload, alias, font and exception passed");
 }
