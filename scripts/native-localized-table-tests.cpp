@@ -6,7 +6,8 @@
 #include <vector>
 #include <atomic>
 bool g_live_resources = false;
-bool is_unity_main_thread() { return true; }
+bool main_thread=true;
+bool is_unity_main_thread() { return main_thread; }
 std::unordered_map<int32_t, const char *> g_language_codes;
 void append_native_metadata(const char *,const char *) {}
 void *keep(void *p,bool) {return p;}
@@ -17,14 +18,18 @@ std::mutex g_font_state_lock;
 #define pthread_mutex_lock(p) (p)->lock()
 #define pthread_mutex_unlock(p) (p)->unlock()
 int table_class,unrelated_class,model_class,list_class,count_method,item_method,method_identity,key_identity;
-int first_field, second_field, load_list_method;
+int first_field, second_field, load_list_method, dataset_class, instance_field;
 struct Object {void *klass; int32_t translations=0;};
 Object table{&table_class},other{&unrelated_class},a{&model_class},b{&model_class};
 Object c{&model_class},d{&model_class};
 struct List : Object {std::vector<Object *> models;};
 List list{{&list_class}, {&a,&b}};
 List loaded{{&list_class}, {&c,&d}};
-struct Dataset {Object *first;Object *second;};
+struct Dataset : Object {Object *first;Object *second;};
+Dataset *current_dataset=nullptr;
+void static_value(const void *field,void *out) {
+    assert(field==&instance_field);*static_cast<void **>(out)=current_dataset;
+}
 void field_value(void *p,const void *f,void *out) {
     auto &set=*static_cast<Dataset *>(p);
     *static_cast<void **>(out)=f==&first_field?set.first:set.second;
@@ -74,7 +79,7 @@ int main() {
     }
     assert(a.translations==1&&b.translations==1);
     prepare_localized_model(&other);assert(other.translations==0);
-    Dataset set{&table,&other};
+    Dataset set{{&dataset_class},&table,&other};
     g_localized_loads.push_back({&first_field,&table_class,&load_list_method});
     g_localized_loads.push_back({&second_field,&table_class,&load_list_method});
     font_ready=false;prepare_loaded_localization(&set);assert(c.translations==0);
@@ -95,5 +100,23 @@ int main() {
     set.second=&table;
     prepare_loaded_localization(&set);
     assert(localized_table_scope(&table)==LocalizedModelScope::Generic);
+    // An in-game reload replaces the table without another LoadLocalize call.
+    // Recover namespace from the current singleton's exact field, never just
+    // from the generic table class shared with unrelated UI resources.
+    Object replacement{&table_class},ordinary{&table_class},alien{&unrelated_class};
+    current_dataset=&set;set.first=&replacement;set.second=&ordinary;
+    g_startup_localization.data_instance=&instance_field;
+    g_startup_localization.data_class=&dataset_class;
+    g_startup_localization.static_value=static_value;
+    main_thread=false;
+    assert(localized_table_scope(&replacement)==LocalizedModelScope::Generic);
+    main_thread=true;
+    assert(localized_table_scope(&ordinary)==LocalizedModelScope::Generic);
+    assert(localized_table_scope(&replacement)==LocalizedModelScope::Tutorial);
+    assert(localized_table_scope(&alien)==LocalizedModelScope::Generic);
+    Object aliased{&table_class};set.first=set.second=&aliased;
+    assert(localized_table_scope(&aliased)==LocalizedModelScope::Generic);
+    set.klass=&unrelated_class;Object wrong_dataset{&table_class};set.first=&wrong_dataset;
+    assert(localized_table_scope(&wrong_dataset)==LocalizedModelScope::Generic);
     puts("Production typed retrieval: pre-getter processing, shared-body isolation, repeat order, font failure and load completion passed");
 }

@@ -15,13 +15,15 @@ struct TmpComponentState {
     limbus_text_provenance::LayoutOverride<float> spacing;
     limbus_text_provenance::LayoutOverride<float> label_size;
     limbus_text_provenance::LayoutOverride<float> right_margin;
+    limbus_text_provenance::LayoutOverride<int32_t> row_alignment;
+    limbus_text_provenance::LayoutOverride<float> row_top, row_bottom;
 };
 struct UiComponentState { limbus_text_provenance::LayoutOverride<int32_t> horizontal, vertical; };
 struct ComponentRect { float width = 300, height = 40; };
-enum { Wrap=1, Overflow, Minimum, Maximum, Size, AutoSize, Spacing, Horizontal, Base, FitterEnabled, FitX, FitY };
+enum { Wrap=1, Overflow, Minimum, Maximum, Size, AutoSize, Spacing, Horizontal, Base, FitterEnabled, FitX, FitY, Vertical };
 struct Control {
     ComponentRect rect;
-    std::map<int,float> values{{Size,30},{Minimum,5},{Maximum,300},{AutoSize,1},{Wrap,0},{Overflow,0},{Spacing,0},{Horizontal,1},{Base,30}};
+    std::map<int,float> values{{Size,30},{Minimum,5},{Maximum,300},{AutoSize,1},{Wrap,0},{Overflow,0},{Spacing,0},{Horizontal,1},{Base,30},{Vertical,256}};
     std::vector<int> writes;
     TmpComponentState tmp;
     UiComponentState ui;
@@ -29,6 +31,7 @@ struct Control {
     bool clickable=false,reflection_error=false;
     bool fitter=false,measure_error=false,reenter=false,measuring=false;
     Control *skill_owner=nullptr,*material_owner=nullptr,*exp_owner=nullptr,*label=nullptr,*counter=nullptr,*tutorial_owner=nullptr,*card_owner=nullptr;
+    Control *battle_tutorial_owner=nullptr;
     float bounds[6]={300,0,0,50,20,0},local_rect[4]={0,-20,400,40};
     float margins[4]={0,0,0,0},preferred[2]={0,0},glyph_em=2;
     int measurements=0;
@@ -45,7 +48,7 @@ int g_tmp_get_wrapping_mode_info=Wrap,g_tmp_set_wrapping_mode_info=Wrap;
 int g_tmp_set_overflow_mode_info=Overflow,g_tmp_get_overflow_mode_info=Overflow;
 int g_tmp_get_auto_sizing_info=AutoSize,base_field;
 const void *g_tmp_base_size_field=&base_field;
-int measuring_field,label_field,counter_field,skill_type,material_type,exp_type,tutorial_type,card_type;
+int measuring_field,label_field,counter_field,skill_type,material_type,exp_type,tutorial_type,card_type,battle_tutorial_type;
 void field_get(void *i,const void *field,void *out) {
     auto c=static_cast<Control *>(i);
     if(field==&measuring_field){*static_cast<bool *>(out)=c->measuring;return;}
@@ -65,9 +68,11 @@ int g_ui_get_horizontal_overflow_info=Horizontal,g_ui_set_horizontal_overflow_in
 int g_ui_get_vertical_overflow_info=Overflow;
 bool invoke_float_getter(int key,void *i,float *out) {*out=static_cast<Control *>(i)->values.at(key);return true;}
 bool invoke_int_getter(int key,void *i,int32_t *out) {*out=static_cast<Control *>(i)->values.at(key);return true;}
+bool invoke_int_getter(const void *key,void *i,int32_t *out) {return key && invoke_int_getter(static_cast<int>(reinterpret_cast<uintptr_t>(key)),i,out);}
 bool invoke_bool_getter(int key,void *i,bool *out) {auto &v=static_cast<Control *>(i)->values;*out=key==FitterEnabled&&!v.count(key)?true:v.at(key)!=0;return true;}
 void invoke_float_setter(int key,void *i,float v) {auto &c=*static_cast<Control *>(i);c.values[key]=v;c.writes.push_back(key);}
 void invoke_int_setter(int key,void *i,int32_t v) {invoke_float_setter(key,i,v);}
+void invoke_int_setter(const void *key,void *i,int32_t v) {if(key)invoke_int_setter(static_cast<int>(reinterpret_cast<uintptr_t>(key)),i,v);}
 void invoke_bool_setter(int key,void *i,bool v) {invoke_float_setter(key,i,v);}
 #include "runtime-wrapping-under-test.inc"
 bool is_announcer_description(void *i) {return static_cast<Control *>(i)->announcer;}
@@ -82,7 +87,7 @@ void *invoke_component(int key,void *i,void **args,void **error) {
     if(key==107)return static_cast<Control *>(args[1])->bounds;
     auto c=static_cast<Control *>(i);
     if(c->reflection_error){*error=c;return nullptr;}
-    if(key==104){assert(args[1]&&*static_cast<bool *>(args[1]));return args[0]==&skill_type?c->skill_owner:args[0]==&exp_type?c->exp_owner:args[0]==&tutorial_type?c->tutorial_owner:args[0]==&card_type?c->card_owner:c->material_owner;}
+    if(key==104){assert(args[1]&&*static_cast<bool *>(args[1]));return args[0]==&battle_tutorial_type?c->battle_tutorial_owner:args[0]==&skill_type?c->skill_owner:args[0]==&exp_type?c->exp_owner:args[0]==&tutorial_type?c->tutorial_owner:args[0]==&card_type?c->card_owner:c->material_owner;}
     if(key==105){std::copy(static_cast<float *>(args[0]),static_cast<float *>(args[0])+4,c->margins);return nullptr;}
     if(key==106)return c->local_rect;
     if(key==103){assert(args[0]==g_content_fitter_runtime_type);return c->fitter?i:nullptr;}
@@ -140,6 +145,7 @@ int main() {
     g_text_owner_info=reinterpret_cast<void *>(104);
     g_text_margin_set_info=reinterpret_cast<void *>(105);
     g_text_relative_bounds_info=reinterpret_cast<void *>(107);
+    g_text_vertical_get_info=g_text_vertical_set_info=reinterpret_cast<void *>(Vertical);
     g_tmp_measuring_field=&measuring_field;
     g_skill_label_owner={&skill_type,&label_field,nullptr};
     g_material_label_owner={&material_type,&label_field,&counter_field};
@@ -151,6 +157,20 @@ int main() {
     tutorial.values[Size]=30;tutorial.values[Base]=30;tutorial.values[AutoSize]=0;tutorial.values[Wrap]=0;
     apply(tutorial,"干得漂亮。现在，按下右侧的齿轮，您的罪人将使用其行动槽中装备的技能参战。");
     assert(tutorial.values[Wrap]==1&&tutorial.values[Size]==30);
+    // The first-chapter presenter is not a StartTutorial text object. Both
+    // its initially one-line Faust box and popup body must keep wrapping.
+    g_battle_tutorial_body_owner={&battle_tutorial_type,&label_field,nullptr};
+    g_battle_tutorial_popup_owner={&battle_tutorial_type,&counter_field,nullptr};
+    Control battle_owner,battle_body,battle_popup,battle_title;
+    battle_owner.label=&battle_body;battle_owner.counter=&battle_popup;
+    for(auto c:{&battle_body,&battle_popup,&battle_title}) {
+        c->battle_tutorial_owner=&battle_owner;c->values[AutoSize]=0;
+        c->values[Size]=40;c->values[Base]=40;c->values[Wrap]=1;c->rect={1035,65};
+    }
+    apply(battle_body,"请再次长按罪人希斯克利夫的头像图标，打开<E.G.O.>选择窗口。");
+    apply(battle_popup,"信息将显示为最大等级。");
+    assert(battle_body.values[Wrap]==1&&battle_popup.values[Wrap]==1);
+    apply(battle_title,"MAX");assert(battle_title.values[Wrap]==0);
     Control card_owner,card;card_owner.label=&card;card.card_owner=&card_owner;card.rect={180,60};
     card.values[Size]=30;card.values[AutoSize]=0;card.values[Wrap]=1;card.glyph_em=7;
     auto long_card=codec.from_bytes("高级定制::\n红派B2F线团之巢");
@@ -177,12 +197,14 @@ int main() {
     measurement.values[AutoSize]=0;measurement.measuring=true;apply(measurement,"经验");
     assert(measurement.measurements==0 && measurement.writes.empty());
     Control row,name,count;row.label=&name;row.counter=&count;name.material_owner=&row;
+    count.values[Vertical]=512;
     name.local_rect[2]=400;name.rect={400,40};name.values[AutoSize]=0;name.values[Size]=30;name.glyph_em=10;
     count.bounds[0]=350;count.bounds[3]=50;
     auto material=codec.from_bytes("第八赛季同步与异想解析专用材料");
     apply_translated_tmp_style(&name,&material,name.tmp);
     assert(name.margins[2]==108 && name.values[Size]>29.1f && name.values[Size]<29.3f);
     assert(name.values[Wrap]==0 && count.writes.empty() && name.tmp.right_margin.original==0);
+    assert(name.values[Vertical]==512 && name.tmp.row_alignment.original==256);
     auto margin=name.margins[2];apply_translated_tmp_style(&name,&material,name.tmp);
     assert(name.margins[2]==margin); // no cumulative margin or shrink
     count.bounds[0]=650;apply_translated_tmp_style(&name,&material,name.tmp);
@@ -192,11 +214,27 @@ int main() {
     assert(name.tmp.right_margin.original==20); // later game margin wins
     name.material_owner=nullptr;apply_translated_tmp_style(&name,&material,name.tmp);
     assert(name.margins[2]==20 && !name.tmp.right_margin.active);
+    assert(name.values[Vertical]==256 && !name.tmp.row_alignment.active);
     row.label=nullptr;name.material_owner=&row;apply(name,"另一条文本");
     assert(name.margins[2]==20); // field identity required
     row.label=&name;name.values[AutoSize]=1;name.values[Size]=18;
     apply(name,"第八赛季同步与异想解析专用材料");
     assert(name.margins[2]==108 && name.values[Size]==18 && name.values[Minimum]==5 && name.values[Maximum]==300);
+    assert(name.values[Wrap]==1 && name.values[Vertical]==512);
+    // Real auto-sized material heading: preserve the prefab size limits and
+    // let the existing fitter wrap the long name inside its reserved region.
+    name.rect={350,67.66f};name.local_rect[2]=350;name.local_rect[3]=67.66f;
+    name.local_rect[1]=-33.83f;count.rect.height=60;count.bounds[4]=30;count.margins[1]=-10.45f;
+    name.values[Minimum]=25;name.values[Maximum]=45;name.values[Size]=25;name.values[Base]=45;
+    apply(name,"第8赛季同步&异想解析专用碎片（通用）");
+    assert(name.values[Wrap]==1 && name.values[Vertical]==512 && name.margins[2]==58);
+    assert(name.values[Minimum]==25 && name.values[Maximum]==45 && count.writes.empty());
+    assert(std::fabs(name.margins[1]+5.225f)<.01f && std::fabs(name.margins[3]-5.225f)<.01f);
+    apply(name,"第8赛季同步&异想解析专用碎片（通用）");
+    assert(std::fabs(name.margins[1]+5.225f)<.01f); // no accumulated vertical shift
+    auto aligned=name.tmp;restore_text_row_margin(&name,aligned);
+    assert(name.values[Vertical]==256 && name.margins[2]==20 && name.margins[1]==0 && name.margins[3]==0);
+    name.rect={400,40};name.local_rect[1]=-20;name.local_rect[2]=400;name.local_rect[3]=40;
     count.values[FitterEnabled]=0;apply(name,"第八赛季同步与异想解析专用材料");
     assert(name.margins[2]==20); // hidden count no longer reserves space
     count.values[FitterEnabled]=1;name.measuring=true;apply(name,"第八赛季同步与异想解析专用材料");

@@ -98,3 +98,15 @@ ScaleRatio。保留游戏自己的描边/阴影颜色、开关和动态变化，
 不改变这类组件的字体。数字专用字体保留原样；选中状态的材质、颜色与字号仍由游戏
 决定。没有语言组件证明的文本继续使用原有完整译文规则。元数据、共享边界及验证
 要求见 [本地化模型与语言字体归属](localized-model-and-font-ownership.md)。
+
+## 材料行与战斗教程
+
+`GrowthIngredientsItem.tmp_name` 与 `tmp_count` 共用标题区域。通过静态方法
+`RectTransformUtility.CalculateRelativeRectTransformBounds(Transform, Transform)`
+读取实际相对边界，为数量保留宽度；方法绑定须同时检查静态标志，不能以继承查找代替。
+名称采用数量的垂直对齐方式，并按两个文本框的边界、缩放和上下边距对齐文字区域中心。
+只调整名称，保留数量位置和游戏的自动字号上下限，长名称允许换行；组件复用后恢复原布局。
+
+`TutorialUIManager._descText` 的高度由 `UpdateFaustDescSize` 随正文计算，初始一行高度
+不代表单行标签。该正文与 `_popupDescText` 按确切字段识别并允许换行，标题保持原样。
+验证须覆盖实际方法绑定、长短名称、数量隐藏、复用恢复和教程正文，另行核对游戏画面。

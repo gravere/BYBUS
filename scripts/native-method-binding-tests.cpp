@@ -40,6 +40,14 @@ int main() {
     };
 #include "runtime-custom-class-under-test.inc"
     assert(custom_localize_class == &custom_class);
+    // Use the production call site, not a corrected duplicate in the fixture.
+    // Unity 501's Bounds utility is static; the fifth argument controls
+    // inheritance, while the sixth controls the static/instance contract.
+    Method bounds{"CalculateRelativeRectTransformBounds", "UnityEngine.Transform,UnityEngine.Transform", "UnityEngine.Bounds", 150};
+    Class rect_utility{&bounds};void *rect_utility_class=&rect_utility;
+    const void *g_text_relative_bounds_info=nullptr;
+#include "runtime-material-bounds-binding-under-test.inc"
+    assert(g_text_relative_bounds_info==&bounds);
     assert(diagnostic_method(custom_localize_class, "IsUsing", "", "System.Boolean", false, true) == &custom);
     assert(!diagnostic_method(&custom_class, "IsUsing", "", "System.Boolean", true));
     assert(diagnostic_method(&custom_class, "IsUsing", "", "System.Boolean", false, true) == &custom);

@@ -211,6 +211,8 @@ struct TmpComponentState {
     limbus_text_provenance::LayoutOverride<float> spacing;
     limbus_text_provenance::LayoutOverride<float> label_size;
     limbus_text_provenance::LayoutOverride<float> right_margin;
+    limbus_text_provenance::LayoutOverride<int32_t> row_alignment;
+    limbus_text_provenance::LayoutOverride<float> row_top, row_bottom;
     void *font = nullptr;
     void *shared_material = nullptr;
     limbus_managed::Ref font_root;
@@ -1320,13 +1322,15 @@ struct LocalizedTableLoad {
         : field(field), owner(owner), get_list(get_list), scope(scope) {}
 };
 std::vector<LocalizedTableLoad> g_localized_loads;
+LocalizedModelScope discover_localized_table_scope(void *table);
 
 LocalizedModelScope localized_table_scope(void *table) {
     pthread_mutex_lock(&g_font_state_lock);
     const auto saved = g_localized_table_scopes.find(table);
+    const bool known = saved != nullptr;
     const auto scope = saved ? *saved : LocalizedModelScope::Generic;
     pthread_mutex_unlock(&g_font_state_lock);
-    return scope;
+    return known ? scope : discover_localized_table_scope(table);
 }
 
 void prepare_localized_model(void *value, LocalizedModelScope scope = LocalizedModelScope::Generic) {
@@ -1418,6 +1422,43 @@ struct StartupLocalizationBinding {
     bool ready = false;
 } g_startup_localization;
 bool is_unity_main_thread();
+LocalizedModelScope discover_localized_table_scope(void *table) {
+    // Remote / in-game loads can replace a table after LoadLocalize returned.
+    // Resolve the live field identity at retrieval, before shared JP text loses
+    // its tutorial namespace. Never infer the table from its generic class alone.
+    const auto &binding = g_startup_localization;
+    if (!table || !binding.data_instance || !binding.data_class || !binding.static_value ||
+            !g_object_get_class || !g_field_get_value || !is_unity_main_thread())
+        return LocalizedModelScope::Generic;
+    void *owner = g_object_get_class(table);
+    bool candidate = false;
+    for (const auto &entry : g_localized_loads)
+        candidate |= entry.owner == owner && entry.scope == LocalizedModelScope::Tutorial;
+    if (!candidate) return LocalizedModelScope::Generic;
+    void *data = nullptr;
+    binding.static_value(binding.data_instance, &data);
+    if (!data || g_object_get_class(data) != binding.data_class) return LocalizedModelScope::Generic;
+    auto root = limbus_managed::retain(g_gc, data);
+    if (!root) return LocalizedModelScope::Generic;
+    bool found = false, ambiguous = false;
+    auto scope = LocalizedModelScope::Generic;
+    for (const auto &entry : g_localized_loads) {
+        if (entry.owner != owner) continue;
+        void *value = nullptr;
+        g_field_get_value(root->get(), entry.field, &value);
+        if (value != table) continue;
+        if (found && scope != entry.scope) ambiguous = true;
+        scope = entry.scope;
+        found = true;
+    }
+    if (!found || ambiguous) return LocalizedModelScope::Generic;
+    pthread_mutex_lock(&g_font_state_lock);
+    g_localized_table_scopes.put(table, 0, scope);
+    pthread_mutex_unlock(&g_font_state_lock);
+    if (scope == LocalizedModelScope::Tutorial)
+        append_native_metadata("font-state.log", "tutorial_table_scope=resolved_live");
+    return scope;
+}
 thread_local unsigned g_localization_load_depth = 0;
 struct LocalizationLoadScope {
     LocalizationLoadScope() { ++g_localization_load_depth; }
@@ -3084,8 +3125,10 @@ struct TextRowBinding {
 };
 TextRowBinding g_skill_label_owner, g_material_label_owner, g_exp_gain_owner;
 TextRowBinding g_tutorial_label_owner, g_card_title_owner, g_card_upper_title_owner;
+TextRowBinding g_battle_tutorial_body_owner, g_battle_tutorial_popup_owner;
 const void *g_text_owner_info = nullptr, *g_text_margin_set_info = nullptr;
 const void *g_text_relative_bounds_info = nullptr;
+const void *g_text_vertical_get_info = nullptr, *g_text_vertical_set_info = nullptr;
 const void *g_tmp_measuring_field = nullptr;
 
 // Match the actual field on a typed owner, not a node name, a translated word,
@@ -3122,12 +3165,18 @@ bool write_text_margin(void *target, float (&margin)[4]) {
 }
 
 void restore_text_row_margin(void *target, const TmpComponentState &state) {
-    if (!state.right_margin.active) return;
+    int32_t alignment = 0;
+    if (state.row_alignment.active && invoke_int_getter(g_text_vertical_get_info, target, &alignment) &&
+            state.row_alignment.restore(alignment))
+        invoke_int_setter(g_text_vertical_set_info, target, state.row_alignment.original);
+    if (!state.right_margin.active && !state.row_top.active && !state.row_bottom.active) return;
     float margin[4];
-    if (read_text_margin(target, margin) && state.right_margin.restore(margin[2])) {
-        margin[2] = state.right_margin.original;
-        write_text_margin(target, margin);
-    }
+    if (!read_text_margin(target, margin)) return;
+    bool changed = false;
+    if (state.right_margin.restore(margin[2])) { margin[2] = state.right_margin.original; changed = true; }
+    if (state.row_top.restore(margin[1])) { margin[1] = state.row_top.original; changed = true; }
+    if (state.row_bottom.restore(margin[3])) { margin[3] = state.row_bottom.original; changed = true; }
+    if (changed) write_text_margin(target, margin);
 }
 
 void restore_tmp_component_state(void *instance) {
@@ -3246,6 +3295,8 @@ void save_tmp_layout_state(void *instance, const TmpComponentState &state) {
         saved->wrapping = state.wrapping; saved->overflow = state.overflow; saved->spacing = state.spacing;
         saved->label_size = state.label_size;
         saved->right_margin = state.right_margin;
+        saved->row_alignment = state.row_alignment;
+        saved->row_top = state.row_top; saved->row_bottom = state.row_bottom;
     }
     pthread_mutex_unlock(&g_font_state_lock);
 }
@@ -3294,11 +3345,29 @@ bool fixed_label_dimensions(void *instance) {
 
 bool reserve_material_counter(void *instance, TmpComponentState &state) {
     void *owner = text_layout_owner(instance, g_material_label_owner);
-    if (!owner && !state.right_margin.active) return false;
+    if (!owner && !state.right_margin.active && !state.row_alignment.active &&
+            !state.row_top.active && !state.row_bottom.active) return false;
+    // The name and count form the same heading. The original name is top
+    // aligned, so automatic shrinking pulls a long translation above the
+    // count. Copy only the count's vertical alignment; keep horizontal layout.
+    int32_t alignment = 0;
+    if (g_text_vertical_get_info && g_text_vertical_set_info &&
+            invoke_int_getter(g_text_vertical_get_info, instance, &alignment)) {
+        int32_t desired_alignment = state.row_alignment.observe(alignment);
+        void *counter = nullptr;
+        if (owner && g_material_label_owner.counter)
+            g_field_get_value(owner, g_material_label_owner.counter, &counter);
+        if (counter) invoke_int_getter(g_text_vertical_get_info, counter, &desired_alignment);
+        if (desired_alignment != alignment)
+            invoke_int_setter(g_text_vertical_set_info, instance, desired_alignment);
+        state.row_alignment.record(desired_alignment);
+    }
     float margin[4];
     if (!read_text_margin(instance, margin)) return false;
     const float baseline = state.right_margin.observe(margin[2]);
     float desired = baseline;
+    const float top = state.row_top.observe(margin[1]), bottom = state.row_bottom.observe(margin[3]);
+    float desired_top = top, desired_bottom = bottom;
     if (owner && g_material_label_owner.counter && g_text_relative_bounds_info &&
             g_rect_transform_get_rect_info && g_object_unbox) {
         auto root = limbus_managed::retain(g_gc, owner);
@@ -3324,18 +3393,36 @@ bool reserve_material_counter(void *instance, TmpComponentState &state) {
                     box[2] > 0 && box[3] > 0 && b[3] > 0 && b[4] > 0 &&
                     b[1] + b[4] > box[1] && b[1] - b[4] < box[1] + box[3]) {
                 const float left = b[0] - b[3];
+                const float counter_center_y = b[1], counter_height = 2.0f * b[4];
                 const float gap = std::min(8.0f, box[3] * .2f);
                 const float available = left - box[0] - margin[0] - gap;
                 if (left > box[0] && left < box[0] + box[2] && available >= box[2] * .35f)
                     desired = std::max(baseline, box[0] + box[2] - left + gap);
+                // Middle alignment alone is insufficient: the two prefab
+                // rectangles have different heights and the count has its own
+                // top margin. Align their content centers in the same local
+                // coordinates, preserving height and the count's placement.
+                float counter_margin[4];
+                const auto counter_size = read_component_rect(counter, g_tmp_get_rect_transform_info);
+                if (g_text_vertical_get_info && g_text_vertical_set_info &&
+                        counter_size.height > 0 && std::isfinite(counter_size.height) &&
+                        read_text_margin(counter, counter_margin)) {
+                    const float scale_y = counter_height / counter_size.height;
+                    const float center = counter_center_y + (counter_margin[3] - counter_margin[1]) * scale_y * .5f;
+                    const float delta = center - (box[1] + (box[3] - top + bottom) * .5f);
+                    if (std::isfinite(delta) && std::fabs(delta) <= box[3] * .25f) {
+                        desired_top = top - delta; desired_bottom = bottom + delta;
+                    }
+                }
             }
         }
     }
-    if (margin[2] != desired) {
-        margin[2] = desired;
+    if (margin[2] != desired || margin[1] != desired_top || margin[3] != desired_bottom) {
+        margin[2] = desired; margin[1] = desired_top; margin[3] = desired_bottom;
         if (!write_text_margin(instance, margin)) return false;
     }
     state.right_margin.record(desired);
+    state.row_top.record(desired_top); state.row_bottom.record(desired_bottom);
     return owner != nullptr;
 }
 
@@ -3431,7 +3518,8 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
         auto state = previous;
         restore_fixed_label_size(instance, state);
         restore_text_row_margin(instance, state);
-        state.label_size.active = state.right_margin.active = false;
+        state.label_size.active = state.right_margin.active = state.row_alignment.active = false;
+        state.row_top.active = state.row_bottom.active = false;
         save_tmp_layout_state(instance, state);
         return;
     }
@@ -3441,7 +3529,8 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
         // Font replacement must not participate in that size feedback loop.
         restore_fixed_label_size(instance, state);
         restore_text_row_margin(instance, state);
-        state.label_size.active = state.right_margin.active = false;
+        state.label_size.active = state.right_margin.active = state.row_alignment.active = false;
+        state.row_top.active = state.row_bottom.active = false;
         int32_t mode = 0;
         if (read_tmp_wrapping(instance, &mode) && state.wrapping.restore(mode))
             write_tmp_wrapping(instance, state.wrapping.original);
@@ -3470,12 +3559,17 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
     const bool fitted = has_content_fitted_height(instance);
     const bool interactive = has_wrap && !original_wrap && !fitted && !explicit_break && visible <= 48 &&
             original_overflow < 4 && rect.height > size * 1.8f && has_interactive_text_owner(instance);
-    const bool tutorial = text_layout_owner(instance, g_tutorial_label_owner);
-    const bool single = !tutorial && ((material_name && !explicit_break && !managed_flow) || limbus_text_provenance::single_line_label(visible, explicit_break,
+    const bool tutorial = text_layout_owner(instance, g_tutorial_label_owner) ||
+            text_layout_owner(instance, g_battle_tutorial_body_owner) ||
+            text_layout_owner(instance, g_battle_tutorial_popup_owner);
+    // Give the material's existing auto-sizer both dimensions. A long name
+    // cannot fit the header on one line at its game-defined minimum size.
+    const bool material_body = material_name && automatic;
+    const bool single = !tutorial && !material_body && ((material_name && !explicit_break && !managed_flow) || limbus_text_provenance::single_line_label(visible, explicit_break,
             has_wrap && !original_wrap, rect.height, size, original_overflow, fitted, interactive));
     const bool title = !managed_flow && (text_layout_owner(instance, g_card_title_owner) ||
             text_layout_owner(instance, g_card_upper_title_owner));
-    const bool body = tutorial || fitted || explicit_break || visible > 48 || rect.height > size * 1.8f || original_wrap;
+    const bool body = tutorial || material_body || fitted || explicit_break || visible > 48 || rect.height > size * 1.8f || original_wrap;
     if (has_wrap) {
         const int32_t desired = managed_flow || title ? original_mode : tmp_wrapping_mode(original_mode, !single && body);
         if (current_wrap != desired) write_tmp_wrapping(instance, desired);
@@ -4727,7 +4821,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
     void *rich_text_matcher_class = nullptr, *material_writer_class = nullptr, *material_reference_class = nullptr;
     void *story_dialog_class = nullptr;
     void *story_data_class = nullptr;
-    void *story_asset_loader_class = nullptr, *tutorial_loader_class = nullptr;
+    void *story_asset_loader_class = nullptr, *tutorial_loader_class = nullptr, *battle_tutorial_class = nullptr;
     void *text_data_set_class = nullptr, *gift_popup_data_class = nullptr;
     void *text_data_manager_class = nullptr, *custom_localize_class = nullptr;
     void *localize_model_base = nullptr;
@@ -4824,6 +4918,8 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
             story_asset_loader_class = class_from_name(image, "StorySystem", "StoryAssetLoader");
         if (!tutorial_loader_class)
             tutorial_loader_class = class_from_name(image, "", "TutorialTextDataLoader");
+        if (!battle_tutorial_class)
+            battle_tutorial_class = class_from_name(image, "", "TutorialUIManager");
         if (!g_start_tutorial.owner_class)
             g_start_tutorial.owner_class = class_from_name(image, "StartTutorial", "StartTutorialDescriptionTextObject");
         if (!g_start_tutorial.data_class)
@@ -5807,10 +5903,21 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
         g_text_owner_info = diagnostic_method(component_class, "GetComponentInParent", "System.Type,System.Boolean", "UnityEngine.Component", false);
         g_text_margin_set_info = diagnostic_method(tmp_text_class, "set_margin", "UnityEngine.Vector4", "System.Void", false);
         g_text_relative_bounds_info = diagnostic_method(rect_utility_class, "CalculateRelativeRectTransformBounds",
-                "UnityEngine.Transform,UnityEngine.Transform", "UnityEngine.Bounds", true);
+                "UnityEngine.Transform,UnityEngine.Transform", "UnityEngine.Bounds", false, true);
+        g_text_vertical_get_info = diagnostic_method(tmp_text_class, "get_verticalAlignment", "", "TMPro.VerticalAlignmentOptions", false);
+        g_text_vertical_set_info = diagnostic_method(tmp_text_class, "set_verticalAlignment", "TMPro.VerticalAlignmentOptions", "System.Void", false);
         if (class_get_type && type_get_object && g_text_owner_info) {
             g_tutorial_label_owner.target = choice_field(g_start_tutorial.owner_class, "tmp_description", "TMPro.TextMeshProUGUI");
             if (g_tutorial_label_owner.target) g_tutorial_label_owner.type = type_get_object(class_get_type(g_start_tutorial.owner_class));
+            // Battle tutorials use a separate presenter. Its Faust description
+            // is height-fitted by UpdateFaustDescSize; treating its initial
+            // one-line rect as a label disables the wrapping that method needs.
+            g_battle_tutorial_body_owner.target = choice_field(battle_tutorial_class, "_descText", "TMPro.TextMeshProUGUI");
+            g_battle_tutorial_popup_owner.target = choice_field(battle_tutorial_class, "_popupDescText", "TMPro.TextMeshProUGUI");
+            if (g_battle_tutorial_body_owner.target)
+                g_battle_tutorial_body_owner.type = type_get_object(class_get_type(battle_tutorial_class));
+            if (g_battle_tutorial_popup_owner.target)
+                g_battle_tutorial_popup_owner.type = type_get_object(class_get_type(battle_tutorial_class));
             g_card_title_owner.target = choice_field(card_title_class, "txt_groupName", "TMPro.TextMeshProUGUI");
             g_card_upper_title_owner.target = choice_field(card_title_class, "txt_groupNameUpper", "TMPro.TextMeshProUGUI");
             if (g_card_title_owner.target) g_card_title_owner.type = type_get_object(class_get_type(card_title_class));
@@ -5827,6 +5934,8 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
             if (g_exp_gain_owner.target) g_exp_gain_owner.type = type_get_object(class_get_type(exp_gauge_class));
         }
         append_native_metadata("font-state.log", g_skill_label_owner.type ? "skill_layout_owner=1" : "skill_layout_owner=0");
+        append_native_metadata("font-state.log", g_battle_tutorial_body_owner.type && g_battle_tutorial_popup_owner.type ?
+                "battle_tutorial_layout=1" : "battle_tutorial_layout=0");
         append_native_metadata("font-state.log", g_exp_gain_owner.type ? "fixed_label_scope=counter_roles" : "fixed_label_scope=material_only");
         append_native_metadata("font-state.log", g_material_label_owner.type && g_text_margin_set_info &&
                 g_text_relative_bounds_info ? "material_name_bounds=1" : "material_name_bounds=0");
