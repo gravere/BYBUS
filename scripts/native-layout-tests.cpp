@@ -379,7 +379,33 @@ int main() {
     Control fitted;fitted.fitted=true;apply(fitted,"饰品内容决定高度。");assert(fitted.values[Wrap]==1);
     Control lines;apply(lines,"第一行<br>第二行");assert(lines.values[Wrap]==1);
     Control title,title_owner;title.name="[Text]GroupName";title.values[Spacing]=4;title.card_owner=&title_owner;title_owner.label=&title;
-    apply(title,"第一行\n第二行");assert(title.values[Spacing]==0);
+    apply(title,"第一行\n第二行");assert(title.values[Spacing]==4);
+    // Selection/layout updates can change the card's spacing independently of
+    // its text. Translating a render pass must not reset that game-owned value,
+    // dirty the ContentSizeFitter again, or move the level anchored above it.
+    // Exercise both title fields, zero-height fitted cards, recycled cards,
+    // and measurement followed by render (the latter was missed by #145).
+    g_card_upper_title_owner={&card_type,&counter_field,nullptr};
+    Control upper;upper.card_owner=&title_owner;title_owner.counter=&upper;
+    for(auto *c:{&title,&upper}) {
+        c->fitted=true;c->fitter=true;c->values[FitX]=0;c->values[FitY]=2;
+        c->values[AutoSize]=1;c->values[Minimum]=1;c->values[Maximum]=35;
+        c->values[Size]=35;c->values[Base]=35;
+        for(int round=0;round<100;++round) {
+            for(float spacing:{-40.f,-12.f,0.f,4.f}) {
+                c->values[Spacing]=spacing;
+                c->rect={240,round%2?0.f:75.f};c->writes.clear();
+                const auto before=c->values;
+                c->measuring=true;apply(*c,"高塔代行者\n绽放E.G.O::\n代行");
+                c->measuring=false;apply(*c,"高塔代行者\n绽放E.G.O::\n代行");
+                apply(*c,"高塔代行者\n绽放E.G.O::\n代行");
+                assert(c->values==before && c->writes.empty() && c->measurements==0);
+            }
+        }
+        // Recycling for a short identity keeps the game's new line spacing.
+        c->values[Spacing]=-5;apply(*c,"LCB\n罪人");assert(c->values[Spacing]==-5);
+    }
+    title.values[Spacing]=4;title.values[Size]=30;title.values[Base]=30;
     for(const auto *name:{"黎明事务所\n收尾人","高级定制::\n黑派\n品牌经理","<line-height=110%>保留\n原排版", "<LINE-HEIGHT=110%>保留\n原排版"}) {
         auto value=codec.from_bytes(name);
         auto *output=static_cast<std::u16string *>(apply_tmp_component_layout_markup(&title,&value));

@@ -3690,13 +3690,11 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
         if (current_overflow != desired) invoke_int_setter(g_tmp_set_overflow_mode_info, instance, desired);
         state.overflow.record(desired);
     }
-    float current_spacing = 0;
-    if (invoke_float_getter(g_tmp_get_line_spacing_info, instance, &current_spacing)) {
-        const auto baseline = state.spacing.observe(current_spacing);
-        const auto desired = title ? 0.0f : baseline;
-        if (current_spacing != desired) invoke_float_setter(g_tmp_set_line_spacing_info, instance, desired);
-        state.spacing.record(desired);
-    }
+    // Keep lineSpacing game-owned. PersonalitySlotTextInfo's fitted title is
+    // also the anchor for its upper title and level. Resetting spacing here
+    // invalidates a height already measured by ContentSizeFitter; repeated
+    // selection/render passes can then alternate between two layouts. The
+    // measurement guard alone cannot prevent a later render-time write.
     fit_fixed_tmp_label(instance, managed_text, text, single, material_name, rect, state);
     // Auto-sizing and its bounds remain game-owned. Only proven fixed short
     // labels have a reversible, measured width fit; there is no page/name rule.
