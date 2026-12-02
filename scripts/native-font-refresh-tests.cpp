@@ -23,6 +23,7 @@ void *translate_notice_component(void *, void *source) { return source; }
 bool is_choice_text(void *,void *s) {return static_cast<Text *>(s)->stream;}
 bool is_translated_tmp_fragment(void *,void *s) {return static_cast<Text *>(s)->fragment;}
 bool is_language_font_target(void *) {return false;}
+void prepare_tmp_line_spacing(void *) {}
 void *prepare_tmp_text(void *i,void *s,bool restore) {assert(!restore);++font_prepares;static_cast<Component *>(i)->font=g_tmp_font_asset;return s;}
 #include "runtime-font-refresh-under-test.inc"
 using acquisition0_fn=void *(*)(void *,const void *);

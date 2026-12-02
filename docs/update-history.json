@@ -2,6 +2,11 @@
   "schema": 1,
   "versions": [
     {
+      "versionCode": 203,
+      "versionName": "v1.0.147",
+      "notes": "- 修复：部分设备编队卡片的多行名称重叠。"
+    },
+    {
       "versionCode": 202,
       "versionName": "v1.0.146",
       "notes": "- 修复：选人卡片行距被反复重置，导致文字位置不稳定。"

@@ -13,6 +13,7 @@ struct TmpComponentState {
     limbus_text_provenance::LayoutOverride<int32_t> wrapping;
     limbus_text_provenance::LayoutOverride<int32_t> overflow;
     limbus_text_provenance::LayoutOverride<float> spacing;
+    limbus_text_provenance::LayoutOverride<float> line_adjustment;
     limbus_text_provenance::LayoutOverride<float> label_size;
     limbus_text_provenance::LayoutOverride<float> right_margin;
     limbus_text_provenance::LayoutOverride<int32_t> row_alignment;

@@ -14,7 +14,7 @@
 
 struct TmpComponentState {
     limbus_text_provenance::LayoutOverride<int32_t> wrapping, overflow;
-    limbus_text_provenance::LayoutOverride<float> spacing, label_size, right_margin;
+    limbus_text_provenance::LayoutOverride<float> spacing, line_adjustment, label_size, right_margin;
     void *font = nullptr;
     limbus_managed::Ref font_root;
     void *shared_material = nullptr;
@@ -235,6 +235,7 @@ uint64_t g_translation_hits = 0;
 bool is_language_font_target(void *p) { return static_cast<Component *>(p)->language_owned; }
 void refresh_localized_layout(void *, void *) {}
 void prepare_numeric_counter_layout(void *, const std::string &) {}
+void prepare_tmp_line_spacing(void *) {}
 #include "runtime-prepare-text-under-test.inc"
 #include "runtime-font-refresh-under-test.inc"
 

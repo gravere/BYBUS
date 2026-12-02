@@ -209,6 +209,7 @@ struct TmpComponentState {
     limbus_text_provenance::LayoutOverride<int32_t> wrapping;
     limbus_text_provenance::LayoutOverride<int32_t> overflow;
     limbus_text_provenance::LayoutOverride<float> spacing;
+    limbus_text_provenance::LayoutOverride<float> line_adjustment;
     limbus_text_provenance::LayoutOverride<float> label_size;
     limbus_text_provenance::LayoutOverride<float> right_margin;
     limbus_text_provenance::LayoutOverride<int32_t> row_alignment;
@@ -376,6 +377,11 @@ const void *g_tmp_get_shared_material_info = nullptr;
 const void *g_tmp_set_shared_material_info = nullptr;
 const void *g_tmp_get_line_spacing_info = nullptr;
 const void *g_tmp_set_line_spacing_info = nullptr;
+struct TmpLineSpacingBinding {
+    const void *get = nullptr, *set = nullptr;
+    void (*original)(void *, float, const void *) = nullptr;
+};
+TmpLineSpacingBinding g_tmp_line_spacing[2];
 const void *g_tmp_get_font_size_info = nullptr;
 const void *g_tmp_base_size_field = nullptr;
 const void *g_tmp_set_font_size_info = nullptr;
@@ -437,6 +443,8 @@ const void *g_material_compute_crc_info = nullptr;
 const void *g_material_keyword_info = nullptr;
 const void *g_font_face_info = nullptr;
 const void *g_face_point_size_info = nullptr;
+const void *g_face_line_height_info = nullptr, *g_face_ascent_info = nullptr;
+const void *g_face_descent_info = nullptr, *g_face_scale_info = nullptr;
 const void *g_font_atlas_padding_info = nullptr;
 il2cpp_init_fn g_original_il2cpp_init = nullptr;
 dlsym_fn g_original_unity_dlsym = nullptr;
@@ -2858,6 +2866,7 @@ bool capture_tmp_component_state(void *instance, void *font, TmpComponentState *
     if (auto previous = g_original_tmp_states.find(instance, id)) {
         candidate.wrapping = previous->wrapping; candidate.overflow = previous->overflow;
         candidate.spacing = previous->spacing;
+        candidate.line_adjustment = previous->line_adjustment;
         candidate.label_size = previous->label_size;
         candidate.right_margin = previous->right_margin;
     }
@@ -3310,6 +3319,8 @@ void restore_tmp_component_state(void *instance) {
         invoke_int_setter(g_tmp_set_overflow_mode_info, instance, state.overflow.original);
     if (invoke_float_getter(g_tmp_get_line_spacing_info, instance, &spacing) && state.spacing.restore(spacing))
         invoke_float_setter(g_tmp_set_line_spacing_info, instance, state.spacing.original);
+    if (invoke_float_getter(g_tmp_line_spacing[1].get, instance, &spacing) && state.line_adjustment.restore(spacing))
+        invoke_float_setter(g_tmp_line_spacing[1].set, instance, state.line_adjustment.original);
 
 }
 
@@ -3402,12 +3413,115 @@ void save_tmp_layout_state(void *instance, const TmpComponentState &state) {
     pthread_mutex_lock(&g_font_state_lock);
     if (auto saved = g_original_tmp_states.find(instance, id)) {
         saved->wrapping = state.wrapping; saved->overflow = state.overflow; saved->spacing = state.spacing;
+        saved->line_adjustment = state.line_adjustment;
         saved->label_size = state.label_size;
         saved->right_margin = state.right_margin;
         saved->row_alignment = state.row_alignment;
         saved->row_top = state.row_top; saved->row_bottom = state.row_bottom;
     }
     pthread_mutex_unlock(&g_font_state_lock);
+}
+
+struct TmpLineMetrics {
+    float point = 0, scale = 0, height = 0, ascent = 0, descent = 0;
+    bool valid() const {
+        return std::isfinite(point) && std::isfinite(scale) && std::isfinite(height) &&
+                std::isfinite(ascent) && std::isfinite(descent) && point > 0 && point <= 4096 &&
+                scale > 0 && scale <= 16 && height > 0 && height <= point * 4 &&
+                ascent > descent && ascent - descent <= point * 4 &&
+                std::isfinite(point / (100.0f * scale)) && point / (100.0f * scale) > 0;
+    }
+    void fit(float *spacing, float *adjustment) const {
+        // TMP uses em-percent for lineSpacing and face units for the auto-size
+        // reduction. They share one budget: only the face's empty line gap may
+        // be removed, never its ascender/descender span. Do not clamp them as
+        // two independent gaps, which would still allow double compression.
+        const float gap = height - (ascent - descent);
+        const float face_per_percent = point / (100.0f * scale);
+        *spacing = std::max(*spacing, -gap / face_per_percent);
+        *adjustment = std::max(*adjustment, -std::max(0.0f, gap + *spacing * face_per_percent));
+    }
+};
+
+bool read_tmp_line_metrics(void *font, TmpLineMetrics *metrics) {
+    if (!font || !metrics || !g_font_face_info || !g_face_point_size_info ||
+            !g_face_scale_info || !g_face_line_height_info || !g_face_ascent_info ||
+            !g_face_descent_info || !g_runtime_invoke || !g_object_unbox) return false;
+    static void *cached_font = nullptr;
+    static TmpLineMetrics cached;
+    if (font == cached_font && cached.valid()) { *metrics = cached; return true; }
+    void *error = nullptr;
+    void *boxed = g_runtime_invoke(g_font_face_info, font, nullptr, &error);
+    auto root = !error && boxed ? limbus_managed::retain(g_gc, boxed) : limbus_managed::Ref{};
+    void *face = root ? g_object_unbox(root->get()) : nullptr;
+    TmpLineMetrics value;
+    if (!face || !invoke_float_getter(g_face_point_size_info, face, &value.point) ||
+            !invoke_float_getter(g_face_scale_info, face, &value.scale) ||
+            !invoke_float_getter(g_face_line_height_info, face, &value.height) ||
+            !invoke_float_getter(g_face_ascent_info, face, &value.ascent) ||
+            !invoke_float_getter(g_face_descent_info, face, &value.descent) || !value.valid()) return false;
+    cached_font = font; cached = *metrics = value;
+    char row[192];
+    snprintf(row, sizeof(row), "title_face_metrics point=%.3f scale=%.3f height=%.3f ascent=%.3f descent=%.3f",
+            value.point, value.scale, value.height, value.ascent, value.descent);
+    append_native_metadata("font-state.log", row);
+    return true;
+}
+
+bool prepare_tmp_line_spacing(void *instance, int assigned = -1, float requested = 0) {
+    // Run at input/property assignment, before ContentSizeFitter measures.
+    // Neither preferred-size queries nor a render parser may dirty this layout.
+    if (!instance || g_inside_tmp_parse || !g_tmp_measuring_field || !g_field_get_value ||
+            !g_tmp_get_font || !g_tmp_line_spacing[0].original || !g_tmp_line_spacing[1].original ||
+            (assigned >= 0 && !std::isfinite(requested))) return false;
+    bool measuring = false;
+    g_field_get_value(instance, g_tmp_measuring_field, &measuring);
+    if (measuring) return false;
+    TmpComponentState state;
+    if (!find_tmp_component_state(instance, &state)) return false;
+    const bool title = g_tmp_get_font(instance, g_tmp_get_font_info) == g_tmp_font_asset &&
+            (text_layout_owner(instance, g_card_title_owner) ||
+             text_layout_owner(instance, g_card_upper_title_owner));
+    if (!title && !state.spacing.active && !state.line_adjustment.active) return false;
+    float current[2];
+    if (!invoke_float_getter(g_tmp_line_spacing[0].get, instance, &current[0]) ||
+            !invoke_float_getter(g_tmp_line_spacing[1].get, instance, &current[1]) ||
+            !std::isfinite(current[0]) || !std::isfinite(current[1])) return false;
+    limbus_text_provenance::LayoutOverride<float> *overrides[] = {&state.spacing, &state.line_adjustment};
+    float desired[2];
+    for (int slot = 0; slot < 2; ++slot) {
+        desired[slot] = overrides[slot]->observe(current[slot]);
+        if (assigned == slot) {
+            // A new game assignment replaces the previous source setting,
+            // even if its value happens to equal our last fitted value.
+            desired[slot] = overrides[slot]->original = requested;
+        }
+    }
+    if (title) {
+        TmpLineMetrics metrics;
+        if (!read_tmp_line_metrics(g_tmp_font_asset, &metrics)) return false;
+        metrics.fit(&desired[0], &desired[1]);
+    }
+    for (int slot = 0; slot < 2; ++slot) overrides[slot]->record(desired[slot]);
+    save_tmp_layout_state(instance, state);
+    for (int slot = 0; slot < 2; ++slot)
+        if (slot == assigned || desired[slot] != current[slot])
+            g_tmp_line_spacing[slot].original(instance, desired[slot], g_tmp_line_spacing[slot].set);
+    return true;
+}
+
+template<size_t Slot>
+void replacement_tmp_line_spacing(void *instance, float value, const void *method) {
+    const auto original = g_tmp_line_spacing[Slot].original;
+    if (original && !prepare_tmp_line_spacing(instance, Slot, value)) original(instance, value, method);
+}
+
+void (*g_original_title_size_check)(void *, void *, const void *) = nullptr;
+void replacement_title_size_check(void *instance, void *text, const void *method) {
+    g_original_title_size_check(instance, text, method);
+    // IL2CPP may inline a property setter into the game's line-count checker.
+    // Reconcile at that completed input operation too, never in mesh rendering.
+    prepare_tmp_line_spacing(text);
 }
 
 void save_ui_layout_state(void *instance, const UiComponentState &state) {
@@ -3690,11 +3804,12 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
         if (current_overflow != desired) invoke_int_setter(g_tmp_set_overflow_mode_info, instance, desired);
         state.overflow.record(desired);
     }
-    // Keep lineSpacing game-owned. PersonalitySlotTextInfo's fitted title is
+    // Do not write spacing during rendering. PersonalitySlotTextInfo's fitted title is
     // also the anchor for its upper title and level. Resetting spacing here
     // invalidates a height already measured by ContentSizeFitter; repeated
     // selection/render passes can then alternate between two layouts. The
-    // measurement guard alone cannot prevent a later render-time write.
+    // measurement guard alone cannot prevent a later render-time write. The
+    // input/property boundary handles font-metric compression before measuring.
     fit_fixed_tmp_label(instance, managed_text, text, single, material_name, rect, state);
     // Auto-sizing and its bounds remain game-owned. Only proven fixed short
     // labels have a reversible, measured width fit; there is no page/name rule.
@@ -4121,6 +4236,7 @@ void *prepare_tmp_text(void *instance, void *managed_text, bool restore_untransl
         }
     }
     refresh_localized_layout(instance, replacement);
+    prepare_tmp_line_spacing(instance);
     return replacement;
 }
 
@@ -4128,6 +4244,7 @@ void replacement_tmp_set_font(void *instance, void *requested, const void *metho
     // The trampoline is also used by our own switch/restore calls, avoiding
     // recursion. A game assignment alone can rebuild the mesh without parsing.
     g_tmp_set_font(instance, requested, method);
+    if (requested != g_tmp_font_asset) prepare_tmp_line_spacing(instance);
     static thread_local bool refreshing = false;
     if (refreshing || !instance || instance == g_language_font_update_target ||
         !g_font_ready || requested == g_tmp_font_asset) return;
@@ -4999,6 +5116,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                                         "FontSetter", "FontTypesCategorySetter", "FixedFontSetter", "PretendardFontSetter"};
     void *localized_layout_classes[2] = {}, *localized_layout_item_classes[2] = {};
     void *skill_label_class = nullptr, *material_label_class = nullptr, *rect_utility_class = nullptr, *card_title_class = nullptr;
+    void *title_size_checker_class = nullptr;
     void *observation_class = nullptr;
     void *exp_gauge_class = nullptr;
     const char *localized_layout_names[] = {"TextSizeByLocalize", "TextMarginByLocalize"};
@@ -5128,6 +5246,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
         if (!skill_label_class) skill_label_class = class_from_name(image, "BattleUI.BattleUnit.SkillInfoUI", "SkillAndCoinUI");
         if (!material_label_class) material_label_class = class_from_name(image, "MainUI", "GrowthIngredientsItem");
         if (!card_title_class) card_title_class = class_from_name(image, "MainUI", "PersonalitySlotTextInfo");
+        if (!title_size_checker_class) title_size_checker_class = class_from_name(image, "", "TextSizeCheckerByTextLine");
         if (!observation_class) observation_class = class_from_name(image, "MainUI", "ObservationEgoGiftUI");
         if (!exp_gauge_class) exp_gauge_class = class_from_name(image, "MainUI", "ExpGaugeUI");
         if (!rect_utility_class) rect_utility_class = class_from_name(image, "UnityEngine", "RectTransformUtility");
@@ -5559,6 +5678,18 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
     void *face_info_class = font_face_method && class_from_type ?
             class_from_type(method_get_return_type(font_face_method)) : nullptr;
     const void *face_point_method = diagnostic_method(face_info_class, "get_pointSize", "", "System.Single", false);
+    const void *face_scale_method = diagnostic_method(face_info_class, "get_scale", "", "System.Single", false);
+    const void *face_height_method = diagnostic_method(face_info_class, "get_lineHeight", "", "System.Single", false);
+    const void *face_ascent_method = diagnostic_method(face_info_class, "get_ascentLine", "", "System.Single", false);
+    const void *face_descent_method = diagnostic_method(face_info_class, "get_descentLine", "", "System.Single", false);
+    const void *line_spacing_getters[] = {
+        diagnostic_method(tmp_text_class, "get_lineSpacing", "", "System.Single", false),
+        diagnostic_method(tmp_text_class, "get_lineSpacingAdjustment", "", "System.Single", false)
+    };
+    const void *line_spacing_setters[] = {
+        diagnostic_method(tmp_text_class, "set_lineSpacing", "System.Single", "System.Void", false),
+        diagnostic_method(tmp_text_class, "set_lineSpacingAdjustment", "System.Single", "System.Void", false)
+    };
     const void *font_padding_method = diagnostic_method(tmp_font_class, "get_atlasPadding", "", "System.Int32", true);
     const void *get_fallback_fonts_method = tmp_settings_class == nullptr ? nullptr :
             class_get_method_from_name(tmp_settings_class, "get_fallbackFontAssets", 0);
@@ -5794,6 +5925,10 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
         g_material_keyword_info = material_keyword_method;
         g_font_face_info = font_face_method;
         g_face_point_size_info = face_point_method;
+        g_face_scale_info = face_scale_method;
+        g_face_line_height_info = face_height_method;
+        g_face_ascent_info = face_ascent_method;
+        g_face_descent_info = face_descent_method;
         g_font_atlas_padding_info = font_padding_method;
         auto has_inline_hook_space = [&](void *klass, void *pointer) {
             if (klass == nullptr || pointer == nullptr) return false;
@@ -6319,6 +6454,35 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
         LT_LOGI("TMP render-boundary hook parser=%p/%p getter=%p",
                 parse_input_pointer, reinterpret_cast<void *>(g_original_tmp_parse_input),
                 g_tmp_get_text_info);
+        void *line_spacing_pointers[2] = {};
+        for (size_t slot = 0; slot < 2; ++slot)
+            if (line_spacing_getters[slot] && line_spacing_setters[slot])
+                memcpy(&line_spacing_pointers[slot], line_spacing_setters[slot], sizeof(void *));
+        if (line_spacing_pointers[0] != line_spacing_pointers[1] &&
+                has_inline_hook_space(tmp_text_class, line_spacing_pointers[0]) &&
+                has_inline_hook_space(tmp_text_class, line_spacing_pointers[1]) &&
+                face_scale_method && face_height_method && face_ascent_method && face_descent_method) {
+            for (size_t slot = 0; slot < 2; ++slot) {
+                auto &binding = g_tmp_line_spacing[slot];
+                binding.get = line_spacing_getters[slot]; binding.set = line_spacing_setters[slot];
+                hook_limbus_owned_function(line_spacing_pointers[slot], slot == 0 ?
+                        reinterpret_cast<void *>(replacement_tmp_line_spacing<0>) :
+                        reinterpret_cast<void *>(replacement_tmp_line_spacing<1>),
+                        reinterpret_cast<void **>(&binding.original));
+            }
+        }
+        append_native_metadata("font-state.log", g_tmp_line_spacing[0].original && g_tmp_line_spacing[1].original ?
+                "title_line_metrics=1" : "title_line_metrics=0");
+        const void *title_check_method = diagnostic_method(title_size_checker_class, "Check",
+                "TMPro.TextMeshProUGUI", "System.Void", false);
+        void *title_check_pointer = nullptr;
+        if (title_check_method) memcpy(&title_check_pointer, title_check_method, sizeof(void *));
+        if (g_tmp_line_spacing[0].original && g_tmp_line_spacing[1].original &&
+                has_inline_hook_space(title_size_checker_class, title_check_pointer))
+            hook_limbus_owned_function(title_check_pointer, reinterpret_cast<void *>(replacement_title_size_check),
+                    reinterpret_cast<void **>(&g_original_title_size_check));
+        append_native_metadata("font-state.log", g_original_title_size_check ?
+                "title_line_checker=1" : "title_line_checker=0");
         void *set_shared_material_pointer = nullptr;
         if (tmp_set_shared_material_method != nullptr) {
             memcpy(&set_shared_material_pointer, tmp_set_shared_material_method,
