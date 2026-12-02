@@ -23,6 +23,7 @@ int first_field, second_field, load_list_method, dataset_class, instance_field;
 int lookup_method, tutorial_list_method;
 std::unordered_map<std::string, std::string> g_model_fields;
 void *g_buf_text_class=nullptr,*g_battle_keyword_text_class=nullptr,*g_skill_tag_text_class=nullptr;
+void *g_buff_ability_text_class=nullptr,*g_railway_buff_text_class=nullptr;
 void *g_gift_category_text_class=nullptr,*g_character_text_class=nullptr,*g_scenario_model_text_class=nullptr;
 std::string tutorial_model_context(void *,const std::string &);
 void *new_managed_string(const std::string &) { return &key_identity; }
@@ -97,6 +98,22 @@ void init(void *instance,int32_t stage,void *camera,const void *method) {
     ++init_calls;
 }
 int main() {
+    int ability_class, railway_class, status_class;
+    g_buff_ability_text_class=&ability_class;
+    g_railway_buff_text_class=&railway_class;
+    g_buf_text_class=&status_class;
+    Object ability{&ability_class},station{&railway_class},status{&status_class};
+    for (void *klass : {&ability_class,&railway_class,&status_class}) g_localized_models.insert(klass);
+    // A table consumer can read/format a field without entering a patchable
+    // getter. Preparation must distinguish the three models sharing an ID.
+    List buffs{{&list_class},{&ability,&station,&status}};
+    prepare_localized_list(&buffs);
+    assert(contexts[&ability]=="@buff-ability:same");
+    assert(contexts[&station]=="@railway-buff:same");
+    assert(contexts[&status]=="@buf:same");
+    prepare_localized_list(&buffs);
+    assert(ability.translations==1&&station.translations==1&&status.translations==1);
+    g_buff_ability_text_class=g_railway_buff_text_class=g_buf_text_class=nullptr;
     g_localized_models.insert(&model_class);
     for(int abi=0;abi<3;++abi)g_localized_tables[abi][0].owners.insert(&table_class);
     g_localized_tables[0][0].original=reinterpret_cast<void *>(get_ref);

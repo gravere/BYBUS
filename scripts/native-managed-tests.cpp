@@ -288,6 +288,22 @@ int main() {
         assert(text(replacement_story_asset_title(story_key, story_key, language, story_asset_method)) == "2号罪人");
     }
     assert(story_asset_calls == 6);
+    // Actual buff templates still resolve with no source-language index. The
+    // original formatter receives its placeholders unchanged in every language.
+    g_model_fields["@buff-ability:AtkDamageMultiplier\x1f" "desc"] = "造成的伤害{0}%";
+    g_model_fields["@buff-ability:AtkDamageMultiplier\x1f" "variation"] = "{0}技能造成的伤害{1}%";
+    g_model_fields["@buff-ability:Railway6PowderBuff\x1f" "variation2"] = "- 无生效的效果";
+    g_model_fields["@railway-buff:AtkDamageMultiplier\x1f" "content"] = "车站效果";
+    for (const auto source : {"与ダメージ量 {0}%", "Damage {0}%", "피해량 {0}%"}) {
+        auto input = new_managed_string(source);
+        assert(translate_managed_string(input) == input);
+        assert(text(translate_managed_string(input, "@buff-ability:AtkDamageMultiplier", "desc")) == "造成的伤害{0}%");
+        assert(text(translate_managed_string(input, "@buff-ability:AtkDamageMultiplier", "variation")) == "{0}技能造成的伤害{1}%");
+        assert(text(translate_managed_string(input, "@buff-ability:Railway6PowderBuff", "variation2")) == "- 无生效的效果");
+        assert(text(translate_managed_string(input, "@railway-buff:AtkDamageMultiplier", "content")) == "车站效果");
+        assert(translate_managed_string(input, "@buf:AtkDamageMultiplier", "desc") == input);
+        assert(translate_managed_string(input, "@buff-ability:missing", "desc") == input);
+    }
     assert(text(translate_story_asset_display(new_managed_string("Faust"), new_managed_string("unknown"), "name")) == "Faust");
     assert(text(translate_story_asset_display(new_managed_string(""), story_key, "name")).empty());
     assert(translate_story_asset_display(nullptr, story_key, "name") == nullptr);

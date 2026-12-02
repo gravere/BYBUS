@@ -329,11 +329,11 @@ class TranslationIndexCompilerTest {
         val indexFile = TranslationIndexStore(root).activate(compiled)
 
         assertTrue(indexFile.exists())
-        assertTrue(indexFile.parent.fileName.toString().contains("-s10-"))
+        assertTrue(indexFile.parent.fileName.toString().contains("-s11-"))
         assertEquals(indexFile.toString().replace('\\', '/'), root.resolve("active-index.path").readText().trim())
         DataInputStream(indexFile.inputStream()).use { input ->
             assertEquals("LZTI1\u0000", String(input.readNBytes(6), Charsets.US_ASCII))
-            assertEquals(10, input.readInt())
+            assertEquals(11, input.readInt())
             assertEquals(1, input.readInt())
             assertEquals(1, input.readInt())
             assertEquals(0, input.readInt()) // No redundant contexts for unambiguous text.
@@ -490,15 +490,15 @@ class TranslationIndexCompilerTest {
     @Test
     fun schemaUpgradeRetainsValidatedPreviousGenerationButDoesNotReuseIt() {
         val root = Files.createTempDirectory("limbus-schema-upgrade")
-        val old = root.resolve("versions/old-s8/index.bin")
+        val old = root.resolve("versions/old-s10/index.bin")
         Files.createDirectories(old.parent)
         java.io.DataOutputStream(Files.newOutputStream(old)).use { output ->
-            output.write("LZTI1\u0000".toByteArray()); output.writeInt(9)
+            output.write("LZTI1\u0000".toByteArray()); output.writeInt(10)
             output.writeInt(0); output.writeInt(0)
         }
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(old))
             .joinToString("") { "%02x".format(it) }
-        Files.write(old.parent.resolve("manifest.properties"), "schema=9\nversion=old\nindexSha256=$hash\n".toByteArray())
+        Files.write(old.parent.resolve("manifest.properties"), "schema=10\nversion=old\nindexSha256=$hash\n".toByteArray())
         Files.write(root.resolve("active-index.path"), old.toString().toByteArray())
         val store = TranslationIndexStore(root)
         assertNull(store.activeManifest())

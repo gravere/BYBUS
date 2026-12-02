@@ -13,6 +13,41 @@ import kotlin.io.path.writeText
 import kotlin.io.path.readText
 
 class LiveTranslationTest {
+    @Test fun buffTemplatesKeepTypedIdentityBeforeNumbersAndKeywordsAreFormatted() {
+        // Released BuffAbilities templates, not a sentence patched after formatting.
+        val translated = """{"dataList":[
+          {"id":"AtkDamageMultiplier","desc":"造成的伤害{0}%","variation":"{0}技能造成的伤害{1}%"},
+          {"id":"RecoverSelfHpOnSucceedAttackByDmgRR2","desc":"恢复造成伤害{0}%的体力"},
+          {"id":"Railway6PowderBuff","desc":"- {0}抗性+{2}，{1}抗性+{2}","variation":"- {0} 抗性+{1}","variation2":"- 无生效的效果"}
+        ]}"""
+        val fields = ReleasedModelFields()
+        for (locale in listOf("jp", "en", "kr")) {
+            val path = "$locale/${locale.uppercase()}_BuffAbilities.json"
+            fields.add(path, translated)
+            val original = """{"dataList":[{"id":"AtkDamageMultiplier","desc":"Damage {0}%","variation":"{0} Damage {1}%","value":99}]}"""
+            val records = TranslationJsonPairer.pair(path, original, translated).records
+            assertTrue(records.isNotEmpty())
+            assertTrue(records.all { it.stableId == "@buff-ability:AtkDamageMultiplier" })
+            val merged = JSONObject(TranslationJsonPairer.merge(path, original, translated)!!)
+                .getJSONArray("dataList").getJSONObject(0)
+            assertEquals(99, merged.getInt("value"))
+            assertEquals("{0}技能造成的伤害{1}%", merged.getString("variation"))
+        }
+        assertEquals(6, fields.fields().size)
+        assertEquals("恢复造成伤害{0}%的体力", fields.fields()["@buff-ability:RecoverSelfHpOnSucceedAttackByDmgRR2\u001fdesc"])
+        assertEquals("- 无生效的效果", fields.fields()["@buff-ability:Railway6PowderBuff\u001fvariation2"])
+        // The same ID in an unrelated table must never supply a buff template.
+        fields.add("jp/JP_Bufs.json", """{"dataList":[{"id":"AtkDamageMultiplier","desc":"另一种状态说明"}]}""")
+        fields.add("jp/JP_RailwayDungeonBuff.json", """{"dataList":[{"id":"AtkDamageMultiplier","content":"车站效果"}]}""")
+        assertEquals("另一种状态说明", fields.fields()["@buf:AtkDamageMultiplier\u001fdesc"])
+        assertEquals("造成的伤害{0}%", fields.fields()["@buff-ability:AtkDamageMultiplier\u001fdesc"])
+        assertEquals("车站效果", fields.fields()["@railway-buff:AtkDamageMultiplier\u001fcontent"])
+        fields.add("jp/JP_BuffAbilities-extra.json", translated.replace("造成的伤害{0}%", "冲突说明{0}%"))
+        assertNull(fields.fields()["@buff-ability:AtkDamageMultiplier\u001fdesc"])
+        assertEquals("{0}技能造成的伤害{1}%", fields.fields()["@buff-ability:AtkDamageMultiplier\u001fvariation"])
+        assertTrue(ReleasedModelFields().apply { add("jp/JP_BuffAbilitiesOther.json", translated) }.fields().isEmpty())
+    }
+
     @Test fun allDeclaredTutorialTablesKeepIdentityWhenJapaneseTextIsShared() {
         val families = listOf("TutorialDesc", "TutorialDesc0-4", "TutorialPopUpDesc",
             "TutorialNewUpperSkillInfoUI", "TutorialDesc_Ab", "TutorialRenewalDesc", "TutorialRenewalMainUIDesc")
@@ -115,6 +150,19 @@ class LiveTranslationTest {
         descriptor.writeText(json.toString())
         assertNull(store.read())
         assertNotNull(prepare(text = mixed).open())
+    }
+
+    @Test fun sameInstalledPackageRebuildsPreBuffModelCatalogue() {
+        val json = """{"dataList":[{"id":"AtkDamageMultiplier","desc":"造成的伤害{0}%"}]}"""
+        val store = prepare(listOf("JP_BuffAbilities.json"), json)
+        val descriptor = cache.resolve("translation-index/live-resources.json")
+        descriptor.writeText(JSONObject(descriptor.readText()).put("schema", 8).toString())
+        assertNull(store.read())
+        assertNotNull(prepare(listOf("JP_BuffAbilities.json"), json).open())
+        val catalogue = Files.readAllBytes(cache.resolve("translation-index/live-fonts.bin"))
+            .toString(Charsets.UTF_8)
+        assertTrue(catalogue.contains("@buff-ability:AtkDamageMultiplier\u001fdesc"))
+        assertTrue(Files.isRegularFile(cache.resolve("patch-cache/200/0.json")))
     }
 
     @Test fun firstSessionTranslatesResourcesAsTheyArriveWithoutOriginalFilesOrRestart() {

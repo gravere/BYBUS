@@ -57,7 +57,7 @@ namespace limbus_termination { Trace trace; }
 namespace {
 
 const unsigned char kIndexMagic[] = {'L', 'Z', 'T', 'I', '1', 0};
-const uint32_t kIndexSchema = 10;
+const uint32_t kIndexSchema = 11;
 const uint32_t kMaxEntries = 1000000;
 const uint32_t kMaxStringBytes = 16 * 1024 * 1024;
 
@@ -168,6 +168,8 @@ void *g_abnormality_story_class = nullptr;
 void *g_rpg_dialogue_class = nullptr;
 void *g_rpg_dialogue_text_class = nullptr;
 void *g_buf_text_class = nullptr;
+void *g_buff_ability_text_class = nullptr;
+void *g_railway_buff_text_class = nullptr;
 void *g_battle_keyword_text_class = nullptr;
 void *g_skill_tag_text_class = nullptr;
 void *g_gift_category_text_class = nullptr;
@@ -1106,6 +1108,12 @@ void translate_object_string_fields(void *instance, bool story_dialog = false,
     if (!story_dialog && object_context.empty() && !stable_id.empty()) {
         void *klass = g_object_get_class(instance);
         if (g_buf_text_class && klass == g_buf_text_class) stable_id = "@buf:" + stable_id;
+        // Resolve templates before the game's formatter substitutes numbers or
+        // keyword names. A formatted sentence no longer has a stable source key.
+        else if (g_buff_ability_text_class && klass == g_buff_ability_text_class)
+            stable_id = "@buff-ability:" + stable_id;
+        else if (g_railway_buff_text_class && klass == g_railway_buff_text_class)
+            stable_id = "@railway-buff:" + stable_id;
         else if (g_battle_keyword_text_class && klass == g_battle_keyword_text_class)
             stable_id = "@battle-keyword:" + stable_id;
         else if (g_skill_tag_text_class && klass == g_skill_tag_text_class)
@@ -5234,6 +5242,10 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
             g_rpg_dialogue_text_class = class_from_name(image, "RPGSystem", "RpgLocDialogueText");
         if (g_buf_text_class == nullptr)
             g_buf_text_class = class_from_name(image, "", "TextData_Buf");
+        if (!g_buff_ability_text_class)
+            g_buff_ability_text_class = class_from_name(image, "", "TextData_BuffAbility");
+        if (!g_railway_buff_text_class)
+            g_railway_buff_text_class = class_from_name(image, "", "TextData_RailwayDungeonBuff");
         if (g_battle_keyword_text_class == nullptr)
             g_battle_keyword_text_class = class_from_name(image, "", "TextData_BattleKeywords");
         if (!g_skill_tag_text_class) g_skill_tag_text_class = class_from_name(image, "", "TextData_SkillTag");

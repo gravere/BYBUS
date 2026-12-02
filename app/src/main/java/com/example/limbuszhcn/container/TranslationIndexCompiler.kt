@@ -630,7 +630,7 @@ internal class TranslationIndexStore(private val root: Path) {
         const val INDEX_FILE = "index.bin"
         private const val MANIFEST_FILE = "manifest.properties"
         // 稀疏上下文只保存同文异译；完整原文必须参与键，绝不按裸 id 替换。
-        private const val INDEX_SCHEMA = 10
+        private const val INDEX_SCHEMA = 11
         private val COUNT_KEYS = listOf("uniqueEntryCount", "termEntryCount", "contextualEntryCount",
             "sourceRecordCount", "conflictCount", "dominantEntryCount", "candidateSourceFileCount", "availableSourceFileCount")
         private val INDEX_MAGIC = byteArrayOf('L'.code.toByte(), 'Z'.code.toByte(), 'T'.code.toByte(), 'I'.code.toByte(), '1'.code.toByte(), 0)
