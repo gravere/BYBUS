@@ -853,7 +853,7 @@ void *translate_managed_string(void *managed_text, const std::string &stable_id 
     // Compiler contexts disambiguate original JP fields that share those bytes.
     if (model == g_model_fields.end() && (g_live_resources || context == g_contextual_index.end())) {
         pthread_mutex_lock(&g_font_state_lock);
-        bool released_output = g_font_catalogue.contains(source);
+        bool released_output = g_recent_font_outputs.contains(source) || g_font_catalogue.contains(source);
         pthread_mutex_unlock(&g_font_state_lock);
         if (released_output) return managed_text;
     }
@@ -3234,6 +3234,7 @@ struct TextRowBinding {
 TextRowBinding g_skill_label_owner, g_material_label_owner, g_exp_gain_owner;
 TextRowBinding g_tutorial_label_owner, g_card_title_owner, g_card_upper_title_owner;
 TextRowBinding g_battle_tutorial_body_owner, g_battle_tutorial_popup_owner;
+TextRowBinding g_observation_balance_owner;
 const void *g_text_owner_info = nullptr, *g_text_margin_set_info = nullptr;
 const void *g_text_relative_bounds_info = nullptr;
 const void *g_text_vertical_get_info = nullptr, *g_text_vertical_set_info = nullptr;
@@ -3975,6 +3976,56 @@ template<size_t Slot> void replacement_language_font_state(void *owner, const vo
     });
 }
 
+limbus_managed::Registry<limbus_text_provenance::LayoutOverride<int32_t>> g_counter_layout_states(g_gc, 256);
+
+void prepare_numeric_counter_layout(void *instance, const std::string &text) {
+    const bool numeric_deduction = text.find('-') != std::string::npos &&
+            !limbus_text_provenance::explicit_line_break(text) &&
+            limbus_font_proof::numeric_display(text);
+    if (!numeric_deduction) {
+        pthread_mutex_lock(&g_font_state_lock);
+        const bool retained = g_counter_layout_states.may_contain(instance);
+        pthread_mutex_unlock(&g_font_state_lock);
+        if (!retained) return;
+    }
+    const auto id = component_id(instance);
+    if (!id) return;
+    bool measuring = false;
+    if (g_tmp_measuring_field && g_field_get_value)
+        g_field_get_value(instance, g_tmp_measuring_field, &measuring);
+    if (measuring) return;
+    limbus_text_provenance::LayoutOverride<int32_t> state;
+    pthread_mutex_lock(&g_font_state_lock);
+    const auto previous = g_counter_layout_states.find(instance, id);
+    const bool saved = previous != nullptr;
+    if (previous) state = *previous;
+    pthread_mutex_unlock(&g_font_state_lock);
+    // The original observation header combines balance and a smaller red
+    // deduction in one auto-sized field. Wrapping at the minus sign lets a
+    // three-digit deduction drop below the balance instead of fitting the row.
+    // Keep its original font, rich text, rect and auto-size limits.
+    const bool deduction = numeric_deduction &&
+            text_layout_owner(instance, g_observation_balance_owner);
+    if (!deduction && !saved) return;
+    int32_t current = 0;
+    if (!read_tmp_wrapping(instance, &current)) return;
+    if (deduction) {
+        state.observe(current);
+        const auto desired = tmp_wrapping_mode(current, false);
+        state.record(desired);
+        pthread_mutex_lock(&g_font_state_lock);
+        g_counter_layout_states.collect(8);
+        const bool retained = g_counter_layout_states.put(instance, id, state);
+        pthread_mutex_unlock(&g_font_state_lock);
+        if (retained && desired != current) write_tmp_wrapping(instance, desired);
+    } else {
+        pthread_mutex_lock(&g_font_state_lock);
+        g_counter_layout_states.take(instance, id, &state);
+        pthread_mutex_unlock(&g_font_state_lock);
+        if (state.restore(current)) write_tmp_wrapping(instance, state.original);
+    }
+}
+
 void *prepare_tmp_text(void *instance, void *managed_text, bool restore_untranslated = true) {
     void *replacement = managed_text;
     if (instance != nullptr && managed_text != nullptr && g_string_length != nullptr &&
@@ -3983,6 +4034,7 @@ void *prepare_tmp_text(void *instance, void *managed_text, bool restore_untransl
         std::string source;
         if (length >= 0 && length <= 1024 * 1024 &&
             utf16_to_utf8(g_string_chars(managed_text), length, &source)) {
+            prepare_numeric_counter_layout(instance, source);
             // TextData formatter hooks can translate before the value reaches
             // TMP_Text.  In that case the setter sees an already-Chinese string
             // and cannot use pointer inequality to know that a fallback font is
@@ -4480,6 +4532,17 @@ void replacement_tmp_parse_input(void *instance, const void *method) {
         g_original_tmp_parse_input(instance, method);
         return;
     }
+    bool measuring = false;
+    if (g_tmp_measuring_field && g_field_get_value)
+        g_field_get_value(instance, g_tmp_measuring_field, &measuring);
+    if (measuring) {
+        // GetPreferredValues shares this parser with rendering. Mutating text,
+        // font/material or localized layout here dirties the very layout being
+        // measured (notably ContentSizeFitter-driven recycled roster labels).
+        // The display setters/render pass prepare the text outside measurement.
+        g_original_tmp_parse_input(instance, method);
+        return;
+    }
     // Serialized prefab text and char-buffer inputs can bypass all string
     // setters. Read through TMP's getter at its common parsing boundary, never
     // through a guessed IL2CPP field offset. Font/layout APIs may re-enter this
@@ -4938,6 +5001,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                                         "FontSetter", "FontTypesCategorySetter", "FixedFontSetter", "PretendardFontSetter"};
     void *localized_layout_classes[2] = {}, *localized_layout_item_classes[2] = {};
     void *skill_label_class = nullptr, *material_label_class = nullptr, *rect_utility_class = nullptr, *card_title_class = nullptr;
+    void *observation_class = nullptr;
     void *exp_gauge_class = nullptr;
     const char *localized_layout_names[] = {"TextSizeByLocalize", "TextMarginByLocalize"};
     const char *localized_layout_item_names[] = {"TextChangeInfoByLocalize", "TextMarginInfoByLocalize"};
@@ -5066,6 +5130,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
         if (!skill_label_class) skill_label_class = class_from_name(image, "BattleUI.BattleUnit.SkillInfoUI", "SkillAndCoinUI");
         if (!material_label_class) material_label_class = class_from_name(image, "MainUI", "GrowthIngredientsItem");
         if (!card_title_class) card_title_class = class_from_name(image, "MainUI", "PersonalitySlotTextInfo");
+        if (!observation_class) observation_class = class_from_name(image, "MainUI", "ObservationEgoGiftUI");
         if (!exp_gauge_class) exp_gauge_class = class_from_name(image, "MainUI", "ExpGaugeUI");
         if (!rect_utility_class) rect_utility_class = class_from_name(image, "UnityEngine", "RectTransformUtility");
         for (size_t slot = 0; slot < 2; ++slot) {
@@ -5687,6 +5752,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
         g_object_get_instance_id_info = find_method_by_signature(unity_object_class, "GetInstanceID", "");
         g_object_is_alive_info = find_method_by_signature(unity_object_class, "op_Implicit", "UnityEngine.Object");
         g_original_tmp_states.set_alive(unity_object_alive);
+        g_counter_layout_states.set_alive(unity_object_alive);
         g_original_ui_states.set_alive(unity_object_alive);
         g_component_get_transform_info = component_get_transform_method;
         g_transform_get_parent_info = transform_get_parent_method;
@@ -6045,6 +6111,9 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
             g_card_upper_title_owner.target = choice_field(card_title_class, "txt_groupNameUpper", "TMPro.TextMeshProUGUI");
             if (g_card_title_owner.target) g_card_title_owner.type = type_get_object(class_get_type(card_title_class));
             if (g_card_upper_title_owner.target) g_card_upper_title_owner.type = type_get_object(class_get_type(card_title_class));
+            g_observation_balance_owner.target = choice_field(observation_class, "_currentStarlightText", "TMPro.TextMeshProUGUI");
+            if (g_observation_balance_owner.target)
+                g_observation_balance_owner.type = type_get_object(class_get_type(observation_class));
             g_skill_label_owner.target = choice_field(skill_label_class, "tmp_skillName", "TMPro.TextMeshProUGUI");
             if (g_skill_label_owner.target) g_skill_label_owner.type = type_get_object(class_get_type(skill_label_class));
             g_material_label_owner.target = choice_field(material_label_class, "tmp_name", "TMPro.TextMeshProUGUI");

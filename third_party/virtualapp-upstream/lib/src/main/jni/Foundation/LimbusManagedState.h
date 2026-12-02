@@ -62,6 +62,9 @@ public:
     Registry(GcApi &api, size_t capacity) : api_(api), capacity_(capacity) {}
     void set_alive(bool (*alive)(void *)) { alive_ = alive; }
     size_t size() const { return entries_.size(); }
+    // Fast negative lookup only; callers must still use find with the current
+    // instance ID before reading state or changing the component.
+    bool may_contain(void *object) const { return entries_.find(object) != entries_.end(); }
     void collect(size_t budget = 8) {
         size_t count = std::min(budget, sweep_.size());
         while (count--) {

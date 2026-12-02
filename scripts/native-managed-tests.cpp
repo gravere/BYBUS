@@ -348,6 +348,19 @@ int main() {
     auto rich = replacement_rich_text_one<0>(new_managed_string("使目标获得2层流血"), nullptr);
     assert(!g_font_catalogue.contains(text(rich)) && is_translated_managed_string(rich));
     assert(is_translated_managed_string(new_managed_string(text(rich)))); // copied output retains full-string proof
+    // A formatter can clone the translated Chinese result before TMP sees it.
+    // Such a copy must not receive another generic glossary pass (#103).
+    g_terms = {{"最低", "糟糕"}, {"最高", "绝佳"}};
+    rebuild_term_trie();
+    for (const auto *rating : {"最低", "最高"}) {
+        const std::string description = std::string("使体力") + rating + "的1名人格恢复5%的体力";
+        g_font_catalogue.add(description);
+        auto formatted = replacement_rich_text_one<0>(new_managed_string(description), nullptr);
+        auto cloned = new_managed_string(text(formatted));
+        assert(translate_managed_string(cloned) == cloned);
+        assert(text(cloned).find(rating) != std::string::npos);
+    }
+    g_terms.clear(); rebuild_term_trie();
     auto unverified_rich = replacement_rich_text_one<0>(new_managed_string("未知玩家正文"), nullptr);
     assert(!is_translated_managed_string(unverified_rich));
     assert(!is_translated_managed_string(new_managed_string(text(unverified_rich))));

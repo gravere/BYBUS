@@ -14,6 +14,20 @@ import kotlin.io.path.inputStream
 import kotlin.io.path.readText
 
 class TranslationIndexCompilerTest {
+    @Test fun modeRatingsCannotRewriteDescriptionsInOtherTables() {
+        val index = TranslationIndexCompiler().apply {
+            add(record("JP_ProjectGS.json", "project_gs_condition_highest", "content", "最高", "绝佳"))
+            add(record("JP_ProjectGS.json", "project_gs_condition_lowest", "content", "最低", "糟糕"))
+            add(record("JP_Bufs.json", "bleed", "name", "出血", "流血"))
+            add(record("JP_BattleKeywords.json", "hit", "content", "[命中時]", "[命中时]"))
+        }.compile("v", "archive")
+        assertEquals("绝佳", index.uniqueEntries["最高"])
+        assertEquals("糟糕", index.uniqueEntries["最低"])
+        assertNull(index.termEntries["最高"])
+        assertNull(index.termEntries["最低"])
+        assertEquals("流血", index.termEntries["出血"])
+        assertEquals("命中时", index.termEntries["命中時"])
+    }
     @Test fun reorderedGameTokensNeverBecomeGlobalGlossaryEntries() {
         val source = """{"dataList":[{"id":"test","summary":"[Laceration] [ChargeRougeAlly]"}]}"""
         val target = """{"dataList":[{"id":"test","summary":"[ChargeRougeAlly] [Laceration]"}]}"""
@@ -174,7 +188,7 @@ class TranslationIndexCompilerTest {
         assertEquals("罗生蝶", compiled.uniqueEntries["羅生蝶"])
         assertEquals("罗生蝶", compiled.termEntries["羅生蝶"])
         assertEquals("绽放E.G.O", compiled.uniqueEntries["開花E.G.O"])
-        assertEquals("绽放E.G.O", compiled.termEntries["開花E.G.O"])
+        assertNull(compiled.termEntries["開花E.G.O"]) // Ordinary UI labels remain whole-string rules.
     }
 
     @Test
@@ -189,7 +203,7 @@ class TranslationIndexCompilerTest {
         val compiled = compiler.compile("2026071001", "archive")
 
         assertEquals(mapOf("Sinner" to "罪人"), compiled.uniqueEntries)
-        assertEquals("罪人", compiled.termEntries["Sinner"])
+        assertNull(compiled.termEntries["Sinner"])
         assertEquals(4, compiled.sourceRecordCount)
         assertEquals(1, compiled.conflictCount)
         assertEquals(0, compiled.dominantEntryCount)
@@ -224,7 +238,7 @@ class TranslationIndexCompilerTest {
         val compiled = compiler.compile("2026071001", "archive")
 
         assertEquals("罪人", compiled.uniqueEntries["囚人"])
-        assertEquals("罪人", compiled.termEntries["囚人"])
+        assertNull(compiled.termEntries["囚人"])
         assertEquals("攻击前", compiled.termEntries["攻撃前"])
         assertEquals("震颤", compiled.termEntries["振動"])
         assertEquals("长姊", compiled.termEntries["長姉"])
@@ -308,7 +322,7 @@ class TranslationIndexCompilerTest {
     fun activatesImmutableBinaryIndexAndPointer() {
         val root = Files.createTempDirectory("limbus-index-test")
         val compiler = TranslationIndexCompiler().apply {
-            add(record("MainUIText.json", "1", "content", "Sinner", "罪人"))
+            add(record("BattleKeywords.json", "1", "name", "Sinner", "罪人"))
         }
         val compiled = compiler.compile("2026071001", "archive-sha")
 

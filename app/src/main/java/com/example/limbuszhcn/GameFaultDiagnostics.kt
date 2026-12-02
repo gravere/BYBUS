@@ -19,6 +19,7 @@ internal class GameFaultDiagnostics(
     private val seen = linkedSetOf<String>()
     private var modules = ""
     private var nextModulesAt = 0L
+    private val startedAt = android.os.SystemClock.elapsedRealtime()
 
     init { pruneNativeTerminationTraces(context) }
 
@@ -41,7 +42,7 @@ internal class GameFaultDiagnostics(
         }
         val elapsed = android.os.SystemClock.elapsedRealtime()
         if (elapsed < nextModulesAt) return
-        nextModulesAt = elapsed + 60_000
+        nextModulesAt = elapsed + if (elapsed - startedAt < 30_000) 5_000 else 60_000
         val current = nativeModules()
         if (current.isNotEmpty() && current != modules) {
             modules = current
@@ -50,18 +51,49 @@ internal class GameFaultDiagnostics(
     }
 
     private fun nativeModules(): String = runCatching {
-        val allowed = setOf("libil2cpp.so", "libunity.so", "libcovault-appsec.so", "libv++_64.so", "libc.so")
         File("/proc/self/maps").bufferedReader().useLines { lines ->
-            lines.take(32768).mapNotNull { line ->
-                val parts = line.trim().split(Regex("\\s+"), limit = 6)
-                if (parts.size != 6 || 'x' !in parts[1]) return@mapNotNull null
-                val name = parts[5].substringAfterLast('/')
-                if (name !in allowed || !parts[0].matches(Regex("[0-9a-f]+-[0-9a-f]+")) ||
-                    !parts[2].matches(Regex("[0-9a-f]+"))) return@mapNotNull null
-                "$name@${parts[0]}+${parts[2]}"
-            }.take(24).joinToString(",")
+            nativeModuleSummary(lines)
         }
     }.getOrDefault("")
+}
+
+/** Keep each module represented when hooks split one ELF into many executable pages. */
+internal fun nativeModuleSummary(lines: Sequence<String>): String {
+    val allowed = setOf("libil2cpp.so", "libunity.so", "libcovault-appsec.so", "libv++_64.so", "libc.so")
+    data class Mapping(val start: Long, var end: Long, val offset: Long)
+    val groups = linkedMapOf<String, MutableList<Mapping>>()
+    for (line in lines.take(32768)) {
+        val parts = line.trim().split(Regex("\\s+"), limit = 6)
+        if (parts.size != 6 || 'x' !in parts[1]) continue
+        val name = parts[5].removeSuffix(" (deleted)").substringAfterLast('/')
+        if (name !in allowed) continue
+        val range = parts[0].split('-')
+        if (range.size != 2) continue
+        val start = range[0].toLongOrNull(16) ?: continue
+        val end = range[1].toLongOrNull(16) ?: continue
+        val offset = parts[2].toLongOrNull(16) ?: continue
+        if (start < 0 || end <= start || offset < 0) continue
+        val entries = groups.getOrPut(name) { mutableListOf() }
+        val previous = entries.lastOrNull()
+        if (previous != null && previous.end == start &&
+            start - previous.start == offset - previous.offset) previous.end = end
+        else if (entries.size < 32) entries += Mapping(start, end, offset)
+    }
+    return groups.flatMap { (name, entries) ->
+        entries.take(8).map { "$name@${it.start.toString(16)}-${it.end.toString(16)}+${it.offset.toString(16)}" } +
+            if (entries.size > 8) listOf("$name@additional_ranges") else emptyList()
+    }.joinToString(",")
+}
+
+/** Native evidence uses sparse fixed slots, so tailing it drops early event classes. */
+internal fun nativeTerminationTrace(file: File): String {
+    val content = java.io.RandomAccessFile(file, "r").use { input ->
+        val bytes = ByteArray(minOf(input.length(), 64L * 1024).toInt())
+        input.readFully(bytes)
+        String(bytes, Charsets.UTF_8)
+    }
+    val record = Regex("seq=[0-9]{1,10} unixMs=[0-9]{1,20} monoMs=[0-9]{1,20} pid=[0-9]{1,10} tid=[0-9]{1,10} event=[0-9]{1,2} value=-?[0-9]{1,20} target=-?[0-9]{1,20} caller=-?[0-9]{1,20} disposition=-?[0-9]{1,2}")
+    return record.findAll(content).take(128).joinToString("\n", postfix = "\n") { it.value }
 }
 
 internal fun requestGameFaultSnapshot(sinceMillis: Long): Bundle? =

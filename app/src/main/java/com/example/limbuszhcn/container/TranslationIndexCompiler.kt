@@ -20,7 +20,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.outputStream
 import kotlin.io.path.writeText
 
-internal const val TRANSLATION_COMPILER_REVISION = "full-locales-21"
+internal const val TRANSLATION_COMPILER_REVISION = "full-locales-22"
 internal val SOURCE_TEXT_LOCALES = listOf("jp", "en", "kr")
 
 /**
@@ -177,7 +177,12 @@ internal class TranslationIndexCompiler {
         sorted.forEach { record ->
             if (record.source == record.translation) return@forEach
             val priority = termSourcePriority(record.path)
-            if (TranslationTextPolicy.isTermField(record.field)) {
+            // A short UI value is not a glossary entry. For example, a mode's
+            // rating "最高" must not rewrite "体力最高" inside another sentence.
+            // Named entities and explicit keyword tables can supply embedded
+            // terms; other UI labels remain complete, identified translations.
+            val namedEntity = record.field in setOf("name", "shortName", "abName", "title")
+            if (TranslationTextPolicy.isTermField(record.field) && (namedEntity || priority >= 2)) {
                 val phrases = record.field in setOf("name", "shortName", "abName", "title") || priority >= 2
                 normalizedTerms(record.source, record.translation, phrases).forEach { (source, translation) ->
                     termCandidates += TermCandidate(source, translation, priority)
@@ -200,6 +205,11 @@ internal class TranslationIndexCompiler {
             val preferred = candidates.filter { candidate -> candidate.priority == highestPriority }
             val translations = preferred.groupingBy(TermCandidate::translation).eachCount()
             resolveTranslation(translations)?.let { translation ->
+                // A contextual name must not replace a different, resolved
+                // full-text spelling. Only the canonical keyword dictionary
+                // may supply that deliberate override below.
+                if (highestPriority < CANONICAL_GLOSSARY_PRIORITY &&
+                    unique[source]?.let { it != translation } == true) return@let
                 terms[source] = translation
                 if (highestPriority == CANONICAL_GLOSSARY_PRIORITY) {
                     // TMP 最终只提供字符串、没有资源 ID。发生同文异译时，以下载包的

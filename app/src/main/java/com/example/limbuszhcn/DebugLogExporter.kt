@@ -90,15 +90,17 @@ internal class DebugLogExporter(private val context: Context) {
                     java.nio.file.Files.isRegularFile(it.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
             }.sortedByDescending(File::lastModified).take(6)
             nativeTraces.forEach { file ->
-                zip.writeText("native/${file.name}", diagnosticTail(file, 32 * 1024).redactedAndBounded(32 * 1024))
+                val trace = runCatching { nativeTerminationTrace(file) }
+                    .getOrElse { "Native trace unavailable: ${it.javaClass.simpleName}\n" }
+                zip.writeText("native/${file.name}", trace.redactedAndBounded(32 * 1024))
             }
-            zip.writeText("native/termination-format.txt", "event: 0=ready 1=kill 2=raise 3=tkill 4=tgkill 5=pthread_kill 6=exit 7=libc_syscall 8=fault 9=unhandled_fault\n" +
+            zip.writeText("native/termination-format.txt", "event: 0=ready 1=kill 2=raise 3=tkill 4=tgkill 5=pthread_kill 6=exit 7=libc_syscall 8=fault 9=unhandled_fault 10=fault_return_address\n" +
                 "disposition: -1=observed_handler_entry 0=forwarded 1=existing_block 2=existing_exit_handler 3=unconsumed_fault\n" +
                 "scope: existing libc hooks only; direct kernel calls and external SIGKILL senders are not intercepted\n" +
-                "limit: first 8 records per event class per trace family (including fork children); fixed 384-byte slots; at most 6 trace files\n")
+                "limit: first 8 records per termination event; latest 8 fault PCs and 8 return addresses per trace family; fixed 384-byte slots; whole file up to 64KiB, records only, at most 6 files\n")
             zip.writeText("capture-files.txt", buildString {
                 appendLine("nativeTerminationFiles=${nativeTraces.size}")
-                nativeTraces.forEach { appendLine("native/${it.name} bytes=${it.length()} modified=${Instant.ofEpochMilli(it.lastModified())} truncated=${it.length() > 32 * 1024}") }
+                nativeTraces.forEach { appendLine("native/${it.name} bytes=${it.length()} modified=${Instant.ofEpochMilli(it.lastModified())} truncated=${it.length() > 64 * 1024}") }
                 PersistentDiagnosticLog.files(context).sortedByDescending(File::lastModified).take(MAX_PERSISTENT_LOG_FILES).forEach {
                     appendLine("persistent/${it.name} bytes=${it.length()} modified=${Instant.ofEpochMilli(it.lastModified())} truncated=${it.length() > MAX_PERSISTENT_LOG_BYTES}")
                 }

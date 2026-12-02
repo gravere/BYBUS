@@ -376,11 +376,14 @@ class MainActivity : ComponentActivity() {
         pendingLauncherRoute = false
         val generation = entryGeneration
         entryRoute = lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { resumeDesktopSession(this@MainActivity, containerRuntime) {
-                    entryVisible && entryGeneration == generation
-                } }
+            val started = android.os.SystemClock.elapsedRealtime()
+            PersistentDiagnosticLog.info(TAG, "Launcher session lookup started generation=$generation")
+            val result = DesktopSessionQuery.shared.run { mayResume ->
+                resumeDesktopSession(this@MainActivity, containerRuntime) {
+                    mayResume() && entryVisible && entryGeneration == generation
+                }
             }
+            PersistentDiagnosticLog.info(TAG, "Launcher session lookup finished elapsedMs=${android.os.SystemClock.elapsedRealtime() - started} resumed=${result.getOrDefault(false)}")
             if (isFinishing || isDestroyed || entryGeneration != generation) return@launch
             if (result.getOrDefault(false)) {
                 PersistentDiagnosticLog.info(TAG, "Launcher entry restored existing guest task before home")
