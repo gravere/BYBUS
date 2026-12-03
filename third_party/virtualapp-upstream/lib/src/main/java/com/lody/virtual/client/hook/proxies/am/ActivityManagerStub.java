@@ -70,6 +70,7 @@ public class ActivityManagerStub extends MethodInvocationProxy<MethodInvocationS
             addMethodProxy(new StaticMethodProxy("setRequestedOrientation") {
                 @Override
                 public Object call(Object who, Method method, Object... args) throws Throwable {
+                    com.lody.virtual.helper.compat.LimbusGameOrientation.rewriteRequest(method.getName(), args);
                     try {
                         return super.call(who, method, args);
                     } catch (Throwable e) {

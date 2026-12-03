@@ -70,7 +70,6 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
             "org.microg.gms.auth.signin.AuthSignInActivity";
     private static final String MICROG_LOGIN_ACTIVITY =
             "org.microg.gms.auth.login.LoginActivity";
-    private static Object sActivityClientControllerBase;
     private static Object sActivityClientControllerProxy;
     private static boolean sOplusActivityManagerFallbackAttempted;
 
@@ -183,6 +182,10 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         installOplusActivityManagerFallbackIfNeeded(activity);
         ActivityInfo info = mirror.android.app.Activity.mActivityInfo.get(activity);
         if (info != null) {
+            if (com.lody.virtual.helper.compat.LimbusGameOrientation.prepare(activity)
+                    && Build.VERSION.SDK_INT >= 31) {
+                installActivityClientProxyIfNeeded();
+            }
             // Restoring guest resources clears the stub theme. Activities without an explicit
             // theme (including microG settings) must inherit their application's theme again.
             int theme = info.getThemeResource();
@@ -218,7 +221,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         MicrogActivityIdentity.rememberLogin(activity);
         if (Build.VERSION.SDK_INT >= 31 && GMS_PACKAGE.equals(activity.getPackageName())
                 && MICROG_LOGIN_ACTIVITY.equals(activity.getClass().getName())) {
-            installActivityClientCallerProxyIfNeeded();
+            installActivityClientProxyIfNeeded();
         }
         com.lody.virtual.client.stub.GuestRuntimeService.bindForGuest();
         com.lody.virtual.helper.compat.GoogleAuthDiagnostics.activity(activity, "CREATE");
@@ -387,7 +390,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
             return;
         }
         MicrogActivityIdentity.remember(mirror.android.app.Activity.mToken.get(activity), callingActivity);
-        if (Build.VERSION.SDK_INT >= 31) installActivityClientCallerProxyIfNeeded();
+        if (Build.VERSION.SDK_INT >= 31) installActivityClientProxyIfNeeded();
         try {
             if (mirror.android.app.Activity.mCallingPackage != null) {
                 mirror.android.app.Activity.mCallingPackage.set(activity, callingPackage);
@@ -401,10 +404,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         }
     }
 
-    private static synchronized void installActivityClientCallerProxyIfNeeded() {
-        if (sActivityClientControllerProxy != null) {
-            return;
-        }
+    private static synchronized void installActivityClientProxyIfNeeded() {
         try {
             Class<?> activityClientClass = Class.forName("android.app.ActivityClient");
             Class<?> controllerInterface = Class.forName("android.app.IActivityClientController");
@@ -412,13 +412,11 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
             getController.setAccessible(true);
             Object base = getController.invoke(null);
             if (base == null || base == sActivityClientControllerProxy) {
-                sActivityClientControllerBase = base;
-                sActivityClientControllerProxy = base;
                 return;
             }
-            sActivityClientControllerBase = base;
             InvocationHandler handler = (proxy, method, args) -> {
                 String name = method.getName();
+                com.lody.virtual.helper.compat.LimbusGameOrientation.rewriteRequest(name, args);
                 if ("finishActivity".equals(name) && args != null && args.length == 4
                         && args[0] instanceof IBinder && args[3] instanceof Integer) {
                     args[3] = MicrogActivityIdentity.finishTaskMode((IBinder) args[0], (Integer) args[3]);
@@ -434,7 +432,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
                     }
                 }
                 try {
-                    return method.invoke(sActivityClientControllerBase, args);
+                    return method.invoke(base, args);
                 } catch (java.lang.reflect.InvocationTargetException error) {
                     // Keep Binder's original checked/runtime exception contract. A reflection
                     // wrapper otherwise becomes UndeclaredThrowableException at the Proxy boundary.
@@ -451,9 +449,9 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
             setController.setAccessible(true);
             setController.invoke(null, proxy);
             sActivityClientControllerProxy = proxy;
-            Log.i("LimbusVA", "Installed ActivityClient caller proxy for microG sign-in");
+            Log.i("LimbusVA", "Installed token-scoped ActivityClient proxy");
         } catch (Throwable error) {
-            Log.w("LimbusVA", "Unable to install ActivityClient caller proxy", error);
+            Log.w("LimbusVA", "Unable to install ActivityClient proxy", error);
         }
     }
 
@@ -536,6 +534,11 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         applyLimbusThreadContextClassLoader(mirror.android.app.Activity.mActivityInfo.get(activity), "callActivityOnResume");
         com.lody.virtual.helper.compat.GoogleAuthDiagnostics.activity(activity, "RESUME");
         super.callActivityOnResume(activity);
+        // A newly launched child Activity can replace ActivityClient's known controller.
+        if (com.lody.virtual.helper.compat.LimbusGameOrientation.prepare(activity)
+                && Build.VERSION.SDK_INT >= 31) {
+            installActivityClientProxyIfNeeded();
+        }
         com.lody.virtual.helper.compat.LimbusGameOrientation.apply(activity);
         Intent intent = activity.getIntent();
         if (intent != null) {
@@ -577,6 +580,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
             super.callActivityOnDestroy(activity);
         } finally {
             MicrogActivityIdentity.forget(mirror.android.app.Activity.mToken.get(activity));
+            com.lody.virtual.helper.compat.LimbusGameOrientation.forget(mirror.android.app.Activity.mToken.get(activity));
         }
     }
 

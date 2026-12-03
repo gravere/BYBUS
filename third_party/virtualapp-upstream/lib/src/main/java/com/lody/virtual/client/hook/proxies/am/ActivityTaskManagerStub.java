@@ -30,6 +30,13 @@ public class ActivityTaskManagerStub extends BinderInvocationProxy {
     @Override
     protected void onBindMethods() {
         super.onBindMethods();
+        addMethodProxy(new StaticMethodProxy("setRequestedOrientation") {
+            @Override
+            public Object call(Object who, Method method, Object... args) throws Throwable {
+                com.lody.virtual.helper.compat.LimbusGameOrientation.rewriteRequest(method.getName(), args);
+                return super.call(who, method, args);
+            }
+        });
         addMethodProxy(new MethodProxies.StartActivity());
         addMethodProxy(new MethodProxies.GetCallingActivity());
         addMethodProxy(new MethodProxies.StartActivities());
