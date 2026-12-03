@@ -74,6 +74,8 @@ README、安装说明和反馈模板使用稳定入口或提示用户填写实�
 
 发行包保留最近三个正式构建。新版本上传、校验并正式发布成功后，再删除更早的 GitHub Release 及其附件，并清理本地对应版本 APK；保留的三个版本须完整可下载。清理不改写源码提交历史，也不限制通用增量能从哪个旧版更新。旧更新器仍可通过最新 Release 获取完整包。
 
+`Keep three stable releases` 工作流在正式发布后执行，也可手动重试。它先核对保留三版的更新清单、校验文件、服务端摘要与 APK 下载，再删除较早的正式发行对象和附件；任何核对失败均停止清理。草稿、预发行、其他开发线与源码标签不在删除范围。`python scripts/prune-releases.py` 默认只预览，`--apply` 才执行清理。
+
 构建依赖由 `scripts/fetch-build-assets.py` 固定版本、大小与 SHA-256。完整构建步骤见[构建指南](building.md)。
 
 参考：[GitHub Releases API](https://docs.github.com/en/rest/releases/releases)、[Release 文件接口](https://docs.github.com/en/rest/releases/assets)、[GitHub 请求限流](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)、[Android FileProvider](https://developer.android.com/reference/androidx/core/content/FileProvider)。

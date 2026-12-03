@@ -1,0 +1,30 @@
+name: Keep three stable releases
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: stable-release-retention
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    if: github.repository == 'gravere/BYBUS' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Test release retention safeguards
+        run: python3 -m unittest discover -s scripts -p test_release_retention.py
+      - name: Verify retained downloads and remove obsolete releases
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/prune-releases.py --apply

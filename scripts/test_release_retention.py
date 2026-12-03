@@ -1,0 +1,175 @@
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import unittest
+
+spec = importlib.util.spec_from_file_location("retention", Path(__file__).with_name("prune-releases.py"))
+retention = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(retention)
+
+
+class RetentionTest(unittest.TestCase):
+    def setUp(self):
+        self.urls = {}
+        self.rows = [self.release(n) for n in range(147, 151)]
+        self.calls = []
+
+    def release(self, number):
+        tag = f"v1.0.{number}-build.{number + 56}"
+        manifest = dict(packageName="io.github.gravere.bybus", versionName=f"v1.0.{number}",
+            versionCode=number + 56, apkName="BYBUS-Android.apk", size=4096, sha256="a" * 64)
+        raw = json.dumps(manifest).encode()
+        sums = ("a" * 64 + "  BYBUS-Android.apk\n" + hashlib.sha256(raw).hexdigest() +
+                "  bybus-app-update.json\n").encode()
+        assets = []
+        for name, data in zip(retention.FILES, (b"PK" + b"x" * 254, raw, sums)):
+            url = f"https://github.com/{retention.REPO}/releases/download/{tag}/{name}"
+            self.urls[url] = data
+            assets.append(dict(name=name, size=4096 if name.endswith(".apk") else len(data),
+                state="uploaded", digest="sha256:" + ("a" * 64 if name.endswith(".apk")
+                else hashlib.sha256(data).hexdigest()), browser_download_url=url))
+        return dict(id=number, tag_name=tag, draft=False, prerelease=False,
+                    published_at="2026-12-03T00:00:00Z", assets=assets)
+
+    def api(self, path, method="GET"):
+        self.calls.append((path, method))
+        if "?per_page=100&page=" in path:
+            page = int(path.split("page=")[-1])
+            return copy.deepcopy(self.rows[(page - 1) * 100:page * 100])
+        if path.endswith("/latest"):
+            return copy.deepcopy(retention.stable_releases(self.rows)[0])
+        key = int(path.rsplit("/", 1)[1])
+        row = next(r for r in self.rows if r["id"] == key)
+        if method == "DELETE":
+            self.rows.remove(row)
+            return None
+        return copy.deepcopy(row)
+
+    def read_url(self, url, limit, headers=None):
+        data = self.urls[url]
+        if headers:
+            self.assertEqual(headers, {"Range": "bytes=0-255"})
+            return 206, {"Content-Range": "bytes 0-255/4096"}, data
+        return 200, {}, data
+
+    def assert_no_delete(self):
+        self.assertFalse(any(method == "DELETE" for _, method in self.calls))
+
+    def test_apply_keeps_three_numeric_builds_and_deletes_only_old_release_object(self):
+        result = retention.prune(self.api, self.read_url, apply=True)
+        self.assertEqual(result["deleted"], ["v1.0.147-build.203"])
+        self.assertEqual([r["id"] for r in self.rows], [148, 149, 150])
+        self.assertEqual([path for path, method in self.calls if method == "DELETE"],
+                         [retention.BASE + "/releases/147"])
+
+    def test_dry_run_validates_without_deleting(self):
+        self.assertEqual(len(retention.prune(self.api, self.read_url)["remove"]), 1)
+        self.assert_no_delete()
+
+    def test_drafts_prereleases_and_other_lines_are_untouched(self):
+        for n, field in [(151, "draft"), (152, "prerelease")]:
+            row = self.release(n)
+            row[field] = True
+            self.rows.append(row)
+        row = self.release(153)
+        row["tag_name"] = "v1.1.0-build.253"
+        self.rows.append(row)
+        retention.prune(self.api, self.read_url, apply=True)
+        self.assertEqual([r["id"] for r in self.rows], [148, 149, 150, 151, 152, 153])
+
+    def test_incomplete_or_unreachable_retained_release_prevents_any_deletion(self):
+        original = copy.deepcopy(self.rows)
+        for index in (1, 2, 3):
+            self.rows = copy.deepcopy(original)
+            self.rows[index]["assets"].pop()
+            with self.assertRaises(RuntimeError):
+                retention.prune(self.api, self.read_url, apply=True)
+            self.assert_no_delete()
+        self.rows = original
+        def unavailable(*args):
+            raise OSError("Download unavailable")
+        with self.assertRaises(OSError):
+            retention.prune(self.api, unavailable, apply=True)
+        self.assert_no_delete()
+
+    def test_manifest_or_checksum_mismatch_prevents_cleanup(self):
+        for name in ("bybus-app-update.json", "SHA256SUMS.txt"):
+            row = self.rows[-1]
+            asset = next(a for a in row["assets"] if a["name"] == name)
+            url = asset["browser_download_url"]
+            original = self.urls[url]
+            self.urls[url] = b"corrupt"
+            with self.assertRaises(RuntimeError):
+                retention.prune(self.api, self.read_url, apply=True)
+            self.assert_no_delete()
+            self.urls[url] = original
+
+    def test_other_repository_asset_url_is_rejected_before_fetch(self):
+        self.rows[-1]["assets"][0]["browser_download_url"] = "https://example.invalid/other.apk"
+        with self.assertRaisesRegex(RuntimeError, "Unexpected asset URL"):
+            retention.prune(self.api, self.read_url, apply=True)
+        self.assert_no_delete()
+
+    def test_changed_release_inventory_stops_before_deletion(self):
+        count = 0
+        def changing_api(path, method="GET"):
+            nonlocal count
+            if "?per_page=" in path:
+                count += 1
+                if count == 2:
+                    self.rows.append(self.release(151))
+            return self.api(path, method)
+        with self.assertRaisesRegex(RuntimeError, "changed during validation"):
+            retention.prune(changing_api, self.read_url, apply=True)
+        self.assert_no_delete()
+
+    def test_pagination_reads_all_releases(self):
+        self.rows = [self.release(n) for n in range(1, 103)]
+        rows = retention.list_releases(self.api)
+        self.assertEqual(len(rows), 102)
+        self.assertEqual(rows[0]["id"], 102)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_changed_retained_assets_stop_before_deletion(self):
+        count = 0
+        def changing_api(path, method="GET"):
+            nonlocal count
+            if "?per_page=" in path:
+                count += 1
+                if count == 2:
+                    self.rows[-1]["assets"][0]["digest"] = "sha256:" + "b" * 64
+            return self.api(path, method)
+        with self.assertRaisesRegex(RuntimeError, "assets changed"):
+            retention.prune(changing_api, self.read_url, apply=True)
+        self.assert_no_delete()
+
+    def test_wrong_apk_response_stops_cleanup(self):
+        def wrong_range(url, limit, headers=None):
+            if headers:
+                return 200, {}, b"not an APK"
+            return self.read_url(url, limit, headers)
+        with self.assertRaisesRegex(RuntimeError, "APK download unavailable"):
+            retention.prune(self.api, wrong_range, apply=True)
+        self.assert_no_delete()
+
+    def test_at_most_three_never_deletes_or_needs_downloads(self):
+        self.rows = self.rows[-3:]
+        result = retention.prune(self.api, lambda *args: self.fail("No cleanup needed"), apply=True)
+        self.assertEqual(result["remove"], [])
+        self.assert_no_delete()
+
+    def test_duplicate_ids_and_build_numbers_fail_closed(self):
+        self.rows.append(copy.deepcopy(self.rows[-1]))
+        with self.assertRaises(RuntimeError):
+            retention.prune(self.api, self.read_url, apply=True)
+        self.assert_no_delete()
+        self.rows.pop()
+        self.rows[0]["tag_name"] = self.rows[-1]["tag_name"].replace("v1.0.150", "v1.0.146")
+        with self.assertRaisesRegex(RuntimeError, "Duplicate stable build numbers"):
+            retention.prune(self.api, self.read_url, apply=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

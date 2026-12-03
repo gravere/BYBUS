@@ -20,3 +20,5 @@ jobs:
         run: python3 scripts/check-public-tree.py --revision HEAD
       - name: Verify publication checks
         run: python3 -m unittest discover -s scripts -p test_public_tree.py
+      - name: Verify release retention checks
+        run: python3 -m unittest discover -s scripts -p test_release_retention.py
