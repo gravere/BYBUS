@@ -13,9 +13,8 @@ internal fun GooglePaymentPane(state: LauncherUiState, onRefresh: () -> Unit,
     onEnable: () -> Unit, onSettings: () -> Unit) {
     val payment = state.googlePayment
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        GoogleAccountsSection()
         DetailActionSection("付款准备") {
-            PaymentStatusRow("Google 账号", payment?.hasAccount?.let { if (it) "已登录" else "待登录" })
-            DetailActionDivider()
             PaymentStatusRow("应用内购买", payment?.billingEnabled?.let { if (it) "已启用" else "未启用" })
             DetailActionDivider()
             PaymentStatusRow("设备注册", payment?.let {
@@ -37,7 +36,7 @@ internal fun GooglePaymentPane(state: LauncherUiState, onRefresh: () -> Unit,
             Text("若刚启用付款服务，请从 BYBUS 重新启动游戏。", color = C.Muted, style = MaterialTheme.typography.bodySmall)
         }
         DetailActionSection("账号设置") {
-            SheetAction(Glyph.Account, if (payment?.hasAccount == false) "登录 Google 账号" else "管理 Google 账号",
+            SheetAction(Glyph.Account, "登录与更多设置",
                 enabled = !state.busy, navigation = true, onClick = onSettings)
             DetailActionDivider()
             SheetAction(Glyph.Refresh, if (payment?.registrationEnabled == true && !payment.registered) "重试设备注册" else "刷新状态", enabled = !state.busy, onClick = onRefresh)

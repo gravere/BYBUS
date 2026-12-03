@@ -146,3 +146,15 @@ microG 自检申请运行时权限时，调用系统 PermissionController 必须
 及 [AssistedSignInActivity](https://github.com/microg/GmsCore/blob/v0.3.18.252432/play-services-core/src/main/kotlin/org/microg/gms/auth/signin/AssistedSignInActivity.kt)。
 诊断只保留固定阶段名称和结果是否回传，不保存请求参数、账号、令牌或完整错误消息；
 组件回传验证不等同于 Google 真实账号已完成登录。
+
+## 容器内账号移除
+
+账号列表与移除直接使用 BYBUS 的虚拟账号管理服务，固定为容器用户 0 和 `com.google` 类型，
+不读取或删除手机系统账号，不以设备注册、联网或有效登录凭据作为前提。账号名称仅存在于
+当前管理页面内存，不进入首页状态、持久设置或诊断日志；每次返回页面重新读取。
+
+microG 的 [AccountDetailsFragment](https://github.com/microg/GmsCore/blob/v0.3.18.252432/play-services-core/src/main/kotlin/org/microg/gms/ui/AccountDetailsFragment.kt)
+将同步设置交给 Android 系统，而系统无法管理 BYBUS 容器账号，因此 BYBUS 提供独立移除入口。
+只有用户选定账号并确认后才删除该条记录。保存失败恢复内存中的原记录；成功后清除相同
+用户、类型和名称的临时令牌与可见性记录，并广播账号变更。旧认证请求持有原账号记录身份，
+删除或重新添加后不接收旧请求回传，避免将已删除账号重新写回。

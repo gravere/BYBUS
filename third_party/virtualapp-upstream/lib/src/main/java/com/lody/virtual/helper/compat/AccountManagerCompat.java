@@ -3,12 +3,31 @@ package com.lody.virtual.helper.compat;
 import android.accounts.AccountManager;
 
 import java.util.Map;
+import java.util.List;
+import java.util.function.Predicate;
 
 /**
  * @author Lody
  */
 
 public class AccountManagerCompat {
+
+    /** Call under the owner's lock. A failed durable save must leave memory unchanged too. */
+    public static <T> T removeAndSave(List<T> records, Predicate<T> matches, Runnable save) {
+        if (records == null) return null;
+        for (int i = 0; i < records.size(); i++) {
+            T record = records.get(i);
+            if (!matches.test(record)) continue;
+            records.remove(i);
+            try { save.run(); }
+            catch (RuntimeException | Error failure) {
+                records.add(i, record);
+                throw failure;
+            }
+            return record;
+        }
+        return null;
+    }
 
     /** One credential can be cached under several scopes; revoke every matching value. */
     public static boolean removeStoredToken(Map<String, String> tokens, String revokedToken) {

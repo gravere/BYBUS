@@ -176,8 +176,12 @@ public class VAccountManager {
     }
 
     public boolean removeAccountExplicitly(Account account) {
+        return removeAccountExplicitly(VUserHandle.myUserId(), account);
+    }
+
+    public boolean removeAccountExplicitly(int userId, Account account) {
         try {
-            return getService().removeAccountExplicitly(VUserHandle.myUserId(), account);
+            return getService().removeAccountExplicitly(userId, account);
         } catch (RemoteException e) {
             return VirtualRuntime.crash(e);
         }

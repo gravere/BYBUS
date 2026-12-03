@@ -227,6 +227,15 @@ public class VAccountManagerService extends IAccountManager.Stub {
         final boolean billingAuthorization = MicrogBillingIdentityPolicy.isBillingAuthorization(
                 callerPkg, account.type, authTokenType);
 
+        // Removal/re-addition must invalidate older in-flight authentication results.
+        final VAccount requestedRecord;
+        synchronized (accountsByUserId) { requestedRecord = getAccount(userId, account); }
+        if (requestedRecord == null) {
+            try { response.onError(ERROR_CODE_BAD_ARGUMENTS, "Account no longer exists"); }
+            catch (RemoteException ignored) { }
+            return;
+        }
+
         loginOptions.putInt(AccountManager.KEY_CALLER_UID, VBinder.getCallingUid());
         loginOptions.putInt(AccountManager.KEY_CALLER_PID, VBinder.getCallingPid());
         if (notifyOnAuthFailure) {
@@ -278,54 +287,60 @@ public class VAccountManagerService extends IAccountManager.Stub {
             @Override
             public void onResult(Bundle result) throws RemoteException {
                 if (result != null) {
-                    String authToken = result.getString(AccountManager.KEY_AUTHTOKEN);
-                    if (billingAuthorization) {
-                        LimbusBillingDiagnostics.record("event=billing_auth cached=0 token_present="
-                                + (TextUtils.isEmpty(authToken) ? 0 : 1) + " interaction_required="
-                                + (result.getParcelable(AccountManager.KEY_INTENT) != null ? 1 : 0));
-                    }
-                    if (authToken != null) {
-                        String name = result.getString(AccountManager.KEY_ACCOUNT_NAME);
-                        String type = result.getString(AccountManager.KEY_ACCOUNT_TYPE);
-                        if (TextUtils.isEmpty(type) || TextUtils.isEmpty(name)) {
-                            onError(AccountManager.ERROR_CODE_INVALID_RESPONSE,
-                                    "the type and name should not be empty");
+                    synchronized (accountsByUserId) {
+                        if (getAccount(userId, account) != requestedRecord) {
+                            onError(ERROR_CODE_BAD_ARGUMENTS, "Account changed during authentication");
                             return;
                         }
-                        if (!customTokens) {
-                            synchronized (accountsByUserId) {
-                                VAccount account = getAccount(userId, name, type);
-                                if (account == null) {
-                                    List<VAccount> accounts = accountsByUserId.get(userId);
-                                    if (accounts == null) {
-                                        accounts = new ArrayList<>();
-                                        accountsByUserId.put(userId, accounts);
-                                    }
-                                    account = new VAccount(userId, new Account(name, type));
-                                    accounts.add(account);
-                                    try { saveAllAccounts(); }
-                                    catch (IllegalStateException failure) {
-                                        accounts.remove(account);
-                                        onError(AccountManager.ERROR_CODE_REMOTE_EXCEPTION, failure.getMessage());
-                                        return;
+                        String authToken = result.getString(AccountManager.KEY_AUTHTOKEN);
+                        if (billingAuthorization) {
+                            LimbusBillingDiagnostics.record("event=billing_auth cached=0 token_present="
+                                    + (TextUtils.isEmpty(authToken) ? 0 : 1) + " interaction_required="
+                                    + (result.getParcelable(AccountManager.KEY_INTENT) != null ? 1 : 0));
+                        }
+                        if (authToken != null) {
+                            String name = result.getString(AccountManager.KEY_ACCOUNT_NAME);
+                            String type = result.getString(AccountManager.KEY_ACCOUNT_TYPE);
+                            if (TextUtils.isEmpty(type) || TextUtils.isEmpty(name)) {
+                                onError(AccountManager.ERROR_CODE_INVALID_RESPONSE,
+                                        "the type and name should not be empty");
+                                return;
+                            }
+                            if (!customTokens) {
+                                synchronized (accountsByUserId) {
+                                    VAccount account = getAccount(userId, name, type);
+                                    if (account == null) {
+                                        List<VAccount> accounts = accountsByUserId.get(userId);
+                                        if (accounts == null) {
+                                            accounts = new ArrayList<>();
+                                            accountsByUserId.put(userId, accounts);
+                                        }
+                                        account = new VAccount(userId, new Account(name, type));
+                                        accounts.add(account);
+                                        try { saveAllAccounts(); }
+                                        catch (IllegalStateException failure) {
+                                            accounts.remove(account);
+                                            onError(AccountManager.ERROR_CODE_REMOTE_EXCEPTION, failure.getMessage());
+                                            return;
+                                        }
                                     }
                                 }
                             }
-                        }
-                        long expiryMillis = result.getLong(
-                                AccountManagerCompat.KEY_CUSTOM_TOKEN_EXPIRY, 0L);
-                        if (customTokens
-                                && expiryMillis > System.currentTimeMillis()) {
-                            AuthTokenRecord record = new AuthTokenRecord(userId, account, authTokenType, callerPkg, authToken, expiryMillis);
-                            synchronized (authTokenRecords) {
-                                authTokenRecords.remove(record);
-                                authTokenRecords.add(record);
+                            long expiryMillis = result.getLong(
+                                    AccountManagerCompat.KEY_CUSTOM_TOKEN_EXPIRY, 0L);
+                            if (customTokens
+                                    && expiryMillis > System.currentTimeMillis()) {
+                                AuthTokenRecord record = new AuthTokenRecord(userId, account, authTokenType, callerPkg, authToken, expiryMillis);
+                                synchronized (authTokenRecords) {
+                                    authTokenRecords.remove(record);
+                                    authTokenRecords.add(record);
+                                }
                             }
                         }
-                    }
-                    Intent intent = result.getParcelable(AccountManager.KEY_INTENT);
-                    if (intent != null && notifyOnAuthFailure && !customTokens) {
-                        // TODO: send Signin error Notification
+                        Intent intent = result.getParcelable(AccountManager.KEY_INTENT);
+                        if (intent != null && notifyOnAuthFailure && !customTokens) {
+                            // TODO: send Signin error Notification
+                        }
                     }
                 }
                 super.onResult(result);
@@ -737,22 +752,28 @@ public class VAccountManagerService extends IAccountManager.Stub {
     }
 
     private boolean removeAccountInternal(int userId, Account account) {
-        List<VAccount> accounts = accountsByUserId.get(userId);
-        if (accounts != null) {
-            Iterator<VAccount> iterator = accounts.iterator();
-            while (iterator.hasNext()) {
-                VAccount vAccount = iterator.next();
-                if (userId == vAccount.userId
-                        && TextUtils.equals(vAccount.name, account.name)
-                        && TextUtils.equals(account.type, vAccount.type)) {
-                    iterator.remove();
-                    saveAllAccounts();
-                    sendAccountsChangedBroadcast(userId);
-                    return true;
-                }
+        final boolean removed;
+        synchronized (accountsByUserId) {
+            removed = AccountManagerCompat.removeAndSave(accountsByUserId.get(userId),
+                    value -> userId == value.userId && account.name.equals(value.name)
+                            && account.type.equals(value.type), this::saveAllAccounts) != null;
+            synchronized (authTokenRecords) {
+                authTokenRecords.removeIf(record -> record.userId == userId && account.equals(record.account));
             }
         }
-        return false;
+        synchronized (accountsVisibilitiesByUserId) {
+            try {
+                AccountManagerCompat.removeAndSave(accountsVisibilitiesByUserId.get(userId),
+                        value -> userId == value.userId && account.name.equals(value.name)
+                                && account.type.equals(value.type), this::saveAllAccountVisibilities);
+            } catch (RuntimeException failure) {
+                // The account/credentials are already durably gone. This metadata
+                // contains only app visibility; report cleanup failure without names.
+                VLog.w(TAG, "Account visibility cleanup failed: %s", failure.getClass().getSimpleName());
+            }
+        }
+        if (removed) sendAccountsChangedBroadcast(userId);
+        return removed;
     }
 
 
