@@ -220,10 +220,11 @@ public class HCallbackStub implements Handler.Callback, IInjector {
                 token,
                 false
         );
-        if (info.screenOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+        int gameOrientation = com.lody.virtual.helper.compat.LimbusGameOrientation.resolve(info);
+        if (gameOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
             try {
                 IActivityManager.setRequestedOrientation.call(ActivityManagerNative.getDefault.call(),
-                        token, info.screenOrientation);
+                        token, gameOrientation);
             } catch (Throwable e) {
                 e.printStackTrace();
             }

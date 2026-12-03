@@ -189,7 +189,8 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
             if (theme != 0) {
                 activity.setTheme(theme);
             }
-            if (activity.getRequestedOrientation() == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            if (!com.lody.virtual.helper.compat.LimbusGameOrientation.apply(activity)
+                    && activity.getRequestedOrientation() == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                     && info.screenOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
                 if (activity.getRequestedOrientation() != info.screenOrientation) {
                     ActivityManagerCompat.setActivityOrientation(activity, info.screenOrientation);
@@ -222,6 +223,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         com.lody.virtual.client.stub.GuestRuntimeService.bindForGuest();
         com.lody.virtual.helper.compat.GoogleAuthDiagnostics.activity(activity, "CREATE");
         super.callActivityOnCreate(activity, icicle);
+        com.lody.virtual.helper.compat.LimbusGameOrientation.apply(activity);
         com.lody.virtual.helper.compat.MicrogActivityInsets.apply(activity);
         prepareMicrogLoginWebView(activity);
     }
@@ -534,6 +536,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         applyLimbusThreadContextClassLoader(mirror.android.app.Activity.mActivityInfo.get(activity), "callActivityOnResume");
         com.lody.virtual.helper.compat.GoogleAuthDiagnostics.activity(activity, "RESUME");
         super.callActivityOnResume(activity);
+        com.lody.virtual.helper.compat.LimbusGameOrientation.apply(activity);
         Intent intent = activity.getIntent();
         if (intent != null) {
             Bundle bundle = intent.getBundleExtra("_VA_|_sender_");

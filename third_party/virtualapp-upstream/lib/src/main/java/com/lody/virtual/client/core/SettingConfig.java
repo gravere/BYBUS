@@ -24,6 +24,9 @@ import com.lody.virtual.helper.compat.NotificationChannelCompat;
  * @author Lody
  */
 public abstract class SettingConfig {
+    /** -1 preserves the game's manifest. Read once per game process by the host. */
+    public int getLimbusGameOrientation() { return ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED; }
+
     public void onContainerRuntimeEvent(com.lody.virtual.helper.compat.ContainerRuntimeEvent event, int value) { }
 
     public void onLimbusApplicationCreated(android.app.Application application) { }

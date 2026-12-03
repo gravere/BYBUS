@@ -28,7 +28,7 @@ internal fun LauncherDetails(page: String, state: LauncherUiState,
     onMigration: () -> Unit, onRepair: () -> Unit, onClearData: () -> Unit,
     onGoogleSettings: () -> Unit,
     onRefresh: () -> Unit, onAbout: () -> Unit, onAi: () -> Unit = {}, onCoverage: () -> Unit = {}, onProject: () -> Unit = {},
-    onDesktopIcon: () -> Unit = {}) {
+    onDesktopIcon: () -> Unit = {}, onGameOrientation: () -> Unit = {}) {
     val enabled = !state.busy
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         when (page) {
@@ -44,6 +44,8 @@ internal fun LauncherDetails(page: String, state: LauncherUiState,
                 }
                 DetailActionSection("游戏与账号") {
                     SheetAction(Glyph.Gamepad, "游戏更新", navigation = true, onClick = onGameStore)
+                    DetailActionDivider()
+                    SheetAction(Glyph.Rotate, "游戏方向", navigation = true, onClick = onGameOrientation)
                     DetailActionDivider()
                     SheetAction(Glyph.Account, "Google 账号与付款", enabled, navigation = true, onClick = onGoogleSettings)
                     DetailActionDivider()

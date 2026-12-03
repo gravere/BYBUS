@@ -89,6 +89,11 @@ class LimbusZhCNApplication : Application() {
     ) : SettingConfig() {
         private var notices: com.example.limbuszhcn.translation.NoticeRuntime? = null
         private var liveTranslation: com.example.limbuszhcn.container.LiveResourceTranslator? = null
+        private val gameOrientation by lazy {
+            com.example.limbuszhcn.container.GameOrientationStore(VirtualCore.get().context.filesDir.toPath()).read().androidValue
+        }
+
+        override fun getLimbusGameOrientation(): Int = gameOrientation
 
         override fun onContainerRuntimeEvent(event: com.lody.virtual.helper.compat.ContainerRuntimeEvent, value: Int) {
             PersistentDiagnosticLog.info("ContainerLifecycle", "stage=${event.name} value=$value")

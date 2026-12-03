@@ -2,6 +2,11 @@
   "schema": 1,
   "versions": [
     {
+      "versionCode": 205,
+      "versionName": "v1.0.149",
+      "notes": "- 新增：游戏方向设置，可选择自动横屏、横屏或反向横屏。"
+    },
+    {
       "versionCode": 204,
       "versionName": "v1.0.148",
       "notes": "- 修复：折射轨道二号线复刻的部分敌我增益说明未汉化。"

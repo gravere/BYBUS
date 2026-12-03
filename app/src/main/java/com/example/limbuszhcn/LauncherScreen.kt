@@ -215,6 +215,8 @@ internal fun LauncherScreen(
                             readCount = translationActions.coverageCount, onSelected = { request ->
                                 requestedAiScope = null; requestedAiEntries = null; requestedCoverage = request; openChild("ai-translation")
                             })
+                    } else if (active == "game-orientation") {
+                        GameOrientationPane()
                     } else if (active == "desktop-icon") {
                         DesktopIconPane()
                     } else if (active == "repair") {
@@ -257,6 +259,7 @@ internal fun LauncherScreen(
                             onMigration = onMigration, onRepair = { openChild("repair") },
                             onClearData = { openChild("clear-data") },
                             onDesktopIcon = { openChild("desktop-icon") },
+                            onGameOrientation = { openChild("game-orientation") },
                             onExport = { close(); onExport() }, onSettings = { close(); onSettings() },
                             onGoogleSettings = { openChild("google"); onCheckGooglePayment() },
                             onRefresh = { if (active != "status") close(); onRefresh() }, onAbout = { openChild("about") })
