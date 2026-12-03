@@ -1,0 +1,98 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONObject
+
+/** Apply the frozen explicit team through the normal formation UI, then verify participants. */
+internal object CruiseFormation {
+    private fun portraits(f:CruiseFrame)=CruisePlanRunner.data(f,"MainUI.FormationPersonalityUI")
+        .filter{it.optBoolean("hasData")}
+
+    private fun target(s:JSONObject,f:CruiseFrame,m:JSONObject):Int? {
+        val items=portraits(f)
+        val maximum=m.optInt("maximum",-1)
+        if(maximum !in 1..12||items.isEmpty()||items.size>12||items.any{!it.has("selected")||!it.has("blocked")})return null
+        if(items.count{it.optBoolean("selected")}!=m.optInt("selectedCount",-1))return null
+        if(m.has("dataSelectedCount")&&m.getInt("dataSelectedCount")!=m.optInt("selectedCount",-1))return null
+        desired(s,f,maximum)?.let {wanted->
+            if(wanted.isEmpty()||wanted.any{id->items.none{it.optInt("identity")==id}})return null
+            return wanted.size
+        }
+        return minOf(maximum,items.count{it.optBoolean("selected")||(!it.optBoolean("blocked")&&CruisePlanRunner.button(f,it,"select")!=null)})
+    }
+    private fun desired(s:JSONObject,f:CruiseFrame,maximum:Int):List<Int>? {
+        if(maximum !in 1..12)return null
+        val team=s.optJSONObject("teamSnapshot")?:JSONObject()
+        val wanted=CruiseSinners.identities(team,portraits(f),maximum)?:return null
+        val formation=CruisePlanRunner.data(f,"MainUI.FormationUIPanel").singleOrNull()
+        val step=s.optJSONObject("plan")?.optJSONArray("steps")?.optJSONObject(s.optInt("planStep"))
+        if(step?.optString("job")=="Mirror"&&formation?.optBoolean("battle")==true&&
+            formation.optBoolean("mirrorFormation")&&formation.has("showDeck")&&!formation.getBoolean("showDeck")&&
+            step.optJSONObject("options")?.optJSONObject("strategy")?.optBoolean("useAvailableSubstitutes")==true)
+            return CruiseSinners.withAvailableSubstitutes(wanted,portraits(f))
+        return wanted
+    }
+    private fun ordered(items:List<JSONObject>):List<JSONObject>? {
+        val selected=items.filter{it.optBoolean("selected")}
+        if(selected.any{!it.has("order")}||selected.map{it.optInt("order")}.distinct().size!=selected.size)return null
+        return selected.sortedBy{it.optInt("order")}
+    }
+    fun ready(s:JSONObject,f:CruiseFrame,m:JSONObject):Boolean {
+        if(s.optString("status")=="paused"||!CruiseTeamApply.matches(s,f))return false
+        val target=runCatching{target(s,f,m)}.getOrNull()?:return false
+        val wanted=runCatching{desired(s,f,m.optInt("maximum"))}.getOrNull()
+        if(wanted!=null&&ordered(portraits(f))?.map{it.optInt("identity")}!=wanted)return false
+        val ready=target>0&&m.optInt("selectedCount")==target&&m.optBoolean("canStart")
+        if(ready){s.remove("teamApplyWait");s.remove("appliedTeamCode")}
+        return ready
+    }
+    fun select(s:JSONObject,f:CruiseFrame,m:JSONObject,now:Long):CruiseBattle.Action? {
+        if(!CruiseTeamApply.matches(s,f))return CruiseTeamApply.next(s,f,m,now)
+        // The game can restore its party before refreshing the visible encounter formation.
+        // Refresh once with a normal toggle, then let the ordinary ordered selection converge.
+        val items=portraits(f)
+        val dataCount=m.optInt("dataSelectedCount",-1)
+        if(m.optInt("selectedCount",-1)==0 && dataCount in 1..12 && m.has("canStart") &&
+            !m.getBoolean("canStart") && m.has("instance") && m.has("stage") &&
+            m.optInt("maximum",-1) in dataCount..12 && items.size in dataCount..12 &&
+            items.all{it.has("selected")&&it.has("blocked")} && items.count{it.getBoolean("selected")}==dataCount) {
+            val key="${f.pid}:${m.getInt("instance")}:${m.getInt("stage")}"
+            if(s.optString("formationRefresh")!=key) {
+                val wanted=try{desired(s,f,m.getInt("maximum"))}catch(e:IllegalArgumentException){
+                    return CruisePlanRunner.stop(s,e.message?:"编队设置无效")
+                }
+                val last=ordered(items)?.lastOrNull{!it.getBoolean("blocked") &&
+                    (wanted==null||it.getInt("identity") in wanted)}
+                val control=last?.let{CruisePlanRunner.button(f,it,"select")}
+                if(control!=null) {
+                    s.put("formationRefresh",key)
+                    return CruisePlanRunner.send(s,f,control,"刷新参战选择",now)
+                }
+            }
+            return CruisePlanRunner.waitOrPause(s,now,"等待编队人数核对")
+        }
+        val target=try{target(s,f,m)}catch(e:IllegalArgumentException){return CruisePlanRunner.stop(s,e.message?:"编队设置无效")}
+            ?:return CruisePlanRunner.waitOrPause(s,now,"等待编队人数核对")
+        if(target<=0)return CruisePlanRunner.stop(s,"没有可参战的队员，已暂停")
+        val wanted=desired(s,f,m.optInt("maximum"))
+        if(wanted!=null) {
+            val current=portraits(f)
+            val sequence=ordered(current)?:return CruisePlanRunner.waitOrPause(s,now,"等待核对上场顺序")
+            val prefix=sequence.map{it.optInt("identity")}.zip(wanted).takeWhile{(a,b)->a==b}.size
+            // Remove the tail in reverse order, preserving an already-correct prefix. This also
+            // handles the same members being selected in a different order without reselect loops.
+            val remove=sequence.lastOrNull()?.takeIf{sequence.size>prefix}
+            val add=if(prefix<wanted.size)current.singleOrNull{it.optInt("identity")==wanted[prefix]&&!it.optBoolean("selected")} else null
+            val change=remove?:add
+            if(change!=null) {
+                if(change.optBoolean("blocked"))return CruisePlanRunner.stop(s,"所选队员当前无法参战，未换用其他队员")
+                val signature=sequence.joinToString(","){"${it.optInt("identity")}:${it.optInt("order")}"}
+                if(s.optString("formationSelection")!=signature){s.put("formationSelection",signature);s.remove("planNavigation")}
+                return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,change,"select"),"核对所选参战队员",now)
+            }
+        }
+        if(m.optInt("selectedCount")>=target)return CruisePlanRunner.waitOrPause(s,now,"等待编队确认")
+        val next=portraits(f).filter{!it.optBoolean("selected")&&!it.optBoolean("blocked")}
+            .sortedBy{it.optInt("index")}.firstNotNullOfOrNull{CruisePlanRunner.button(f,it,"select")}
+        return CruisePlanRunner.send(s,f,next,"选择参战队员 · ${m.optInt("selectedCount")+1}/$target",now)
+    }
+}

@@ -1,0 +1,90 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class CruiseThemeRefreshTest {
+    private val strategy=MirrorStrategy(themeWeights=mapOf(100 to -10),themeRefreshLimit=2)
+    private val theme=JSONObject().put("type","MirrorDungeonSelectThemeItemUI").put("theme",100).put("normal",true).put("select",1).put("cardHeight",300)
+    private fun frame(left:String="7/7",floor:Int=2,generation:Long=4,cards:Boolean=true):CruiseFrame {
+        val models=JSONArray().put(JSONObject().put("type","MirrorDungeonSelectThemeUIPanel").put("refresh",2).put("refreshCount",left))
+            .put(JSONObject().put("type","Dungeon.Mirror.MirrorDungeonUIManager").put("floor",floor))
+        if(cards)models.put(theme)
+        return CruiseFrame(17,generation,3000,1200,800,
+            listOf(CruiseControl(1,"Theme/Card",listOf("卡包"),300.0,300.0,"mirror_theme"),CruiseControl(2,"Theme/Refresh",emptyList(),1000.0,100.0)),
+            "theme",JSONObject().put("models",models))
+    }
+    private fun next(s:JSONObject,f:CruiseFrame,now:Long=3000,p:MirrorStrategy=strategy)=CruiseThemes.next(s,f,
+        CruisePlanRunner.data(f,"MirrorDungeonSelectThemeItemUI"),p,false,now)
+    @Test fun bonusRefreshCountersAreAcceptedWithoutAssumingThreeOrOneDigit() {
+        assertEquals(7 to 7,CruiseThemes.refreshCount("<color=#fff>7</color> / 7"))
+        assertEquals(10 to 12,CruiseThemes.refreshCount("10/12"))
+        assertNull(CruiseThemes.refreshCount("7/3"));assertNull(CruiseThemes.refreshCount("3"))
+        val s=JSONObject();assertEquals(2,next(s,frame())?.control?.id)
+        assertEquals(7,s.getJSONObject("themeRefreshTx").getInt("before"))
+    }
+    @Test fun waitsThroughEmptyAnimationAndCountsOnlyOneConfirmedDebit() {
+        val s=JSONObject();next(s,frame())
+        assertNull(next(s,frame(cards=false,generation=5),4000))
+        assertTrue(s.has("themeRefreshTx"));assertEquals(0,s.optInt("themeRefreshUsed"))
+        assertEquals(2,next(s,frame("6/7",generation=6),5000)?.control?.id)
+        assertEquals(1,s.getInt("themeRefreshUsed"))
+        assertNull(next(s,frame("6/7",generation=7),6000))
+        assertEquals(1,next(s,frame("5/7",generation=8),7000)?.control?.id)
+        assertEquals(2,s.getInt("themeRefreshUsed"));assertFalse(s.has("themeRefreshTx"))
+    }
+    @Test fun temporaryMissingCardsDoNotRestorePerFloorAllowance() {
+        val s=JSONObject();val one=strategy.copy(themeRefreshLimit=1)
+        next(s,frame(),p=one)
+        assertEquals(1,next(s,frame("6/7",generation=5),4000,one)?.control?.id)
+        assertNull(next(s,frame("6/7",cards=false,generation=6),5000,one))
+        s.remove("planNavigation")
+        // The card was already selected after the debit. An empty animation frame
+        // must neither refresh again nor replay its still-unconfirmed drag.
+        assertNull(next(s,frame("6/7",generation=7),6000,one))
+        assertEquals(1,s.getInt("themeRefreshUsed"))
+        s.remove("planNavigation")
+        assertEquals(2,next(s,frame(floor=3,generation=8),7000,one)?.control?.id)
+        assertEquals(0,s.getInt("themeRefreshUsed"))
+    }
+    @Test fun uncertainDebitAndDifferentFloorNeverRepeatRefresh() {
+        val s=JSONObject();next(s,frame())
+        assertNull(next(s,frame("5/7",generation=5),125001))
+        assertEquals("paused",s.optString("status"));assertTrue(s.has("themeRefreshTx"))
+        val changed=JSONObject();next(changed,frame())
+        assertNull(next(changed,frame("6/7",floor=3,generation=5),4000))
+        assertEquals("paused",changed.optString("status"));assertEquals(0,changed.optInt("themeRefreshUsed"))
+    }
+    @Test fun missingCounterDoesNotSilentlyDiscardRequestedRefresh() {
+        val s=JSONObject()
+        assertNull(next(s,frame(left="? / ?")));assertFalse(s.has("themeRefreshTx"))
+        assertNull(next(JSONObject(),frame(floor=-1)))
+        assertEquals(1,next(JSONObject(),frame(left="0 / 7"))?.control?.id)
+        assertEquals(1,next(JSONObject(),frame(left="? / ?"),p=strategy.copy(themeRefreshLimit=0))?.control?.id)
+    }
+    @Test fun hiddenLabelUsesBoundModelButNeverGuessesUnlimitedOrConflictingCounts() {
+        val panel=JSONObject().put("refreshDataText","<color=white>3</color> / 3").put("refreshAvailable",true)
+        assertEquals(3,CruiseThemes.remaining(panel))
+        panel.put("refreshCount","2/3")
+        assertNull(CruiseThemes.remaining(panel))
+        panel.remove("refreshCount");panel.put("refreshAvailable",false)
+        assertNull(CruiseThemes.remaining(panel))
+        panel.put("refreshDataText","")
+        assertEquals(0,CruiseThemes.remaining(panel))
+        panel.put("refreshAvailable",true).put("refreshCurrent",-1).put("refreshTotal",-1)
+        assertNull(CruiseThemes.remaining(panel))
+    }
+    @Test fun countLessPickerRequiresNewCardsAndUnchangedBalances() {
+        val panel=JSONObject().put("refreshAvailable",true).put("refreshDataText","").put("refreshCurrent",1).put("refreshTotal",1)
+        assertEquals(1,CruiseThemes.remaining(panel))
+        val balance=JSONObject().put("cost",2787).put("modules",40).put("lunacy",274)
+        val tx=JSONObject().put("before",1).put("balances",balance).put("offered",JSONArray(listOf(1030,1406,1408,1410)))
+        assertTrue(CruiseThemes.modelRefreshReceived(tx,panel,listOf(1030,1305,1408,1410),balance))
+        assertFalse(CruiseThemes.modelRefreshReceived(tx,panel,listOf(1030,1406,1408,1410),balance))
+        assertFalse(CruiseThemes.modelRefreshReceived(tx,panel,emptyList(),balance))
+        assertFalse(CruiseThemes.modelRefreshReceived(tx,panel,listOf(1030,1305,1408,1410),JSONObject(balance.toString()).put("cost",2737)))
+        assertFalse(CruiseThemes.modelRefreshReceived(tx,panel,listOf(1030,1305,1408,1410),null))
+    }
+}

@@ -1,0 +1,674 @@
+{
+  "schema": 1,
+  "upstream": "AALC V1.6.2",
+  "commit": "ec8aa1750f823f2c5daf76d1807282b17b968a30",
+  "TeamSetting": {
+    "team_system": {
+      "type": "int",
+      "default": 0
+    },
+    "team_number": {
+      "type": "int",
+      "default": 1
+    },
+    "shop_strategy": {
+      "type": "int",
+      "default": 0
+    },
+    "sinners_be_select": {
+      "type": "int",
+      "default": 0
+    },
+    "chosen_sinners": {
+      "type": "List[int]",
+      "default": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "sinner_order": {
+      "type": "List[int]",
+      "default": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "system_burn": {
+      "type": "bool",
+      "default": false
+    },
+    "system_bleed": {
+      "type": "bool",
+      "default": false
+    },
+    "system_tremor": {
+      "type": "bool",
+      "default": false
+    },
+    "system_rupture": {
+      "type": "bool",
+      "default": false
+    },
+    "system_poise": {
+      "type": "bool",
+      "default": false
+    },
+    "system_sinking": {
+      "type": "bool",
+      "default": false
+    },
+    "system_charge": {
+      "type": "bool",
+      "default": false
+    },
+    "system_slash": {
+      "type": "bool",
+      "default": false
+    },
+    "system_pierce": {
+      "type": "bool",
+      "default": false
+    },
+    "system_blunt": {
+      "type": "bool",
+      "default": false
+    },
+    "do_not_heal": {
+      "type": "bool",
+      "default": false
+    },
+    "do_not_buy": {
+      "type": "bool",
+      "default": false
+    },
+    "do_not_fuse": {
+      "type": "bool",
+      "default": false
+    },
+    "do_not_sell": {
+      "type": "bool",
+      "default": false
+    },
+    "do_not_enhance": {
+      "type": "bool",
+      "default": false
+    },
+    "only_aggressive_fuse": {
+      "type": "bool",
+      "default": false
+    },
+    "do_not_system_fuse": {
+      "type": "bool",
+      "default": false
+    },
+    "only_system_fuse": {
+      "type": "bool",
+      "default": false
+    },
+    "avoid_skill_3": {
+      "type": "bool",
+      "default": false
+    },
+    "prioritize_skill_3": {
+      "type": "bool",
+      "default": false
+    },
+    "re_formation_each_floor": {
+      "type": "bool",
+      "default": false
+    },
+    "normal_to_hard_floor": {
+      "type": "int",
+      "default": 0
+    },
+    "use_starlight": {
+      "type": "bool",
+      "default": false
+    },
+    "aggressive_also_enhance": {
+      "type": "bool",
+      "default": false
+    },
+    "aggressive_save_systems": {
+      "type": "bool",
+      "default": false
+    },
+    "defense_first_round": {
+      "type": "bool",
+      "default": false
+    },
+    "defense_for_solo": {
+      "type": "bool",
+      "default": false
+    },
+    "defense_for_solo_turns": {
+      "type": "int",
+      "default": 5
+    },
+    "fixed_team_use": {
+      "type": "bool",
+      "default": false
+    },
+    "fixed_team_use_select": {
+      "type": "int",
+      "default": 0
+    },
+    "reward_cards": {
+      "type": "bool",
+      "default": false
+    },
+    "reward_cards_select": {
+      "type": "int",
+      "default": 0
+    },
+    "opening_bonus": {
+      "type": "List[int]",
+      "default": [
+        1,
+        1,
+        1,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "after_level_IV": {
+      "type": "bool",
+      "default": false
+    },
+    "after_level_IV_select": {
+      "type": "int",
+      "default": 0
+    },
+    "shopping_strategy": {
+      "type": "bool",
+      "default": false
+    },
+    "shopping_strategy_select": {
+      "type": "int",
+      "default": 0
+    },
+    "opening_items": {
+      "type": "bool",
+      "default": false
+    },
+    "opening_items_select": {
+      "type": "int",
+      "default": 0
+    },
+    "opening_items_system": {
+      "type": "int",
+      "default": 0
+    },
+    "second_system": {
+      "type": "bool",
+      "default": false
+    },
+    "second_system_select": {
+      "type": "int",
+      "default": 0
+    },
+    "second_system_setting": {
+      "type": "int",
+      "default": 0
+    },
+    "second_system_action": {
+      "type": "List[int]",
+      "default": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "observe_ego_gift": {
+      "type": "bool",
+      "default": false
+    },
+    "observe_ego_gift_selected": {
+      "type": "List[str]",
+      "default": []
+    },
+    "skill_replacement": {
+      "type": "bool",
+      "default": false
+    },
+    "skill_replacement_select": {
+      "type": "int",
+      "default": 0
+    },
+    "skill_replacement_mode": {
+      "type": "int",
+      "default": 0
+    },
+    "ignore_shop": {
+      "type": "List[int]",
+      "default": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "max_keyword_refresh": {
+      "type": "int",
+      "default": 1
+    },
+    "max_normal_refresh": {
+      "type": "int",
+      "default": 1
+    },
+    "remark_name": {
+      "type": "Optional[str]",
+      "default": null
+    },
+    "use_custom_theme_pack_weight": {
+      "type": "bool",
+      "default": false
+    },
+    "use_team_code": {
+      "type": "bool",
+      "default": false
+    },
+    "team_code": {
+      "type": "str",
+      "default": ""
+    },
+    "total_mirror_time_hard": {
+      "type": "List[float]",
+      "default": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "mirror_hard_count": {
+      "type": "int",
+      "default": 0
+    },
+    "total_mirror_time_normal": {
+      "type": "List[float]",
+      "default": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "mirror_normal_count": {
+      "type": "int",
+      "default": 0
+    }
+  },
+  "ConfigModel": {
+    "config_version": {
+      "type": "int"
+    },
+    "game_title_name": {
+      "type": "str"
+    },
+    "game_process_name": {
+      "type": "str"
+    },
+    "game_path": {
+      "type": "str"
+    },
+    "after_completion_actions": {
+      "type": "List[str]"
+    },
+    "after_completion_power_action": {
+      "type": "str"
+    },
+    "keep_after_completion": {
+      "type": "bool"
+    },
+    "language_in_program": {
+      "type": "str"
+    },
+    "shutdown_hotkey": {
+      "type": "str"
+    },
+    "pause_hotkey": {
+      "type": "str"
+    },
+    "resume_hotkey": {
+      "type": "str"
+    },
+    "announcement": {
+      "type": "float"
+    },
+    "memory_protection": {
+      "type": "bool"
+    },
+    "background_click": {
+      "type": "bool"
+    },
+    "win_input_type": {
+      "type": "str"
+    },
+    "auto_hard_mirror": {
+      "type": "bool"
+    },
+    "last_auto_change": {
+      "type": "float"
+    },
+    "hard_mirror_chance": {
+      "type": "int"
+    },
+    "zoom_scale": {
+      "type": "int"
+    },
+    "window_position_x": {
+      "type": "int"
+    },
+    "window_position_y": {
+      "type": "int"
+    },
+    "theme_mode": {
+      "type": "str"
+    },
+    "autostart": {
+      "type": "bool"
+    },
+    "autodaily": {
+      "type": "bool"
+    },
+    "autodaily_task": {
+      "type": "List[bool]"
+    },
+    "autodaily_task_exit": {
+      "type": "List[bool]"
+    },
+    "autodaily_time": {
+      "type": "str"
+    },
+    "autodaily2": {
+      "type": "bool"
+    },
+    "autodaily2_task": {
+      "type": "List[bool]"
+    },
+    "autodaily2_task_exit": {
+      "type": "List[bool]"
+    },
+    "autodaily_time2": {
+      "type": "str"
+    },
+    "autodaily3": {
+      "type": "bool"
+    },
+    "autodaily3_task": {
+      "type": "List[bool]"
+    },
+    "autodaily3_task_exit": {
+      "type": "List[bool]"
+    },
+    "autodaily_time3": {
+      "type": "str"
+    },
+    "autodaily4": {
+      "type": "bool"
+    },
+    "autodaily4_task": {
+      "type": "List[bool]"
+    },
+    "autodaily4_task_exit": {
+      "type": "List[bool]"
+    },
+    "autodaily_time4": {
+      "type": "str"
+    },
+    "minimize_to_tray": {
+      "type": "bool"
+    },
+    "screenshot_interval": {
+      "type": "float"
+    },
+    "mouse_action_interval": {
+      "type": "float"
+    },
+    "mouse_down_duration": {
+      "type": "float"
+    },
+    "use_post_message": {
+      "type": "bool"
+    },
+    "resonate_with_Ahab": {
+      "type": "bool"
+    },
+    "experimental_keep_screen_awake": {
+      "type": "bool"
+    },
+    "experimental_hdr_warning": {
+      "type": "bool"
+    },
+    "simulator": {
+      "type": "bool"
+    },
+    "simulator_type": {
+      "type": "int"
+    },
+    "simulator_host": {
+      "type": "str"
+    },
+    "simulator_port": {
+      "type": "int"
+    },
+    "mumu_instance_number": {
+      "type": "int"
+    },
+    "bluestacks_instance_name": {
+      "type": "str"
+    },
+    "start_emulator_timeout": {
+      "type": "int"
+    },
+    "task_stall_timeout": {
+      "type": "int"
+    },
+    "adb_reconnect_on_error": {
+      "type": "bool"
+    },
+    "check_update": {
+      "type": "bool"
+    },
+    "update_prerelease_enable": {
+      "type": "bool"
+    },
+    "update_source": {
+      "type": "str"
+    },
+    "mirrorchyan_cdk": {
+      "type": "str"
+    },
+    "image_resource_sync": {
+      "type": "bool"
+    },
+    "image_resource_source": {
+      "type": "str"
+    },
+    "default_page": {
+      "type": "int"
+    },
+    "set_windows": {
+      "type": "bool"
+    },
+    "set_win_size": {
+      "type": "int"
+    },
+    "set_win_position": {
+      "type": "str"
+    },
+    "set_reduce_miscontact": {
+      "type": "bool"
+    },
+    "select_team_by_order": {
+      "type": "bool"
+    },
+    "daily_task": {
+      "type": "bool"
+    },
+    "set_EXP_count": {
+      "type": "int"
+    },
+    "set_thread_count": {
+      "type": "int"
+    },
+    "daily_teams": {
+      "type": "int"
+    },
+    "targeted_teaming_EXP": {
+      "type": "bool"
+    },
+    "EXP_day_1_2": {
+      "type": "int"
+    },
+    "EXP_day_3_4": {
+      "type": "int"
+    },
+    "EXP_day_5_6": {
+      "type": "int"
+    },
+    "EXP_day_7": {
+      "type": "int"
+    },
+    "targeted_teaming_thread": {
+      "type": "bool"
+    },
+    "use_continuous_combat": {
+      "type": "bool"
+    },
+    "use_continuous_combat_select": {
+      "type": "int"
+    },
+    "thread_day_1": {
+      "type": "int"
+    },
+    "thread_day_2": {
+      "type": "int"
+    },
+    "thread_day_3": {
+      "type": "int"
+    },
+    "thread_day_4": {
+      "type": "int"
+    },
+    "thread_day_5": {
+      "type": "int"
+    },
+    "thread_day_6": {
+      "type": "int"
+    },
+    "thread_day_7": {
+      "type": "int"
+    },
+    "get_reward": {
+      "type": "bool"
+    },
+    "claim_mission_rewards": {
+      "type": "bool"
+    },
+    "claim_battle_pass_rewards": {
+      "type": "bool"
+    },
+    "claim_mail_rewards": {
+      "type": "bool"
+    },
+    "buy_enkephalin": {
+      "type": "bool"
+    },
+    "set_lunacy_to_enkephalin": {
+      "type": "int"
+    },
+    "Dr_Grandet_mode": {
+      "type": "bool"
+    },
+    "skip_enkephalin": {
+      "type": "bool"
+    },
+    "mirror": {
+      "type": "bool"
+    },
+    "set_mirror_count": {
+      "type": "int"
+    },
+    "hard_mirror": {
+      "type": "int | bool"
+    },
+    "no_weekly_bonuses": {
+      "type": "int | bool"
+    },
+    "floor_3_exit": {
+      "type": "bool"
+    },
+    "infinite_dungeons": {
+      "type": "bool"
+    },
+    "save_rewards": {
+      "type": "bool"
+    },
+    "hard_mirror_single_bonuses": {
+      "type": "bool"
+    },
+    "select_event_pack": {
+      "type": "bool"
+    },
+    "skip_event_pack": {
+      "type": "bool"
+    },
+    "re_claim_rewards": {
+      "type": "bool"
+    },
+    "not_skip_whitegossypium": {
+      "type": "bool"
+    },
+    "fight_to_last_man": {
+      "type": "bool"
+    },
+    "teams_be_select_num": {
+      "type": "int"
+    },
+    "teams_be_select": {
+      "type": "List[bool]"
+    },
+    "teams_order": {
+      "type": "List[int]"
+    },
+    "teams_active_queue": {
+      "type": "List[int]"
+    },
+    "mirror_keyboard_navigation": {
+      "type": "bool"
+    },
+    "mirror_keyboard_simple_pathfinding": {
+      "type": "bool"
+    },
+    "teams": {
+      "type": "dict[str, TeamSetting]"
+    }
+  }
+}

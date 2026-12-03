@@ -1,0 +1,336 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Deterministic job execution. Input delivery and confirmed game outcomes are separate. */
+internal object CruisePlanRunner {
+    fun progress(s:JSONObject):String?=runCatching {
+        val plan=AutomationPlan.parse(s.getJSONObject("plan"));val index=s.optInt("planStep")
+        val step=plan.steps.getOrNull(index)?:return@runCatching "全部任务已完成"
+        CruiseProgress.location(s) ?: ("任务 ${index+1}/${plan.steps.size} · ${step.job.title}"+if(step.count>1)" ${s.optInt("completedInStep")}/${step.count}" else "")
+    }.getOrNull()
+    fun hasPlan(s:JSONObject)=s.optJSONObject("plan")!=null &&
+        runCatching {AutomationPlan.parse(s.getJSONObject("plan")).steps.any {it.job!=AutomationJob.Battle}}.getOrDefault(false)
+    fun ready(f:CruiseFrame)=f.controls.size>2 && !CruiseLogin.present(f)
+    fun loadingGrace(s:JSONObject):Long = if(s.optJSONObject("planTransaction")?.optString("kind")=="daily_entry" ||
+        s.has("expectedBattleEntry") || s.optBoolean("seenBattle") || s.optString("battlePhase")=="await_transition") 90_000 else 10_000
+    fun expectedBattleEntry(s:JSONObject,f:CruiseFrame):Boolean {
+        val checkpoint=s.optJSONObject("checkpoint")?:return false
+        val tx=s.optJSONObject("planTransaction")?.takeIf{it.optString("kind")=="daily_entry"}
+            ?:s.optJSONObject("expectedBattleEntry")?.takeIf{it.optInt("pid")==f.pid}?:return false
+        return checkpoint.optInt("pid")==f.pid &&
+            f.raw.optJSONObject("battle")?.optBoolean("active")==true &&
+            (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0)<=tx.optLong("at")
+    }
+    fun expectedBattleResult(s:JSONObject,f:CruiseFrame):Boolean {
+        val checkpoint=s.optJSONObject("checkpoint")?:return false
+        if(checkpoint.optInt("pid")!=f.pid || checkpoint.optInt("battle")==0 || !s.optBoolean("seenBattle") ||
+            f.raw.optJSONObject("battle")?.optBoolean("active")==true ||
+            (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0)>checkpoint.optLong("lastInputAt"))return false
+        val step=runCatching {AutomationPlan.parse(s.getJSONObject("plan")).steps.getOrNull(s.optInt("planStep"))}.getOrNull()
+        if(step?.job !in setOf(AutomationJob.Experience,AutomationJob.Thread))return false
+        val outcome=models(f,"MainUI.BattleResultUIPanel").singleOrNull()?:return false
+        // Pausing automation cannot stop an already running game animation. Recognize its
+        // completed battle, but leave victory/defeat handling and result input to daily().
+        return outcome.optBoolean("victory") != outcome.optBoolean("defeat") && control(f,outcome,"confirm")!=null
+    }
+    private fun models(f:CruiseFrame,type:String):List<JSONObject> = f.raw.optJSONArray("models")?.let {a->
+        (0 until a.length()).mapNotNull(a::optJSONObject).filter{it.optString("type")==type}
+    }.orEmpty()
+    private fun control(f:CruiseFrame,m:JSONObject?,key:String)=m?.optInt(key)?.takeIf{it!=0}?.let{id->f.controls.singleOrNull{it.id==id}}
+    private fun find(f:CruiseFrame,vararg suffix:String)=f.controls.filter {c->suffix.any{c.path.endsWith(it)}}.singleOrNull()
+    private fun pause(s:JSONObject,message:String):CruiseBattle.Action? {s.put("status","paused").put("label",message);return null}
+    private fun action(s:JSONObject,f:CruiseFrame,c:CruiseControl?,label:String,now:Long,purpose:String="plan_navigate"):CruiseBattle.Action? {
+        if(c==null)return waitOrPause(s,now,"等待页面就绪")
+        val last=s.optJSONObject("planNavigation")
+        if(last?.optString("scene")==f.scene && last.optInt("id")==c.id) {
+            val limit=if(purpose.startsWith("plan_scroll"))12_000L else CruiseWaitClock.RESPONSE_LIMIT
+            if(now-last.optLong("at")>limit)pause(s,"页面没有切换，已暂停")
+            return null
+        }
+        s.put("planNavigation",JSONObject().put("scene",f.scene).put("id",c.id).put("at",now))
+            .put("label",label)
+        s.remove("planWait")
+        return CruiseBattle.Action(c,purpose)
+    }
+    private fun complete(s:JSONObject,step:AutomationStep,count:Int=1,keepScene:Boolean=false) {
+        val done=s.optInt("completedInStep")+count
+        CruiseHistory.result(s,s.optInt("planStep"),done,done>=step.count&&!step.options.optBoolean("repeatUntilNoReward"))
+        if(done>=step.count && !step.options.optBoolean("repeatUntilNoReward"))s.put("planStep",s.optInt("planStep")+1).put("completedInStep",0)
+        else s.put("completedInStep",done)
+        for(k in listOf("planNavigation","jobState","planTransaction","jobScene","jobSceneSince","seenBattle","battlePhase","selectedCost","selectedStage","selectedAt","selectedPid","claimSent","claimObserved","rewardSection","rewardTab","rewardMission","rewardViewport","eventState","eventSince","eventGeneration","observedConstraintScore","refillConfirmed","selectedBatch","resultCount","dailyCounterState","dailyScrollState","teamApplyWait","appliedTeamCode")) {
+            if(keepScene&&done<step.count&&k in setOf("jobScene","jobSceneSince"))continue
+            s.remove(k)
+        }
+        s.remove("dailyEntryProof")
+        s.remove("planWait")
+        s.put("label","${step.job.title}已完成")
+        if(step.job==AutomationJob.Mirror) {
+            s.remove("startBuffConfirm");s.remove("startBuffSelection")
+            for(k in listOf("observationFilterReset","observationSelection","observationScroll"))s.remove(k)
+            s.put("mirrorRoundsDone",s.optInt("mirrorRoundsDone")+count)
+            for(k in listOf("mirrorRewardTx","mirrorBonusSelection","verifiedConstraintScore","mirrorEarlyExit"))s.remove(k)
+            for(k in listOf("mirrorStartFloor","mirrorStartClearedFloor","mirrorFloor","mirrorFloors","mirrorProgressPid","mirrorProgressStale","themeRefreshVisit","themeRefreshUsed","themeRefreshTx",
+                "mirrorClearedFloor","mirrorSummaryPage","themeSelection","themeDecision","shopVisit","shopProgress",
+                "constraintSelection","startBuffObservation","formationSelection","formationRefresh","verifiedGameSlot"))s.remove(k)
+        }
+    }
+    fun next(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
+        val plan=AutomationPlan.parse(s.getJSONObject("plan"))
+        val step=plan.steps.getOrNull(s.optInt("planStep"))
+        if(step==null) {s.put("status","done").put("label",s.optString("stopReason","本次任务已全部完成"));return null}
+        if(CruiseSupply.pending(s))return CruiseSupply.next(s,f,now)
+        CruiseProgress.observe(s,f)
+        if(CruiseDefeat.present(f))return CruiseDefeat.next(s,f,now)
+        if(f.raw.optJSONObject("battle")?.optBoolean("active")!=true&&
+            (data(f,"Dungeon.Mirror.MirrorDungeonUIManager").isNotEmpty()||
+                data(f,"MainUI.BattleResultUIPanel").singleOrNull()?.optBoolean("victory")==true)) {
+            s.remove("battleRetry");s.remove("battleRetries")
+        }
+        if(CruiseMirrorScenes.giftNoticePresent(f))return CruiseMirrorScenes.giftNotice(s,f,now)
+        s.remove("giftNoticeState")
+        // These informational overlays can appear on navigation even on an existing account.
+        // Their underlying controls stay alive; never try to click through them.
+        informationalClose(f)?.let { return action(s,f,it,"关闭游戏说明",now,"plan_notice") }
+        // Pause/resume leaves the immutable plan and outstanding transaction intact.
+        val battle=f.raw.optJSONObject("battle")?.optBoolean("active")==true
+        if(CruiseMirrorScenes.eventPresent(f) && step.job in setOf(AutomationJob.Experience,AutomationJob.Thread,AutomationJob.Mirror,AutomationJob.Battle))
+            return CruiseMirrorScenes.event(s,f,now)
+        for(k in listOf("eventState","eventSince","eventGeneration"))s.remove(k)
+        if(battle) {
+            s.remove("planWait")
+            if(step.job !in setOf(AutomationJob.Experience,AutomationJob.Thread,AutomationJob.Mirror,AutomationJob.Battle))
+                return pause(s,"当前正在战斗，请先结束战斗后继续任务")
+            s.put("seenBattle",true)
+            s.remove("expectedBattleEntry")
+            s.remove("formationRefresh")
+            if(s.optJSONObject("planTransaction")?.optString("kind")=="daily_entry") {
+                val tx=s.getJSONObject("planTransaction")
+                s.put("modulesUsed",s.optInt("modulesUsed")+tx.getInt("cost"));s.remove("planTransaction")
+            }
+            return CruiseBattle.next(s,f,now)
+        }
+        val dailyEntry=s.optJSONObject("planTransaction")?.takeIf{it.optString("kind")=="daily_entry"}
+        val observedResult=models(f,"MainUI.BattleResultUIPanel").singleOrNull()
+        if(dailyEntry!=null && observedResult!=null && s.optInt("selectedStage")>0 &&
+            observedResult.optInt("stage") == s.optInt("selectedStage") &&
+            observedResult.optBoolean("victory") != observedResult.optBoolean("defeat")) {
+            // The game can finish while automation is paused. Its actual result settles
+            // the entry; a delivered tap alone never proves a completed daily run.
+            s.put("seenBattle",true).put("modulesUsed",s.optInt("modulesUsed")+dailyEntry.getInt("cost"))
+            s.remove("planTransaction")
+        }
+        val entry=s.optJSONObject("planTransaction")?.takeIf{it.optString("kind")=="daily_entry"}
+            ?:s.optJSONObject("expectedBattleEntry")
+        if(entry!=null) {
+            if(CruiseWaitClock.expired(s,entry.optLong("at"),now))return pause(s,"战斗加载尚未完成，进度已保留")
+            s.put("label","正在载入战斗");return null
+        }
+        // Never act on a one-frame pool/scene transition.
+        if(s.optString("jobScene")!=f.scene) {
+            s.remove("planWait")
+            s.put("jobScene",f.scene).put("jobSceneSince",now).put("jobGeneration",f.generation);return null
+        }
+        if(f.generation<=s.optLong("jobGeneration")||now-s.optLong("jobSceneSince")<1200)return null
+        if(step.job !in setOf(AutomationJob.RefillEnergy,AutomationJob.MakeModules) &&
+            (models(f,"MainUI.ChargeEnkephalinByLunacyPanel").isNotEmpty()||models(f,"MainUI.PurchaseEnkephalinModulePanel").isNotEmpty())) {
+            val close=f.controls.singleOrNull{it.path.contains("PurchaseEnkephalinUIPopup")&&it.path.endsWith("/[Button]Cancel")}
+            return action(s,f,close,"返回任务",now)
+        }
+        if(step.job!=AutomationJob.ClaimMail) models(f,"MainUI.MailUIPopup").singleOrNull()?.let {m->
+            return action(s,f,control(f,m,"close"),"返回任务",now)
+        }
+        if(step.job !in setOf(AutomationJob.ClaimMissions,AutomationJob.ClaimPass)) models(f,"MainUI.BattlePassUIPopup").singleOrNull()?.let {m->
+            return action(s,f,control(f,m,"close"),"返回任务",now)
+        }
+        return when(step.job) {
+            AutomationJob.RefillEnergy->refill(s,f,step,now)
+            AutomationJob.MakeModules->modules(s,f,step,now)
+            AutomationJob.Experience,AutomationJob.Thread->daily(s,f,step,plan.budget,now)
+            AutomationJob.ClaimMissions,AutomationJob.ClaimPass,AutomationJob.ClaimMail->rewards(s,f,step,now)
+            AutomationJob.Mirror->CruiseMirror.next(s,f,step,now)
+            AutomationJob.Battle->CruiseBattle.next(s,f,now)
+        }
+    }
+
+    internal fun informationalClose(f:CruiseFrame):CruiseControl? {
+        val help=models(f,"Manual.ManualPanelBase").mapNotNull{control(f,it,"close")}.distinctBy{it.id}
+        if(help.size==1)return help.single()
+        return f.controls.singleOrNull {
+            it.path == "[Canvas]RatioMainUI/[Rect]PopupRoot/PersonalityLevelLimitReleaseUIPopup(Clone)/PanelGroup/PopupBase/Container/Button_OK"
+        }
+    }
+
+    private fun refill(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long)=
+        if(step.options.optString("source")=="boxes")CruiseSupply.boxes(s,f,step,now)else CruiseEnergy.refill(s,f,step,now)
+    private fun modules(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):CruiseBattle.Action? {
+        val panel=models(f,"MainUI.PurchaseEnkephalinModulePanel").singleOrNull()
+        val resources=models(f,"Cruise.UserResources").singleOrNull()
+        val outstanding=s.optJSONObject("planTransaction")
+        if(outstanding?.optString("kind")=="module" && resources?.optInt("modules",-1)==outstanding.optInt("before")+1 &&
+            resources.optInt("energy",-1) in 0..(outstanding.optInt("energy")-outstanding.optInt("cost"))) {
+            complete(s,step,keepScene=true);return null
+        }
+        if(panel==null)return energyPage(s,f,true,now)
+        val m=JSONObject(panel.toString())
+        if(resources?.has("energy")==true)m.put("energy",resources.getInt("energy"))
+        if(resources?.has("modules")==true)m.put("owned",resources.getInt("modules"))
+        if(!listOf("owned","quantity","energy","unitEnergy").all(m::has))return pause(s,"无法核对模块制作数量，未消耗体力")
+        val tx=s.optJSONObject("planTransaction")
+        if(tx!=null) {
+            if(m.getInt("owned")==tx.getInt("before")+1 && m.getInt("energy")<=tx.getInt("energy")-tx.getInt("cost")) {complete(s,step,keepScene=true);return null}
+            if(CruiseWaitClock.expired(s,tx.optLong("at"),now))return pause(s,"模块制作结果未确认，不会重复操作")
+            return null
+        }
+        val target=step.options.optInt("targetStock",0)
+        if(target>0 && m.getInt("owned")>=target) {complete(s,step.copy(count=1));return null}
+        if(m.getInt("quantity")!=1) {
+            val minimum=control(f,m,"minimum")?:return pause(s,"请将模块制作数量设为 1 后继续")
+            return action(s,f,minimum,"设置制作数量",now,"plan_counter")
+        }
+        if(m.getInt("unitEnergy")<=0)return pause(s,"无法核对制作消耗，未制作模块")
+        if(m.getInt("energy")<m.getInt("unitEnergy")) {
+            if(target>m.getInt("owned"))return pause(s,"模块还差 ${target-m.getInt("owned")} 个，体力不足")
+            complete(s,step.copy(count=1));return null
+        }
+        val button=control(f,m,"confirm")?:return pause(s,"当前不能制作模块")
+        s.put("planTransaction",JSONObject().put("kind","module").put("before",m.getInt("owned"))
+            .put("energy",m.getInt("energy")).put("cost",m.getInt("unitEnergy")).put("at",now))
+        return action(s,f,button,"制作模块 · ${s.optInt("completedInStep")+1}/${step.count}",now,"plan_module")
+    }
+    internal fun energyPage(s:JSONObject,f:CruiseFrame,modules:Boolean,now:Long):CruiseBattle.Action? {
+        val tab=f.controls.filter {it.path.contains("PurchaseEnkephalinUIPopup") &&
+            it.path.endsWith(if(modules)"/[Button]ChargeModule" else "/[Button]ChargeAsLunacy")}.singleOrNull()
+        if(tab!=null)return action(s,f,tab,if(modules)"打开模块制作" else "打开体力兑换",now)
+        val open=f.controls.filter {it.path.contains("LowerControlUIPanelLeftMenuView") && it.path.endsWith("/[Button]Stamina")}.singleOrNull()
+        return if(open!=null)action(s,f,open,"打开脑啡肽",now) else goHome(s,f,now)
+    }
+    private fun daily(s:JSONObject,f:CruiseFrame,step:AutomationStep,budget:AutomationBudget,now:Long):CruiseBattle.Action? {
+        val exp=step.job==AutomationJob.Experience
+        val outcome=models(f,"MainUI.BattleResultUIPanel").singleOrNull()
+        val result=control(f,outcome,"confirm")
+        if(s.optBoolean("seenBattle") && result!=null) {
+            if(outcome?.optBoolean("defeat")==true)return pause(s,"本次采光未通关，已暂停；不会重复消耗模块")
+            if(outcome?.optBoolean("victory")!=true)return pause(s,"尚未确认采光胜利，未计入完成次数")
+            val batch=s.optInt("selectedBatch",1)
+            val actual=outcome.optInt("progressCount",if(batch==1)1 else -1)
+            if(actual!=batch || outcome.has("stage")&&outcome.optInt("stage")!=s.optInt("selectedStage"))
+                return pause(s,"游戏返回的采光完成次数与本批不符，进度已保留")
+            s.put("jobState","result_seen").put("resultCount",actual)
+            return action(s,f,result,"结束本场采光",now)
+        }
+        if(s.optString("jobState")=="result_seen" && f.controls.none{it.path.contains("BattleResult")||it.path.contains("ResultPanel")}) {
+            complete(s,step,s.optInt("resultCount",1));return null
+        }
+        if(s.optBoolean("seenBattle"))return waitOrPause(s,now,"等待采光结算")
+        val fallbackStart=f.controls.filter {it.path.endsWith("/[Button]StartBattle") &&
+            (it.path.contains("Formation")||it.path.contains("BattleReady")||it.path.contains("BattlePrepare"))}.singleOrNull()
+        val formation=models(f,"MainUI.FormationUIPanel").singleOrNull()?.takeIf{it.optBoolean("battle")}
+        val start=if(formation?.has("start")==true)control(f,formation,"start") else fallbackStart
+        if(start!=null||formation!=null) {
+            val cost=s.optInt("selectedCost",-1)
+            if(cost<=0||s.optInt("modulesUsed").toLong()+cost>budget.maxModules)return pause(s,"无法确认模块消耗或已达到本次上限")
+            if(formation==null||!dailyCostMatches(formation,f,s.optInt("selectedStage",0),cost,exp,s.optInt("selectedBatch",1),s,now))
+                return pause(s,"当前采光关卡或消耗与计划不符，未开始战斗")
+            if(s.optInt("selectedPid")!=f.pid||(f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0)>s.optLong("selectedAt"))
+                return pause(s,"采光设置已改变，请返回关卡选择后继续")
+            if(!CruiseFormation.ready(s,f,formation))return CruiseFormation.select(s,f,formation,now)
+            if(s.optJSONObject("planTransaction")!=null)return waitOrPause(s,now,"等待进入采光战斗")
+            if(start==null)return waitOrPause(s,now,"等待编队确认")
+            s.put("planTransaction",JSONObject().put("kind","daily_entry").put("cost",cost).put("at",now))
+            return action(s,f,start,"开始${step.job.title}",now,"plan_daily_entry")
+        }
+        val choices=CruiseDaily.stages(f,exp)
+        val stage=CruiseDaily.selected(f,exp,step.options.optInt("stageNumber",1))
+        if(choices.isNotEmpty() && stage==null)return if(exp)CruiseDaily.reveal(s,f,step.options.optInt("stageNumber",1),now)
+            else pause(s,"游戏中没有所选纺锤关卡，请调整后重新开始")
+        if(stage!=null) {
+            if(!stage.optBoolean("unlocked"))return pause(s,"所选采光关卡尚未解锁")
+            if(control(f,stage,"enter")==null && exp)return CruiseDaily.reveal(s,f,step.options.optInt("stageNumber",1),now)
+            val batch=CruiseDaily.batch(step.count-s.optInt("completedInStep"),step.options.optBoolean("continuous"),CruiseDaily.counter(f,stage),stage,step.options.optInt("batchCount"))
+                ?:return waitOrPause(s,now,"等待游戏连续运行上限")
+            val counter=CruiseDaily.counter(f,stage)
+            if(stage.optInt("count",-1)!=batch || counter!=null &&
+                (counter.optBoolean("openState") || counter.optInt("count",-1)!=batch))
+                return CruiseDaily.setCount(s,f,stage,batch,now)
+            val cost=CruiseDaily.totalCost(stage,batch)
+                ?:return pause(s,"所选采光消耗尚未核对，未开始战斗")
+            if(cost<=0||s.optInt("modulesUsed").toLong()+cost>budget.maxModules)return pause(s,"本次模块上限不足，未开始采光")
+            val button=control(f,stage,"enter")?:return waitOrPause(s,now,"等待所选关卡就绪")
+            CruiseDaily.rememberEntry(s,f,stage,cost,batch,now)
+            return action(s,f,button,"选择${step.job.title} · 第 ${step.options.optInt("stageNumber",1)} 关",now)
+        }
+        if(!exp)models(f,"MainUI.ThreadDungeonItem").mapNotNull{control(f,it,"enter")}.singleOrNull()?.let {
+            return action(s,f,it,"选择纺锤关卡",now)
+        }
+        val tab=f.controls.filter {it.path.contains("RewardDungeonUIPanel") &&
+            it.path.endsWith(if(exp)"/[Button]Exp" else "/[Button]Thread")}.singleOrNull()
+        if(tab!=null)return action(s,f,tab,"打开${step.job.title}",now)
+        return goDrive(s,f,if(exp)"exp" else "thread",now)
+    }
+    private fun rewards(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):CruiseBattle.Action? =
+        CruiseRewards.next(s,f,step,now)
+
+    internal fun dailyCostMatches(formation:JSONObject?,f:CruiseFrame,stage:Int,cost:Int,exp:Boolean,batch:Int=1,s:JSONObject?=null,now:Long=f.elapsed):Boolean {
+        if(formation==null||cost<=0||batch<=0||formation.optInt("stage",-1)!=stage)return false
+        // Some daily stages store raw enkephalin in StageStaticData. The daily entry's
+        // own RequiredItem is authoritative; never assume an energy/module conversion.
+        if(formation.optBoolean("usesModules")&&formation.optInt("cost",-1).toLong()*batch==cost.toLong())return true
+        if(formation.optString("dailyKind")!=(if(exp)"exp" else "thread"))return false
+        val entries=models(f,if(exp)"MainUI.ExpDungeonItem" else "MainUI.ThreadDungeonSelectStageButton")
+            .filter{it.optInt("stage",-1)==stage}
+        if(entries.isNotEmpty())return entries.singleOrNull()?.let {
+            it.optBoolean("unlocked")&&!it.optBoolean("skip")&&CruiseDaily.totalCost(it,batch)==cost
+        }==true
+        return CruiseDaily.entryStillMatches(s,f,stage,cost,exp,batch,now)
+    }
+
+    internal fun latestDailyStage(frame:CruiseFrame,exp:Boolean):JSONObject? =
+        models(frame,if(exp)"MainUI.ExpDungeonItem" else "MainUI.ThreadDungeonSelectStageButton")
+            .filter{it.optBoolean("unlocked")&&!it.optBoolean("skip")&&it.optInt("stage")>0}
+            .maxByOrNull{it.optInt("stage")}
+
+    internal fun goHome(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
+        val energyClose=f.controls.filter{it.path.contains("PurchaseEnkephalinUIPopup")&&it.path.endsWith("/[Button]Cancel")}.singleOrNull()
+        val close=energyClose?:f.controls.filter {CruiseNavigation.reversible(it.path) &&
+            (it.path.endsWith("/[Button]Back")||it.path.endsWith("/Button_Back")||it.path.endsWith("/[Button]Cancel")||it.path.endsWith("/Button_Close")||it.path.endsWith("/[Button]Close")||it.path.endsWith("/btn_cancel"))}.singleOrNull()
+        val home=f.controls.filter{it.path.endsWith("/[Script]LowerMenuButtonSlot")}.singleOrNull()
+        val target=close?:home
+        return if(target!=null)action(s,f,target,"返回首页",now) else waitOrPause(s,now,"等待首页入口")
+    }
+    internal fun goDrive(s:JSONObject,f:CruiseFrame,target:String,now:Long):CruiseBattle.Action? {
+        val entry=f.controls.filter{when(target){
+            "mirror"->it.path.contains("EnterMirrorDungeon")
+            else->it.path.contains("EnterRewardDungeon")
+        }}.singleOrNull()
+        val drive=f.controls.filter{it.path.contains("LowerMenuButtonSlot (2)")}.singleOrNull()
+        val control=entry?:drive
+        return if(control!=null)action(s,f,control,"打开${if(target=="mirror")"镜像迷宫" else "采光"}",now) else goHome(s,f,now)
+    }
+    internal fun waitOrPause(s:JSONObject,now:Long,label:String):CruiseBattle.Action? {
+        s.put("label",label)
+        val previous=s.optJSONObject("planWait")
+        if(previous?.optString("label")!=label || now<previous.optLong("since")) {
+            s.put("planWait",JSONObject().put("label",label).put("since",now))
+        } else if(now-previous.optLong("since")>CruiseWaitClock.RESPONSE_LIMIT)pause(s,label+"，已暂停")
+        return null
+    }
+    internal fun finishStep(s:JSONObject,step:AutomationStep)=complete(s,step)
+    internal fun stopRepeating(s:JSONObject,reason:String,endTask:Boolean=false):CruiseBattle.Action? {
+        CruiseHistory.result(s,s.optInt("planStep"),s.optInt("completedInStep"),false,reason)
+        if(endTask)s.put("planStoppedAt",s.optInt("planStep"))
+        s.put("planStep",s.optInt("planStep")+1).put("completedInStep",0).put("stopReason",reason).put("label",reason)
+        if(endTask)s.put("status","ended")
+        listOf("planNavigation","planWait","mirrorRewardTx","mirrorEarlyExit").forEach(s::remove)
+        return null
+    }
+    internal fun send(s:JSONObject,f:CruiseFrame,c:CruiseControl?,label:String,now:Long,purpose:String="plan_navigate")=action(s,f,c,label,now,purpose)
+    internal fun stop(s:JSONObject,label:String)=pause(s,label)
+    internal fun data(f:CruiseFrame,type:String)=models(f,type)
+    internal fun button(f:CruiseFrame,m:JSONObject?,key:String)=control(f,m,key)
+    internal fun plainNumber(text:String):Int? {
+        val plain=text.replace(Regex("<[^>]+>"),"").replace(",","").trim()
+        return if(plain.matches(Regex("[0-9]{1,7}")))plain.toIntOrNull() else null
+    }
+}

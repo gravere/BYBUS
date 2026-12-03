@@ -1,0 +1,91 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONObject
+
+/** Resolve and freeze a real team. A theme/strategy alone never authorizes starting a run. */
+internal object CruiseTeams {
+    /** Display the requested import; never substitute another identity of the same sinner. */
+    fun displayCode(team:JSONObject):String = team.optString("_requestedCode").takeIf{it.isNotBlank()}
+        ?:team.optString("team_code").takeIf{it.isNotBlank()}?:team.optString("_gameCode")
+    /** Selecting a team never changes tasks, spending limits, difficulty or reward choices. */
+    fun selectPlan(profile: AutomationProfile, current: CruisePlanSettings): CruisePlanSettings {
+        val saved = profile.configuration.optJSONObject("_bybus_team_plan")
+            ?: profile.configuration.optJSONObject("_bybus_plan")
+        val team = resolve(profile)
+        return current.copy(
+            strategy = saved?.optJSONObject("strategy")?.let(MirrorStrategy::parse) ?: MirrorStrategy.fromAalc(team),
+            battleOptions = saved?.optJSONObject("battleOptions")?.let(CruiseBattleOptions::parse) ?: CruiseBattleOptions.fromAalc(team))
+    }
+
+    fun editorPlan(profile: AutomationProfile, selected: String?, current: CruisePlanSettings): CruisePlanSettings {
+        if(profile.id==selected)return current
+        return selectPlan(profile, current)
+    }
+    fun exportPlan(profile:AutomationProfile,selected:String?,current:CruisePlanSettings):CruisePlanSettings {
+        if(profile.id==selected)return current
+        val saved=profile.configuration.optJSONObject("_bybus_plan")?.let(CruisePlanSettings::parse)
+            ?:if(profile.kind==AalcImportKind.Configuration)CruisePlanSettings.fromAalc(profile)else current
+        return selectPlan(profile,saved)
+    }
+    /** Do not rewrite an imported AALC combination when an unrelated field is edited. */
+    fun writeOptions(source:JSONObject, plan:CruisePlanSettings):JSONObject {
+        val copy=JSONObject(source.toString())
+        val before=MirrorStrategy.fromAalc(source)
+        if(plan.strategy.skipGiftObservation)copy.put("observe_ego_gift",false)
+        if(!copy.has("shop_strategy"))copy.put("shop_strategy",0)
+        if(before.system!=plan.strategy.system || source.has("team_system"))
+            copy.put("team_system",plan.strategy.system.aalc.coerceAtLeast(0))
+        copy.put("do_not_buy",!plan.strategy.buy)
+        if(before.fusion!=plan.strategy.fusion) copy
+            .put("shop_strategy",plan.strategy.fusion.aalcShopStrategy())
+            .put("do_not_fuse",plan.strategy.fusion==FusionPolicy.Off)
+            .put("only_system_fuse",plan.strategy.fusion==FusionPolicy.Fixed)
+            .put("only_aggressive_fuse",plan.strategy.fusion==FusionPolicy.Aggressive)
+            .put("do_not_system_fuse",plan.strategy.fusion==FusionPolicy.Spare)
+        copy.put("defense_first_round",plan.battleOptions.firstRoundDefense)
+            .put("defense_for_solo",plan.battleOptions.soloDefenseTurns>0)
+            .put("defense_for_solo_turns",plan.battleOptions.soloDefenseTurns.coerceAtLeast(1))
+        val shop=plan.strategy.shop
+        copy.put("do_not_enhance",!shop.enhance).put("do_not_sell",!shop.sellSpare).put("do_not_heal",!shop.heal)
+            .put("max_normal_refresh",shop.refreshLimit).put("max_keyword_refresh",shop.keywordRefreshLimit)
+            .put("skill_replacement",shop.skillExchange!=SkillExchange.Off)
+            .put("skill_replacement_mode",(shop.skillExchange.ordinal-1).coerceAtLeast(0))
+            .put("skill_replacement_select",listOf(1,3,7,12).indexOf(shop.skillSinnerCount).coerceAtLeast(0))
+        return copy
+    }
+    fun resolve(profile: AutomationProfile?): JSONObject {
+        requireNotNull(profile) { "请先选择本次使用的队伍" }
+        require(profile.kind != AalcImportKind.ThemeWeights) { "主题包不是队伍，请先选择队伍" }
+        val root = profile.configuration
+        val team = if (profile.kind == AalcImportKind.Configuration) {
+            val teams = requireNotNull(root.optJSONObject("teams")) { "配置没有队伍" }
+            val queue = root.optJSONArray("teams_active_queue")
+            val key = if (queue != null && queue.length() > 0) queue.get(0).toString()
+                else teams.keys().asSequence().firstOrNull()
+            requireNotNull(key?.let(teams::optJSONObject)) { "请在配置中选择有效队伍" }
+        } else root
+        val code = team.optString("team_code").trim()
+        val useCode = profile.kind==AalcImportKind.TeamCode || (root.optBoolean("_gameCreatePending")&&code.isNotBlank()) ||
+            if(team.has("use_team_code"))team.optBoolean("use_team_code") else code.isNotEmpty()
+        if (useCode) {
+            val formation = (FormationCode.read(code) as? FormationRead.Known)?.formation
+            require(formation != null && formation.active.isNotEmpty() &&
+                formation.active.all { it.identity > 0 } &&
+                formation.active.map { it.order }.distinct().size == formation.active.size) { "编队码无效或没有参战队员" }
+        } else require(root.has("_gameFormationId")&&root.optInt("_gameFormationId") in 0..39) { "请先从游戏同步，或导入编队码" }
+        CruiseSinners.order(team)
+        return JSONObject(team.toString()).apply {
+            // Only the profile root owns the remark. A nested imported team must
+            // not resurrect an older value after the user clears it.
+            remove(CruiseTeamLabels.KEY)
+            listOf("_gameFormationId","_gameCreatePending","_gameNameParts","_pendingGameNameParts","_gameCode",CruiseTeamLabels.KEY).forEach {key->if(root.has(key))put(key,root.get(key))}
+        }.put("team_code",if(useCode)code else "").put("use_team_code",useCode)
+            .put("profileId", profile.id).put("profileName", profile.displayName)
+    }
+
+    fun slot(number: Int): AalcImportResult {
+        require(number in 1..40)
+        return AalcImportResult(AalcImportKind.Team, JSONObject().put("remark_name", "游戏内第 $number 队")
+            .put("team_number", number).put("use_team_code", false), emptyList(), 1)
+    }
+}

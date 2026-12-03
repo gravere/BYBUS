@@ -156,6 +156,9 @@ class VirtualAppContainerRuntime(
         // The guest now binds the engine from its own process. Retire the old optional
         // foreground service without touching the separate AI task service or its notification.
         context.stopService(Intent(context, com.lody.virtual.client.stub.KeepAliveService::class.java))
+        // Optional team preparation must never prevent ordinary game startup.
+        runCatching { com.example.limbuszhcn.automation.CruiseService.prepareTeamsOnLaunch(context) }
+            .onFailure { android.util.Log.w("BybusCruise", "Team preparation unavailable: ${it.javaClass.simpleName}") }
         try { measureStartup("activity_handoff") { bridge.launch(LocalContainerRuntime.GAME_PACKAGE) } }
         catch (error: Exception) {
             context.stopService(Intent(context, com.lody.virtual.client.stub.KeepAliveService::class.java))
@@ -203,6 +206,10 @@ private class VirtualAppBridge(
 
     fun launch(packageName: String) {
         requireAvailable()
+        if (com.example.limbuszhcn.BuildConfig.CRUISE_AVAILABLE) {
+            val cruise = com.example.limbuszhcn.automation.CruiseSettings(context)
+            com.example.limbuszhcn.automation.CruiseRuntimeGate.write(context, cruise.enabled)
+        }
         removePreviousGameTasks(packageName)
         val intent = VirtualCore.get().getLaunchIntent(packageName, 0)
             ?: throw ContainerRuntimeUnavailableException("VirtualApp 未找到启动入口: $packageName")

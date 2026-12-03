@@ -589,6 +589,12 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         super.callActivityOnPause(activity);
     }
 
+    @Override
+    public void callActivityOnUserLeaving(Activity activity) {
+        com.lody.virtual.client.automation.LimbusAutomationGuest.leaving(activity);
+        super.callActivityOnUserLeaving(activity);
+    }
+
 
     @Override
     public void callApplicationOnCreate(Application app) {

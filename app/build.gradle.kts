@@ -48,8 +48,9 @@ android {
         minSdk = 26
         targetSdk = 35
         // 显示版本使用 BYBUS 命名；内部版本号保持递增，确保旧版可直接覆盖升级。
-        versionCode = 207
-        versionName = "v1.0.151"
+        versionCode = 255
+        versionName = "v1.1.0"
+        buildConfigField("boolean", "CRUISE_AVAILABLE", "true")
         // 版本页随资源更新，避免 Kotlin 增量编译保留旧的 BuildConfig 内联常量。
         resValue("string", "app_version_name", requireNotNull(versionName))
         resValue("integer", "app_version_code", versionCode.toString())
@@ -71,9 +72,17 @@ android {
     }
     buildTypes {
         debug {
+            testProguardFiles("test-proguard-rules.pro")
             // AppSealing 会根据 DEBUGGABLE/JDWP 状态切换保护路径；调试变体保留日志和
             // ADB 入口即可，不能让平台把容器进程当作可调试应用，否则真机行为会偏离生产环境。
             isDebuggable = false
+            // Device builds are deliverables too: keep Compose's release optimizations.
+            // UI instrumentation needs classes stripped from the normal delivery build.
+            // Release and ordinary local builds keep the production shrinking settings.
+            val uiInstrumentation = providers.gradleProperty("uiInstrumentation").orNull == "true"
+            isMinifyEnabled = !uiInstrumentation
+            isShrinkResources = !uiInstrumentation
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfigs.findByName("localDebug")?.let { signingConfig = it }
         }
         release {
@@ -159,6 +168,7 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.commons.compress)
     implementation(libs.xz)
+    implementation("org.yaml:snakeyaml:2.4")
     implementation("com.android.tools.build:apksig:8.8.0")
     testImplementation(libs.junit)
     testImplementation("org.json:json:20240303")

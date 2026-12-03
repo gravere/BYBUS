@@ -63,6 +63,7 @@ internal fun LauncherScreen(
     onDismissAiCancellation: () -> Unit = {},
     onConfirmAiCancellation: () -> Unit = {},
     onAutomaticAppUpdates: (Boolean) -> Unit = {},
+    dismissSheetsRequest: String? = null,
     onDismissRootImport: () -> Unit = {},
     onContinueRootLaunch: () -> Unit = {}
 ) {
@@ -77,6 +78,14 @@ internal fun LauncherScreen(
     var handledAiTaskRequest by rememberSaveable { mutableLongStateOf(0L) }
     var handledPreparationRequest by rememberSaveable { mutableLongStateOf(0L) }
     var hideAiLaunchProgress by remember { mutableStateOf(false) }
+    var handledDismissRequest by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(dismissSheetsRequest) {
+        if(dismissSheetsRequest!=null && dismissSheetsRequest!=handledDismissRequest) {
+            handledDismissRequest=dismissSheetsRequest
+            sheet=null;parentSheets=emptyList();confirmation=null;confirmZeroSource=false
+            requestedAiScope=null;requestedAiEntries=null;requestedCoverage=null
+        }
+    }
     LaunchedEffect(state.aiPreparingLaunch) { if (!state.aiPreparingLaunch) hideAiLaunchProgress = false }
     LaunchedEffect(state.resourcePreparationRequest) {
         if (state.resourcePreparationRequest > 0 && state.resourcePreparationRequest != handledPreparationRequest) {

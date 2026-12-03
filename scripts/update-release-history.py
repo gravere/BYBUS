@@ -10,9 +10,9 @@ args = parser.parse_args()
 path = root/'docs/update-history.json'
 versions = {v['versionCode']: v for v in json.loads(path.read_text('utf8'))['versions']} if path.exists() else {}
 if args.seed_git:
-    tags = subprocess.check_output(['git', 'tag', '-l', 'v1.0.*-build.*'], cwd=root, text=True).splitlines()
+    tags = subprocess.check_output(['git', 'tag', '-l', 'v*-build.*'], cwd=root, text=True).splitlines()
     for tag in tags:
-        match = re.fullmatch(r'(v1\.0\.\d+)-build\.(\d+)', tag)
+        match = re.fullmatch(r'(v\d+\.\d+\.\d+)-build\.(\d+)', tag)
         if not match or int(match[2]) in versions:
             continue
         result = subprocess.run(['git', 'show', tag+':docs/release-notes.md'], cwd=root, capture_output=True, encoding='utf8')
@@ -24,7 +24,7 @@ if args.seed_git:
 gradle = (root/'app/build.gradle.kts').read_text('utf8')
 code = int(re.search(r'versionCode\s*=\s*(\d+)', gradle)[1])
 name = re.search(r'versionName\s*=\s*"([^"]+)"', gradle)[1]
-assert name.startswith('v1.0.'), 'Only public stable versions belong in this history'
+assert re.fullmatch(r'v\d+\.\d+\.\d+', name), 'Only public stable versions belong in this history'
 versions[code] = dict(versionCode=code, versionName=name, notes=update_summary((root/'docs/release-notes.md').read_text('utf8')))
 entries = sorted(versions.values(), key=lambda v:v['versionCode'], reverse=True)
 assert len(entries) <= 1000 and all(0 < len(v['notes']) <= 3000 for v in entries)

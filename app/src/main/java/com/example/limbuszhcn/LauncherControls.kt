@@ -82,7 +82,7 @@ internal fun <T> SourceTabs(options: List<T>, selected: T, label: (T) -> String,
 internal enum class Glyph {
     Mark, Bus, Settings, Battery, Account, Arrow, Chevron, Refresh, File, Stop, Globe, Play, External, Check, Close, Info,
     Upgrade, Gamepad, Sync, Apps, Translation, ReleaseTag, Folder, Store, Progress, BookOpen, Import,
-    Search, Enter, Shield, Repair, Delete, Ai, Image, Edit, Export, More, Pin, Rotate
+    Search, Enter, Shield, Repair, Delete, Ai, Image, Edit, Export, More, Pin, Cruise, Team, Pause, Rotate
 }
 
 @Composable
@@ -128,6 +128,17 @@ internal fun LauncherGlyph(glyph: Glyph, color: Color, modifier: Modifier = Modi
                 drawPath(p, color, style = stroke)
             }
             when (glyph) {
+                Glyph.Cruise -> {
+                    drawCircle(color, 9f, Offset(12f, 12f), style = stroke)
+                    path(15.5f, 8.5f, 13.5f, 13.5f, 8.5f, 15.5f, 10.5f, 10.5f, 15.5f, 8.5f)
+                }
+                Glyph.Team -> {
+                    drawCircle(color, 3f, Offset(9f, 7f), style = stroke)
+                    drawPath(Path().apply { moveTo(3f, 20f); lineTo(3f, 17f); cubicTo(3f, 11f, 15f, 11f, 15f, 17f); lineTo(15f, 20f) }, color, style = stroke)
+                    drawArc(color, -90f, 170f, false, Offset(14f, 4f), Size(6f, 6f), style = stroke)
+                    drawPath(Path().apply { moveTo(18f, 13f); cubicTo(21f, 14f, 21f, 17f, 21f, 20f) }, color, style = stroke)
+                }
+                Glyph.Pause -> { line(8f, 5f, 8f, 19f); line(16f, 5f, 16f, 19f) }
                 Glyph.Search -> {
                     drawCircle(color, 6.5f, Offset(10.5f, 10.5f), style = stroke)
                     line(15.2f, 15.2f, 20.5f, 20.5f)

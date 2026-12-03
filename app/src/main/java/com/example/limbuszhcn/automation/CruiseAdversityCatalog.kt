@@ -1,0 +1,36 @@
+package com.example.limbuszhcn.automation
+
+// Names/descriptions: LocalizeLimbusCompany BattleKeywords_Mirror6/7; game EN/JP/KR aliases.
+// Current MD8 reuses these adversities. Execution matches the full live floor set and scores.
+internal val cruiseAdversityChoices = listOf(
+    CruiseAdversityChoice(11,"MD6Limit101","等级强化","全体敌方单位提升3级",1,setOf("等级强化","Level Boost","レベル強化","레벨 강화")),
+    CruiseAdversityChoice(11,"MD6Limit102","衰弱","全体友方单位的体力上限-10%",1,setOf("衰弱","Frailness","쇠약")),
+    CruiseAdversityChoice(11,"MD6Limit103","炎之烙印I","回合结束时，使全体友方单位受到5点固定体力伤害。每回合伤害量增加3点(最多20点)",2,setOf("炎之烙印I","Mark of Fire I","炎の烙印I","불꽃 낙인 I")),
+    CruiseAdversityChoice(11,"MD6Limit104","通货膨胀I","除售卖以外的所有商店功能消耗的经费变为2倍",2,setOf("通货膨胀I","Inflation I","インフレーションI","인플레이션 I")),
+    CruiseAdversityChoice(11,"MD6Limit105","自我干涉I","使用E.G.O技能时消耗的E.G.O资源变为2倍\n(本限制不会影响饰品的效果)",2,setOf("自我干涉I","Ego Interference I","自我干渉I","자아 간섭 I")),
+    CruiseAdversityChoice(11,"MD7Limit101","战力的再分配","敌方单位阵亡时，下回合开始时使全体敌方单位获得3层攻击等级提升 (每回合最多3次，包括波次开始时)",1,setOf("战力的再分配","Force Redistribution","戦力の再分配","전력 재분배")),
+    CruiseAdversityChoice(12,"MD6Limit111","等级强化","全体敌方单位提升3级",1,setOf("等级强化","Level Boost","レベル強化","레벨 강화")),
+    CruiseAdversityChoice(12,"MD6Limit112","衰弱","全体友方单位的体力上限-10%",1,setOf("衰弱","Frailness","쇠약")),
+    CruiseAdversityChoice(12,"MD6Limit113","精神错乱I","回合结束时，使全体友方单位失去3点理智值",2,setOf("精神错乱I","Mental Psychosis I","精神錯乱I","정신 착란 I")),
+    CruiseAdversityChoice(12,"MD6Limit114","神经加速I","全体敌方单位的最小与最大速度值+1",2,setOf("神经加速I","Nerve Acceleration I","神経促進I","신경 촉진 I")),
+    CruiseAdversityChoice(12,"MD6Limit115","理智枯竭I","战斗中，全体友方单位的理智值无法恢复至35点以上",3,setOf("理智枯竭I","SP Fatigue I","精神力枯渇I","정신력 고갈 I")),
+    CruiseAdversityChoice(12,"MD7Limit111","精神昂扬","回合开始时，使全体敌方单位恢复20点理智值\n(拥有的技能全部为减算硬币技能的敌方单位改为失去15点理智值)",2,setOf("精神昂扬","Psychological Elation","精神的高揚","정신적 고양")),
+    CruiseAdversityChoice(13,"MD6Limit121","等级强化","全体敌方单位提升3级",1,setOf("等级强化","Level Boost","レベル強化","레벨 강화")),
+    CruiseAdversityChoice(13,"MD6Limit122","衰弱","全体友方单位的体力上限-10%",1,setOf("衰弱","Frailness","쇠약")),
+    CruiseAdversityChoice(13,"MD6Limit123","震颤阻绝","移除全体敌方单位的第一混乱阈值",2,setOf("震颤阻绝","Tremor Barrier","振動遮断","진동 차단")),
+    CruiseAdversityChoice(13,"MD6Limit124","通货膨胀II","除售卖以外的所有商店功能消耗的经费变为3倍\n\n※存在相同效果的低级制约时，覆盖该效果",3,setOf("通货膨胀II","Inflation II","インフレーションII","인플레이션 II")),
+    CruiseAdversityChoice(13,"MD6Limit125","自我干涉II","使用E.G.O技能时消耗的E.G.O资源变为3倍\n(本限制不会影响饰品的效果)\n\n※存在相同效果的低级制约时，覆盖该效果",3,setOf("自我干涉II","Ego Interference II","自我干渉II","자아 간섭 II")),
+    CruiseAdversityChoice(13,"MD7Limit121","生成护盾","使全体敌方单位获得3000点护盾\n(若是集中遭遇战，则使本体获得；通过本效果获得的护盾不会在回合结束时解除)",3,setOf("生成护盾","Shield Generation","バリア生成","보호막 생성")),
+    CruiseAdversityChoice(14,"MD6Limit131","等级强化","全体敌方单位提升3级",1,setOf("等级强化","Level Boost","レベル強化","레벨 강화")),
+    CruiseAdversityChoice(14,"MD6Limit132","衰弱","全体友方单位的体力上限-10%",1,setOf("衰弱","Frailness","쇠약")),
+    CruiseAdversityChoice(14,"MD6Limit133","生命增幅","全体敌方单位的体力上限+30%",2,setOf("生命增幅","Vitality Boost","生命力増幅","생명력 증폭")),
+    CruiseAdversityChoice(14,"MD6Limit134","破坏力","全体敌方单位的加算硬币威力+2，减算硬币威力-2",3,setOf("破坏力","Brutality","破壊力","파괴력")),
+    CruiseAdversityChoice(14,"MD6Limit135","炎之烙印II","回合结束时，使全体友方单位受到10点固定体力伤害。每回合伤害量增加5点(最多30点)\n\n※存在相同效果的低级制约时，覆盖该效果",3,setOf("炎之烙印II","Mark of Fire II","炎の烙印II","불꽃 낙인 II")),
+    CruiseAdversityChoice(14,"MD7Limit131","龟裂增殖","敌方单位的技能施加的烧伤 、流血 、震颤 、破裂 与沉沦 变为2倍",3,setOf("龟裂增殖","Fracture Proliferation","亀裂増殖","균열 증식")),
+    CruiseAdversityChoice(15,"MD6Limit141","等级强化","全体敌方单位提升3级",1,setOf("等级强化","Level Boost","レベル強化","레벨 강화")),
+    CruiseAdversityChoice(15,"MD6Limit142","衰弱","全体友方单位的体力上限-10%",1,setOf("衰弱","Frailness","쇠약")),
+    CruiseAdversityChoice(15,"MD6Limit143","精神错乱II","回合结束时，使全体友方单位失去5点理智值\n\n※存在相同效果的低级制约时，覆盖该效果",3,setOf("精神错乱II","Mental Psychosis II","精神錯乱II","정신 착란 II")),
+    CruiseAdversityChoice(15,"MD6Limit144","神经加速II","全体敌方单位的最小与最大速度值+2",3,setOf("神经加速II","Nerve Acceleration II","神経促進II","신경 촉진 II")),
+    CruiseAdversityChoice(15,"MD6Limit145","理智枯竭II","战斗中，全体友方单位的理智值无法恢复至30点以上\n\n※存在相同效果的低级制约时，覆盖该效果",5,setOf("理智枯竭II","SP Fatigue II","精神力枯渇II","정신력 고갈 II")),
+    CruiseAdversityChoice(15,"MD7Limit141","增加异常状态","回合开始时，使全体友方单位(人格)增加5级某1种随机效果的强度，该效果可能为烧伤 、流血 、震颤 、破裂 或沉沦 ",1,setOf("增加异常状态","Status Infliction","状態異常付与","상태이상 부여")),
+)

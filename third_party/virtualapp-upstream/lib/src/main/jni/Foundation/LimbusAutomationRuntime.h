@@ -1,0 +1,14 @@
+#pragma once
+#include <string>
+#include <cstdint>
+#include "LimbusRuntimeSymbols.h"
+
+namespace limbus_automation {
+// Configured only for the authorized Limbus guest; observation is opt-in and has a lease.
+void configure(bool available);
+void initialize(const limbus_runtime::Symbols &symbols);
+void request_observation(int lease_millis, int target_id);
+// Positive lease briefly defers capture; -1 reads atomics; 0 releases the lease.
+int64_t input_frame(int lease_millis);
+std::string snapshot();
+}

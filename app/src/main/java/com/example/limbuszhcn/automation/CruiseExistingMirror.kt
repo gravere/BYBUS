@@ -1,0 +1,138 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONObject
+
+internal enum class ExistingMirrorAction(val title:String) {
+    Continue("继续原探索"), Claim("领取奖励后结束"), Discard("不领奖，结束原探索");
+    companion object {fun parse(value:String)=entries.firstOrNull{it.name==value}?:Continue}
+}
+
+/** One preflight per new task. Never interpret an ended flag as a reward/discard receipt. */
+internal object CruiseExistingMirror {
+    private const val REWARD="MainUI.MirrorDungeonRewardPopup_Season4"
+    private fun step(s:JSONObject)=runCatching {AutomationPlan.parse(s.getJSONObject("plan")).steps.firstOrNull{it.job==AutomationJob.Mirror}}.getOrNull()
+    fun pending(s:JSONObject)=!s.optBoolean("existingMirrorChecked") && step(s)?.let{
+        ExistingMirrorAction.parse(it.options.optString("existingMirror"))!=ExistingMirrorAction.Continue
+    }==true
+    fun finish(s:JSONObject) {
+        s.put("existingMirrorChecked",true).put("label","旧探索已处理，准备执行本次任务")
+        listOf("existingMirrorTx","mirrorRewardTx","mirrorBonusSelection","mirrorEarlyExit","planNavigation","planWait",
+            "jobScene","jobSceneSince","mirrorFloor","mirrorFloors","mirrorProgressPid","mirrorProgressStale").forEach(s::remove)
+    }
+    fun next(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
+        val original=step(s)?:return null
+        val mode=ExistingMirrorAction.parse(original.options.optString("existingMirror"))
+        if(mode==ExistingMirrorAction.Continue){s.put("existingMirrorChecked",true);return null}
+        val saved=CruisePlanRunner.data(f,"Cruise.MirrorSave").singleOrNull()
+            ?:CruisePlanRunner.data(f,"MainUI.MirrorDungeonEntranceScrollUIPanel").singleOrNull()
+            ?:CruisePlanRunner.data(f,"Dungeon.Mirror.MirrorDungeonUIManager").singleOrNull()
+        var tx=s.optJSONObject("existingMirrorTx")
+        val reward=CruisePlanRunner.data(f,REWARD).singleOrNull()
+        if(tx==null) {
+            // The final summary remains visible after MirrorSave resets. Open its
+            // reward choices first; neither that reset nor this button claims a reward.
+            if(CruiseMirrorSummary.present(f))return CruiseMirrorSummary.next(s,f,original.copy(options=
+                JSONObject(original.options.toString()).put("saveRewards",false).put("constraints",0)),now)
+            if(reward==null) {
+                if(saved?.has("running")!=true)return CruisePlanRunner.waitOrPause(s,now,"检查是否有未完成镜像迷宫")
+                if(!saved.getBoolean("running")) {
+                    // Login can initialize an empty save before the server's active
+                    // exploration arrives. Only the actual entrance confirms no run.
+                    val entrance=CruisePlanRunner.data(f,"MainUI.MirrorDungeonEntranceScrollUIPanel").singleOrNull()
+                    if(entrance?.has("running")==true&&!entrance.getBoolean("running")) {finish(s);return null}
+                    return CruisePlanRunner.goDrive(s,f,"mirror",now)
+                }
+            }
+            val difficulty=reward?:saved
+            if(difficulty?.has("hard")!=true)return CruisePlanRunner.waitOrPause(s,now,"读取旧探索难度")
+            tx=JSONObject().put("pid",f.pid).put("mode",mode.name).put("hard",difficulty.getBoolean("hard"))
+                .put("at",now).put("phase","navigate")
+            s.put("existingMirrorTx",tx)
+        }
+        if(tx.optInt("pid")!=f.pid)return CruisePlanRunner.stop(s,"游戏已重启，请核对旧探索结果后重新开始巡航")
+        if(tx.optString("mode")!=mode.name)return CruisePlanRunner.stop(s,"旧探索处理选项已变化，请重新开始巡航")
+        if(mode==ExistingMirrorAction.Claim && (reward!=null||s.has("mirrorRewardTx"))) {
+            val options=JSONObject(original.options.toString()).put("hard",tx.getBoolean("hard"))
+                .put("constraints",0).put("saveRewards",false).put("weeklyBonus",0).put("settleExisting",true)
+            return CruiseMirrorRewards.next(s,f,original.copy(count=1,options=options),now)
+        }
+        if(mode==ExistingMirrorAction.Discard&&tx.optString("phase")=="discardSent") {
+            val resources=CruisePlanRunner.data(f,"Cruise.UserResources").singleOrNull()
+            if(saved?.has("running")==true&&!saved.getBoolean("running")&&reward==null&&resources?.has("modules")==true) {
+                if(resources.getInt("modules")!=tx.getInt("modulesBefore"))return CruisePlanRunner.stop(s,"模块余额已变化，请核对旧探索结果")
+                finish(s);return null
+            }
+            if(CruiseWaitClock.expired(s,tx.optLong("sentAt"),now))return CruisePlanRunner.stop(s,"等待旧探索结束结果，未重复确认")
+            s.put("label","等待旧探索结束");return null
+        }
+        if(mode==ExistingMirrorAction.Discard&&tx.optString("phase")=="discardReview") {
+                val confirm=CruisePlanRunner.data(f,"MainUI.TextOkUIPopup").singleOrNull {
+                    it.optInt("confirmationOwner",0)==tx.optInt("rewardOwner",-1)
+                }
+                if(confirm!=null) {
+                    val control=CruisePlanRunner.button(f,confirm,"receive")
+                        ?:return CruisePlanRunner.waitOrPause(s,now,"等待放弃奖励确认")
+                    tx.put("phase","discardSent").put("sentAt",now)
+                    return CruisePlanRunner.send(s,f,control,"确认不领奖，结束旧探索",now,"plan_existing_discard")
+                }
+                // The reward panel can become hidden while its confirmation remains visible.
+                if(saved?.has("running")==true&&!saved.optBoolean("running")&&reward==null) {
+                    val modules=CruisePlanRunner.data(f,"Cruise.UserResources").singleOrNull()?.optInt("modules",-1)
+                    if(modules==tx.optInt("modulesBefore",-2)){finish(s);return null}
+                    return CruisePlanRunner.stop(s,"旧探索已结束，请核对模块余额")
+                }
+                return CruisePlanRunner.waitOrPause(s,now,"等待放弃奖励提示")
+        }
+        if(mode==ExistingMirrorAction.Discard&&reward!=null) {
+            val resources=CruisePlanRunner.data(f,"Cruise.UserResources").singleOrNull()
+            if(resources?.has("modules")!=true)return CruisePlanRunner.waitOrPause(s,now,"核对模块余额")
+            // btn_close only returns to the entrance and leaves rewards pending.
+            // btn_cancel opens the reward owner's explicit discard confirmation.
+            val discard=CruisePlanRunner.button(f,reward,"cancel")?:return CruisePlanRunner.waitOrPause(s,now,"等待不领奖选项")
+            tx.put("phase","discardReview").put("rewardOwner",reward.optInt("instance"))
+                .put("modulesBefore",resources.getInt("modules"))
+            return CruisePlanRunner.send(s,f,discard,"不领奖，结束旧探索",now,"plan_existing_discard_review")
+        }
+        // Giving up an exploration first shows the game's defeat result, even
+        // when no battle was active. Its confirmation only opens the summary;
+        // reward selection remains a separate, verified step above.
+        val outcome=CruisePlanRunner.data(f,"MainUI.BattleResultUIPanel").singleOrNull()
+        if(saved?.optBoolean("ended")==true && outcome!=null) {
+            if(!outcome.optBoolean("defeat")||outcome.optBoolean("victory"))
+                return CruisePlanRunner.stop(s,"无法核对旧探索结果，进度已保留")
+            val confirm=CruisePlanRunner.button(f,outcome,"confirm")?.takeIf {
+                it.path.startsWith("[Canvas]MirrorDungeonPanels/BattleResultPanel_renewal/")
+            }?:return CruisePlanRunner.waitOrPause(s,now,"等待旧探索结果就绪")
+            return CruisePlanRunner.send(s,f,confirm,"确认旧探索结束",now)?.also{tx.put("phase","ending")}
+        }
+        if(CruiseMirrorSummary.present(f))return CruiseMirrorSummary.next(s,f,original.copy(options=
+            JSONObject(original.options.toString()).put("saveRewards",false).put("constraints",0)),now)
+        if(tx.optString("phase")=="ending")
+            return CruisePlanRunner.waitOrPause(s,now,"等待旧探索结算")
+        if(f.raw.optJSONObject("battle")?.optBoolean("active")==true)
+            return CruisePlanRunner.stop(s,"当前正在战斗，旧探索处理已暂停")
+        val exit=CruisePlanRunner.data(f,"MirrorDungeonExitPopup").singleOrNull()
+        if(exit!=null) {
+            if(!exit.optBoolean("giveUp"))return CruisePlanRunner.stop(s,"退出提示与旧探索处理不一致")
+            return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,exit,"confirm"),"结束旧探索，查看奖励",now)?.also{tx.put("phase","ending")}
+        }
+        val progress=CruisePlanRunner.data(f,"MirrorDungeonProgressPopup").singleOrNull()
+        if(progress!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,progress,"giveUp"),"结束旧探索，查看奖励",now)
+        val finished=CruisePlanRunner.data(f,"MainUI.MirrorDungeonFinishedPanel").singleOrNull()
+        if(finished!=null)return CruiseMirrorSummary.next(s,f,original.copy(options=
+            JSONObject(original.options.toString()).put("saveRewards",false).put("constraints",0)),now)
+        val ask=CruisePlanRunner.data(f,"MirrorDungeonAskPopup").singleOrNull()
+        if(ask!=null) {
+            CruisePlanRunner.button(f,ask,"giveUpConfirm")?.let{return CruisePlanRunner.send(s,f,it,"查看旧探索结算",now)?.also{tx.put("phase","ending")}}
+            CruisePlanRunner.button(f,ask,"stop")?.let{return CruisePlanRunner.send(s,f,it,"处理未完成探索",now)}
+        }
+        val themes=CruisePlanRunner.data(f,"MirrorDungeonSelectThemeUIPanel").singleOrNull()
+        if(themes!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,themes,"settings"),"打开旧探索菜单",now)
+        f.controls.singleOrNull{it.path=="[Script]FixedUICanvas/[Button]DungeonSetting"}?.let {
+            return CruisePlanRunner.send(s,f,it,"打开旧探索菜单",now)
+        }
+        val entrance=CruisePlanRunner.data(f,"MainUI.MirrorDungeonEntranceScrollUIPanel").singleOrNull()
+        if(entrance!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,entrance,"enter"),"查看未完成镜像迷宫",now)
+        return CruisePlanRunner.goDrive(s,f,"mirror",now)
+    }
+}

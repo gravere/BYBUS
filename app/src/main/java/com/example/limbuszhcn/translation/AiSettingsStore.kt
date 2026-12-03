@@ -148,6 +148,13 @@ internal class AiSettingsStore(context: Context) {
         AiSavedConnection(current, key(current.endpoint))
     }
 
+    /** Explicit per-operation choice; does not switch the translation task's saved connection. */
+    fun connectionFor(id:String): AiSavedConnection = synchronized(lock) {
+        val entry=entries().firstOrNull {it.choice.id==id} ?: error("此 API 已移除，请重新选择")
+        val current=AiConfig(endpoint=entry.choice.endpoint,model=entry.choice.model,stream=config().stream).validated()
+        AiSavedConnection(current,decrypt(entry))
+    }
+
     private fun encrypt(choice: AiKeyChoice, value: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, encryptionKey())

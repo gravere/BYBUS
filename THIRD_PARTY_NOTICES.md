@@ -101,3 +101,35 @@ trademarks or artwork is claimed.
 - Source: https://android.googlesource.com/platform/tools/apksig/
 - License: Apache License 2.0
 - Used for verifying user-selected APK signatures and reading binary Android manifests before system installation.
+
+## AALC configuration interoperability
+
+- Project: [KIYI671/AhabAssistantLimbusCompany](https://github.com/KIYI671/AhabAssistantLimbusCompany)
+- Reference version: V1.6.2, revision `ec8aa1750f823f2c5daf76d1807282b17b968a30`
+- Upstream license: AGPL-3.0
+- Interface reference: `app/src/main/assets/automation/aalc-v1.6.2-schema.json`
+
+AALC's task and strategy design informed BYBUS cruise configuration. BYBUS reads and
+writes compatible configuration fields; its Android runtime is implemented in this
+repository and does not bundle the AALC application. Unsupported export fields are
+reported instead of claiming full format equivalence.
+
+## Game formation-code format
+
+- Reference: [R894/LimbusTeamCodes](https://github.com/R894/LimbusTeamCodes)
+- License: MIT; text: [LimbusTeamCodes-MIT.txt](docs/licenses/LimbusTeamCodes-MIT.txt)
+- Implementation: `app/src/main/java/com/example/limbuszhcn/automation/FormationCode.kt`
+
+## SnakeYAML
+
+- Component: `org.yaml:snakeyaml:2.4`
+- Source: https://bitbucket.org/snakeyaml/snakeyaml
+- License: Apache License 2.0
+- Used by the bounded, safe configuration importer.
+
+## Community catalogues
+
+- Source: https://limbus.eldritchtools.com/
+- Bundled theme and E.G.O gift catalogues retain source URLs in their metadata.
+- Community formations and artwork are loaded on demand. Game names and artwork
+  remain the property of their original rights holders.

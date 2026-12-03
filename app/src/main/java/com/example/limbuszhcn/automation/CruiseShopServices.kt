@@ -1,0 +1,273 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Advanced shop operations use the same persisted transaction and budget as gift purchases. */
+internal object CruiseShopServices {
+    const val UPGRADE="EGOGift.EgoGiftUpgradePanelUI"
+    const val UPGRADE_SLOT="EGOGift.EgoGiftUpgradeSlot"
+    const val UPGRADE_CONFIRM="EGOGift.EgoGiftUpgradeConfirmUI"
+    const val SELL="EGOGift.EgoGiftSellPanelUI"
+    const val SELL_SLOT="EGOGift.EgoGiftSellSlot"
+    const val SELL_CONFIRM="EGOGift.EgoGiftSellConfirmUI"
+    const val SKILL="Dungeon.Shop.MirrorDungeonShopSkillChangePopupUI"
+    const val SKILL_CHOICE="Dungeon.Shop.MirrorDungeonShopChangeSkillSelectionButton"
+    private const val PERSON="MainUI.DungeonShopPersonalityChoiceButtonUI"
+    private val kinds=setOf("enhance","sell","skill","skillSearch","refresh","keywordRefresh")
+    data class Step(val action:CruiseBattle.Action?)
+    fun present(f:CruiseFrame)=listOf(UPGRADE,UPGRADE_CONFIRM,SELL,SELL_CONFIRM,SKILL).any{data(f,it)!=null}
+    fun handles(tx:JSONObject)=tx.optString("kind") in kinds
+    private fun data(f:CruiseFrame,type:String)=CruisePlanRunner.data(f,type).singleOrNull()
+    private fun array(a:JSONArray?)=a?.let{(0 until it.length()).mapNotNull(it::optJSONObject)}.orEmpty()
+    internal fun affordable(strategy:MirrorStrategy,price:Int,balance:Int,spent:Int)=
+        price>=0&&balance>=0&&spent>=0&&price.toLong()+strategy.reserve<=balance&&spent.toLong()+price<=strategy.spendLimit
+    internal fun enhancement(items:List<JSONObject>,strategy:MirrorStrategy)=items.filter {m->
+        m.optBoolean("allowed")&&m.has("upgrade")&&m.has("maximum")&&m.optInt("gift")>0&&
+            m.optInt("upgrade")<minOf(m.optInt("maximum"),strategy.shop.enhancementTarget(m.optInt("gift")))&&
+            (strategy.shop.enhancements.any{it.gift==m.optInt("gift")}||m.optInt("gift") in strategy.preferredGifts || strategy.system!=MirrorSystem.Any&&m.optString("keyword")==strategy.system.keyword)
+    }.sortedWith(compareBy<JSONObject>{m->strategy.shop.enhancements.indexOfFirst{it.gift==m.optInt("gift")}.takeIf{it>=0}?:Int.MAX_VALUE}
+        .thenByDescending{it.optInt("gift") in strategy.preferredGifts}.thenByDescending{it.optInt("tier")}).firstOrNull()
+    internal fun sale(items:List<JSONObject>,strategy:MirrorStrategy)=items.filter {m->
+        m.optBoolean("allowed")&&m.has("price")&&m.optInt("price")>=0&&m.optInt("gift")>0&&
+            m.optInt("gift") !in strategy.preferredGifts&&m.optInt("gift") !in strategy.protectedGifts&&m.optInt("gift") !in strategy.purchasePriority&&
+            m.has("upgrade")&&m.optInt("upgrade")==0&&m.optInt("tier") in 1..2&&(!m.has("stack")||m.optInt("stack")<=1)&&
+            m.has("constraint")&&!m.optBoolean("constraint")&&m.has("hardship")&&!m.optBoolean("hardship")&&
+            strategy.system!=MirrorSystem.Any&&m.optString("keyword") !in setOf("","None","Random",strategy.system.keyword)
+    }.minByOrNull{it.optInt("tier")}
+    private fun wanted(s:JSONObject,rule:CruiseShopOptions)=CruiseSkillSelection(s.optJSONObject("teamSnapshot"),rule)
+    internal fun skillChoice(choices:List<JSONObject>,rule:CruiseShopOptions)=choices.filter {
+        it.optBoolean("allowed")&&it.has("price")&&it.optInt("price")>=0&&
+            rule.skillExchange.priority(it.optInt("from"),it.optInt("to"))!=Int.MAX_VALUE
+    }.minWithOrNull(compareBy<JSONObject>{rule.skillExchange.priority(it.optInt("from"),it.optInt("to"))}.thenBy{it.optInt("price")})
+    private fun wait(s:JSONObject,tx:JSONObject,now:Long,label:String):Step {
+        if(CruiseWaitClock.expired(s,tx.optLong("at"),now))return Step(CruisePlanRunner.stop(s,"$label，进度已保留"))
+        s.put("label",label);return Step(null)
+    }
+    private fun send(s:JSONObject,f:CruiseFrame,m:JSONObject?,key:String,label:String,now:Long,purpose:String="plan_navigate")=
+        Step(CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,m,key),label,now,purpose))
+    private fun clear(s:JSONObject,label:String){s.remove("shopTransaction");s.remove("planNavigation");s.put("label",label)}
+    private fun finish(s:JSONObject,f:CruiseFrame,p:JSONObject,tx:JSONObject,panel:JSONObject?,now:Long):Step {
+        val kind=tx.optString("kind")
+        if(kind=="skill")p.put("skillDone_${tx.optInt("entry")}",true)
+        else if(kind=="skillSearch"&&panel?.has("personality")==true) {
+            val done=p.optJSONArray("searchUsed")?:JSONArray().also{p.put("searchUsed",it)}
+            val id=panel.getInt("personality");if((0 until done.length()).none{done.optInt(it)==id})done.put(id)
+        } else p.put(kind+"Done",true)
+        if(panel==null){clear(s,"继续整理商店");return Step(null)}
+        tx.put("phase","closing").put("at",now)
+        return send(s,f,panel,"close","返回商店",now)
+    }
+    fun pending(s:JSONObject,f:CruiseFrame,strategy:MirrorStrategy,p:JSONObject,shop:JSONObject?,tx:JSONObject,now:Long):Step {
+        val kind=tx.optString("kind");val phase=tx.optString("phase")
+        val panel=data(f,when(kind){"enhance"->UPGRADE;"sell"->SELL;else->SKILL})
+        val confirmation=data(f,if(kind=="enhance")UPGRADE_CONFIRM else SELL_CONFIRM)
+        if(phase=="closing") {
+            if(panel==null&&confirmation==null){clear(s,"继续整理商店");return Step(null)}
+            if(panel!=null&&confirmation==null&&CruiseWaitClock.elapsed(s,tx.optLong("at"),now)<=20_000)
+                return send(s,f,panel,"close","返回商店",now)
+            return wait(s,tx,now,"等待返回商店")
+        }
+        if(kind.endsWith("Refresh")||kind=="refresh") {
+            if(kind=="keywordRefresh"&&phase!="sent")return Step(CruiseKeywordRefresh.next(s,f,strategy,shop,tx,now))
+            if(shop!=null&&f.generation>tx.optLong("generation")&&CruiseKeywordRefresh.receipt(shop,tx)&&
+                (kind!="keywordRefresh"||CruisePlanRunner.data(f,CruiseKeywordRefresh.TYPE).isEmpty())) {
+                p.put(kind,p.optInt(kind)+1).put("spent",p.optInt("spent")+tx.getInt("price"))
+                listOf("enhanceDone","sellDone","skillSearchDone","fusionDone","searchUsed").forEach(p::remove)
+                p.keys().asSequence().filter{it.startsWith("skillDone_")}.toList().forEach(p::remove)
+                clear(s,"商品已刷新");return Step(null)
+            }
+            return wait(s,tx,now,"等待刷新结果，未重复消费")
+        }
+        if(shop==null||!shop.has("cost"))return wait(s,tx,now,"正在核对商店余额")
+        if(phase=="sent") {
+            val inventory=array(shop.optJSONArray("inventory"))
+            // The upgrade page exposes its owned slots even when a game version changes
+            // the shop model's collection type. Read the same gift's actual new level.
+            val upgradedSlot=CruisePlanRunner.data(f,UPGRADE_SLOT).singleOrNull {
+                it.optInt("gift")==tx.optInt("gift")
+            }
+            val received=when(kind) {
+                "enhance"->confirmation==null&&(inventory.any{it.optInt("gift")==tx.optInt("gift")&&it.optInt("upgrade")==tx.optInt("target")}||
+                    panel!=null&&upgradedSlot?.optInt("upgrade",-1)==tx.optInt("target"))
+                "sell"->confirmation==null&&shop.has("inventory")&&inventory.none{it.optInt("gift")==tx.optInt("gift")}
+                else->if(panel!=null)panel.optInt("personality")==tx.optInt("personality")&&skillReceipt(tx,panel)
+                    else CruisePlanRunner.data(f,"Dungeon.Shop.MirrorDungeonShopItemSlot").any{it.optInt("instance")==tx.optInt("entry")&&it.optBoolean("sold")&&
+                        tx.optInt("personality")>0&&it.optInt("personality")==tx.optInt("personality")}
+            }
+            val expected=tx.optInt("before")+(if(kind=="sell")tx.optInt("price") else -tx.optInt("price"))
+            if(received&&shop.getInt("cost")==expected&&f.generation>tx.optLong("generation")) {
+                val counter=when(kind){"enhance"->"enhanced";"sell"->"sold";else->"exchanged"}
+                p.put(counter,p.optInt(counter)+1)
+                if(kind!="sell")p.put("spent",p.optInt("spent")+tx.getInt("price"))
+                if(kind in setOf("skill","skillSearch"))return finish(s,f,p,tx,panel,now)
+                tx.put("phase","select").put("at",now);tx.remove("gift");s.remove("planNavigation");return Step(null)
+            }
+            if(kind=="enhance"&&tx.optBoolean("inspectAfterRestart")&&panel==null&&confirmation==null&&
+                shop.getInt("cost")==expected) {
+                val entry=CruisePlanRunner.data(f,"Dungeon.Shop.MirrorDungeonShopItemSlot").singleOrNull {
+                    it.optString("kind")=="enhance"&&it.optBoolean("clickable")
+                }
+                if(entry!=null)return send(s,f,entry,"select","核对已强化饰品",now)
+            }
+            return wait(s,tx,now,"等待商店结果，未重复提交")
+        }
+        if(phase=="cancel") {
+            if(confirmation!=null)return if(CruiseWaitClock.elapsed(s,tx.optLong("at"),now)<=20_000)send(s,f,confirmation,"close","保留预算，返回商店",now)
+                else wait(s,tx,now,"等待取消确认")
+            return finish(s,f,p,tx,panel,now)
+        }
+        if(kind in setOf("skill","skillSearch"))return skill(s,f,strategy,p,shop,tx,panel,now)
+        if(panel==null)return wait(s,tx,now,"正在打开饰品管理")
+        val items=CruisePlanRunner.data(f,if(kind=="enhance")UPGRADE_SLOT else SELL_SLOT)
+        if(phase=="enter"||phase=="select") {
+            if(confirmation!=null)return Step(CruisePlanRunner.stop(s,"出现未核对的饰品确认，请先关闭"))
+            val limit=if(kind=="enhance")p.optInt("enhanced")>=strategy.shop.maxEnhancements else p.optInt("sold")>=strategy.shop.maxSales
+            val available=items.filter{CruisePlanRunner.button(f,it,"select")!=null}
+            val chosen=if(limit)null else if(kind=="enhance")enhancement(available,strategy) else sale(available,strategy)
+            if(chosen==null)return finish(s,f,p,tx,panel,now)
+            for(key in listOf("price","target","generation","inspectAfterRestart"))tx.remove(key)
+            tx.put("gift",chosen.getInt("gift")).put("phase","selected").put("at",now).put("before",shop.getInt("cost"))
+            s.remove("planNavigation");return send(s,f,chosen,"select",if(kind=="enhance")"选择强化饰品" else "选择出售饰品",now)
+        }
+        val selected=items.singleOrNull{it.optInt("gift")==tx.optInt("gift")}
+        if(selected==null)return wait(s,tx,now,"正在核对所选饰品")
+        if(confirmation!=null) {
+            if(confirmation.optInt("gift")!=tx.optInt("gift"))return Step(CruisePlanRunner.stop(s,"饰品已变化，未确认"))
+            // Verify the currently displayed quote before trying a higher level. A disabled
+            // higher-level button is a game decision, not a page that is still loading.
+            if(kind=="enhance"&&confirmation.has("beforeCost")&&confirmation.has("afterCost")&&
+                confirmation.optInt("beforeCost")==shop.optInt("cost")&&
+                confirmation.optInt("upgrade",-1)==selected.optInt("upgrade",-2)&&
+                confirmation.optInt("target",-1)==selected.optInt("upgrade")+1) {
+                val minimumPrice=confirmation.getInt("beforeCost")-confirmation.getInt("afterCost")
+                if(minimumPrice>=0&&!affordable(strategy,minimumPrice,shop.getInt("cost"),p.optInt("spent"))) {
+                    tx.put("phase","cancel").put("at",now);s.remove("planNavigation")
+                    return send(s,f,confirmation,"close","保留预算，返回商店",now)
+                }
+            }
+            if(kind=="enhance"&&confirmation.has("target")&&selected.has("maximum")) {
+                val target=minOf(strategy.shop.enhancementTarget(selected.getInt("gift")),selected.getInt("maximum"))
+                if(confirmation.getInt("target")!=target) {
+                    val level=array(confirmation.optJSONArray("levels")).singleOrNull{it.optInt("level")==target}
+                    if(level!=null&&CruisePlanRunner.button(f,level,"select")!=null)
+                        return send(s,f,level,"select","设置强化等级",now)
+                    val disabled=level?.let { choice -> array(f.raw.optJSONArray("controls")).singleOrNull {
+                        it.optInt("id")==choice.optInt("select")&&it.has("enabled")
+                    }?.let { !it.getBoolean("enabled") } }==true
+                    if(disabled) {
+                        tx.put("phase","cancel").put("at",now);s.remove("planNavigation")
+                        return send(s,f,confirmation,"close","跳过当前不可用的强化",now)
+                    }
+                    return wait(s,tx,now,"正在核对可选强化等级")
+                }
+            }
+            val price=if(kind=="enhance") {
+                if(!confirmation.has("beforeCost")||!confirmation.has("afterCost")||!confirmation.has("target")||
+                    confirmation.optInt("beforeCost")!=shop.optInt("cost")||confirmation.optInt("upgrade")!=selected.optInt("upgrade")||
+                    confirmation.optInt("target") !in (selected.optInt("upgrade")+1)..minOf(strategy.shop.enhancementTarget(selected.getInt("gift")),selected.optInt("maximum")))
+                    return wait(s,tx,now,"正在核对强化等级与费用")
+                confirmation.getInt("beforeCost")-confirmation.getInt("afterCost")
+            } else selected.optInt("price",-1)
+            if(price<0||kind!="sell"&&!affordable(strategy,price,shop.getInt("cost"),p.optInt("spent"))) {
+                tx.put("phase","cancel").put("at",now);s.remove("planNavigation")
+                return send(s,f,confirmation,"close","保留预算，返回商店",now)
+            }
+            val button=CruisePlanRunner.button(f,confirmation,"confirm")?:return wait(s,tx,now,"等待确认按钮")
+            tx.put("phase","sent").put("before",shop.getInt("cost")).put("price",price).put("target",confirmation.optInt("target"))
+                .put("generation",f.generation).put("at",now);s.remove("planNavigation")
+            return Step(CruisePlanRunner.send(s,f,button,if(kind=="enhance")"强化体系饰品" else "出售低阶副体系饰品",now,"plan_shop_service"))
+        }
+        if(panel.optInt("gift")!=tx.optInt("gift"))return wait(s,tx,now,"等待饰品选中")
+        return send(s,f,panel,if(kind=="enhance")"upgrade" else "sell","查看饰品确认",now)
+    }
+    internal fun skillReceipt(tx:JSONObject,panel:JSONObject):Boolean {
+        val before=tx.optJSONArray("pool")?:return false;val after=panel.optJSONArray("skillPool")?:return false
+        if(before.length()!=3||after.length()!=3)return false
+        val from=tx.optInt("from")-1;val to=tx.optInt("to")-1
+        if(from !in 0..2||to !in 0..2||from==to)return false
+        return (0..2).all{after.optInt(it,-999)==before.optInt(it,-999)+(if(it==from)-1 else if(it==to)1 else 0)}
+    }
+    private fun skill(s:JSONObject,f:CruiseFrame,strategy:MirrorStrategy,p:JSONObject,shop:JSONObject,tx:JSONObject,panel:JSONObject?,now:Long):Step {
+        val targets=wanted(s,strategy.shop)
+        if(panel==null) {
+            if(tx.optString("kind")=="skillSearch") {
+                val used=p.optJSONArray("searchUsed")?:JSONArray()
+                val choice=CruisePlanRunner.data(f,PERSON).filter{m->targets.accepts(m.optInt("personality"))&&
+                    (0 until used.length()).none{used.optInt(it)==m.optInt("personality")}&&CruisePlanRunner.button(f,m,"select")!=null}
+                    .minByOrNull{targets.rank(it.optInt("personality"))}
+                if(choice!=null) {
+                    tx.put("personality",choice.getInt("personality"))
+                    return send(s,f,choice,"select","选择替换技能的人格",now)
+                }
+            }
+            return wait(s,tx,now,"等待技能替换选项")
+        }
+        if(tx.has("personality")&&panel.optInt("personality")!=tx.getInt("personality"))
+            return Step(CruisePlanRunner.stop(s,"技能替换人格已变化，未确认"))
+        if(!targets.accepts(panel.optInt("personality"))||!panel.optBoolean("usesCost"))return finish(s,f,p,tx,panel,now)
+        val choice=skillChoice(array(panel.optJSONArray("choices")),strategy.shop)?:return finish(s,f,p,tx,panel,now)
+        if(!affordable(strategy,choice.getInt("price"),shop.getInt("cost"),p.optInt("spent")))return finish(s,f,p,tx,panel,now)
+        if(panel.optInt("selected",-1)!=choice.optInt("index")) {
+            val button=CruisePlanRunner.data(f,SKILL_CHOICE).singleOrNull{it.optInt("index")==choice.optInt("index")}
+            return send(s,f,button,"select","选择技能替换方式",now)
+        }
+        val pool=panel.optJSONArray("skillPool")
+        if(pool==null||pool.length()!=3||pool.optInt(choice.optInt("from")-1,-1)<=0)return wait(s,tx,now,"正在核对技能数量")
+        val button=CruisePlanRunner.button(f,panel,"confirm")?:return wait(s,tx,now,"等待技能替换确认")
+        if(!panel.has("confirming"))return wait(s,tx,now,"正在核对技能确认页面")
+        if(!panel.optBoolean("confirming")) {
+            tx.put("phase","review").put("at",now)
+            return send(s,f,panel,"confirm","查看技能替换确认",now)
+        }
+        tx.put("phase","sent").put("before",shop.getInt("cost")).put("price",choice.getInt("price"))
+            .put("personality",panel.getInt("personality")).put("from",choice.getInt("from")).put("to",choice.getInt("to"))
+            .put("pool",JSONArray(pool.toString())).put("generation",f.generation).put("at",now)
+        s.remove("planNavigation")
+        return Step(CruisePlanRunner.send(s,f,button,"确认技能替换",now,"plan_shop_service"))
+    }
+    enum class Stage { Sell, Restock, Finish }
+    /** Each visit buys all selected refreshes before spending time on fusion/upgrades. */
+    fun begin(s:JSONObject,f:CruiseFrame,strategy:MirrorStrategy,p:JSONObject,shop:JSONObject?,items:List<JSONObject>,now:Long,stage:Stage=Stage.Finish):Step? {
+        if(present(f))return Step(CruisePlanRunner.stop(s,"商店有手动打开的面板，请先返回商店"))
+        if(shop==null||!shop.has("cost"))return null
+        val rules=strategy.shop
+        val order=when(stage) {
+            Stage.Sell->listOf("sell")
+            Stage.Restock->listOf("keywordRefresh","refresh")
+            Stage.Finish->listOf("enhance","skill","skillSearch")
+        }
+        for(kind in order) {
+            val enabled=when(kind){
+                "sell"->rules.sellSpare&&p.optInt("sold")<rules.maxSales
+                "enhance"->rules.enhance&&p.optInt("enhanced")<rules.maxEnhancements
+                "skill","skillSearch"->rules.skillExchange!=SkillExchange.Off&&p.optInt("exchanged")<rules.maxExchanges
+                "keywordRefresh"->strategy.system!=MirrorSystem.Any&&p.optInt(kind)<rules.keywordRefreshLimit
+                else->p.optInt(kind)<rules.refreshLimit
+            }
+            if(!enabled||p.optBoolean(kind+"Done"))continue
+            if(kind=="skillSearch") {
+                val used=p.optJSONArray("searchUsed")?:JSONArray()
+                if(wanted(s,rules).allUsed((0 until used.length()).map{used.optInt(it)}.toSet()))continue
+            }
+            val entry=items.filter{it.optString("kind")==kind&&it.optBoolean("clickable")&&!it.optBoolean("sold")&&
+                !p.optBoolean("skillDone_${it.optInt("instance")}")&&CruisePlanRunner.button(f,it,"select")!=null}
+                .filter{kind!="skill"||wanted(s,rules).accepts(it.optInt("personality"))}
+                .minByOrNull{if(kind=="skill")wanted(s,rules).rank(it.optInt("personality"))else 0}?:continue
+            val refreshing=kind in setOf("keywordRefresh","refresh")
+            if(refreshing&&(!entry.optBoolean("usesCost")||!entry.has("price")||!shop.has("refreshCount")||
+                !affordable(strategy,entry.getInt("price"),shop.getInt("cost"),p.optInt("spent"))))continue
+            if(refreshing&&rules.freeRefreshOnly&&entry.getInt("price")!=0)continue
+            val tx=JSONObject().put("kind",kind).put("phase","enter").put("entry",entry.getInt("instance")).put("at",now)
+            if(kind=="skill")tx.put("personality",entry.getInt("personality"))
+            if(refreshing)tx.put("phase","sent").put("price",entry.getInt("price")).put("before",shop.getInt("cost"))
+                .put("refreshCount",shop.getInt("refreshCount")).put("generation",f.generation)
+            if(refreshing)for(key in listOf("freeRefreshCount","freeKeywordRefreshCount"))if(shop.has(key))tx.put(key,shop.getInt(key))
+            if(kind=="keywordRefresh")tx.put("phase","open").put("keywordFlow",1)
+            s.put("shopTransaction",tx)
+            return send(s,f,entry,"select",when(kind){"sell"->"整理副体系饰品";"enhance"->"打开饰品强化";"skill","skillSearch"->"查看技能替换";else->"刷新商店"},now,
+                if(refreshing)"plan_shop_service" else "plan_navigate")
+        }
+        return null
+    }
+}

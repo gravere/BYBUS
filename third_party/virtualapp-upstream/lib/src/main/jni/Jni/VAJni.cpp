@@ -5,6 +5,7 @@
 #include <Foundation/ExecLaunchTrace.h>
 #include <Foundation/StartupProcReader.h>
 #include <Foundation/LimbusTranslationRuntime.h>
+#include <Foundation/LimbusAutomationRuntime.h>
 #include <Foundation/Log.h>
 #include <sys/ptrace.h>
 #include <unistd.h>
@@ -62,6 +63,18 @@ static void jni_nativeConfigureLimbusTranslationRuntime(JNIEnv *env, jclass claz
     configure_limbus_translation_runtime(pointer.c_str(), liveResources == JNI_TRUE);
 }
 
+
+static void jni_nativeConfigureLimbusAutomation(JNIEnv *, jclass, jboolean enabled) {
+    limbus_automation::configure(enabled == JNI_TRUE);
+}
+static jstring jni_nativeReadLimbusAutomation(JNIEnv *env, jclass, jint leaseMillis, jint targetId) {
+    limbus_automation::request_observation(leaseMillis, targetId);
+    const std::string state = limbus_automation::snapshot();
+    return env->NewStringUTF(state.c_str());
+}
+static jlong jni_nativeLimbusAutomationInputFrame(JNIEnv *, jclass, jint leaseMillis) {
+    return limbus_automation::input_frame(leaseMillis);
+}
 
 static void
 jni_nativeEnableIORedirect(JNIEnv *env, jclass, jstring soPath, jstring soPath64,
@@ -208,6 +221,9 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *_vm, void *) {
             {"nativeScanLimbusNativeSyscalls",         "(Ljava/lang/String;)V",                                       (void *) jni_nativeScanLimbusNativeSyscalls},
             {"nativeMaintainLimbusAppSealingPatches",  "()I",                                                        (void *) jni_nativeMaintainLimbusAppSealingPatches},
             {"nativeConfigureLimbusTranslationRuntime", "(Ljava/lang/String;Z)V",                                     (void *) jni_nativeConfigureLimbusTranslationRuntime},
+            {"nativeConfigureLimbusAutomation", "(Z)V", (void *) jni_nativeConfigureLimbusAutomation},
+            {"nativeReadLimbusAutomation", "(II)Ljava/lang/String;", (void *) jni_nativeReadLimbusAutomation},
+            {"nativeLimbusAutomationInputFrame", "(I)J", (void *) jni_nativeLimbusAutomationInputFrame},
             {"nativeReverseRedirectedPath",            "(Ljava/lang/String;)Ljava/lang/String;",                      (void *) jni_nativeReverseRedirectedPath},
             {"nativeGetRedirectedPath",                "(Ljava/lang/String;)Ljava/lang/String;",                      (void *) jni_nativeGetRedirectedPath},
             {"nativeIORedirect",                       "(Ljava/lang/String;Ljava/lang/String;)V",                     (void *) jni_nativeIORedirect},

@@ -33,6 +33,9 @@ internal fun LauncherDetails(page: String, state: LauncherUiState,
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         when (page) {
             "tools" -> {
+                if (BuildConfig.CRUISE_AVAILABLE) {
+                    com.example.limbuszhcn.automation.CruiseEntry()
+                }
                 DetailActionSection("汉化") {
                     SheetAction(Glyph.Translation, "汉化源与更新", navigation = true, onClick = onTranslation)
                     DetailActionDivider()

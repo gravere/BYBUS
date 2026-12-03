@@ -1,0 +1,989 @@
+#include "LimbusAutomationRuntime.h"
+#include "LimbusCodeIntegrityCompat.h"
+#include "LimbusManagedState.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <tuple>
+#include <vector>
+#include <unistd.h>
+#include <android/log.h>
+
+namespace limbus_automation {
+namespace {
+using Method = const void *;
+using Clock = std::chrono::steady_clock;
+int64_t millis() { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count(); }
+std::atomic<bool> available{false};
+std::atomic<int64_t> lease_until{0};
+std::atomic<int32_t> requested_target{0};
+std::atomic<int64_t> input_until{0};
+std::atomic<int64_t> input_frames{0};
+std::atomic<bool> input_frame_ready{false};
+int32_t last_input_frame = -1;
+std::mutex result_lock;
+std::string result = "{\"schema\":1,\"status\":\"waiting_for_game\"}";
+void (*original_render)(Method) = nullptr;
+int64_t last_capture = 0;
+uint64_t generation = 0;
+bool initialized = false;
+
+struct Api {
+    void *(*domain)();
+    const void **(*assemblies)(const void *, size_t *);
+    const void *(*image)(const void *);
+    size_t (*class_count)(const void *);
+    void *(*class_at)(const void *, size_t);
+    const char *(*class_name)(void *);
+    const char *(*class_namespace)(void *);
+    void *(*parent)(void *);
+    Method (*methods)(void *, void **);
+    const char *(*method_name)(Method);
+    void *(*method_class)(Method);
+    bool (*is_value_type)(void *);
+    uint32_t (*argc)(Method);
+    uint32_t (*flags)(Method, uint32_t *);
+    bool (*generic)(Method);
+    const void *(*param)(Method, uint32_t);
+    const void *(*returns)(Method);
+    char *(*type_name)(const void *);
+    void (*free_)(void *);
+    void *(*invoke)(Method, void *, void **, void **);
+    void *(*unbox)(void *);
+    void *(*object_class)(void *);
+    void *(*class_from_type)(const void *);
+    void *(*object_new)(void *);
+    int32_t (*value_size)(void *, uint32_t *);
+    const void *(*class_type)(void *);
+    void *(*type_object)(const void *);
+    int32_t (*string_length)(void *);
+    const uint16_t *(*string_chars)(void *);
+    void *(*string_new)(const char *);
+    limbus_managed::GcApi gc;
+    bool (*assignable)(void *, void *);
+    const void *(*field)(void *, const char *);
+    const void *(*fields)(void *, void **);
+    uint32_t (*field_flags)(const void *);
+    const void *(*field_type)(const void *);
+    void (*static_value)(const void *, void *);
+    void (*field_value)(void *, const void *, void *);
+    void *(*field_object)(const void *,void *);
+    std::map<std::string, void *> classes;
+    std::vector<uintptr_t> entries;
+
+    std::string type(const void *t) {
+        char *p = t ? type_name(t) : nullptr;
+        std::string s = p ? p : "";
+        if (p) free_(p);
+        return s;
+    }
+    Method method(void *c, const char *name, const char *args, const char *ret, bool is_static = false, bool inherited = false) {
+        // IL2CPP method metadata is immutable for this runtime. Keep the complete
+        // verified signature (including receiver class and flags), never object values.
+        using Key=std::tuple<uintptr_t,std::string,std::string,std::string,bool,bool>;
+        static thread_local std::map<Key,Method> resolved;
+        const Key key{reinterpret_cast<uintptr_t>(c),name,args,ret,is_static,inherited};
+        const auto found=resolved.find(key);
+        if(found!=resolved.end())return found->second;
+        for (int depth=0; c && depth<12; c=inherited ? parent(c) : nullptr, ++depth) {
+            void *iter=nullptr;
+            while (Method m=methods(c,&iter)) {
+                if (strcmp(method_name(m),name) || generic(m)) continue;
+                void *body=nullptr;memcpy(&body,m,sizeof(body));
+                if(!body)continue; // Stripped metadata can remain without an invokable native body.
+                uint32_t impl=0;
+                if (((flags(m,&impl)&0x10u)!=0)!=is_static || type(returns(m))!=ret) continue;
+                std::string signature;
+                for (uint32_t i=0;i<argc(m);++i) { if (i) signature+=','; signature+=type(param(m,i)); }
+                if (signature==args) {
+                    if(resolved.size()<4096)resolved.emplace(key,m);
+                    return m;
+                }
+            }
+        }
+        return nullptr;
+    }
+    void *invoke_boxed(Method m, void *object, void **args, void **error, bool *invoked=nullptr) {
+        // All observer objects are boxed managed objects. RuntimeInvoke expects
+        // an unboxed receiver only for methods declared on a value type; passing
+        // the box shifts every field read by the object header (e.g. EgoGiftUIData).
+        // Keep object methods and static methods on their normal calling convention.
+        uint32_t impl=0;
+        if(object&&!(flags(m,&impl)&0x10u)&&is_value_type(method_class(m))) {
+            limbus_managed::Reference hold(gc,object,false);
+            if(!hold.get())return nullptr;
+            if(invoked)*invoked=true;
+            return invoke(m,unbox(hold.get()),args,error);
+        }
+        if(invoked)*invoked=true;
+        return invoke(m,object,args,error);
+    }
+    void *call(Method m, void *object=nullptr, void **args=nullptr) {
+        if (!m) return nullptr;
+        void *error=nullptr;
+        void *value=invoke_boxed(m,object,args,&error);
+        return error ? nullptr : value;
+    }
+    bool perform(Method m, void *object, void **args=nullptr) {
+        if (!m || !object) return false;
+        void *error=nullptr; bool invoked=false;
+        invoke_boxed(m,object,args,&error,&invoked); return invoked&&error==nullptr;
+    }
+    template<typename T> bool value(Method m, void *object, T &out, void **args=nullptr) {
+        void *boxed=call(m,object,args);
+        if (!boxed) return false;
+        uint32_t alignment=0;
+        if(value_size(object_class(boxed),&alignment)!=sizeof(T))return false;
+        void *p=unbox(boxed);
+        if (!p) return false;
+        memcpy(&out,p,sizeof(T));
+        return true;
+    }
+    void *klass(const char *name) { auto p=classes.find(name); return p==classes.end()?nullptr:p->second; }
+} api;
+
+struct ObjectList {
+    limbus_managed::Ref array;
+    std::vector<int32_t> indices;
+    bool filtered=false;
+};
+using ObjectListPtr=std::shared_ptr<ObjectList>;
+struct Root {
+    limbus_managed::Ref reference;
+    explicit Root(void *p): reference(limbus_managed::retain(api.gc,p)) {}
+    explicit Root(std::nullptr_t):Root(static_cast<void *>(nullptr)) {}
+    explicit Root(const ObjectListPtr &p):reference(p?p->array:nullptr) {}
+    bool valid() const { return reference && reference->get(); }
+    Root(const Root&)=delete;
+};
+std::string quote(const std::string &s) {
+    std::ostringstream out; out << '"';
+    for (unsigned char c:s) {
+        if(c=='"'||c=='\\') out << '\\' << c;
+        else if(c<32) { const char *hex="0123456789abcdef"; out << "\\u00" << hex[c>>4] << hex[c&15]; }
+        else out << c;
+    }
+    out << '"'; return out.str();
+}
+// JSON remains ASCII so JNI NewStringUTF never misinterprets supplementary Unicode.
+std::string managed_json(void *s, int limit=160) {
+    if(!s) return "\"\"";
+    int n=api.string_length(s);
+    if(n<0||n>8192) return "\"\"";
+    const uint16_t *p=api.string_chars(s);
+    const char *hex="0123456789abcdef";
+    std::string r="\"";
+    for(int i=0;i<std::min(n,limit);++i) {
+        uint16_t c=p[i];
+        if(c>=32&&c<127) { if(c=='"'||c=='\\') r+='\\'; r+=static_cast<char>(c); }
+        else {r+="\\u";r+=hex[c>>12];r+=hex[(c>>8)&15];r+=hex[(c>>4)&15];r+=hex[c&15];}
+    }
+    return r+'"';
+}
+Method find_objects=nullptr, find_objects_unsorted=nullptr, array_length=nullptr, array_get=nullptr, get_name=nullptr,
+    instance_id=nullptr, get_transform=nullptr, transform_parent=nullptr, get_game_object=nullptr,
+    active=nullptr, get_component=nullptr, get_children=nullptr, interactable=nullptr,
+    tmp_text=nullptr, screen_width=nullptr, screen_height=nullptr, time_frame_count=nullptr, transform_position=nullptr,
+    world_to_screen=nullptr, get_canvas=nullptr, canvas_camera=nullptr,
+    get_canvas_with_inactive=nullptr, canvas_mode=nullptr, camera_project=nullptr,
+    rect_value=nullptr, transform_point=nullptr;
+Method event_current=nullptr, pointer_ctor=nullptr, pointer_position=nullptr, raycast_all=nullptr,
+    hit_list_ctor=nullptr, hit_list_count=nullptr, hit_list_item=nullptr, hit_game_object=nullptr,
+    game_object_transform=nullptr;
+void *pointer_class=nullptr, *hit_list_class=nullptr;
+Method operation_auto=nullptr, operation_end=nullptr, operation_selected=nullptr,
+    operation_end_enabled=nullptr, operation_slots=nullptr, selectable_enabled=nullptr,
+    behaviour_enabled=nullptr, canvas_group_alpha=nullptr;
+const void *win_toggle_field=nullptr, *damage_toggle_field=nullptr;
+bool overlay_mode_known=false;
+int32_t overlay_mode=0;
+bool unsorted_known=false;
+int32_t exclude_inactive=0,sort_none=0;
+
+struct CaptureObjectQueries;
+thread_local CaptureObjectQueries *capture_queries=nullptr;
+// Share a discovery result only within one Unity capture. Never retain a prior
+// scene's object list or cache a button's visibility, position or interactability.
+struct CaptureObjectQueries {
+    CaptureObjectQueries *previous=capture_queries;
+    std::map<std::pair<uintptr_t,bool>,ObjectListPtr> arrays;
+    limbus_managed::Ref behaviours;
+    std::map<void *,std::vector<int32_t>> by_class;
+    bool batch_checked=false;
+    int queries=0,hits=0,batch_hits=0,batch_count=0;
+    CaptureObjectQueries(){capture_queries=this;}
+    ~CaptureObjectQueries(){capture_queries=previous;}
+};
+
+void *query_objects(void *klass,bool includeInactive) {
+    if(!klass) return nullptr;
+    if(capture_queries)++capture_queries->queries;
+    void *type=api.type_object(api.class_type(klass));
+    void *array=nullptr;
+    if(!includeInactive&&find_objects_unsorted&&unsorted_known) {
+        void *args[]={type,&exclude_inactive,&sort_none};array=api.call(find_objects_unsorted,nullptr,args);
+    } else {
+        bool include_inactive=includeInactive;
+        void *args[]={type,&include_inactive};array=api.call(find_objects,nullptr,args);
+    }
+    return array;
+}
+int length(void *array) { int32_t n=0;return api.value(array_length,array,n)&&n>=0&&n<=8192?n:0; }
+void *element(void *array,int32_t i) { void *args[]={&i};return api.call(array_get,array,args); }
+int length(const ObjectListPtr &list) {
+    return !list||!list->array?0:list->filtered?static_cast<int>(list->indices.size()):length(list->array->get());
+}
+void *element(const ObjectListPtr &list,int32_t index) {
+    if(!list||!list->array||index<0||index>=length(list))return nullptr;
+    return element(list->array->get(),list->filtered?list->indices[index]:index);
+}
+ObjectListPtr objects(void *klass,bool includeInactive=false) {
+    if(!klass)return nullptr;
+    const auto key=std::make_pair(reinterpret_cast<uintptr_t>(klass),includeInactive);
+    auto *scope=capture_queries;
+    if(scope) {
+        const auto cached=scope->arrays.find(key);
+        if(cached!=scope->arrays.end()&&cached->second->array&&cached->second->array->get()) {
+            ++scope->hits;return cached->second;
+        }
+    }
+    auto list=std::make_shared<ObjectList>();
+    void *base=api.klass("UnityEngine.MonoBehaviour");
+    // One fresh scene query instead of a complete Unity scene scan for every UI type.
+    // Only indices are kept; the shared managed array roots every object until this
+    // capture ends. No object, visibility, coordinate or hit result survives the frame.
+    if(scope&&!includeInactive&&base&&api.assignable&&api.assignable(base,klass)) {
+        if(!scope->batch_checked) {
+            scope->batch_checked=true;
+            auto all=limbus_managed::retain(api.gc,query_objects(base,false));
+            int32_t count=-1;
+            if(all&&all->get()&&api.value(array_length,all->get(),count)&&count>=0&&count<=8192) {
+                bool complete=true;
+                for(int32_t i=0;i<count;++i) {
+                    void *object=element(all->get(),i);
+                    void *type=object?api.object_class(object):nullptr;
+                    if(!type){complete=false;break;}
+                    scope->by_class[type].push_back(i);
+                }
+                if(complete){scope->behaviours=std::move(all);scope->batch_count=count;}
+                else scope->by_class.clear();
+            }
+        }
+        if(scope->behaviours&&scope->behaviours->get()) {
+            list->array=scope->behaviours;list->filtered=true;++scope->batch_hits;
+            for(const auto &entry:scope->by_class)if(api.assignable(klass,entry.first))
+                list->indices.insert(list->indices.end(),entry.second.begin(),entry.second.end());
+            std::sort(list->indices.begin(),list->indices.end());
+        }
+    }
+    // Inactive queries, unsupported types and an oversized/invalid batch retain the
+    // original exact-type query. An incomplete batch is never an empty scene.
+    if(!list->array)list->array=limbus_managed::retain(api.gc,query_objects(klass,includeInactive));
+    if(!list->array||!list->array->get())return nullptr;
+    if(scope&&scope->arrays.size()<128)scope->arrays[key]=list;
+    return list;
+}
+bool live(void *component) {
+    bool yes=false;void *go=api.call(get_game_object,component);
+    return go&&api.value(active,go,yes)&&yes;
+}
+// Active pooled UI may still be hidden by a CanvasGroup. Exclude it from scene identity.
+bool visible(void *component) {
+    if(!live(component))return false;
+    if(!canvas_group_alpha||!get_component)return true;
+    void *type=api.type_object(api.class_type(api.klass("UnityEngine.CanvasGroup")));
+    void *args[]={type};void *current=api.call(get_transform,component);
+    for(int depth=0;current&&depth<20;++depth) {
+        void *group=api.call(get_component,current,args);float alpha=1;
+        if(group&&(!api.value(canvas_group_alpha,group,alpha)||!std::isfinite(alpha)||alpha<=.001f))return false;
+        current=api.call(transform_parent,current);
+    }
+    return current==nullptr;
+}
+bool event_text_visible(void *text) {
+    if(!text||!visible(text))return false;
+    struct TextColor {float r,g,b,a;} color{};
+    return api.value(api.method(api.object_class(text),"get_color","","UnityEngine.Color",false,true),text,color)&&
+        std::isfinite(color.a)&&color.a>.001f;
+}
+std::string path(void *component) {
+    void *t=api.call(get_transform,component);
+    std::vector<std::string> pieces;
+    for(int i=0;t&&i<16;++i) {
+        pieces.push_back(managed_json(api.call(get_name,t),96));
+        t=api.call(transform_parent,t);
+    }
+    std::string out="[";
+    for(auto it=pieces.rbegin();it!=pieces.rend();++it) {if(out.size()>1)out+=',';out+=*it;}
+    return out+"]";
+}
+std::string labels(void *component) {
+    if(!get_children||!tmp_text) return "[]";
+    void *type=api.type_object(api.class_type(api.klass("TMPro.TMP_Text")));
+    bool inactive=false;void *args[]={type,&inactive};
+    void *texts=api.call(get_children,component,args);Root hold(texts);
+    if(!hold.valid())return "[]";
+    std::string out="[";
+    for(int i=0;i<std::min(length(texts),6);++i) {
+        void *text=element(texts,i);
+        if(!text||!live(text))continue;
+        if(out.size()>1)out+=',';
+        out+=managed_json(api.call(tmp_text,text));
+    }
+    return out+"]";
+}
+struct Vector3 { float x,y,z; };
+struct Vector2 { float x,y; };
+struct Rect { float x,y,width,height; };
+// A graphic may cover only the centre of an otherwise accessible button. Every
+// candidate stays inside that button's live RectTransform and must pass the same
+// first-hit ownership check. Never click through a covering graphic or modal.
+template<class Project,class Hit>
+bool find_button_hit(Vector2 &point,int width,int height,bool alternatives,int &samples,Project project,Hit hit) {
+    const auto started=millis();
+    const Vector2 fractions[]={{.5f,.5f},{.25f,.5f},{.75f,.5f},{.5f,.25f},{.5f,.75f},
+                              {.2f,.2f},{.8f,.2f},{.2f,.8f},{.8f,.8f}};
+    for(size_t i=0;i<(alternatives?9u:1u);++i) {
+        if(i&&millis()-started>20)break;
+        Vector2 candidate=point;
+        if(i&&!project(fractions[i],candidate))continue;
+        if(!std::isfinite(candidate.x)||!std::isfinite(candidate.y)||candidate.x<0||candidate.y<0||
+           candidate.x>=width||candidate.y>=height)continue;
+        ++samples;
+        if(hit(candidate)){point=candidate;return true;}
+    }
+    return false;
+}
+bool position(void *component,Vector2 &out,bool &centered,float rx=.5f,float ry=.5f) {
+    centered=false;
+    if(!transform_position||(!get_canvas&&!get_canvas_with_inactive&&!get_component)||!canvas_camera)return false;
+    void *t=api.call(get_transform,component);Vector3 pos{};
+    if(!t||!api.value(transform_position,t,pos))return false;
+    // A UI pivot is not necessarily its touch center. Keep the distinction in the snapshot.
+    void *rect_class=api.klass("UnityEngine.RectTransform");
+    if(rect_value&&transform_point&&rect_class&&api.assignable(rect_class,api.object_class(t))) {
+        Rect rect{};
+        if(api.value(rect_value,t,rect)&&std::isfinite(rect.width)&&std::isfinite(rect.height)&&rect.width>0&&rect.height>0) {
+            Vector3 local{rect.x+rect.width*rx,rect.y+rect.height*ry,0};void *point_args[]={&local};
+            centered=api.value(transform_point,t,pos,point_args);
+            if(!centered&&!api.value(transform_position,t,pos))return false;
+        }
+    }
+    void *type=api.type_object(api.class_type(api.klass("UnityEngine.Canvas")));
+    void *canvas_args[]={type};void *canvas=api.call(get_canvas,component,canvas_args);
+    if(!canvas&&get_canvas_with_inactive) {
+        bool include_inactive=false;void *parent_args[]={type,&include_inactive};
+        canvas=api.call(get_canvas_with_inactive,component,parent_args);
+    }
+    if(!canvas&&get_component) {
+        void *parent=t;
+        for(int depth=0;parent&&depth<24;++depth) {
+            canvas=api.call(get_component,parent,canvas_args);
+            if(canvas)break;
+            parent=api.call(transform_parent,parent);
+        }
+    }
+    if(!canvas)return false;
+    void *camera=api.call(canvas_camera,canvas);
+    int32_t mode=-1;
+    const bool overlay=overlay_mode_known&&api.value(canvas_mode,canvas,mode)&&mode==overlay_mode;
+    bool projected=false;
+    if(overlay) {out={pos.x,pos.y};projected=true;}
+    else if(camera&&world_to_screen) {void *args[]={camera,&pos};projected=api.value(world_to_screen,nullptr,out,args);}
+    else if(camera&&camera_project) {
+        Vector3 screen{};void *args[]={&pos};
+        projected=api.value(camera_project,camera,screen,args)&&screen.z>0;
+        if(projected)out={screen.x,screen.y};
+    }
+    return projected&&std::isfinite(out.x)&&std::isfinite(out.y);
+}
+std::string geometry_capabilities() {
+    const std::pair<const char *,bool> flags[]={
+        {"transformPosition",transform_position!=nullptr},{"rect",rect_value!=nullptr},
+        {"transformPoint",transform_point!=nullptr},{"worldToScreen",world_to_screen!=nullptr},
+        {"canvasLookup",get_canvas!=nullptr},{"canvasLookupWithInactive",get_canvas_with_inactive!=nullptr},
+        {"canvasCamera",canvas_camera!=nullptr},{"cameraProjection",camera_project!=nullptr},
+        {"canvasMode",canvas_mode!=nullptr},{"overlayLiteral",overlay_mode_known}};
+    std::string value="{";
+    for(const auto &flag:flags) {if(value.size()>1)value+=',';value+=quote(flag.first)+':'+(flag.second?"true":"false");}
+    value+=",\"raycast\":";
+    value+=(event_current&&pointer_ctor&&pointer_position&&raycast_all&&hit_list_ctor&&hit_list_count&&hit_list_item&&hit_game_object&&game_object_transform)?"true":"false";
+    return value+'}';
+}
+
+bool hit_test(void *button, const Vector2 &point, std::string &hit_path) {
+    if(!event_current||!pointer_ctor||!pointer_position||!raycast_all||!hit_list_ctor||
+       !hit_list_count||!hit_list_item||!hit_game_object||!game_object_transform||!pointer_class||!hit_list_class)return false;
+    void *system=api.call(event_current);Root hold_system(system);
+    if(!system||!hold_system.valid())return false;
+    void *pointer=api.object_new(pointer_class);Root hold_pointer(pointer);
+    void *list=api.object_new(hit_list_class);Root hold_list(list);
+    if(!hold_pointer.valid()||!hold_list.valid())return false;
+    void *constructor_args[]={system};Vector2 value=point;void *position_args[]={&value};
+    if(!api.perform(pointer_ctor,pointer,constructor_args)||!api.perform(pointer_position,pointer,position_args)||
+       !api.perform(hit_list_ctor,list))return false;
+    void *raycast_args[]={pointer,list};
+    if(!api.perform(raycast_all,system,raycast_args))return false;
+    int32_t count=0;
+    if(!api.value(hit_list_count,list,count)||count<=0||count>8192)return false;
+    int32_t first=0;void *item_args[]={&first};
+    void *hit=api.call(hit_list_item,list,item_args);Root hold_hit(hit);
+    if(!hold_hit.valid()||api.type(api.class_type(api.object_class(hit)))!="UnityEngine.EventSystems.RaycastResult")return false;
+    void *object=api.call(hit_game_object,hit);Root hold_object(object);
+    if(!hold_object.valid())return false;
+    void *target=api.call(get_transform,button);int32_t target_id=0;
+    if(!target||!api.value(instance_id,target,target_id))return false;
+    void *current=api.call(game_object_transform,object);
+    if(current)hit_path=path(current);
+    for(int depth=0;current&&depth<20;++depth) {
+        int32_t id=0;
+        if(!api.value(instance_id,current,id))return false;
+        if(id==target_id)return true;
+        current=api.call(transform_parent,current);
+    }
+    return false;
+}
+bool owned_by(void *component,void *owner) {
+    void *target=api.call(get_transform,owner);int32_t target_id=0;
+    if(!target||!api.value(instance_id,target,target_id))return false;
+    void *current=api.call(get_transform,component);
+    for(int depth=0;current&&depth<20;++depth) {
+        int32_t id=0;
+        if(!api.value(instance_id,current,id))return false;
+        if(id==target_id)return true;
+        current=api.call(transform_parent,current);
+    }
+    return false;
+}
+void publish(const std::string &text) {std::lock_guard<std::mutex> guard(result_lock);result=text;}
+
+#include "LimbusAutomationModels.inc"
+#include "LimbusAutomationDefense.inc"
+
+void capture() {
+    const int64_t started=millis();
+    CaptureObjectQueries queries;
+    const int32_t hit_target=requested_target.load();
+    if(hit_target==-1) {
+        std::ostringstream light;
+        light<<"{\"schema\":1,\"status\":\"inventory\",\"inventory\":"<<capture_inventory()
+            <<",\"formations\":"<<capture_formations()<<",\"formationNames\":"<<formation_names<<'}';
+        publish(light.str());return;
+    }
+    const bool diagnostic=generation==0;
+    if(diagnostic)__android_log_print(ANDROID_LOG_INFO,"LimbusAutomation","first capture begin");
+    int32_t width=0,height=0;
+    api.value(screen_width,nullptr,width);api.value(screen_height,nullptr,height);
+    auto buttons=objects(api.klass("UISlot"));Root hold(buttons);
+    if(!buttons||!hold.valid()) {publish("{\"schema\":1,\"status\":\"control_query_failed\"}");return;}
+    const int count=length(buttons);
+    const bool battle_capable=operation_auto&&operation_end&&operation_selected&&operation_end_enabled&&
+        operation_slots&&selectable_enabled&&behaviour_enabled&&win_toggle_field&&damage_toggle_field;
+    auto operations=battle_capable?objects(api.klass("BattleUI.Operation.NewOperationController")):nullptr;
+    Root hold_operations(operations);
+    if(diagnostic)__android_log_print(ANDROID_LOG_INFO,"LimbusAutomation","first capture controls=%d",count);
+    std::ostringstream json;
+    json<<"{\"schema\":1,\"status\":\"observing\",\"pid\":"<<getpid()
+        <<",\"generation\":"<<++generation<<",\"capturedMs\":"<<started
+        <<",\"width\":"<<width<<",\"height\":"<<height<<",\"hitTestTarget\":"<<hit_target
+        <<",\"geometry\":"<<geometry_capabilities()<<",\"controls\":[";
+    int emitted=0,visited=0;
+    std::string visible_paths;
+    bool truncated=false;
+    // Unity's object query is indivisible and may itself exceed the walking budget. Starting
+    // that budget before the query can permanently publish an empty, truncated scene on devices
+    // with many loaded objects. Keep the bounded walk separate and expose both timings.
+    const int64_t walking_started=millis();
+    int64_t hit_test_ms=0;
+    auto emit=[&](void *button,bool enabled,const char *role="",void *geometry=nullptr,void *input_owner=nullptr) {
+        if(!button||!visible(button))return;
+        int32_t id=0;if(!api.value(instance_id,button,id))return;
+        Vector2 point{};bool centered=false;
+        bool located=position(geometry?geometry:button,point,centered,.5f,std::string(role)=="mirror_theme"?.85f:.5f);
+        located=located&&point.x>=0&&point.x<width&&point.y>=0&&point.y<height;
+        if(emitted++)json<<',';
+        const auto control_path=path(button);visible_paths+=control_path;
+        json<<"{\"id\":"<<id<<",\"enabled\":"<<(enabled?"true":"false")
+            <<",\"role\":"<<quote(role)<<",\"path\":"<<control_path<<",\"labels\":"<<labels(geometry?geometry:button)
+            <<",\"located\":"<<(located?"true":"false")<<",\"centered\":"<<(centered?"true":"false");
+        if(id==hit_target) {
+            const auto hit_started=millis();
+            std::string hit_path="[]",centre_hit_path="[]";int samples=0;
+            const bool hittable=located&&centered&&enabled&&
+                find_button_hit(point,width,height,!*role&&!geometry,samples,
+                    [&](Vector2 fraction,Vector2 &candidate) {
+                        bool interior=false;
+                        return position(button,candidate,interior,fraction.x,fraction.y)&&interior;
+                    },[&](Vector2 candidate) {
+                        const bool hit=hit_test(button,candidate,hit_path)||(input_owner&&hit_test(input_owner,candidate,hit_path));
+                        if(samples==1)centre_hit_path=hit_path;
+                        return hit;
+                    });
+            json<<",\"hittable\":"<<(hittable?"true":"false")<<",\"hitPath\":"<<hit_path
+                <<",\"hitSamples\":"<<samples<<",\"centreHitPath\":"<<centre_hit_path;
+            hit_test_ms+=millis()-hit_started;
+        }
+        if(located)json<<",\"x\":"<<point.x<<",\"y\":"<<(height-point.y);
+        json<<'}';
+    };
+    bool battle_found=false,selected_all=false,end_enabled=false;
+    std::string defense_json;
+    int32_t active_slots=0,controller_id=0;
+    void *controller=nullptr;
+    if(hold_operations.valid()) {
+        const int n=length(operations);
+        if(n<=4)for(int i=0;i<n;++i) {
+            void *candidate=element(operations,i);bool enabled=false;
+            if(candidate&&visible(candidate)&&api.value(behaviour_enabled,candidate,enabled)&&enabled) {
+                if(controller){controller=nullptr;break;} // Ambiguous scenes never acquire battle roles.
+                controller=candidate;
+            }
+        }
+    }
+    if(controller&&api.value(operation_selected,controller,selected_all)&&
+       api.value(operation_end_enabled,controller,end_enabled)&&api.value(operation_slots,controller,active_slots)&&
+       active_slots>0&&active_slots<=64) {
+        void *manager=api.call(operation_auto,controller);
+        void *end=api.call(operation_end,controller);
+        void *win=nullptr,*damage=nullptr;
+        if(manager&&api.assignable(api.klass("BattleUI.Operation.NewOperationAutoSelectManager"),api.object_class(manager))) {
+            api.field_value(manager,win_toggle_field,&win);api.field_value(manager,damage_toggle_field,&damage);
+        }
+        bool win_enabled=false,damage_enabled=false,trigger_enabled=false;
+        void *toggle_class=api.klass("UnityEngine.UI.Toggle");
+        if(win&&damage&&end&&api.assignable(toggle_class,api.object_class(win))&&
+           api.assignable(toggle_class,api.object_class(damage))&&
+           api.assignable(api.klass("UnityEngine.EventSystems.EventTrigger"),api.object_class(end))&&
+           api.value(selectable_enabled,win,win_enabled)&&api.value(selectable_enabled,damage,damage_enabled)&&
+           api.value(behaviour_enabled,end,trigger_enabled)) {
+            battle_found=api.value(instance_id,controller,controller_id)&&controller_id!=0;
+            if(!battle_found)controller_id=0;
+            emit(win,win_enabled,"battle_winrate");emit(damage,damage_enabled,"battle_damage");
+            emit(end,end_enabled&&trigger_enabled&&selected_all,"battle_start");
+        }
+    }
+    if(battle_found) {
+        defense_json=capture_defense(controller,emit);
+        auto announcers=objects(api.klass("BattleUI.Announcer.AnnouncerUIController"));Root hold_announcers(announcers);
+        if(hold_announcers.valid()&&length(announcers)<=2)for(int i=0;i<length(announcers);++i) {
+            void *owner=element(announcers,i);if(!owner||!visible(owner))continue;
+            void *omen=model_field(owner,"_omenUI","BattleChoiceSelectionOmenUI");bool enabled=false;
+            // The game's visible IPointerDownHandler owns the child Image/Target that raycasting hits.
+            // Resolve its signature only; never invoke its handler or manipulate its state.
+            if(omen&&api.value(behaviour_enabled,omen,enabled)&&enabled&&
+               api.method(api.object_class(omen),"OnPointerDown","UnityEngine.EventSystems.PointerEventData","System.Void",false,true))
+                emit(omen,true,"battle_description");
+        }
+    }
+    // Battle/defense queries and Unity's indivisible raycast must not consume the
+    // bounded generic-control walk before it starts. A requested hit test used to
+    // turn an otherwise complete battle frame into a truncated, unusable frame.
+    const auto walk_budget_started=millis();
+    const auto initial_hit_test_ms=hit_test_ms;
+    for(int i=0;i<count;++i) {
+        if(emitted>=240 || millis()-walk_budget_started-(hit_test_ms-initial_hit_test_ms)>20) {truncated=true;break;}
+        visited++;
+        void *button=element(buttons,i);
+        if(!button)continue;
+        bool enabled=false;if(!api.value(interactable,button,enabled))continue;
+        emit(button,enabled);
+    }
+    capture_network_controls(emit);
+    if(visible_paths.find("SelectTheme")!=std::string::npos) {
+        auto cards=objects(api.klass("MirrorDungeonSelectThemeItemUI"));Root hold_cards(cards);
+        if(hold_cards.valid()&&length(cards)<=8)for(int i=0;i<length(cards);++i) {
+            void *card=element(cards,i);bool exists=false;
+            if(get_bool(card,"IsDataExist",exists)&&exists) {
+                void *view=ref_field(card,"_viewport","UnityEngine.RectTransform");
+                if(view&&owned_by(view,card))emit(card,true,"mirror_theme",view);
+            }
+        }
+    }
+    if(visible_paths.find("StartBuffCard")!=std::string::npos) {
+        auto panels=objects(api.klass("MirrorDungeonStartBuffCardUIPanel"));Root hold_panels(panels);
+        if(hold_panels.valid()&&length(panels)<=2)for(int i=0;i<length(panels);++i) {
+            void *panel=element(panels,i);if(!visible(panel))continue;
+            void *modal=model_field(panel,"_purchaseModalUI","MirrorDungeonRestBuffPurchaseModalUI");
+            if(!modal||!visible(modal)||!owned_by(modal,panel))continue;
+            void *toggle=ref_field(modal,"_changeToCostToggle","UnityEngine.UI.Toggle");bool enabled=false;
+            if(toggle&&owned_by(toggle,modal)&&api.value(selectable_enabled,toggle,enabled)) {
+                // The Toggle's label/container is wider than its clickable checkbox.
+                // Use the actual Selectable graphic, then keep the same raycast gate.
+                void *graphic=get_ref(toggle,"get_targetGraphic","UnityEngine.UI.Graphic");bool raycast=false;
+                if(!graphic||!visible(graphic)||!owned_by(graphic,toggle)||
+                        !get_bool(graphic,"get_raycastTarget",raycast)||!raycast)graphic=nullptr;
+                emit(toggle,enabled,"start_buff_conversion",graphic);
+            }
+        }
+    }
+    if(!battle_found) {
+        auto logins=objects(api.klass("LoginSceneManager"));Root hold_login(logins);
+        if(hold_login.valid()&&length(logins)<=2)for(int i=0;i<length(logins);++i) {
+            void *login=element(logins,i);if(!login||!visible(login))continue;
+            void *trigger=model_field(login,"trigger_gameStart","UnityEngine.EventSystems.EventTrigger");
+            void *label=model_field(login,"img_touchToStart","UnityEngine.UI.Image");
+            bool enabled=false;
+            if(trigger&&label&&visible(label)&&login_input_ready(login)&&get_bool(trigger,"get_enabled",enabled)&&enabled)
+                emit(trigger,true,"login_start",label,trigger);
+        }
+    }
+    if(visible_paths.find("Formation")!=std::string::npos) {
+        auto items=objects(api.klass("MainUI.FormationUIDeckToggle"));Root hold_items(items);
+        if(hold_items.valid()&&length(items)<=40)for(int i=0;i<length(items);++i) {
+            void *toggle=ref_field(element(items,i),"_toggle","UnityEngine.UI.Toggle");bool enabled=false;
+            if(toggle&&api.value(selectable_enabled,toggle,enabled))emit(toggle,enabled,"formation_team");
+        }
+        auto names=objects(api.klass("MainUI.FormationNameSettingsPanel"));Root hold_names(names);
+        if(hold_names.valid()&&length(names)<=2)for(int i=0;i<length(names);++i) {
+            void *panel=element(names,i);if(!visible(panel))continue;
+            void *groups=list_field(panel,"_filterContents","FormationFilterContentUI");int32_t count=0;
+            if(get_int(groups,"get_Count",count)&&count>=0&&count<=12)for(int32_t j=0;j<count;++j){
+                void *group=formation_item(groups,j,"FormationFilterContentUI");void *toggles=list_field(group,"_toggles","FormationListFilterToggleUI");int32_t n=0;
+                if(get_int(toggles,"get_Count",n)&&n>=0&&n<=300)for(int32_t k=0;k<n;++k){
+                    void *entry=formation_item(toggles,k,"FormationListFilterToggleUI");bool enabled=false;
+                    void *toggle=ref_field(entry,"toggle_self","UnityEngine.UI.Toggle");
+                    if(toggle&&get_bool(entry,"get_Interactable",enabled))emit(toggle,enabled,"formation_name");}
+            }
+            void *scroll=ref_field(panel,"_scrollRect","UnityEngine.UI.ScrollRect");
+            void *viewport=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");bool vertical=false;
+            if(scroll&&viewport&&get_bool(scroll,"get_vertical",vertical)&&vertical&&owned_by(scroll,panel))emit(scroll,true,"formation_name_scroll",viewport);
+        }
+        auto panels=objects(api.klass("MainUI.FormationUIDeckPanel"));Root hold_panels(panels);
+        if(hold_panels.valid()&&length(panels)<=2)for(int i=0;i<length(panels);++i){void *panel=element(panels,i);
+            void *scroll=formation_team_scroll(panel);
+            void *viewport=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");bool vertical=false;
+            if(scroll&&viewport&&visible(panel)&&get_bool(scroll,"get_vertical",vertical)&&vertical&&owned_by(scroll,panel))emit(scroll,true,"formation_team_scroll",viewport);
+        }
+        auto codes=objects(api.klass("LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup"));Root hold_codes(codes);
+        if(hold_codes.valid()&&length(codes)<=2)for(int i=0;i<length(codes);++i) {
+            void *popup=element(codes,i);if(!visible(popup))continue;
+            void *input=ref_field(popup,"_inputField","TMPro.TMP_InputField");bool enabled=false;
+            if(input&&owned_by(input,popup)&&api.value(selectable_enabled,input,enabled))emit(input,enabled,"formation_code_input");
+        }
+    }
+    if(visible_paths.find("Shop")!=std::string::npos) {
+        auto portraits=objects(api.klass("MainUI.DungeonShopPersonalityChoiceButtonUI"));Root hold(portraits);
+        if(hold.valid()&&length(portraits)<=24)for(int i=0;i<length(portraits);++i) {
+            void *portrait=element(portraits,i);bool blocked=true,enabled=false;
+            if(!portrait||!visible(portrait)||!get_bool(portrait,"CantSelectButton",blocked)||blocked)continue;
+            void *trigger=model_field(portrait,"_trigger","UnityEngine.EventSystems.EventTrigger");
+            if(trigger&&owned_by(trigger,portrait)&&api.value(behaviour_enabled,trigger,enabled))
+                emit(trigger,enabled,"shop_personality",portrait,trigger);
+        }
+    }
+    if(visible_paths.find("ObservationEgoGift")!=std::string::npos) {
+        auto panels=objects(api.klass("MainUI.ObservationEgoGiftUI"));Root hold_panels(panels);
+        if(hold_panels.valid()&&length(panels)<=4)for(int i=0;i<length(panels);++i) {
+            void *panel=element(panels,i);if(!visible(panel))continue;
+            void *scroll=observation_scroll(panel),*viewport=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");
+            if(scroll&&viewport)emit(scroll,true,"observation_scroll",viewport);
+        }
+    }
+    if(visible_paths.find("Shop")!=std::string::npos) {
+        auto panels=objects(api.klass("Dungeon.Shop.MirrorDungeonShopUIController"));Root hold_panels(panels);
+        if(hold_panels.valid()&&length(panels)<=4)for(int i=0;i<length(panels);++i) {
+            void *panel=element(panels,i);if(!visible(panel))continue;
+            void *scroll=shop_product_scroll(panel),*viewport=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");
+            if(scroll&&viewport)emit(scroll,true,"shop_scroll",viewport);
+        }
+    }
+    if(visible_paths.find("Combine")!=std::string::npos) {
+        auto panels=objects(api.klass("EGOGift.EgoGiftCombinePanelUI"));Root hold_panels(panels);
+        if(hold_panels.valid()&&length(panels)<=8)for(int i=0;i<length(panels);++i) {
+            void *panel=element(panels,i);if(!visible(panel))continue;
+            void *scroll=fusion_scroll(panel);
+            void *viewport=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");
+            if(scroll&&viewport)emit(scroll,true,"fusion_scroll",viewport);
+        }
+        auto items=objects(api.klass("EGOGift.EgoGiftCombineSlot_Owned"));Root hold_items(items);
+        if(hold_items.valid()&&length(items)<=160)for(int i=0;i<length(items);++i) {
+            void *item=element(items,i);bool allowed=false;
+            if(get_bool(item,"get_AllowCombine",allowed)&&
+                !api.assignable(api.klass("UISlot"),api.object_class(item)))emit(item,allowed,"fusion_material");
+        }
+    }
+    if(visible_paths.find("ChoiceEvent")!=std::string::npos) {
+        auto events=objects(api.klass("ChoiceEvent.ChoiceEventController"));Root hold_events(events);
+        if(hold_events.valid()&&length(events)<=4)for(int i=0;i<length(events);++i) {
+            void *event=element(events,i);bool activated=false;
+            if(!event||!visible(event)||!get_bool(event,"get_IsActivated",activated)||!activated)continue;
+            void *section=model_field(event,"_choiceSectionUI","ChoiceEvent.ChoiceSectionUI");
+            // Result ScrollRects receive hits themselves; transparent narrative text lets
+            // them reach the controller's bound input/background. Both belong to this event.
+            // A sibling result viewport must never be mistaken for an unrelated overlay.
+            auto emit_dialogue=[&](void *scroll,const char *role) {
+                void *button=button_field(scroll,"btn_choiceEventController");bool enabled=false;
+                void *input_owner=nullptr;
+                if(button&&visible(button)&&owned_by(button,event)&&owned_by(scroll,event)&&
+                   api.value(interactable,button,enabled)&&enabled)
+                    input_owner=button;
+                else {
+                    void *background=model_field(event,"_backgroundUI","Dungeon.UI.Event.ChoiceEventBackgroundUI");
+                    if(background&&visible(background)&&owned_by(background,event))input_owner=background;
+                }
+                if(owned_by(scroll,event))emit(scroll,true,role,nullptr,input_owner);
+            };
+            void *progress=model_field(event,"_eventProgressData","ChoiceEvent.ChoiceEventProgressData");
+            void *result_data=get_ref(progress,"get_ResultData","ChoiceEvent.ChoiceResultData");
+            void *result=model_field(event,"_resultSectionUI","ChoiceEvent.ResultSectionUI");
+            if(result_data&&result&&visible(result)) {
+                void *candidate=nullptr;bool result_blocked=true;
+                // Completed scenario text stays on the left while the result/reward text
+                // waits on the right. Resolve the active result first, rather than treating
+                // two visible boxes as ambiguous and reverting to the old choice section.
+                for(const char *name:{"_activeResultDesc","_scenarioScrollBox"}) {
+                    void *scroll=model_field(result,name,"ChoiceScrollViewBox");bool scroll_blocked=true;
+                    void *text=model_field(scroll,"tmp_content","TMPro.TMP_Text");
+                    void *content=text?api.call(tmp_text,text):nullptr;
+                    if(scroll&&visible(scroll)&&event_text_visible(text)&&content&&api.string_length(content)>0) {
+                        if(get_bool(scroll,"IsInputBlocked",scroll_blocked)&&!scroll_blocked)candidate=scroll;
+                        break;
+                    }
+                }
+                if(candidate&&get_bool(result,"IsInputBlocked",result_blocked)&&!result_blocked)
+                    emit_dialogue(candidate,"event_result_dialogue");
+                continue;
+            }
+            if(!section||!visible(section)||!progress)continue;
+            int32_t event_type=0;
+            if(!api.value(api.method(api.object_class(progress),"get_CurrentEventType","","CHOICE_EVENT_TYPE"),progress,event_type))continue;
+            const bool choice_event=enum_is(event_type,"CHOICE_EVENT_TYPE","EVENT");
+            const bool coin_event=enum_is(event_type,"CHOICE_EVENT_TYPE","COIN_EVENT");
+            if(!choice_event&&!coin_event)continue;
+            // Coin events also start with ordinary narrative; the pooled personality
+            // object can be active while its judgement box and portraits are hidden.
+            // Prefer a rendered judgement box, otherwise use this event's rendered story.
+            // Never advance a transparent placeholder or fall through a blocked live box.
+            for(const char *name:{"_behaveScrollBox","_topPanelScrollBox"}) {
+                if(!coin_event&&strcmp(name,"_behaveScrollBox")==0)continue;
+                void *scroll=model_field(section,name,"ChoiceScrollViewBox");bool blocked=true;
+                void *text=model_field(scroll,"tmp_content","TMPro.TMP_Text");
+                void *content=text?api.call(tmp_text,text):nullptr;
+                if(!scroll||!visible(scroll)||!event_text_visible(text)||!content||api.string_length(content)<=0)continue;
+                if(get_bool(scroll,"IsInputBlocked",blocked)&&!blocked)emit_dialogue(scroll,"event_dialogue");
+                break;
+            }
+        }
+        // Result panels advance through an EventTrigger, not a UISlot. Expose the actual target
+        // only when the typed result UI accepts input; delivery still uses normal touch/raycast.
+        auto results=objects(api.klass("ChoiceEvent.ResultSectionUI"));Root hold_results(results);
+        if(hold_results.valid()&&length(results)<=4)for(int i=0;i<length(results);++i) {
+            void *section=element(results,i);bool blocked=true,enabled=false;
+            if(!section||!visible(section)||!get_bool(section,"IsInputBlocked",blocked)||blocked)continue;
+            void *next=ref_field(section,"trigger_nextEvent","UnityEngine.EventSystems.EventTrigger");
+            if(next&&api.value(behaviour_enabled,next,enabled))emit(next,enabled,"event_continue");
+        }
+        auto portraits=objects(api.klass("ChoiceEvent.PersonalityChoiceButton"));Root hold_portraits(portraits);
+        if(hold_portraits.valid()&&length(portraits)<=24)for(int i=0;i<length(portraits);++i) {
+            void *portrait=element(portraits,i);bool blocked=true;
+            if(get_bool(portrait,"CantSelectButton",blocked))emit(portrait,!blocked,"event_sinner");
+        }
+    }
+    if(visible_paths.find("ContMine")!=std::string::npos||visible_paths.find("ExpDungeon")!=std::string::npos||visible_paths.find("ThreadDungeon")!=std::string::npos) {
+        auto counters=objects(api.klass("MainUI.ContMineCounterUI"));Root hold_counters(counters);
+        if(hold_counters.valid()&&length(counters)<=80)for(int i=0;i<length(counters);++i) {
+            void *counter=element(counters,i);if(!counter||!visible(counter))continue;
+            void *button=button_field(counter,"_mainBtn");
+            void *arrow=ref_field(counter,"_dropDownArrow","UnityEngine.RectTransform");bool enabled=false;
+            if(button&&arrow&&owned_by(button,counter)&&owned_by(arrow,counter)&&
+                api.value(interactable,button,enabled)&&enabled)
+                emit(arrow,true,"daily_counter_toggle",nullptr,button);
+        }
+    }
+    if(visible_paths.find("ExpDungeon")!=std::string::npos) {
+        auto panels=objects(api.klass("MainUI.ExpDungeonUIPanel"));Root hold_panels(panels);
+        if(hold_panels.valid()&&length(panels)<=4)for(int i=0;i<length(panels);++i) {
+            void *panel=element(panels,i);if(!panel||!visible(panel))continue;
+            void *scroll=ref_field(panel,"_scrollRect","UnityEngine.UI.ScrollRect");
+            void *viewport=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");bool horizontal=false;
+            if(scroll&&viewport&&visible(scroll)&&get_bool(scroll,"get_horizontal",horizontal)&&horizontal&&owned_by(scroll,panel))
+                emit(scroll,true,"daily_scroll",viewport);
+        }
+    }
+    const auto controls_done=millis();
+    const auto inventory_json=capture_inventory();const auto inventory_done=millis();
+    const auto formations_json=capture_formations();const auto formations_done=millis();
+    const auto models_json=capture_models(visible_paths);const auto models_done=millis();
+    json<<"],\"inventory\":"<<inventory_json<<",\"formations\":"<<formations_json<<",\"formationNames\":"<<formation_names<<",\"models\":"<<models_json<<",\"totalControls\":"<<count<<",\"visited\":"<<visited
+        <<",\"battle\":{\"supported\":"<<(battle_capable?"true":"false")
+        <<",\"active\":"<<(battle_found?"true":"false")<<",\"selectedAll\":"<<(selected_all?"true":"false")
+        <<",\"controllerId\":"<<controller_id
+        <<",\"endEnabled\":"<<(end_enabled?"true":"false")<<",\"slotCount\":"<<active_slots<<defense_json<<'}'
+        <<",\"truncated\":"<<(truncated?"true":"false")<<",\"queryMs\":"<<(walking_started-started)
+        <<",\"hitTestMs\":"<<hit_test_ms<<",\"captureMs\":"<<(millis()-started)
+        <<",\"controlsMs\":"<<(controls_done-started)<<",\"inventoryMs\":"<<(inventory_done-controls_done)
+        <<",\"formationsMs\":"<<(formations_done-inventory_done)<<",\"modelsMs\":"<<(models_done-formations_done)
+        <<",\"objectQueries\":"<<queries.queries<<",\"objectQueryHits\":"<<queries.hits
+        <<",\"batchedTypes\":"<<queries.batch_hits<<",\"batchObjects\":"<<queries.batch_count<<'}';
+    publish(json.str());
+    if(diagnostic)__android_log_print(ANDROID_LOG_INFO,"LimbusAutomation","first capture end controls=%d",emitted);
+}
+void render(Method method) {
+    original_render(method);
+    if(!available.load()||lease_until.load()==0)return;
+    const int64_t now=millis();
+    if(now>lease_until.load())return;
+    if(now<input_until.load()) {
+        // Read Unity's frame number only on its render thread, and only during
+        // an authorized touch. Multiple Canvas callbacks are not multiple frames.
+        int32_t frame=0;
+        if(api.value(time_frame_count,nullptr,frame)&&frame!=last_input_frame) {
+            last_input_frame=frame;
+            input_frames.fetch_add(1);
+        }
+        // Full discovery can occupy hundreds of milliseconds on large panels.
+        // Let Unity consume DOWN / MOVE / UP before the next bounded capture.
+        return;
+    }
+    if(now-last_capture<750)return;
+    last_capture=now;
+    try {capture();} catch(...) {publish("{\"schema\":1,\"status\":\"observation_failed\"}");lease_until=0;}
+}
+}
+
+void configure(bool enabled) {available.store(enabled);if(!enabled){lease_until=0;input_until=0;}}
+int64_t input_frame(int lease) {
+    if(lease==0)input_until=0;
+    if(!available.load()||!input_frame_ready.load()||millis()>lease_until.load())return -1;
+    if(lease>0)input_until=millis()+std::min(lease,2000);
+    return input_frames.load();
+}
+void request_observation(int lease, int target) {
+    lease_until.store(available.load()&&lease>0?millis()+std::min(lease,5000):0);
+    requested_target.store(available.load()&&lease>0?target:0);
+}
+std::string snapshot() {std::lock_guard<std::mutex> guard(result_lock);return result;}
+
+void initialize(const limbus_runtime::Symbols &symbols) {
+    if(!available.load()||initialized)return;
+    initialized=true;
+#define LOAD(member,name) api.member=symbols.resolve<decltype(api.member)>(name);if(!api.member){publish("{\"schema\":1,\"status\":\"api_unavailable\"}");return;}
+    LOAD(domain,"il2cpp_domain_get") LOAD(assemblies,"il2cpp_domain_get_assemblies")
+    LOAD(image,"il2cpp_assembly_get_image") LOAD(class_count,"il2cpp_image_get_class_count") LOAD(class_at,"il2cpp_image_get_class")
+    LOAD(class_name,"il2cpp_class_get_name") LOAD(class_namespace,"il2cpp_class_get_namespace") LOAD(parent,"il2cpp_class_get_parent")
+    LOAD(methods,"il2cpp_class_get_methods") LOAD(method_name,"il2cpp_method_get_name") LOAD(argc,"il2cpp_method_get_param_count")
+    LOAD(method_class,"il2cpp_method_get_class") LOAD(is_value_type,"il2cpp_class_is_valuetype")
+    LOAD(flags,"il2cpp_method_get_flags") LOAD(generic,"il2cpp_method_is_generic") LOAD(param,"il2cpp_method_get_param")
+    LOAD(returns,"il2cpp_method_get_return_type") LOAD(type_name,"il2cpp_type_get_name") LOAD(free_,"il2cpp_free")
+    LOAD(invoke,"il2cpp_runtime_invoke") LOAD(unbox,"il2cpp_object_unbox") LOAD(object_class,"il2cpp_object_get_class")
+    LOAD(class_from_type,"il2cpp_class_from_type") LOAD(object_new,"il2cpp_object_new")
+    LOAD(value_size,"il2cpp_class_value_size")
+    LOAD(class_type,"il2cpp_class_get_type") LOAD(type_object,"il2cpp_type_get_object")
+    LOAD(string_length,"il2cpp_string_length") LOAD(string_chars,"il2cpp_string_chars")
+    LOAD(gc.retain,"il2cpp_gchandle_new") LOAD(gc.weak,"il2cpp_gchandle_new_weakref")
+    LOAD(gc.target,"il2cpp_gchandle_get_target") LOAD(gc.release,"il2cpp_gchandle_free")
+    LOAD(assignable,"il2cpp_class_is_assignable_from") LOAD(field,"il2cpp_class_get_field_from_name")
+    LOAD(fields,"il2cpp_class_get_fields")
+    LOAD(field_flags,"il2cpp_field_get_flags") LOAD(field_type,"il2cpp_field_get_type")
+    LOAD(static_value,"il2cpp_field_static_get_value")
+    LOAD(field_value,"il2cpp_field_get_value")
+    LOAD(field_object,"il2cpp_field_get_value_object")
+#undef LOAD
+    // Optional key allocation for bounded, read-only localization lookups.
+    api.string_new=symbols.resolve<decltype(api.string_new)>("il2cpp_string_new");
+    size_t n=0;const void **assemblies=api.assemblies(api.domain(),&n);
+    if(!assemblies||n>512)return;
+    for(size_t a=0;a<n;++a) {
+        const void *img=api.image(assemblies[a]);size_t count=api.class_count(img);
+        if(count>100000)continue;
+        for(size_t i=0;i<count;++i) {
+            void *c=api.class_at(img,i);const char *name=api.class_name(c),*ns=api.class_namespace(c);
+            if(!name||!ns)continue;
+            api.classes.emplace((ns[0]?std::string(ns)+'.':"")+name,c);
+            void *iter=nullptr;
+            while(Method m=api.methods(c,&iter)) {void *p=nullptr;memcpy(&p,m,sizeof(p));if(p)api.entries.push_back(reinterpret_cast<uintptr_t>(p));}
+        }
+    }
+    auto method=[](const char *c,const char *n,const char *a,const char *r,bool s=false){return api.method(api.klass(c),n,a,r,s);};
+    find_objects=method("UnityEngine.Object","FindObjectsOfType","System.Type,System.Boolean","UnityEngine.Object[]",true);
+    find_objects_unsorted=method("UnityEngine.Object","FindObjectsByType","System.Type,UnityEngine.FindObjectsInactive,UnityEngine.FindObjectsSortMode","UnityEngine.Object[]",true);
+    auto enum_literal=[](const char *type,const char *name,int32_t &value) {
+        void *c=api.klass(type);const void *f=c?api.field(c,name):nullptr;
+        uint32_t align=0;
+        if(!f||!(api.field_flags(f)&0x10u)||api.type(api.field_type(f))!=type||api.value_size(c,&align)!=sizeof(value))return false;
+        api.static_value(f,&value);return true;
+    };
+    unsorted_known=enum_literal("UnityEngine.FindObjectsInactive","Exclude",exclude_inactive)&&enum_literal("UnityEngine.FindObjectsSortMode","None",sort_none);
+    array_length=method("System.Array","get_Length","","System.Int32");
+    array_get=method("System.Array","GetValue","System.Int32","System.Object");
+    get_name=method("UnityEngine.Object","get_name","","System.String");
+    instance_id=method("UnityEngine.Object","GetInstanceID","","System.Int32");
+    get_transform=method("UnityEngine.Component","get_transform","","UnityEngine.Transform");
+    transform_parent=method("UnityEngine.Transform","get_parent","","UnityEngine.Transform");
+    get_game_object=method("UnityEngine.Component","get_gameObject","","UnityEngine.GameObject");
+    active=method("UnityEngine.GameObject","get_activeInHierarchy","","System.Boolean");
+    get_children=method("UnityEngine.Component","GetComponentsInChildren","System.Type,System.Boolean","UnityEngine.Component[]");
+    interactable=method("UISlot","get_interactable","","System.Boolean");
+    behaviour_enabled=method("UnityEngine.Behaviour","get_isActiveAndEnabled","","System.Boolean");
+    selectable_enabled=method("UnityEngine.UI.Selectable","IsInteractable","","System.Boolean");
+    canvas_group_alpha=method("UnityEngine.CanvasGroup","get_alpha","","System.Single");
+    operation_auto=method("BattleUI.Operation.NewOperationController","get_AutoSelectManager","","BattleUI.Operation.NewOperationAutoSelectManager");
+    operation_end=method("BattleUI.Operation.NewOperationController","get_Trigger_endLine","","UnityEngine.EventSystems.EventTrigger");
+    operation_selected=method("BattleUI.Operation.NewOperationController","IsSelectedAll","","System.Boolean");
+    operation_end_enabled=method("BattleUI.Operation.NewOperationController","GetEndTriggeActiveState","","System.Boolean");
+    operation_slots=method("BattleUI.Operation.NewOperationController","GetActivateSlotCount","","System.Int32");
+    if(void *manager=api.klass("BattleUI.Operation.NewOperationAutoSelectManager")) {
+        auto toggle_field=[&](const char *name)->const void * {
+            const void *field=api.field(manager,name);
+            return field&&(api.field_flags(field)&0x10u)==0&&api.type(api.field_type(field))=="UnityEngine.UI.Toggle"?field:nullptr;
+        };
+        win_toggle_field=toggle_field("toggle_winRate");damage_toggle_field=toggle_field("toggle_damage");
+    }
+    tmp_text=method("TMPro.TMP_Text","get_text","","System.String");
+    screen_width=method("UnityEngine.Screen","get_width","","System.Int32",true);
+    time_frame_count=method("UnityEngine.Time","get_frameCount","","System.Int32",true);
+    input_frame_ready.store(time_frame_count!=nullptr);
+    screen_height=method("UnityEngine.Screen","get_height","","System.Int32",true);
+    transform_position=method("UnityEngine.Transform","get_position","","UnityEngine.Vector3");
+    world_to_screen=method("UnityEngine.RectTransformUtility","WorldToScreenPoint","UnityEngine.Camera,UnityEngine.Vector3","UnityEngine.Vector2",true);
+    get_canvas=method("UnityEngine.Component","GetComponentInParent","System.Type","UnityEngine.Component");
+    get_canvas_with_inactive=method("UnityEngine.Component","GetComponentInParent","System.Type,System.Boolean","UnityEngine.Component");
+    get_component=method("UnityEngine.Component","GetComponent","System.Type","UnityEngine.Component");
+    canvas_camera=method("UnityEngine.Canvas","get_worldCamera","","UnityEngine.Camera");
+    canvas_mode=method("UnityEngine.Canvas","get_renderMode","","UnityEngine.RenderMode");
+    camera_project=method("UnityEngine.Camera","WorldToScreenPoint","UnityEngine.Vector3","UnityEngine.Vector3");
+    rect_value=method("UnityEngine.RectTransform","get_rect","","UnityEngine.Rect");
+    transform_point=method("UnityEngine.Transform","TransformPoint","UnityEngine.Vector3","UnityEngine.Vector3");
+    event_current=method("UnityEngine.EventSystems.EventSystem","get_current","","UnityEngine.EventSystems.EventSystem",true);
+    pointer_class=api.klass("UnityEngine.EventSystems.PointerEventData");
+    pointer_ctor=method("UnityEngine.EventSystems.PointerEventData",".ctor","UnityEngine.EventSystems.EventSystem","System.Void");
+    pointer_position=method("UnityEngine.EventSystems.PointerEventData","set_position","UnityEngine.Vector2","System.Void");
+    hit_game_object=method("UnityEngine.EventSystems.RaycastResult","get_gameObject","","UnityEngine.GameObject");
+    game_object_transform=method("UnityEngine.GameObject","get_transform","","UnityEngine.Transform");
+    raycast_all=method("UnityEngine.EventSystems.EventSystem","RaycastAll",
+        "UnityEngine.EventSystems.PointerEventData,System.Collections.Generic.List<UnityEngine.EventSystems.RaycastResult>","System.Void");
+    if(!raycast_all)raycast_all=method("UnityEngine.EventSystems.EventSystem","RaycastAll",
+        "UnityEngine.EventSystems.PointerEventData,System.Collections.Generic.List`1<UnityEngine.EventSystems.RaycastResult>","System.Void");
+    if(raycast_all) {
+        hit_list_class=api.class_from_type(api.param(raycast_all,1));
+        hit_list_ctor=api.method(hit_list_class,".ctor","","System.Void");
+        hit_list_count=api.method(hit_list_class,"get_Count","","System.Int32");
+        hit_list_item=api.method(hit_list_class,"get_Item","System.Int32","UnityEngine.EventSystems.RaycastResult");
+    }
+    void *mode_class=api.klass("UnityEngine.RenderMode");
+    if(mode_class) {
+        const void *literal=api.field(mode_class,"ScreenSpaceOverlay");uint32_t alignment=0;
+        if(literal&&(api.field_flags(literal)&0x0050u)==0x0050u&&
+            api.type(api.field_type(literal))=="UnityEngine.RenderMode"&&api.value_size(mode_class,&alignment)==sizeof(int32_t)) {
+            api.static_value(literal,&overlay_mode);overlay_mode_known=true;
+        }
+    }
+    Method tick=method("UnityEngine.Canvas","SendWillRenderCanvases","","System.Void",true);
+    if(!find_objects||!array_length||!array_get||!get_name||!instance_id||!get_transform||!transform_parent||!get_game_object||!active||!interactable||!tick) {
+        publish("{\"schema\":1,\"status\":\"layout_unmatched\"}");return;
+    }
+    std::sort(api.entries.begin(),api.entries.end());api.entries.erase(std::unique(api.entries.begin(),api.entries.end()),api.entries.end());
+    void *pointer=nullptr;memcpy(&pointer,tick,sizeof(pointer));uintptr_t addr=reinterpret_cast<uintptr_t>(pointer);
+    auto pos=std::lower_bound(api.entries.begin(),api.entries.end(),addr);
+    if(!pointer||pos==api.entries.end()||*pos!=addr||pos+1==api.entries.end()||*(pos+1)-addr<((addr&7u)?20u:16u)) {
+        publish("{\"schema\":1,\"status\":\"render_entry_unmatched\"}");return;
+    }
+    hook_limbus_owned_function(pointer,reinterpret_cast<void *>(render),reinterpret_cast<void **>(&original_render));
+    publish(original_render?"{\"schema\":1,\"status\":\"ready\"}":"{\"schema\":1,\"status\":\"render_unavailable\"}");
+}
+}

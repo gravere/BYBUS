@@ -1,0 +1,111 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class FormationNamePart(val key:Int,val value:Int) {
+    fun json()=JSONObject().put("k",key).put("v",value)
+}
+internal data class FormationNameChoice(val part:FormationNamePart,val text:String)
+internal data class FormationNameGroup(val key:Int,val title:String,val choices:List<FormationNameChoice>)
+internal object FormationNames {
+    const val UNAVAILABLE = "_gameNameUnavailable"
+    private val missing = Regex("^(?:(?:Unknown|未知|不明|알 수 없음)(?:\\s*[·・/|]\\s*)?)+$", RegexOption.IGNORE_CASE)
+    fun usable(value:String) = value.isNotBlank() && value.length <= 160 && !missing.matches(value.trim())
+    fun needsRecovery(row:JSONObject,previous:AutomationProfile?):Boolean {
+        if(row.optBoolean("namesReady",true)&&usable(row.optString("name")))return false
+        return previous==null||previous.configuration.optBoolean(UNAVAILABLE)||!usable(previous.name)||
+            previous.configuration.optJSONArray("_gameNameParts")?.toString()!=row.optJSONArray("nameParts")?.toString()
+    }
+    fun recover(profile:AutomationProfile,catalog:FormationNameCatalog?):AutomationProfile {
+        val config=profile.configuration
+        if(profile.kind==AalcImportKind.ThemeWeights||
+            (usable(profile.name)&&!config.optBoolean(UNAVAILABLE)))return profile
+        val slot=config.optInt("_gameFormationId",-1)
+        val restored=runCatching {
+            val parts=FormationNameCatalog.parts(config.optJSONArray("_gameNameParts"))
+            if(parts.isNotEmpty())catalog?.display(parts)?.takeIf(::usable) else null
+        }.getOrNull() ?: config.optString("_gameName").takeIf{!config.optBoolean(UNAVAILABLE)&&usable(it)}
+        val name=restored ?: if(slot in 0..39)"编队 ${slot+1}" else "导入的队伍"
+        val unavailable=restored==null
+        if(profile.name==name&&config.optBoolean(UNAVAILABLE)==unavailable)return profile
+        val copy=JSONObject(config.toString()).put("_gameName",name).put("remark_name",name).put(UNAVAILABLE,unavailable)
+        return profile.copy(name=name,configuration=copy)
+    }
+    fun resolve(row:JSONObject, previous:AutomationProfile?):String {
+        val received=row.optString("name").trim()
+        if(row.optBoolean("namesReady",true)&&usable(received))return received
+        val oldParts=previous?.configuration?.optJSONArray("_gameNameParts")?.toString()
+        if(oldParts==row.optJSONArray("nameParts")?.toString() && previous!=null && usable(previous.name))return previous.name
+        return "编队 ${row.getInt("id")+1}"
+    }
+}
+
+/** A local label never enters the game's keyword-based rename request. */
+internal object CruiseTeamLabels {
+    const val KEY="_bybusRemark"
+    const val MAX_LENGTH=40
+    fun normalize(value:String):String = value.replace(Regex("[\\s\\p{Cc}]+")," ").trim().also {
+        require(it.codePointCount(0,it.length)<=MAX_LENGTH){"备注最多 40 个字"}
+    }
+    fun set(config:JSONObject,value:String) {
+        val text=normalize(value)
+        if(text.isEmpty())config.remove(KEY) else config.put(KEY,text)
+    }
+    fun matches(profile:AutomationProfile,query:String):Boolean =
+        profile.displayName.contains(query.trim(),true)||profile.name.contains(query.trim(),true)
+}
+internal data class FormationNameCatalog(val maximum:Int,val delimiter:String,val groups:List<FormationNameGroup>) {
+    fun validate(parts:List<FormationNamePart>) {
+        require(parts.size<=maximum&&parts.distinct().size==parts.size) {"名称词条数量不符合游戏规则"}
+        require(parts.all {p->groups.any{g->g.choices.any{it.part==p}}}) {"游戏名称词条已变化，请重新同步编队"}
+    }
+    fun display(parts:List<FormationNamePart>):String {
+        validate(parts)
+        return parts.joinToString(delimiter){p->groups.flatMap{it.choices}.first{it.part==p}.text}
+    }
+    companion object {
+        fun parse(root:JSONObject?):FormationNameCatalog?=runCatching {
+            requireNotNull(root)
+            val maximum=root.getInt("maximum").also{require(it in 1..12)}
+            val groups=root.getJSONArray("groups").let {a->(0 until a.length()).map {i->
+                val g=a.getJSONObject(i);val key=g.getInt("key")
+                FormationNameGroup(key,g.getString("title"),g.getJSONArray("choices").let{c->(0 until c.length()).map{j->
+                    val row=c.getJSONObject(j);FormationNameChoice(FormationNamePart(key,row.getInt("id")),row.getString("text"))
+                }})
+            }}
+            require(groups.size in 1..12&&groups.map{it.key}.distinct().size==groups.size)
+            require(groups.all{FormationNames.usable(it.title)&&it.choices.isNotEmpty()&&it.choices.size<=300&&it.choices.all{c->FormationNames.usable(c.text)}})
+            require(groups.all{it.choices.map{c->c.part}.distinct().size==it.choices.size})
+            FormationNameCatalog(maximum,root.optString("delimiter"," · ").take(12),groups)
+        }.getOrNull()
+        fun parts(array:JSONArray?):List<FormationNamePart> = if(array==null)emptyList() else
+            (0 until array.length()).map{array.getJSONObject(it).let{p->FormationNamePart(p.getInt("k"),p.getInt("v"))}}
+        fun json(parts:List<FormationNamePart>)=JSONArray(parts.map{it.json()})
+    }
+}
+
+internal object CruiseTeamBinding {
+    fun code(team:JSONObject)=team.optString("team_code").trim()
+    fun sameCode(a:String,b:String):Boolean {
+        val first=(FormationCode.read(a) as? FormationRead.Known)?.formation?:return false
+        val second=(FormationCode.read(b) as? FormationRead.Known)?.formation?:return false
+        return first.members==second.members
+    }
+    fun real(profile:AutomationProfile):Boolean = profile.kind!=AalcImportKind.ThemeWeights && runCatching {
+        val team=CruiseTeams.resolve(profile)
+        team.has("_gameFormationId")||code(team).isNotBlank()
+    }.getOrDefault(false)
+    fun pending(profile:AutomationProfile):Boolean=real(profile)&&
+        (profile.configuration.optBoolean("_gameCreatePending")||profile.configuration.has("_pendingGameNameParts")||profile.configuration.has(CruiseTeamChanges.RESTORE))
+    fun status(profile:AutomationProfile):String=when {
+        profile.configuration.has(CruiseTeamChanges.RESTORE)->"编队待恢复"
+        profile.configuration.optBoolean("_gameCreatePending")->"待建立到游戏"
+        profile.configuration.has("_pendingGameNameParts")->"名称待同步"
+        profile.configuration.has("_gameFormationId")->"游戏编队 ${profile.configuration.getInt("_gameFormationId")+1}"
+        else->"待同步"
+    }
+    fun freeSlot(rows:JSONArray,reserved:Set<Int>):JSONObject?=(0 until rows.length()).mapNotNull(rows::optJSONObject)
+        .filter{it.has("empty")&&it.getBoolean("empty")&&!it.optBoolean("current")&&it.optInt("id",-1) in 0..39&&it.optInt("id") !in reserved}
+        .minByOrNull{it.getInt("id")}
+}

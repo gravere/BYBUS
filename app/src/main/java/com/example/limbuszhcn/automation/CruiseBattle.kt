@@ -1,0 +1,128 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONObject
+
+/** Touch receipts prove delivery only. The next action requires the game's observed state. */
+internal object CruiseBattle {
+    data class Action(val control: CruiseControl, val purpose: String, val dragY: Double = 0.0, val dragX: Double = 0.0)
+
+    internal fun descriptionControl(frame:CruiseFrame):CruiseControl? {
+        if(frame.raw.optJSONObject("battle")?.optBoolean("active")!=true)return null
+        return frame.controls.singleOrNull {it.role=="battle_description"&&it.labels.any(String::isNotBlank)}
+    }
+
+    fun readyToBegin(frame: CruiseFrame, policy: String): Boolean =
+        CruiseNavigation.battleControl(frame, policy, false) != null || manualStep(frame) != null
+
+    fun finishedAtMap(state: JSONObject, frame: CruiseFrame): Boolean {
+        if (state.optInt("turns") == 0 || frame.raw.optJSONObject("battle")?.optBoolean("active") == true) return false
+        if (frame.controls.none { it.path.startsWith("Map Canvas/MirrorDungeonFloorUI_ScrollRect/") && it.path.contains("MirrorDungeonNodeUI") }) return false
+        state.put("status", "done").put("label", "本场战斗已结束")
+        return true // A return to the map proves completion, not victory or a claimed reward.
+    }
+
+    fun next(state: JSONObject, frame: CruiseFrame, now: Long): Action? {
+        if(CruiseDefeat.present(frame))return CruiseDefeat.next(state,frame,now)
+        if (!CruisePlanRunner.hasPlan(state) && finishedAtMap(state, frame)) return null
+        val battle = frame.raw.optJSONObject("battle")
+        val active = battle?.optBoolean("active") == true
+        val description=descriptionControl(frame)
+        if(description!=null) {
+            val signature=description.id.toString()+":"+description.labels.joinToString("|")
+            if(state.optString("descriptionSignature")!=signature) {
+                state.put("descriptionSignature",signature).put("descriptionSince",now)
+                    .put("descriptionGeneration",frame.generation).put("descriptionSent",false)
+                state.put("label","等待战斗说明");return null
+            }
+            if(state.optBoolean("descriptionSent")) {
+                if(CruiseWaitClock.elapsed(state,state.optLong("descriptionSince"),now)>12_000)state.put("status","paused").put("label","战斗说明尚未结束，已暂停")
+                else state.put("label","等待说明结束")
+                return null
+            }
+            if(frame.generation<=state.optLong("descriptionGeneration")||now-state.optLong("descriptionSince")<1200)return null
+            val controller=battle!!.optInt("controllerId")
+            val count=if(state.optInt("descriptionBattle")==controller)state.optInt("descriptionCount") else 0
+            if(controller==0||count>=32) {state.put("status","paused").put("label","战斗说明需要确认，已暂停");return null}
+            state.put("descriptionBattle",controller).put("descriptionCount",count+1).put("descriptionSent",true)
+                .put("label","继续战斗说明")
+            return Action(description,"battle_description")
+        }
+        state.remove("descriptionSignature");state.remove("descriptionSent")
+        val popup=frame.controls.filter {it.path.startsWith("[Script]BattleUIRoot/[Canvas]BattleFrontUI/")&&
+            it.path.split('/').any{part->part.endsWith("Popup(Clone)")}}
+        if(popup.isNotEmpty()) {
+            val signature=popup.map{it.path.substringBefore("Popup(Clone)")+"Popup(Clone)"}.distinct().sorted().joinToString("|")
+            if(state.optString("unknownBattlePopup")!=signature)
+                state.put("unknownBattlePopup",signature).put("unknownBattlePopupAt",now)
+            if(CruiseWaitClock.elapsed(state,state.optLong("unknownBattlePopupAt"),now)>=20_000)
+                state.put("status","paused").put("label","战斗弹窗尚未处理，已暂停")
+            else state.put("label","等待战斗弹窗")
+            return null
+        }
+        state.remove("unknownBattlePopup");state.remove("unknownBattlePopupAt")
+        val selected = battle?.optBoolean("selectedAll") == true
+        val endEnabled = battle?.optBoolean("endEnabled") == true
+        val phase = state.optString("battlePhase", "ready")
+        if (phase == "await_transition") {
+            // Never send another start just because the delivered touch has a receipt.
+            val operationBarVisible = frame.controls.any { it.role.startsWith("battle_") }
+            // The controller keeps its selection flags during combat animations. Its operation
+            // bar has already closed then; a retained flag is not a failed start.
+            if (!active || !selected || !endEnabled || !operationBarVisible) {
+                CruiseDefense.transitioned(state)
+                state.put("battlePhase", "ready").put("label", "等待下个回合")
+            } else if (now - state.optLong("phaseSince", now) > 8000) {
+                state.put("status", "paused").put("label", "战斗尚未开始，请确认画面后继续")
+            } else state.put("label", "等待战斗开始")
+            return null
+        }
+        val defense=CruiseDefense.next(state,frame,now)
+        if(defense.handled)return defense.action
+        if (phase == "selecting") {
+            val start = CruiseNavigation.battleControl(frame, state.optString("policy", "winrate"), true)
+            if (start != null) {
+                state.put("label", "正在开始回合")
+                return Action(start, "start")
+            }
+            if (now - state.optLong("phaseSince", now) > 6000) {
+                state.put("status", "paused").put("label", "选招尚未完成，请确认画面后继续")
+            } else state.put("label", "等待选招完成")
+            return null
+        }
+        val select = CruiseNavigation.battleControl(frame, state.optString("policy", "winrate"), false)
+        if (select != null) {
+            state.remove("manualScene"); state.remove("manualSince"); state.remove("manualGeneration")
+            state.put("label", "正在选择技能")
+            return Action(select, "select")
+        }
+        val manual = manualStep(frame)
+        if (manual != null) {
+            // Scene construction briefly exposes pooled panels before the map finishes loading.
+            // Require the same page in distinct observations; never classify an entrance button
+            // or a single transitional frame as a request for manual game navigation.
+            val scene=frame.scene+":"+manual
+            if (state.optString("manualScene") != scene) {
+                state.put("manualScene",scene).put("manualSince",now).put("manualGeneration",frame.generation)
+            }
+            if (frame.generation>state.optLong("manualGeneration") && now-state.optLong("manualSince")>=1500) {
+                state.put("status", "paused").put("label", manual)
+            } else state.put("label", "正在读取当前页面")
+        } else {
+            state.remove("manualScene"); state.remove("manualSince"); state.remove("manualGeneration")
+            state.put("label", if (frame.controls.any { it.path.contains("BattleUI", true) }) "等待战斗操作" else "等待进入战斗")
+        }
+        return null
+    }
+
+    private fun manualStep(frame: CruiseFrame): String? {
+        val paths = frame.controls.map { it.path }
+        return when {
+            paths.any { it.contains("SelectTheme", true) } -> "请选择主题卡包，进入战斗后继续"
+            paths.any { it.contains("ReEntryPanel") } -> "请继续已有镜像迷宫，进入战斗后继续"
+            paths.any { it.endsWith("/[Button]StartBattle") } -> "请确认编队并进入战斗后继续"
+            paths.any { it.contains("MirrorDungeonNodeUI") } -> "请选择路线，进入战斗后继续"
+            paths.none { it.contains("BattleUI", true) } && paths.any { it.contains("EgoGift", true) && !it.contains("EgoGiftInventoryPanel") } -> "请完成饰品选择，进入战斗后继续"
+            else -> null
+        }
+    }
+}

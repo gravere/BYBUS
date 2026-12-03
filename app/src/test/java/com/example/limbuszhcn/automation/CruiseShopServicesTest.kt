@@ -1,0 +1,149 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class CruiseShopServicesTest {
+    private fun model(type:String)=JSONObject().put("type",type)
+    private fun frame(vararg models:JSONObject,generation:Long=3)=CruiseFrame(17,generation,5000,1200,800,
+        (1..8).map{CruiseControl(it,"Shop/Button$it",emptyList(),it*100.0,200.0)},
+        "shop",JSONObject().put("models",JSONArray(models.toList())))
+    private fun shop(balance:Int,level:Int=0)=model("Dungeon.Shop.MirrorDungeonShopUIController")
+        .put("cost",balance).put("inventory",JSONArray().put(JSONObject().put("gift",10).put("upgrade",level)))
+    private fun enhancement()=JSONObject().put("kind","enhance").put("phase","selected").put("gift",10).put("at",1000)
+    private fun slot()=model(CruiseShopServices.UPGRADE_SLOT).put("gift",10).put("upgrade",0).put("maximum",2)
+    private fun panel()=model(CruiseShopServices.UPGRADE).put("gift",10).put("close",5).put("upgrade",2)
+    private fun confirm(target:Int=1)=model(CruiseShopServices.UPGRADE_CONFIRM).put("gift",10).put("upgrade",0)
+        .put("target",target).put("beforeCost",1000).put("afterCost",950).put("confirm",3).put("close",6)
+
+    @Test fun choosesRequestedUpgradeLevelThenConfirmsOnlyTheMatchingReceipt() {
+        val strategy=MirrorStrategy(shop=CruiseShopOptions(enhance=true,targetLevel=1,maxEnhancements=1))
+        val tx=enhancement();val s=JSONObject().put("shopTransaction",tx);val p=JSONObject()
+        val secondLevel=confirm(2).put("levels",JSONArray().put(JSONObject().put("level",1).put("select",4)))
+        assertEquals(4,CruiseShopServices.pending(s,frame(panel(),slot(),secondLevel),strategy,p,shop(1000),tx,2000).action?.control?.id)
+        assertEquals("selected",tx.getString("phase"));assertFalse(tx.has("price"))
+        val action=CruiseShopServices.pending(s,frame(panel(),slot(),confirm(),generation=4),strategy,p,shop(1000),tx,3000).action
+        assertEquals(3,action?.control?.id);assertEquals("sent",tx.getString("phase"))
+        // Restoring a paused task retains the receipt, so another confirm is never emitted.
+        val restored=JSONObject(s.toString());val receipt=restored.getJSONObject("shopTransaction")
+        assertNull(CruiseShopServices.pending(restored,frame(panel(),slot(),confirm(),generation=5),strategy,p,shop(1000),receipt,4000).action)
+        assertEquals(0,p.optInt("spent"))
+        CruiseShopServices.pending(restored,frame(panel(),slot(),generation=6),strategy,p,shop(950,1),receipt,5000)
+        assertEquals(1,p.getInt("enhanced"));assertEquals(50,p.getInt("spent"))
+        assertEquals(5,CruiseShopServices.pending(restored,frame(panel(),slot(),generation=7),strategy,p,shop(950,1),receipt,6000).action?.control?.id)
+        assertEquals(1,p.getInt("enhanced"));assertEquals("closing",receipt.getString("phase"))
+    }
+    @Test fun explicitLevelOverridesGlobalTargetAtActualPaymentConfirmation() {
+        val strategy=MirrorStrategy(shop=CruiseShopOptions(enhance=true,targetLevel=2,
+            enhancements=listOf(CruiseGiftEnhancement(10,1)),onlySelectedEnhancements=true))
+        val tx=enhancement();val s=JSONObject().put("shopTransaction",tx)
+        val wrongLevel=confirm(2).put("levels",JSONArray().put(JSONObject().put("level",1).put("select",4)))
+        assertEquals(4,CruiseShopServices.pending(s,frame(panel(),slot(),wrongLevel),strategy,JSONObject(),shop(1000),tx,2000).action?.control?.id)
+        assertEquals("selected",tx.getString("phase"));assertFalse(tx.has("price"))
+        assertEquals(3,CruiseShopServices.pending(s,frame(panel(),slot(),confirm(),generation=4),strategy,JSONObject(),shop(1000),tx,3000).action?.control?.id)
+        assertEquals(1,tx.getInt("target"));assertEquals(50,tx.getInt("price"))
+    }
+
+    @Test fun freeOnlyRefreshSkipsPaidOrUnknownPricesAndStillRequiresAReceipt() {
+        val strategy=MirrorStrategy(system=MirrorSystem.Burn,shop=CruiseShopOptions(refreshLimit=2,keywordRefreshLimit=2,freeRefreshOnly=true))
+        for(kind in listOf("refresh","keywordRefresh")) {
+            val entry=JSONObject().put("kind",kind).put("clickable",true).put("usesCost",true).put("instance",7).put("select",7)
+            val s=JSONObject();val p=JSONObject();val before=shop(1000).put("refreshCount",0)
+            assertNull(CruiseShopServices.begin(s,frame(),strategy,p,before,listOf(entry),1000,CruiseShopServices.Stage.Restock))
+            entry.put("price",30)
+            assertNull(CruiseShopServices.begin(s,frame(),strategy,p,before,listOf(entry),1000,CruiseShopServices.Stage.Restock));assertFalse(s.has("shopTransaction"))
+            entry.put("price",0)
+            assertEquals(7,CruiseShopServices.begin(s,frame(),strategy,p,before,listOf(entry),1000,CruiseShopServices.Stage.Restock)?.action?.control?.id)
+            val tx=s.getJSONObject("shopTransaction")
+            assertNull(CruiseShopServices.pending(s,frame(generation=4),strategy,p,before,tx,2000).action)
+            assertEquals(0,p.optInt(kind))
+            if(kind=="keywordRefresh") {assertEquals("open",tx.getString("phase"));continue}
+            CruiseShopServices.pending(s,frame(generation=5),strategy,p,shop(1000).put("refreshCount",1),tx,3000)
+            assertFalse(s.has("shopTransaction"));assertEquals(1,p.getInt(kind));assertEquals(0,p.getInt("spent"))
+        }
+    }
+    @Test fun budgetOrConflictingResultsNeverApproveAnotherCharge() {
+        val strategy=MirrorStrategy(reserve=980,shop=CruiseShopOptions(enhance=true))
+        val tx=enhancement();val s=JSONObject().put("shopTransaction",tx)
+        assertEquals(6,CruiseShopServices.pending(s,frame(panel(),slot(),confirm(2)),strategy,JSONObject(),shop(1000),tx,2000).action?.control?.id)
+        assertEquals("cancel",tx.getString("phase"))
+        val uncertain=enhancement().put("phase","sent").put("target",1).put("price",50).put("before",1000).put("generation",2)
+        val saved=JSONObject().put("shopTransaction",uncertain);val p=JSONObject()
+        assertNull(CruiseShopServices.pending(saved,frame(panel(),slot()),strategy,p,shop(900,1),uncertain,122_000).action)
+        assertEquals("paused",saved.getString("status"));assertEquals(0,p.optInt("spent"))
+        assertEquals("sent",saved.getJSONObject("shopTransaction").getString("phase"))
+    }
+    @Test fun refreshUsesBalanceAndCounterTogetherAndCannotDoubleCount() {
+        val strategy=MirrorStrategy(shop=CruiseShopOptions(refreshLimit=1))
+        val entry=JSONObject().put("kind","refresh").put("clickable",true).put("usesCost",true)
+            .put("price",30).put("instance",7).put("select",7)
+        val before=shop(1000).put("refreshCount",1);val s=JSONObject();val p=JSONObject()
+        assertEquals(7,CruiseShopServices.begin(s,frame(),strategy,p,before,listOf(entry),1000,CruiseShopServices.Stage.Restock)?.action?.control?.id)
+        val tx=s.getJSONObject("shopTransaction")
+        assertNull(CruiseShopServices.pending(s,frame(generation=4),strategy,p,shop(970).put("refreshCount",1),tx,2000).action)
+        assertEquals(0,p.optInt("spent"))
+        CruiseShopServices.pending(s,frame(generation=5),strategy,p,shop(970).put("refreshCount",2),tx,3000)
+        assertFalse(s.has("shopTransaction"));assertEquals(30,p.getInt("spent"));assertEquals(1,p.getInt("refresh"))
+        assertNull(CruiseShopServices.begin(s,frame(generation=6),strategy,p,shop(970).put("refreshCount",2),listOf(entry),4000,CruiseShopServices.Stage.Restock))
+    }
+    @Test fun skillConfirmationMustBeVisibleAndPoolMustChangeBeforeCounting() {
+        val strategy=MirrorStrategy(shop=CruiseShopOptions(skillExchange=SkillExchange.OneToThree,skillSinnerCount=1))
+        val tx=JSONObject().put("kind","skill").put("phase","enter").put("entry",7).put("at",1000)
+        val s=JSONObject().put("teamSnapshot",CruiseSinners.set(JSONObject(),listOf(0))).put("shopTransaction",tx);val p=JSONObject()
+        val panel=model(CruiseShopServices.SKILL).put("personality",10101).put("usesCost",true).put("selected",0)
+            .put("confirm",3).put("close",5).put("confirming",false).put("skillPool",JSONArray(listOf(3,2,1)))
+            .put("choices",JSONArray().put(JSONObject().put("index",0).put("allowed",true).put("from",1).put("to",3).put("price",100)))
+        assertEquals(3,CruiseShopServices.pending(s,frame(panel),strategy,p,shop(1000),tx,2000).action?.control?.id)
+        assertEquals("review",tx.getString("phase"));assertFalse(tx.has("price"))
+        panel.put("confirming",true)
+        assertEquals(3,CruiseShopServices.pending(s,frame(panel,generation=4),strategy,p,shop(1000),tx,3000).action?.control?.id)
+        assertEquals("sent",tx.getString("phase"))
+        assertNull(CruiseShopServices.pending(s,frame(panel,generation=5),strategy,p,shop(900),tx,4000).action)
+        assertEquals(0,p.optInt("exchanged"))
+        panel.put("skillPool",JSONArray(listOf(2,2,2)))
+        assertEquals(5,CruiseShopServices.pending(s,frame(panel,generation=6),strategy,p,shop(900),tx,5000).action?.control?.id)
+        assertEquals(1,p.getInt("exchanged"));assertEquals(100,p.getInt("spent"));assertTrue(p.getBoolean("skillDone_7"))
+    }
+    @Test fun explicitlyRejectedShopNavigationDoesNotLeaveAnUnrecoverableTransaction() {
+        val s=JSONObject().put("shopTransaction",JSONObject().put("kind","enhance").put("phase","enter"))
+            .put("pending",JSONObject().put("id","touch").put("purpose","plan_navigate"))
+        CruiseReceipts.settle(s,JSONObject().put("id","touch").put("delivered",false).put("attempted",false))
+        assertFalse(s.has("shopTransaction"))
+    }
+
+    @Test fun upgradedVisibleSlotSettlesOnlyWithTheMatchingBalance() {
+        val strategy=MirrorStrategy(shop=CruiseShopOptions(enhance=true))
+        val tx=enhancement().put("phase","sent").put("target",2).put("before",1000).put("price",180).put("generation",2)
+        val s=JSONObject().put("shopTransaction",tx);val p=JSONObject()
+        val currentShop=shop(821).apply{remove("inventory")}
+        val currentSlot=slot().put("upgrade",2)
+        assertNull(CruiseShopServices.pending(s,frame(panel(),currentSlot),strategy,p,currentShop,tx,3000).action)
+        assertFalse(p.has("enhanced"));assertEquals("sent",tx.getString("phase"))
+        currentShop.put("cost",820)
+        CruiseShopServices.pending(s,frame(panel(),currentSlot,generation=4),strategy,p,currentShop,tx,4000)
+        assertEquals(1,p.getInt("enhanced"));assertEquals(180,p.getInt("spent"));assertEquals("select",tx.getString("phase"))
+    }
+
+    @Test fun restartedShopReopensOnlyTheReadPageToVerifyAnAlreadySentUpgrade() {
+        val strategy=MirrorStrategy(shop=CruiseShopOptions(enhance=true,targetLevel=1,maxEnhancements=1))
+        val tx=enhancement().put("phase","sent").put("target",1).put("before",1000).put("price",50).put("generation",900)
+        val p=JSONObject().put("key","12:0:5:1:0:80").put("instance",80).put("spent",20)
+        val s=JSONObject().put("shopTransaction",tx).put("shopProgress",p).put("shopVisit","0:5:1:0")
+        val currentShop=shop(950).put("instance",90).put("shopMode",true).apply{remove("inventory")}
+        val run=model("Dungeon.Mirror.MirrorDungeonUIManager").put("running",true).put("floor",0)
+        val node=model("Dungeon.Mirror.Map.UI.MirrorDungeonNodeUI").put("sector",5).put("room",1)
+            .put("visited",true).put("next",true).put("encounterName","MIRROR_SHOP")
+        val entry=model("Dungeon.Shop.MirrorDungeonShopItemSlot").put("kind","enhance").put("clickable",true).put("select",7)
+        val f=frame(currentShop,run,node,entry)
+        assertTrue(CruiseShop.canInspectUpgrade(s,f,p,currentShop,tx))
+        node.put("room",2);assertFalse(CruiseShop.canInspectUpgrade(s,f,p,currentShop,tx));node.put("room",1)
+        currentShop.put("cost",1000);assertFalse(CruiseShop.canInspectUpgrade(s,f,p,currentShop,tx));currentShop.put("cost",950)
+        val action=CruiseShop.next(s,f,strategy,3000)
+        assertEquals(7,action?.control?.id);assertEquals("plan_navigate",action?.purpose)
+        assertEquals("sent",tx.getString("phase"));assertEquals(20,p.getInt("spent"))
+        assertNull(CruiseShop.next(s,frame(currentShop,run,node,panel(),slot().put("upgrade",1),generation=4),strategy,4000))
+        assertEquals(1,p.getInt("enhanced"));assertEquals(70,p.getInt("spent"));assertEquals("select",tx.getString("phase"))
+    }
+}

@@ -67,6 +67,7 @@ local.properties
 /app/src/main/assets/microg/*.download
 
 # Local collaboration and private working records
+.codex-attachments/
 AGENTS.md
 AGENTS.override.md
 CLAUDE.md

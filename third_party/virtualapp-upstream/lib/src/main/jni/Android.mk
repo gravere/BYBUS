@@ -28,6 +28,7 @@ LOCAL_SRC_FILES := Jni/VAJni.cpp \
 				   Foundation/MapsRedirector.cpp \
                    Foundation/RuntimePage.cpp \
 				   Foundation/LimbusTranslationRuntime.cpp \
+                   Foundation/LimbusAutomationRuntime.cpp \
                    Foundation/LimbusCodeIntegrityCompat.cpp \
 				   Foundation/IORelocator.cpp \
 				   Foundation/VMHook.cpp \
@@ -70,6 +71,7 @@ LOCAL_SRC_FILES := Jni/VAJni.cpp \
 				   Foundation/MapsRedirector.cpp \
                    Foundation/RuntimePage.cpp \
 				   Foundation/LimbusTranslationRuntime.cpp \
+                   Foundation/LimbusAutomationRuntime.cpp \
                    Foundation/LimbusCodeIntegrityCompat.cpp \
 				   Foundation/IORelocator64.cpp \
 				   Foundation/VMHook.cpp \
@@ -111,6 +113,7 @@ LOCAL_SRC_FILES := Jni/VAJni.cpp \
 				   Foundation/MapsRedirector.cpp \
                    Foundation/RuntimePage.cpp \
 				   Foundation/LimbusTranslationRuntime.cpp \
+                   Foundation/LimbusAutomationRuntime.cpp \
                    Foundation/LimbusCodeIntegrityCompat.cpp \
 				   Foundation/IORelocator.cpp \
 				   Foundation/VMHook.cpp \

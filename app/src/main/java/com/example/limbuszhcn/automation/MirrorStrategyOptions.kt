@@ -1,0 +1,112 @@
+package com.example.limbuszhcn.automation
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.example.limbuszhcn.DetailDisclosure
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun MirrorStrategyOptions(value:MirrorStrategy,editable:Boolean,identities:List<Int> = emptyList(),onChange:(MirrorStrategy)->Unit) {
+    Text("队伍体系",style=MaterialTheme.typography.labelLarge)
+    FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        MirrorSystem.entries.forEach { system->FilterChip(value.system==system,{onChange(value.copy(system=system))},
+            enabled=editable,label={Text(system.title)}) }
+    }
+    ToggleOption("无法参战时使用队内替补",value.useAvailableSubstitutes,editable){onChange(value.copy(useAvailableSubstitutes=it))}
+    var observationPicker by remember { mutableStateOf(false) }
+    OutlinedButton({observationPicker=true},enabled=editable,modifier=Modifier.fillMaxWidth()) {
+        Text("饰品观测",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
+        Text(if(value.skipGiftObservation)"关闭" else if(value.observedGifts.isEmpty())"沿用游戏" else "已选 ${value.observedGifts.size} 件",style=MaterialTheme.typography.bodyMedium)
+    }
+    if(observationPicker)CruiseObservationPicker(value,{observationPicker=false},onChange)
+    DetailDisclosure("路线与主题卡包") {
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            CruiseRoute.entries.forEach { route->FilterChip(value.route==route,{onChange(value.copy(route=route))},enabled=editable,label={Text(route.title)}) }
+        }
+        if(value.themeRules.isNotEmpty()||value.themeWeights.isNotEmpty()||value.floorThemes.isNotEmpty()) {
+            CountOption("每层最多刷新卡包",value.themeRefreshLimit,0..99,editable){onChange(value.copy(themeRefreshLimit=it))}
+            if(value.themeRules.isNotEmpty()||value.themeWeights.isNotEmpty())Text("已导入 ${value.themeRules.size+value.themeWeights.size} 条卡包优先级",style=MaterialTheme.typography.bodyMedium)
+        } else if(value.floorThemes.isEmpty())Text("未指定卡包时，沿用通用规则。",style=MaterialTheme.typography.bodyMedium)
+        if(value.floorThemes.isNotEmpty())Text("已设置 ${value.floorThemes.size} 组逐层卡包",style=MaterialTheme.typography.bodyMedium)
+    }
+    DetailDisclosure("开局恩惠") {
+        ToggleOption("开局暂停，手动选择",value.manualStartBuffs,editable){onChange(value.copy(manualStartBuffs=it))}
+        if(!value.manualStartBuffs) {
+            ToggleOption("剩余星光兑换经费",value.convertRemainingPoints,editable){onChange(value.copy(convertRemainingPoints=it))}
+            Text("按选择顺序使用编队点数，不额外消耗星芒。",style=MaterialTheme.typography.bodyMedium)
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                CruiseStartBuffs.names.forEach{(id,name)->
+                    val at=value.startBuffs.indexOf(id)
+                    FilterChip(at>=0,{onChange(value.copy(startBuffs=if(at>=0)value.startBuffs-id else value.startBuffs+id))},
+                        enabled=editable,label={Text(if(at>=0)"${at+1} $name" else name)})
+                }
+            }
+        }
+    }
+    DetailDisclosure("商店购买") {
+        ToggleOption("购买体系饰品",value.buy,editable){onChange(value.copy(buy=it))}
+        if(value.buy) {
+            var purchasePicker by remember {mutableStateOf(false)}
+            OutlinedButton({purchasePicker=true},Modifier.fillMaxWidth(),enabled=editable) {
+                Text("购买优先级",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
+                Text(if(value.purchasePriority.isEmpty())"按体系选择" else "${value.purchasePriority.size} 件",style=MaterialTheme.typography.bodyMedium)
+            }
+            if(purchasePicker)CruiseEnhancementPicker(
+                CruiseShopOptions(enhancements=value.purchasePriority.map{CruiseGiftEnhancement(it,1)}),
+                {purchasePicker=false},purchaseMode=true){onChange(value.copy(purchasePriority=it.enhancements.map{r->r.gift}))}
+            NumberOption("至少保留费用",value.reserve,0..100000,editable){onChange(value.copy(reserve=it))}
+            NumberOption("每家商店支出上限",value.spendLimit,0..100000,editable){onChange(value.copy(spendLimit=it))}
+            CountOption("每家最多购买",value.maxPurchases,0..30,editable){onChange(value.copy(maxPurchases=it))}
+        }
+    }
+    DetailDisclosure("饰品合成") {
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            FusionPolicy.entries.forEach { policy->FilterChip(value.fusion==policy,{onChange(value.copy(fusion=policy))},
+                enabled=editable,label={Text(policy.title)}) }
+        }
+        if(value.fusion!=FusionPolicy.Off) {
+            CountOption("每家最多合成",value.maxFusions,0..20,editable){onChange(value.copy(maxFusions=it))}
+            ToggleOption("保留强化过的饰品",value.protectUpgraded,editable){onChange(value.copy(protectUpgraded=it))}
+        }
+    }
+    DetailDisclosure("商店强化与整理") {
+        val shop=value.shop
+        ToggleOption("商店恢复与复活",shop.heal,editable){onChange(value.copy(shop=shop.copy(heal=it)))}
+        ToggleOption("饰品强化",shop.enhance,editable){onChange(value.copy(shop=shop.copy(enhance=it)))}
+        if(shop.enhance) {
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                FilterChip(!shop.onlySelectedEnhancements,{onChange(value.copy(shop=shop.copy(onlySelectedEnhancements=false)))},enabled=editable,label={Text("体系饰品")})
+                FilterChip(shop.onlySelectedEnhancements,{onChange(value.copy(shop=shop.copy(onlySelectedEnhancements=true)))},enabled=editable,label={Text("仅指定饰品")})
+            }
+            if(!shop.onlySelectedEnhancements)CountOption("默认强化到",shop.targetLevel,1..2,editable){onChange(value.copy(shop=shop.copy(targetLevel=it)))}
+            var enhancementPicker by remember{mutableStateOf(false)}
+            OutlinedButton({enhancementPicker=true},Modifier.fillMaxWidth(),enabled=editable) {
+                Text("逐件强化",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
+                Text(if(shop.enhancements.isEmpty())"未设置" else "${shop.enhancements.size} 项",style=MaterialTheme.typography.bodyMedium)
+            }
+            if(enhancementPicker)CruiseEnhancementPicker(shop,{enhancementPicker=false}){onChange(value.copy(shop=it))}
+            CountOption("每家最多强化",shop.maxEnhancements,1..30,editable){onChange(value.copy(shop=shop.copy(maxEnhancements=it)))}
+        }
+        ToggleOption("出售低阶副体系饰品",shop.sellSpare,editable){onChange(value.copy(shop=shop.copy(sellSpare=it)))}
+        if(shop.sellSpare)CountOption("每家最多出售",shop.maxSales,1..30,editable){onChange(value.copy(shop=shop.copy(maxSales=it)))}
+        if(shop.heal||shop.enhance||shop.sellSpare||shop.skillExchange!=SkillExchange.Off||shop.refreshLimit+shop.keywordRefreshLimit>0) {
+            NumberOption("至少保留费用",value.reserve,0..100000,editable){onChange(value.copy(reserve=it))}
+            NumberOption("每家商店总支出上限",value.spendLimit,0..100000,editable){onChange(value.copy(spendLimit=it))}
+        }
+        CountOption("普通刷新上限",shop.refreshLimit,0..20,editable){onChange(value.copy(shop=shop.copy(refreshLimit=it)))}
+        CountOption("关键词刷新上限",shop.keywordRefreshLimit,0..20,editable){onChange(value.copy(shop=shop.copy(keywordRefreshLimit=it)))}
+        if(shop.refreshLimit+shop.keywordRefreshLimit>0)ToggleOption("仅免费刷新",shop.freeRefreshOnly,editable){onChange(value.copy(shop=shop.copy(freeRefreshOnly=it)))}
+    }
+    DetailDisclosure("商店技能替换") {
+        val shop=value.shop
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            SkillExchange.entries.forEach {mode->FilterChip(shop.skillExchange==mode,{onChange(value.copy(shop=shop.copy(skillExchange=mode)))},enabled=editable,label={Text(mode.title)})}
+        }
+        if(shop.skillExchange!=SkillExchange.Off) {
+            CruiseSkillTargetsOptions(shop,identities,editable){onChange(value.copy(shop=it))}
+            CountOption("每家最多替换",shop.maxExchanges,1..30,editable){onChange(value.copy(shop=shop.copy(maxExchanges=it)))}
+        }
+    }
+}

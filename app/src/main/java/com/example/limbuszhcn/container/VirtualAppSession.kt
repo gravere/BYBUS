@@ -49,7 +49,7 @@ internal class VirtualAppSession(private val access: SessionTaskAccess) {
     }
 }
 
-private class AndroidSessionTaskAccess(context: Context, private val packageName: String) : SessionTaskAccess {
+private class AndroidSessionTaskAccess(private val context: Context, private val packageName: String) : SessionTaskAccess {
     private val manager = requireNotNull(context.getSystemService(ActivityManager::class.java))
 
     override fun snapshot(): SessionSnapshot {

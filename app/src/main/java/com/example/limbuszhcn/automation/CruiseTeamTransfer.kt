@@ -1,0 +1,170 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Creates imported formations in verified default slots and edits names via game controls. */
+internal object CruiseTeamTransfer {
+    private const val FORMATION="MainUI.FormationUIPanel"
+    private const val NAME="MainUI.FormationNameSettingsPopup"
+    private const val DECK="MainUI.FormationUIDeckPanel"
+    private fun rows(f:CruiseFrame)=(f.raw.optJSONArray("formations")?:JSONArray()).let{a->(0 until a.length()).mapNotNull(a::optJSONObject)}
+    fun pending(profiles:List<AutomationProfile>)=profiles.filter(CruiseTeamBinding::pending)
+    fun next(s:JSONObject,f:CruiseFrame,now:Long,profiles:List<AutomationProfile>,reserve:(String,Int,String)->Unit,bind:(String,JSONObject)->AutomationProfile):CruiseBattle.Action? {
+        val list=pending(profiles)
+        if(list.isEmpty()){s.remove("teamTransfer");s.remove("transferTeamSnapshot");return null}
+        if(f.raw.optJSONObject("battle")?.optBoolean("active")==true)
+            return CruisePlanRunner.stop(s,"请先完成当前战斗，再同步编队")
+        val old=s.optJSONObject("teamTransfer")
+        val profile=list.firstOrNull{it.id==old?.optString("profile")}?:list.first()
+        val tx=old?.takeIf{it.optString("profile")==profile.id}?:JSONObject().put("profile",profile.id).put("at",now).also{s.put("teamTransfer",it)}
+        val all=rows(f)
+        if(all.isEmpty())return wait(s,tx,now,"等待游戏编队加载")
+        var slot=tx.optInt("slot",profile.configuration.optInt("_gameFormationId",profile.configuration.optInt("_gameTargetId",-1)))
+        if(profile.configuration.has("_gameTargetBeforeCode")&&!tx.has("beforeCode"))tx.put("beforeCode",profile.configuration.getString("_gameTargetBeforeCode"))
+        if(slot<0) {
+            val matches=CruiseTeamDuplicates.matches(profile,all)
+            if(tx.optString("duplicateChoice")=="reuse") {
+                val reused=matches.singleOrNull{it.optInt("id",-1)==tx.optInt("reuseSlot",-2)&&
+                    CruiseTeamBinding.sameCode(it.optString("code"),tx.optString("reuseCode"))}
+                if(reused==null) {
+                    tx.remove("duplicateChoice");s.remove("duplicatePromptShown")
+                    return CruisePlanRunner.stop(s,"原编队已变化，请重新核对后继续")
+                }
+                val bound=bind(profile.id,reused)
+                CruiseTeamSession.bound(s,bound)
+                listOf("teamTransfer","transferTeamSnapshot","teamDuplicate","planNavigation").forEach(s::remove)
+                s.put("label","已沿用游戏内编队，未新增编队栏");return null
+            }
+            if(matches.isNotEmpty()&&tx.optString("duplicateChoice")!="new") {
+                CruiseTeamDuplicates.request(s,profile,matches);return null
+            }
+            val reserved=profiles.flatMap{p->listOf("_gameFormationId","_gameTargetId").mapNotNull{k->p.configuration.optInt(k,-1).takeIf{n->n>=0}}}.toSet()
+            val available=JSONArray(all.map {row->JSONObject(row.toString()).apply {
+                if(optJSONArray("nameParts")?.length()==0 && optString("defaultCode").isNotBlank())
+                    put("empty",CruiseTeamBinding.sameCode(optString("code"),optString("defaultCode")))
+            }})
+            val chosen=CruiseTeamBinding.freeSlot(available,reserved)
+                ?:return CruisePlanRunner.stop(s,"没有可用的空编队栏，原有队伍未改动")
+            slot=chosen.getInt("id");tx.put("slot",slot).put("beforeCode",chosen.getString("code")).put("beforeName",chosen.optJSONArray("nameParts")?:JSONArray())
+            reserve(profile.id,slot,chosen.getString("code"))
+        }
+        val row=all.singleOrNull{it.optInt("id",-1)==slot}?:return wait(s,tx,now,"等待目标编队")
+        tx.put("slot",slot)
+        val inventory=f.raw.optJSONObject("inventory")
+        if(!tx.has("teamSnapshot")&&inventory!=null&&(!inventory.optBoolean("ready")||!inventory.optBoolean("complete")))
+            return wait(s,tx,now,"等待已拥有人格与 E.G.O")
+        val wanted=tx.optJSONObject("teamSnapshot") ?: runCatching {
+            val frozen=s.optJSONObject("teamSnapshot")?.takeIf{s.optString("profileId")==profile.id}
+            CruiseInventory.execution(frozen?:CruiseTeams.resolve(profile),f.raw.optJSONObject("inventory"),f.raw.optJSONArray("formations"))
+                .put("_gameFormationId",slot)
+        }.getOrElse{return CruisePlanRunner.stop(s,it.message?:"等待初始人格读取")}
+        // Keep the exact code sent to this reserved slot across pause and process restart.
+        tx.put("teamSnapshot",wanted)
+        // Preserve the normal task's frozen team; the guest paste gate uses this dedicated snapshot.
+        s.put("transferTeamSnapshot",wanted)
+        val restoring=profile.configuration.has(CruiseTeamChanges.RESTORE)
+        val same=(!profile.configuration.optBoolean("_gameCreatePending")&&!restoring)||CruiseTeamBinding.sameCode(wanted.optString("team_code"),row.optString("code"))
+        if(restoring&&!same&&!CruiseTeamBinding.sameCode(profile.configuration.getString(CruiseTeamChanges.RESTORE),row.optString("code")))
+            return CruisePlanRunner.stop(s,"游戏编队再次变化，未覆盖；请返回 BYBUS 重新确认")
+        if(profile.configuration.optBoolean("_gameCreatePending")&&!same&&tx.has("beforeCode")&&
+            (!CruiseTeamBinding.sameCode(tx.getString("beforeCode"),row.getString("code")) || row.optJSONArray("nameParts")?.length()!=0))
+            return CruisePlanRunner.stop(s,"目标编队已被修改，未覆盖新的配置")
+        val desired=profile.configuration.optJSONArray("_pendingGameNameParts")
+        val codePopup=CruisePlanRunner.data(f,"LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup").isNotEmpty()
+        val namePopup=CruisePlanRunner.data(f,NAME).singleOrNull()
+        if(same&&!codePopup&&namePopup==null&&(desired==null||
+                row.optJSONArray("nameParts")!=null&&FormationNameCatalog.parts(desired)==FormationNameCatalog.parts(row.optJSONArray("nameParts")))) {
+            finish(s,bind(profile.id,row))
+            return null
+        }
+        val panel=CruisePlanRunner.data(f,FORMATION).singleOrNull()
+        if(panel==null || panel.optBoolean("battle",true)) {
+            if(panel?.optBoolean("battle")==true)return CruisePlanRunner.stop(s,"请返回游戏首页后继续同步编队")
+            CruisePlanRunner.informationalClose(f)?.let{return CruisePlanRunner.send(s,f,it,"关闭说明",now,"plan_notice")}
+            val nav=CruisePlanRunner.data(f,"MainUI.LowerMenuButtonSlot").singleOrNull{it.has("formation")}
+            val button=nav?.let{CruisePlanRunner.button(f,it,"formation")}
+            return if(button!=null)CruisePlanRunner.send(s,f,button,"打开游戏编队",now) else CruisePlanRunner.goHome(s,f,now)
+        }
+        if(CruiseTeamSelection.selected(f)!=slot) {
+            if(namePopup!=null)return CruisePlanRunner.stop(s,"名称窗口不属于目标编队，请关闭后继续")
+            val control=CruiseTeamSelection.control(f,slot)
+            if(control!=null){tx.remove("unlocatedSince");return CruisePlanRunner.send(s,f,control,"选择游戏编队 ${slot+1}",now,"plan_team_select")}
+            if(!tx.has("unlocatedSince"))tx.put("unlocatedSince",now)
+            // Model discovery precedes the entrance animation's clickable geometry.
+            // Re-read it before deciding that scrolling or user intervention is needed.
+            if(now-tx.optLong("unlocatedSince")<1500){s.put("label","等待编队列表展开");return null}
+            return CruiseTeamSelection.reveal(s,f,slot,now)
+        }
+        if(!same) {
+            if(namePopup!=null)return CruisePlanRunner.stop(s,"请关闭名称窗口后继续导入")
+            val shadow=JSONObject(s.toString()).put("teamSnapshot",wanted)
+            val action=CruiseTeamApply.next(shadow,f,panel,now)
+            listOf("teamApplyWait","teamCodeInput","appliedTeamCode","verifiedGameSlot","planNavigation","label","status","jobSceneSince").forEach {k->
+                if(shadow.has(k))s.put(k,shadow.get(k)) else s.remove(k)
+            }
+            tx.put("at",now)
+            return action
+        }
+        if(CruisePlanRunner.data(f,"LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup").isNotEmpty())
+            return wait(s,tx,now,"等待编队导入完成")
+        if(desired!=null) {
+            if(row.optJSONArray("nameParts")==null)return wait(s,tx,now,"等待游戏名称读取")
+            val catalog=FormationNameCatalog.parse(f.raw.optJSONObject("formationNames"))
+                ?:return wait(s,tx,now,"等待游戏名称词条")
+            runCatching{catalog.validate(FormationNameCatalog.parts(desired))}.onFailure{return CruisePlanRunner.stop(s,it.message?:"名称词条已变化")}
+            if(namePopup!=null) {
+                val current=namePopup.optJSONArray("nameParts")?:return wait(s,tx,now,"等待名称读取")
+                val have=FormationNameCatalog.parts(current);val want=FormationNameCatalog.parts(desired)
+                if(have==want) {
+                    if(tx.optBoolean("nameConfirmed"))return wait(s,tx,now,"等待名称保存")
+                    val confirm=CruisePlanRunner.button(f,namePopup,"confirm")?:return wait(s,tx,now,"等待名称确认")
+                    tx.put("nameConfirmed",true).put("at",now);s.remove("planNavigation")
+                    return CruisePlanRunner.send(s,f,confirm,"保存游戏队伍名称",now)
+                }
+                if(tx.optBoolean("nameConfirmed"))return CruisePlanRunner.stop(s,"游戏返回的名称不同，未重复提交")
+                val prefix=have.zip(want).takeWhile{it.first==it.second}.size
+                if(prefix!=have.size)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,namePopup,"clear"),"重新选择名称词条",now)
+                val part=want.getOrNull(have.size)?:return CruisePlanRunner.stop(s,"名称状态已变化")
+                val choices=namePopup.optJSONArray("choices")?:return wait(s,tx,now,"等待名称选项")
+                val option=(0 until choices.length()).map{choices.getJSONObject(it)}.singleOrNull{it.optInt("k",-1)==part.key&&it.optInt("v",-1)==part.value}
+                    ?:return CruisePlanRunner.stop(s,"游戏不再提供所选名称词条，请重新同步")
+                val control=CruisePlanRunner.button(f,option,"select")
+                if(control==null)return scroll(s,f,tx,now,"formation_name_scroll","plan_scroll_name","${part.key}:${part.value}")
+                tx.put("at",now);s.remove("planNavigation")
+                return CruisePlanRunner.send(s,f,control,"选择名称词条 ${have.size+1}/${want.size}",now)
+            }
+            if(FormationNameCatalog.parts(row.optJSONArray("nameParts"))!=FormationNameCatalog.parts(desired)) {
+                if(tx.optBoolean("nameConfirmed"))return wait(s,tx,now,"等待游戏确认名称")
+                val deck=CruisePlanRunner.data(f,DECK).singleOrNull()
+                return CruisePlanRunner.send(s,f,deck?.let{CruisePlanRunner.button(f,it,"rename")},"编辑游戏队伍名称",now)
+            }
+        } else if(namePopup!=null)return CruisePlanRunner.stop(s,"请关闭名称窗口后继续")
+        finish(s,bind(profile.id,row))
+        return null
+    }
+    private fun finish(s:JSONObject,bound:AutomationProfile) {
+        CruiseTeamSession.bound(s,bound)
+        listOf("teamTransfer","transferTeamSnapshot","teamApplyWait","teamCodeInput","appliedTeamCode","verifiedGameSlot","planNavigation").forEach(s::remove)
+        s.put("label","编队已同步到游戏")
+    }
+    private fun wait(s:JSONObject,tx:JSONObject,now:Long,label:String):CruiseBattle.Action? {
+        if(CruiseWaitClock.expired(s,tx.optLong("at",now),now))return CruisePlanRunner.stop(s,"$label，进度已保留")
+        s.put("label",label);return null
+    }
+    private fun scroll(s:JSONObject,f:CruiseFrame,tx:JSONObject,now:Long,role:String,purpose:String,target:String):CruiseBattle.Action? {
+        val control=f.controls.singleOrNull{it.role==role}?:run {
+            if(!tx.has("scrollWaitAt"))tx.put("scrollWaitAt",now)
+            s.put("label","等待编队列表就绪")
+            return if(CruiseWaitClock.elapsed(s,tx.optLong("scrollWaitAt"),now)>15_000)CruisePlanRunner.stop(s,"未读到编队滚动区域，进度已保留") else null
+        }
+        tx.remove("scrollWaitAt")
+        val key="$role:$target"
+        if(tx.optString("scrollTarget")!=key){tx.put("scrollTarget",key).put("scrollCount",0)}
+        val n=tx.optInt("scrollCount")
+        if(n>=24)return CruisePlanRunner.stop(s,"未找到目标编队选项，未修改其他队伍")
+        tx.put("scrollCount",n+1).put("at",now);s.remove("planNavigation")
+        s.put("label","查找编队选项")
+        return CruiseBattle.Action(control,purpose,dragY=if(n<12)-.25 else .25)
+    }
+}

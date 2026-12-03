@@ -1,4 +1,4 @@
-name: Keep three stable releases
+name: Keep three releases and final 1.0
 
 on:
   release:

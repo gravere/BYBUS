@@ -17,7 +17,7 @@ internal class DiagnosticExportState(private val directory: Path) {
         require(Files.size(marker) in 1..8192) { "诊断导出记录损坏，请重新生成" }
         val values = AtomicFiles.readProperties(marker)
         val name = values.getProperty("archive", "")
-        require(name.matches(Regex("limbus-diagnostics-[0-9-]+\\.zip"))) { "诊断导出记录损坏，请重新生成" }
+        require(DiagnosticArchiveName.accepts(name)) { "诊断导出记录损坏，请重新生成" }
         val archive = directory.resolve(name)
         require(!Files.isSymbolicLink(archive) && Files.isRegularFile(archive) && Files.size(archive) > 0 &&
             archive.toRealPath().parent == directory.toRealPath()) { "诊断包已丢失，请重新生成" }

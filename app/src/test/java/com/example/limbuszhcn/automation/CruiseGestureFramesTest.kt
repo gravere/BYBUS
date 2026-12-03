@@ -1,0 +1,56 @@
+package com.example.limbuszhcn.automation
+
+import com.lody.virtual.client.automation.LimbusGestureFrames
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CruiseGestureFramesTest {
+    @Test fun slowQueueDoesNotTakeTimeAwayFromAnAdmittedPress() {
+        assertTrue(LimbusGestureFrames.canBegin(1000,3500,3245))
+        val tap=LimbusGestureFrames(3245,50,false)
+        assertEquals(LimbusGestureFrames.WAIT,tap.next(3501,51))
+        assertEquals(LimbusGestureFrames.UP,tap.next(3710,52))
+        assertFalse(LimbusGestureFrames.canBegin(1000,3500,3501))
+        assertFalse(LimbusGestureFrames.receiptExpired(1000,3500,5000))
+        assertTrue(LimbusGestureFrames.receiptExpired(1000,3500,6101))
+    }
+    @Test fun queueDeadlineCannotBeExtendedOrAdmitFutureRequests() {
+        assertFalse(LimbusGestureFrames.canBegin(1000,5000,1500))
+        assertFalse(LimbusGestureFrames.canBegin(1000,3500,999))
+        assertTrue(LimbusGestureFrames.receiptExpired(1000,Long.MAX_VALUE,6101))
+    }
+    @Test fun slowCaptureCannotCollapsePressAndReleaseIntoOneGameFrame() {
+        val tap=LimbusGestureFrames(1000,20,false)
+        assertEquals(LimbusGestureFrames.WAIT,tap.next(1045,20))
+        assertEquals(LimbusGestureFrames.WAIT,tap.next(1400,21))
+        assertEquals(LimbusGestureFrames.UP,tap.next(1450,22))
+    }
+    @Test fun fastFramesStillRetainMinimumPressTime() {
+        val tap=LimbusGestureFrames(1000,20,false)
+        assertEquals(LimbusGestureFrames.WAIT,tap.next(1030,23))
+        assertEquals(LimbusGestureFrames.UP,tap.next(1045,24))
+    }
+    @Test fun stoppedGameCancelsInsteadOfReportingAnUnconsumedClick() {
+        val tap=LimbusGestureFrames(1000,20,false)
+        assertEquals(LimbusGestureFrames.WAIT,tap.next(2599,21))
+        assertEquals(LimbusGestureFrames.CANCEL,tap.next(2600,21))
+    }
+    @Test fun dragUsesDistinctFramesAndReachesExactDestinationBeforeRelease() {
+        val drag=LimbusGestureFrames(1000,20,true)
+        assertEquals(LimbusGestureFrames.WAIT,drag.next(1030,21))
+        for(step in 1..11) {
+            assertEquals(LimbusGestureFrames.MOVE,drag.next(1000L+step*40,21L+step))
+            assertEquals(step/12f,drag.fraction(),.00001f)
+            assertEquals(LimbusGestureFrames.WAIT,drag.next(1000L+step*40+30,21L+step))
+        }
+        assertEquals(LimbusGestureFrames.UP,drag.next(1480,33))
+        assertEquals(1f,drag.fraction(),0f)
+    }
+    @Test fun unavailableOrResetFrameClockCannotDeliverTouch() {
+        assertEquals(LimbusGestureFrames.CANCEL,LimbusGestureFrames(1000,-1,false).next(1050,0))
+        assertEquals(LimbusGestureFrames.CANCEL,LimbusGestureFrames(1000,20,false).next(1050,19))
+        assertEquals(LimbusGestureFrames.CANCEL,LimbusGestureFrames(1000,20,false).next(999,22))
+    }
+}

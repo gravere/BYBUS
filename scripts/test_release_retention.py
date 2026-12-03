@@ -13,13 +13,15 @@ spec.loader.exec_module(retention)
 class RetentionTest(unittest.TestCase):
     def setUp(self):
         self.urls = {}
-        self.rows = [self.release(n) for n in range(147, 151)]
+        self.rows = [self.release(n) for n in (149, 150, 151, 255, 256, 257, 258)]
         self.calls = []
 
     def release(self, number):
-        tag = f"v1.0.{number}-build.{number + 56}"
-        manifest = dict(packageName="io.github.gravere.bybus", versionName=f"v1.0.{number}",
-            versionCode=number + 56, apkName="BYBUS-Android.apk", size=4096, sha256="a" * 64)
+        version = f"v1.0.{number}" if number < 255 else f"v1.1.{number - 255}"
+        code = number + 56 if number < 255 else number
+        tag = f"{version}-build.{code}"
+        manifest = dict(packageName="io.github.gravere.bybus", versionName=version,
+            versionCode=code, apkName="BYBUS-Android.apk", size=4096, sha256="a" * 64)
         raw = json.dumps(manifest).encode()
         sums = ("a" * 64 + "  BYBUS-Android.apk\n" + hashlib.sha256(raw).hexdigest() +
                 "  bybus-app-update.json\n").encode()
@@ -59,29 +61,29 @@ class RetentionTest(unittest.TestCase):
 
     def test_apply_keeps_three_numeric_builds_and_deletes_only_old_release_object(self):
         result = retention.prune(self.api, self.read_url, apply=True)
-        self.assertEqual(result["deleted"], ["v1.0.147-build.203"])
-        self.assertEqual([r["id"] for r in self.rows], [148, 149, 150])
+        self.assertEqual(result["deleted"], ["v1.1.0-build.255", "v1.0.150-build.206", "v1.0.149-build.205"])
+        self.assertEqual([r["id"] for r in self.rows], [151, 256, 257, 258])
         self.assertEqual([path for path, method in self.calls if method == "DELETE"],
-                         [retention.BASE + "/releases/147"])
+                         [retention.BASE + f"/releases/{n}" for n in (255, 150, 149)])
 
     def test_dry_run_validates_without_deleting(self):
-        self.assertEqual(len(retention.prune(self.api, self.read_url)["remove"]), 1)
+        self.assertEqual(len(retention.prune(self.api, self.read_url)["remove"]), 3)
         self.assert_no_delete()
 
-    def test_drafts_prereleases_and_other_lines_are_untouched(self):
-        for n, field in [(151, "draft"), (152, "prerelease")]:
+    def test_drafts_prereleases_and_unrecognized_tags_are_untouched(self):
+        for n, field in [(259, "draft"), (260, "prerelease")]:
             row = self.release(n)
             row[field] = True
             self.rows.append(row)
-        row = self.release(153)
-        row["tag_name"] = "v1.1.0-build.253"
+        row = self.release(261)
+        row["tag_name"] = "experimental-preview"
         self.rows.append(row)
         retention.prune(self.api, self.read_url, apply=True)
-        self.assertEqual([r["id"] for r in self.rows], [148, 149, 150, 151, 152, 153])
+        self.assertEqual([r["id"] for r in self.rows], [151, 256, 257, 258, 259, 260, 261])
 
     def test_incomplete_or_unreachable_retained_release_prevents_any_deletion(self):
         original = copy.deepcopy(self.rows)
-        for index in (1, 2, 3):
+        for index in (2, 4, 5, 6):
             self.rows = copy.deepcopy(original)
             self.rows[index]["assets"].pop()
             with self.assertRaises(RuntimeError):
@@ -119,7 +121,7 @@ class RetentionTest(unittest.TestCase):
             if "?per_page=" in path:
                 count += 1
                 if count == 2:
-                    self.rows.append(self.release(151))
+                    self.rows.append(self.release(259))
             return self.api(path, method)
         with self.assertRaisesRegex(RuntimeError, "changed during validation"):
             retention.prune(changing_api, self.read_url, apply=True)
@@ -154,8 +156,8 @@ class RetentionTest(unittest.TestCase):
             retention.prune(self.api, wrong_range, apply=True)
         self.assert_no_delete()
 
-    def test_at_most_three_never_deletes_or_needs_downloads(self):
-        self.rows = self.rows[-3:]
+    def test_three_current_plus_protected_never_delete_or_need_downloads(self):
+        self.rows = [self.rows[2]] + self.rows[-3:]
         result = retention.prune(self.api, lambda *args: self.fail("No cleanup needed"), apply=True)
         self.assertEqual(result["remove"], [])
         self.assert_no_delete()
@@ -166,10 +168,47 @@ class RetentionTest(unittest.TestCase):
             retention.prune(self.api, self.read_url, apply=True)
         self.assert_no_delete()
         self.rows.pop()
-        self.rows[0]["tag_name"] = self.rows[-1]["tag_name"].replace("v1.0.150", "v1.0.146")
+        self.rows[0]["tag_name"] = self.rows[-1]["tag_name"].replace("v1.1.3", "v1.0.146")
         with self.assertRaisesRegex(RuntimeError, "Duplicate stable build numbers"):
             retention.prune(self.api, self.read_url, apply=True)
 
+
+    def test_first_public_11_retires_two_old_10_and_keeps_final_10(self):
+        self.rows = [self.release(n) for n in (149, 150, 151, 255)]
+        result = retention.prune(self.api, self.read_url, apply=True)
+        self.assertEqual(result["keep"], ["v1.1.0-build.255", retention.PROTECTED_TAG])
+        self.assertEqual(result["deleted"], ["v1.0.150-build.206", "v1.0.149-build.205"])
+        self.assertEqual([r["id"] for r in self.rows], [151, 255])
+
+    def test_missing_or_nonpublic_final_10_prevents_cleanup(self):
+        for field in ("missing", "draft", "prerelease"):
+            self.rows = [self.release(n) for n in (149, 150, 151, 255)]
+            if field == "missing": self.rows.pop(2)
+            else: self.rows[2][field] = True
+            with self.assertRaisesRegex(RuntimeError, "Final 1.0 release is missing"):
+                retention.prune(self.api, self.read_url, apply=True)
+            self.assert_no_delete()
+
+    def test_no_public_11_yet_prevents_retiring_10(self):
+        self.rows = [self.release(n) for n in (149, 150, 151)]
+        preview = self.release(255)
+        preview["draft"] = True
+        self.rows.append(preview)
+        with self.assertRaisesRegex(RuntimeError, "Publish and verify 1.1"):
+            retention.prune(self.api, self.read_url, apply=True)
+        self.assert_no_delete()
+
+    def test_protected_assets_changed_during_validation_prevents_cleanup(self):
+        count = 0
+        def changing(path, method="GET"):
+            nonlocal count
+            if "?per_page=" in path:
+                count += 1
+                if count == 2: self.rows[2]["assets"][0]["digest"] = "sha256:" + "b" * 64
+            return self.api(path, method)
+        with self.assertRaisesRegex(RuntimeError, "assets changed"):
+            retention.prune(changing, self.read_url, apply=True)
+        self.assert_no_delete()
 
 if __name__ == "__main__":
     unittest.main()

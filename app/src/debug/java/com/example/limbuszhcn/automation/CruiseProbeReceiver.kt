@@ -1,0 +1,44 @@
+package com.example.limbuszhcn.automation
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import org.json.JSONObject
+import java.io.File
+
+/** Shell-only debug inspection, absent from release; no raw input or game navigation commands. */
+class CruiseProbeReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val work = goAsync()
+        Thread {
+            try {
+                val result = JSONObject()
+                when (intent.getStringExtra("operation")) {
+                    "observe" -> if (CruiseSettings(context).enabled) {
+                        AutomationStore(File(context.filesDir,"automation-runtime")).write("observe.json",
+                            JSONObject().put("schema",1).put("untilElapsed",android.os.SystemClock.elapsedRealtime()+15*60_000))
+                    }
+                    "pause" -> CruiseService.pause(context, "已暂停")
+                    "resume" -> result.put("accepted", CruiseService.resume(context))
+                    "end" -> CruiseService.end(context)
+                    "reset-consent" -> if (CruiseService.snapshot(context)?.optString("status") !in setOf("waiting", "running", "paused", "recovering")) {
+                        CruiseSettings(context).apply { enabled = false; acknowledged = false }
+                    }
+                }
+                val storage = AutomationStore(File(context.filesDir, "automation-runtime"))
+                if(intent.getStringExtra("operation")=="configuration") {
+                    // Shell-only readback of cruise settings, no account or network credentials.
+                    result.put("selectedProfile",CruiseSettings(context).selected)
+                        .put("nextPlan",CruisePlanSettings.load(context).json())
+                        .put("profiles",AutomationStore(File(context.filesDir,"automation")).read("profiles.json"))
+                }
+                result.put("task", CruiseService.snapshot(context))
+                    .put("enabled",storage.read("enabled.json"))
+                    .put("frame", storage.read("snapshot.json"))
+                    .put("receipt", storage.read("input-result.json"))
+                    .put("routes", storage.read("routes.json"))
+                File(context.getExternalFilesDir("automation"), "cruise-probe.json").writeText(result.toString())
+            } finally { work.finish() }
+        }.start()
+    }
+}

@@ -11,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.lifecycleScope
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -32,6 +34,13 @@ import java.io.File
  */
 class MainActivity : ComponentActivity() {
     private var homeCreated = false
+    private var cruiseLaunchRevision by androidx.compose.runtime.mutableIntStateOf(0)
+    private var cruiseHomeRequest by androidx.compose.runtime.mutableStateOf<String?>(null)
+    private var cruiseTask by androidx.compose.runtime.mutableStateOf<org.json.JSONObject?>(null)
+    private var cruiseGameRunning by androidx.compose.runtime.mutableStateOf<Boolean?>(null)
+    private var cruiseOpening by androidx.compose.runtime.mutableIntStateOf(0)
+    private var cruiseRecovery: Job? = null
+    private var cruiseToolsOpened = false
     private var pendingLauncherRoute = false
     private var entryRoute: Job? = null
     private val foregroundOpening = com.example.limbuszhcn.selfupdate.AppForegroundOpening()
@@ -48,6 +57,9 @@ class MainActivity : ComponentActivity() {
      */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        cruiseToolsOpened = savedInstanceState?.getBoolean("cruise_tools_opened",false) == true
+        cruiseOpening = savedInstanceState?.getInt("cruise_opening") ?: 0
+        if (openAutomation(intent)) return
         runCatching { DesktopIcons(this).repairEntry() }
         logEntry("create", restored = savedInstanceState != null)
         SystemStartupDiagnostics.checkpoint(this, SystemStartupDiagnostics.Phase.MAIN_ENTRY)
@@ -110,6 +122,17 @@ class MainActivity : ComponentActivity() {
                 if (id != null && uri != null) model.translationIcon(id, uri)
             }
             val resumed = rememberLifecycleAtLeast(lifecycle, androidx.lifecycle.Lifecycle.State.RESUMED)
+            androidx.compose.runtime.LaunchedEffect(resumed.value, state.busy, cruiseLaunchRevision) {
+                if(resumed.value && !state.busy && withContext(Dispatchers.IO) {
+                    com.example.limbuszhcn.automation.CruiseLaunch.claim(this@MainActivity,intent)
+                }) {
+                    cruiseHomeRequest=intent.getStringExtra(com.example.limbuszhcn.automation.CruiseLaunch.REQUEST)
+                        ?:intent.getStringExtra(com.example.limbuszhcn.automation.CruiseLaunch.TASK)
+                    // Let the home consume its one-shot sheet reset before launch changes state.
+                    androidx.compose.runtime.withFrameNanos { }
+                    model.launch()
+                }
+            }
             val visible = rememberLifecycleAtLeast(lifecycle, androidx.lifecycle.Lifecycle.State.STARTED)
             val unmeteredNetwork = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
             androidx.compose.runtime.DisposableEffect(appUpdater) {
@@ -196,6 +219,7 @@ class MainActivity : ComponentActivity() {
                         dismissButton = { androidx.compose.material3.TextButton(onClick = { pendingPack.value = null }) { androidx.compose.material3.Text("取消") } })
                 }
                 LauncherScreen(
+                    dismissSheetsRequest = cruiseHomeRequest,
                     state = state,
                     projectState = model.projectState,
                     appUpdateState = appUpdater.state,
@@ -282,6 +306,13 @@ class MainActivity : ComponentActivity() {
                         inspectAiEntries = model::inspectAiEntries, aiEntries = model::aiEntries, downloadAiOriginals = model::downloadAiOriginals,
                         generateEntries = model::generateAiEntries, deleteEntries = model::deleteAiEntries, loadPrice = model::loadAiPrice, savePrice = model::saveAiPrice, inspectBaseUpdate = model::inspectAiBaseUpdate, applyBaseUpdate = model::applyAiBaseUpdate, baseChanges = model::aiBaseChanges)
                 )
+                val teamChangeVisible = BuildConfig.CRUISE_AVAILABLE && com.example.limbuszhcn.automation.CruiseTeamChangeReminder(
+                    resumed.value && !state.busy && !pendingLauncherRoute,cruiseOpening)
+                if (BuildConfig.CRUISE_AVAILABLE) com.example.limbuszhcn.automation.CruiseHomeReminder(
+                    cruiseTask, cruiseOpening,
+                    intent?.takeIf { it.action == com.example.limbuszhcn.automation.CruiseLaunch.ACTION }
+                        ?.getStringExtra(com.example.limbuszhcn.automation.CruiseLaunch.TASK),
+                    resumed.value && !state.busy && !pendingLauncherRoute && !teamChangeVisible,cruiseGameRunning)
             }
         }
         recordFirstHomeFrame(model)
@@ -323,12 +354,14 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun startActivity(intent: Intent, options: Bundle?) {
+        if (intent.component?.className == "com.example.limbuszhcn.automation.AutomationActivity") cruiseToolsOpened = true
         super.startActivity(intent, options)
         foregroundOpening.launchedActivity()
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        if (intent.component?.className == "com.example.limbuszhcn.automation.AutomationActivity") cruiseToolsOpened = true
         super.startActivityForResult(intent, requestCode, options)
         foregroundOpening.launchedActivity()
     }
@@ -336,8 +369,14 @@ class MainActivity : ComponentActivity() {
     /** Returning from the guest refreshes its last launch receipt. */
     override fun onResume() {
         super.onResume()
+        if(BuildConfig.CRUISE_AVAILABLE)lifecycleScope.launch(Dispatchers.IO) {
+            runCatching{com.example.limbuszhcn.automation.RetiredCruiseData.clear(filesDir)}
+            runCatching{com.example.limbuszhcn.automation.CruiseInventory.syncLocal(this@MainActivity)}
+        }
         // Also clear an outgoing flow that only paused us (for example a translucent picker).
-        if (foregroundOpening.started() && homeCreated)
+        val opened = foregroundOpening.started()
+        if (opened) cruiseOpening++
+        if (opened && homeCreated)
             androidx.lifecycle.ViewModelProvider(this)[LauncherViewModel::class.java].appUpdater.onAppOpened()
         entryVisible = true
         logEntry("resume")
@@ -351,10 +390,35 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshHomeAfterResume() {
+        recoverCruiseOnHome()
         androidx.lifecycle.ViewModelProvider(this)[LauncherViewModel::class.java].apply {
             appUpdater.resumeInstallation()
             resumeRefresh()
         }
+    }
+
+    private fun recoverCruiseOnHome() {
+        if (!BuildConfig.CRUISE_AVAILABLE || !entryVisible || isFinishing) return
+        cruiseRecovery?.cancel()
+        cruiseRecovery = lifecycleScope.launch {
+            cruiseTask = com.example.limbuszhcn.automation.CruiseForeground.restore(this@MainActivity)
+            if(cruiseTask!=null||cruiseToolsOpened)cruiseHomeRequest="foreground-$cruiseOpening-${android.os.SystemClock.elapsedRealtime()}"
+            cruiseToolsOpened=false
+            // Keep an open reminder current when the notification ends a task. This only reads
+            // the small task file; it never scans teams, resources or the game snapshot.
+            while (cruiseTask != null) {
+                cruiseGameRunning=withContext(Dispatchers.IO){containerRuntime.hasRunningGame()}
+                kotlinx.coroutines.delay(1400)
+                val latest = com.example.limbuszhcn.automation.CruiseForeground.read(this@MainActivity)
+                if (latest?.toString() != cruiseTask?.toString()) cruiseTask = latest
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt("cruise_opening", cruiseOpening)
+        outState.putBoolean("cruise_tools_opened",cruiseToolsOpened)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onPostResume() {
@@ -364,6 +428,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         entryVisible = false
+        cruiseRecovery?.cancel()
+        cruiseTask = null // Re-read before showing a reminder; notification actions may end it while away.
+        cruiseGameRunning = null
         super.onPause()
     }
 
@@ -376,6 +443,10 @@ class MainActivity : ComponentActivity() {
         pendingLauncherRoute = false
         val generation = entryGeneration
         entryRoute = lifecycleScope.launch {
+            // Recover the task notification even when a desktop entry returns directly to
+            // an already-running game instead of creating the launcher home.
+            if (BuildConfig.CRUISE_AVAILABLE)
+                com.example.limbuszhcn.automation.CruiseForeground.restore(this@MainActivity)
             val started = android.os.SystemClock.elapsedRealtime()
             PersistentDiagnosticLog.info(TAG, "Launcher session lookup started generation=$generation")
             val result = DesktopSessionQuery.shared.run { mayResume ->
@@ -403,11 +474,14 @@ class MainActivity : ComponentActivity() {
     /** 处理复用现有 Activity 时收到的受限调试 Intent。 */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (openAutomation(intent)) return
         entryGeneration++
         entryRoute?.cancel()
         entryRoute = null
         pendingLauncherRoute = false
         setIntent(intent)
+        cruiseTask = null
+        cruiseLaunchRevision++
         logEntry("new_intent")
         if (intent.action == io.github.gravere.bybus.migration.core.MigrationArchive.IMPORT_ACTION &&
             com.example.limbuszhcn.migration.MigrationAccess.shouldOffer(this)) {
@@ -431,6 +505,7 @@ class MainActivity : ComponentActivity() {
                 intent.getStringExtra(com.example.limbuszhcn.translation.AiTaskService.CANCEL_SESSION),
                 intent.getStringExtra(com.example.limbuszhcn.translation.AiPausedTaskNotification.RESUME_TASK),
                 intent.getStringExtra(com.example.limbuszhcn.translation.AiPausedTaskNotification.CANCEL_TASK))
+        if (entryVisible) recoverCruiseOnHome()
     }
 
     /**
@@ -466,6 +541,18 @@ class MainActivity : ComponentActivity() {
         private const val LEGACY_KEY_TOKEN = "token"
         private const val LEGACY_KEY_TRANSLATION_CHANNEL = "translation_channel"
         private const val TAG = "LimbusZhCN"
+    }
+
+    private fun openAutomation(request: Intent?): Boolean {
+        if (!BuildConfig.CRUISE_AVAILABLE || request?.action != com.example.limbuszhcn.automation.AutomationActivity.ACTION) return false
+        startActivity(Intent(this, com.example.limbuszhcn.automation.AutomationActivity::class.java).apply {
+            if (BuildConfig.BUILD_TYPE == "debug") {
+                putExtra("observe_minutes", request.getIntExtra("observe_minutes", 0).coerceIn(0, 15))
+                putExtra("export_observation", request.getBooleanExtra("export_observation", false))
+            }
+        })
+        finish()
+        return true
     }
 
     private fun launchContainerGameFromDebugIntent(intent: Intent?) {

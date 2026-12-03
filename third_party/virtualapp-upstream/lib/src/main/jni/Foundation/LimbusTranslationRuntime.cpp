@@ -1,4 +1,5 @@
 #include "LimbusTranslationRuntime.h"
+#include "LimbusAutomationRuntime.h"
 #include "LimbusCodeIntegrityCompat.h"
 #include "LimbusUiLabels.h"
 #include "LimbusTextProvenance.h"
@@ -7051,6 +7052,7 @@ void *replacement_il2cpp_init(const char *domain_name) {
     g_unity_init_thread = pthread_self();
     bool resolved = false;
     { NativeStartupTiming timing("translation_hooks"); resolved = resolver.ready() && report_il2cpp_resolver(resolver, true); }
+    if (resolver.ready()) { NativeStartupTiming timing("automation_metadata"); limbus_automation::initialize(resolver); }
     pthread_mutex_lock(&g_lock);
     g_resolver_reported = resolved;
     write_runtime_receipt((g_index.empty() && !g_live_resources) ? "no_index"

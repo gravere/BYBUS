@@ -1,0 +1,182 @@
+package com.example.limbuszhcn.automation
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.provider.Settings
+import android.text.TextUtils
+import android.view.*
+import android.widget.*
+import org.json.JSONObject
+
+/** Own bounded window only. Never intercepts touches outside the bar. Main-thread confined. */
+internal class CruiseOverlay(private val context:Context) {
+    private val wm=context.getSystemService(WindowManager::class.java)
+    private val prefs=CruiseSettings(context).preferences
+    private var root:LinearLayout?=null
+    private var title:TextView?=null
+    private var subtitle:TextView?=null
+    private var toggle:CruiseOverlayButton?=null
+    private var badge:CruiseOverlayBadge?=null
+    private var params:WindowManager.LayoutParams?=null
+    private var layoutKey=""
+    private var task:JSONObject?=null
+    private var gameVisible=false
+    private var windowVisible=false
+    private var details=false
+    private var detailList:LinearLayout?=null
+    private var detailKey=""
+    private var screenW=1
+    private var screenH=1
+    private val ink=Color.rgb(30,73,60)
+    private fun dp(n:Int)=(n*context.resources.displayMetrics.density+.5f).toInt()
+    fun update(state:JSONObject,visible:Boolean=gameVisible) {
+        task=state
+        gameVisible=visible
+        if(!prefs.getBoolean("overlay_enabled",true)||!Settings.canDrawOverlays(context)||
+            state.optString("status") in setOf("done","ended")) {close();return}
+        if(!visible){setVisible(false);return}
+        val metrics=android.util.DisplayMetrics().also {wm.defaultDisplay.getRealMetrics(it)}
+        screenW=metrics.widthPixels;screenH=metrics.heightPixels
+        val collapsed=prefs.getBoolean("overlay_collapsed",false)
+        val edge=prefs.getString("overlay_dock","auto")?:"auto"
+        val horizontal=CruiseOverlayPlacement.horizontal(edge,screenW,screenH)
+        val key="$screenW/$screenH/$collapsed/$edge/$details"
+        if(root==null||layoutKey!=key) {layoutKey=key;create(collapsed,horizontal)}
+        setVisible(true)
+        val headline=if(collapsed) "巡航" else if(state.optString("status")=="paused")"巡航已暂停"
+            else CruiseProgress.location(state)?:CruisePlanRunner.progress(state)?:
+                if(state.optString("status")=="waiting")"准备进入游戏" else "巡航进行中"
+        title?.setChangedText(headline)
+        badge?.update(state)
+        subtitle?.setChangedText(state.optString("label","准备中"))
+        updateDetails(state)
+        toggle?.apply {
+            action=if(state.optString("status")=="paused")"play" else "pause"
+            contentDescription=if(action=="play")"继续巡航" else "暂停巡航"
+        }
+        params?.let{p->
+            val alpha=prefs.getFloat("overlay_opacity",.92f).coerceIn(.35f,1f)
+            if(p.alpha!=alpha){p.alpha=alpha;root?.let{runCatching{wm.updateViewLayout(it,p)}}}
+        }
+    }
+    private fun setVisible(show:Boolean) {
+        val view=root?:return
+        val p=params?:return
+        if(windowVisible==show)return
+        windowVisible=show
+        view.visibility=if(show)View.VISIBLE else View.INVISIBLE
+        p.flags=if(show)p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            else p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        p.alpha=if(show)prefs.getFloat("overlay_opacity",.92f).coerceIn(.35f,1f) else 0f
+        runCatching{wm.updateViewLayout(view,p)}
+    }
+    private fun TextView.setChangedText(value:String){if(text.toString()!=value)text=value}
+    private fun text(value:String,size:Float=13f)=TextView(context).apply {
+        text=value;textSize=size;setTextColor(ink);gravity=Gravity.CENTER_VERTICAL
+        maxLines=1;ellipsize=TextUtils.TruncateAt.MARQUEE;marqueeRepeatLimit=-1
+        setHorizontallyScrolling(true);isSelected=true;includeFontPadding=false
+    }
+    private fun button(action:String,description:String,click:()->Unit)=CruiseOverlayButton(context,action,description,click).apply {
+        layoutParams=LinearLayout.LayoutParams(dp(48),dp(48))
+    }
+    private fun create(collapsed:Boolean,horizontal:Boolean) {
+        val existing=root
+        title=null;subtitle=null;toggle=null;badge=null
+        val box=(existing?:LinearLayout(context)).apply {
+            removeAllViews()
+            orientation=LinearLayout.VERTICAL
+            gravity=Gravity.CENTER_VERTICAL;val inset=if(collapsed)0 else dp(8);setPadding(inset,inset,inset,inset)
+            background=if(collapsed)null else GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFFFAFCF7.toInt(),0xFFEBF1E9.toInt())).apply{
+                cornerRadius=dp(24).toFloat();setStroke(dp(1),0x9997AFA0.toInt())}
+            elevation=if(collapsed)0f else dp(5).toFloat()
+        }
+        val width=(if(collapsed)dp(48) else if(details)dp(380) else if(horizontal)dp(420) else dp(144)).coerceAtMost(screenW-dp(16))
+        val bar=LinearLayout(context).apply {orientation=if(horizontal||collapsed||details)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL;gravity=Gravity.CENTER_VERTICAL}
+        box.addView(bar,LinearLayout.LayoutParams(-1,-2))
+        val info=LinearLayout(context).apply {orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(6),dp(6),dp(6),dp(6))}
+        if(collapsed) {
+            info.setPadding(0,0,0,0)
+            badge=CruiseOverlayBadge(context);info.addView(badge,LinearLayout.LayoutParams(dp(48),dp(48)))
+        } else {title=text("巡航",14f).apply{typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)};info.addView(title)}
+        if(!collapsed) {subtitle=text("准备中",12f).apply{setTextColor(0xFF56675F.toInt());setPadding(0,dp(5),0,0)};info.addView(subtitle)}
+        bar.addView(info,if(horizontal||collapsed||details)LinearLayout.LayoutParams(0,-2,1f) else LinearLayout.LayoutParams(-1,-2))
+        info.contentDescription="查看巡航任务进度"
+        info.setOnClickListener {savePosition();details=if(collapsed)false else !details;prefs.edit().putBoolean("overlay_collapsed",false).apply();task?.let{update(it)}}
+        var downX=0f;var downY=0f;var x=0;var y=0;var dragging=false
+        info.setOnTouchListener {v,event->
+            val p=params?:return@setOnTouchListener false
+            when(event.actionMasked) {
+                MotionEvent.ACTION_DOWN->{downX=event.rawX;downY=event.rawY;x=p.x;y=p.y;dragging=false;true}
+                MotionEvent.ACTION_MOVE->{val dx=event.rawX-downX;val dy=event.rawY-downY
+                    if(kotlin.math.abs(dx)+kotlin.math.abs(dy)>dp(6))dragging=true
+                    if(dragging){p.x=(x+dx.toInt()).coerceIn(0,(screenW-box.width).coerceAtLeast(0));p.y=(y+dy.toInt()).coerceIn(0,(screenH-box.height).coerceAtLeast(0));runCatching{wm.updateViewLayout(box,p)}};true}
+                MotionEvent.ACTION_UP->{if(dragging){
+                    savePosition()
+                    val edge=CruiseOverlayPlacement.edge(p.x,p.y,box.width,box.height,screenW,screenH,dp(40))
+                    prefs.edit().putString("overlay_dock",edge).apply();task?.let{update(it)}
+                } else v.performClick();true}
+                MotionEvent.ACTION_CANCEL->{if(dragging)savePosition();true}
+                else->false
+            }
+        }
+        if(!collapsed) {
+            val actions=LinearLayout(context).apply {orientation=if(horizontal||details)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL;gravity=Gravity.CENTER}
+            toggle=button("pause","暂停巡航") {task?.let {if(it.optString("status")=="paused") {
+                if(!CruiseService.resume(context))Toast.makeText(context,"游戏画面尚未就绪，请先返回游戏",Toast.LENGTH_SHORT).show()
+            } else CruiseService.pause(context,"已暂停")}}
+            actions.addView(toggle)
+            actions.addView(button("stop","结束巡航"){CruiseService.end(context) })
+            actions.addView(button(CruiseOverlayPlacement.arrow(prefs.getString("overlay_dock","auto")?:"auto",false),"收起巡航状态条"){savePosition();details=false;prefs.edit().putBoolean("overlay_collapsed",true).apply();task?.let{update(it)}})
+            bar.addView(actions)
+        }
+        detailList=null;detailKey=""
+        if(details&&!collapsed) {
+            val list=LinearLayout(context).apply {orientation=LinearLayout.VERTICAL;setPadding(dp(4),dp(8),dp(4),dp(4))}
+            val scroll=ScrollView(context).apply {isFillViewport=false;addView(list);isVerticalScrollBarEnabled=false}
+            val count=task?.let{CruiseProgress.tasks(it).size}?:1
+            box.addView(scroll,LinearLayout.LayoutParams(-1,minOf(dp(count*56+12),(screenH*.45).toInt())))
+            detailList=list
+        }
+        val p=WindowManager.LayoutParams(width,-2,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT).apply {gravity=Gravity.TOP or Gravity.LEFT;alpha=prefs.getFloat("overlay_opacity",.92f).coerceIn(.35f,1f)}
+        params=p;root=box;windowVisible=true;box.visibility=View.VISIBLE
+        p.x=((screenW-width).coerceAtLeast(0)*prefs.getFloat("overlay_x",.95f).coerceIn(0f,1f)).toInt()
+        p.y=((screenH-dp(130)).coerceAtLeast(0)*prefs.getFloat("overlay_y",.12f).coerceIn(0f,1f)).toInt()
+        runCatching{if(existing==null)wm.addView(box,p) else wm.updateViewLayout(box,p)}.onFailure{
+            android.util.Log.w("BybusCruise","Overlay unavailable: "+it.javaClass.simpleName)
+            root=null;params=null
+        }
+        box.post {if(root===box&&params===p){
+            val right=(screenW-box.width).coerceAtLeast(0);val bottom=(screenH-box.height).coerceAtLeast(0)
+            p.x=p.x.coerceIn(0,right);p.y=p.y.coerceIn(0,bottom)
+            when(prefs.getString("overlay_dock","auto")) {
+                "left"->p.x=0;"right"->p.x=right;"top"->p.y=0;"bottom"->p.y=bottom
+            }
+            runCatching{wm.updateViewLayout(box,p)}
+        }}
+    }
+    private fun updateDetails(state:JSONObject) {
+        val list=detailList?:return
+        val rows=CruiseProgress.tasks(state);val key=rows.toString()
+        if(key==detailKey)return
+        detailKey=key;list.removeAllViews()
+        rows.forEach {item->
+            val row=LinearLayout(context).apply {orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(4),dp(8),dp(8),dp(8))}
+            row.addView(CruiseTaskMark(context,item.state),LinearLayout.LayoutParams(dp(32),dp(32)))
+            val words=LinearLayout(context).apply {orientation=LinearLayout.VERTICAL;setPadding(dp(8),0,0,0)}
+            words.addView(text(item.title,13f).apply{typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)})
+            words.addView(text(item.detail,11f).apply{setTextColor(0xFF66756B.toInt());setPadding(0,dp(4),0,0)})
+            row.addView(words,LinearLayout.LayoutParams(0,-2,1f));list.addView(row,LinearLayout.LayoutParams(-1,dp(56)))
+        }
+    }
+    private fun savePosition() {val p=params?:return;val v=root?:return
+        prefs.edit().putFloat("overlay_x",p.x.toFloat()/(screenW-v.width).coerceAtLeast(1))
+            .putFloat("overlay_y",p.y.toFloat()/(screenH-v.height).coerceAtLeast(1)).apply()
+    }
+    fun close(){root?.let{runCatching{wm.removeView(it)}};root=null;params=null;title=null;subtitle=null;toggle=null;badge=null;detailList=null;detailKey="";windowVisible=false}
+}

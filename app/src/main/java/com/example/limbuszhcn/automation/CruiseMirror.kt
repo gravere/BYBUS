@@ -1,0 +1,294 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONObject
+
+/** Mirror progression is selected from actual visible, reachable node models. */
+internal object CruiseMirror {
+    fun enteredExploration(s:JSONObject,f:CruiseFrame,path:String):Boolean {
+        if(!path.contains("MirrorDungeonEntranceScrollUIPanel")||
+            !(path.endsWith("/button_enter")||path.endsWith("/[Button]ConfirmReEnter")))return false
+        val plan=runCatching{AutomationPlan.parse(s.getJSONObject("plan"))}.getOrNull()?:return false
+        val step=plan.steps.getOrNull(s.optInt("planStep"))?.takeIf{it.job==AutomationJob.Mirror}?:return false
+        val saved=CruisePlanRunner.data(f,"Dungeon.Mirror.MirrorDungeonUIManager").singleOrNull()?:return false
+        if(!saved.optBoolean("running")||!saved.has("hard")||saved.getBoolean("hard")!=step.options.optBoolean("hard")||
+            saved.optBoolean("cleared"))return false
+        return f.controls.any {c->c.role=="mirror_theme"||c.path.contains("SelectEgoGiftWithEnemyBuffPanel/")||
+            c.path.contains("SelectConstraint")||c.path.contains("MirrorDungeonNodeUI/")}
+    }
+    fun next(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):CruiseBattle.Action? {
+        if(!CruiseMirrorRewards.validRestart(s,f,step,now))return null
+        val savedRun=CruisePlanRunner.data(f,"Dungeon.Mirror.MirrorDungeonUIManager").singleOrNull()
+        if(savedRun!=null && savedRun.optBoolean("running") && savedRun.has("floor") && savedRun.has("clearedFloor")) {
+            val floor=savedRun.getInt("floor");val cleared=savedRun.getInt("clearedFloor")
+            if(floor in 0..14) {
+                if(!s.has("mirrorStartFloor"))s.put("mirrorStartFloor",floor).put("mirrorStartClearedFloor",cleared)
+                s.put("mirrorFloor",floor).put("mirrorClearedFloor",cleared)
+                val limit=step.options.optInt("floorLimit")
+                if(limit>0 && cleared-s.getInt("mirrorStartClearedFloor")>=limit && cleared>=s.getInt("mirrorStartFloor") &&
+                    nextFloorReady(f)) {
+                    CruisePlanRunner.finishStep(s,step.copy(count=1));s.put("label","已完成 $limit 层，探索已保留");return null
+                }
+            }
+        }
+        if(CruiseEventBuffs.present(f))return CruiseEventBuffs.next(s,f,now)
+        if(CruiseMirrorScenes.floorRewardPresent(f))return CruiseMirrorScenes.floorReward(s,f,now)
+        if(CruiseMirrorScenes.rewardPresent(f))return CruiseMirrorScenes.reward(s,f,now)
+        if(CruiseMirrorRewards.present(s,f))return CruiseMirrorRewards.next(s,f,step,now)
+        if(CruiseMirrorSummary.present(f))return CruiseMirrorSummary.next(s,f,step,now)
+        val endFloor=step.options.optInt("endFloor",5)
+        if(s.has("mirrorEarlyExit") || (endFloor%5!=0&&savedRun?.optInt("clearedFloor",-1)?.let{it>=endFloor-1}==true&&nextFloorReady(f)))
+            return exitAtFloor(s,f,step,now)
+        val strategy=CruiseTreatment.strategy(step.options.optJSONObject("strategy"),s.optJSONObject("teamSnapshot"))
+        if(CruiseObservation.present(s,f))return CruiseObservation.next(s,f,strategy,now)
+        if(CruiseStartBuffs.present(f))return CruiseStartBuffs.next(s,f,strategy,now)
+        CruisePlanRunner.data(f,"MainUI.SelectEgoGiftCategorySetUIPanel").singleOrNull()?.let {panel->
+            s.remove("startBuffConfirm")
+            return CruiseTeamChoices.opening(s,f,panel,strategy,now)
+        }
+        if(CruiseShop.present(f)) {
+            val skip=CruiseTeamChoices.skipShop(s.optJSONObject("teamSnapshot")?:JSONObject(),s.optInt("mirrorFloor",-1))
+            return CruiseShop.next(s,f,if(skip)strategy.copy(buy=false,fusion=FusionPolicy.Off,shop=CruiseShopOptions()) else strategy,now)
+        }
+        val entrance=CruisePlanRunner.data(f,"MainUI.MirrorDungeonEntranceScrollUIPanel").singleOrNull()
+        val finished=CruisePlanRunner.data(f,"MainUI.MirrorDungeonFinishedPanel").singleOrNull()
+        val terminalRewards=CruisePlanRunner.data(f,"MainUI.MirrorDungeonRewardPopup_Season4")
+        if(terminalRewards.size>1)return CruisePlanRunner.stop(s,"无法核对通关奖励页面，奖励已保留")
+        val reward=terminalRewards.singleOrNull()
+        val saved=reward?:CruisePlanRunner.data(f,"Dungeon.Mirror.MirrorDungeonUIManager").singleOrNull()?:entrance
+        // New runs first choose a roster and opening gifts. The hard flag is only set
+        // when the first theme is chosen; false during preparation is not a normal run.
+        val preparing=saved?.optBoolean("running")==true&&!saved.optBoolean("cleared")&&!saved.optBoolean("ended")&&
+            saved.optInt("floor",-1)==0&&saved.optInt("clearedFloor",0)==-1&&saved.optInt("theme",-1)==0
+        if(preparing) {
+            val roster=CruisePlanRunner.data(f,"MainUI.FormationUIPanel").singleOrNull()?.takeIf {
+                it.has("battle")&&!it.getBoolean("battle")&&it.optBoolean("mirrorFormation")
+            }
+            if(roster!=null) {
+                if(!CruiseTeamApply.matches(s,f))return CruiseTeamApply.next(s,f,roster,now)
+                if(!roster.optBoolean("canStart"))return CruisePlanRunner.waitOrPause(s,now,"等待镜像迷宫编队就绪")
+                return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,roster,"start"),"确认镜像迷宫编队",now)
+            }
+        }
+        val themes=CruisePlanRunner.data(f,"MirrorDungeonSelectThemeItemUI")
+        if(s.has("themeRefreshTx"))return CruiseThemes.next(s,f,themes,strategy,step.options.optBoolean("hard"),now)
+        if(saved!=null&&(saved.optBoolean("running")||saved.optBoolean("cleared"))&&themes.isEmpty()) {
+            if(!saved.has("hard"))return CruisePlanRunner.stop(s,"无法核对已有镜像迷宫难度，探索已保留")
+            if(!preparing&&saved.getBoolean("hard")!=step.options.optBoolean("hard"))return CruisePlanRunner.stop(s,"已有镜像迷宫难度与计划不同，探索已保留")
+            val endFloor=step.options.optInt("endFloor",5)
+            if(saved.optBoolean("infinity")&&endFloor<=5)
+                return CruisePlanRunner.stop(s,"已有探索超过本次结束层数，探索已保留")
+            if(saved.optBoolean("cleared")) {
+                val extension=CruisePlanRunner.data(f,"InfinityFloorCheckModal")+
+                    CruisePlanRunner.data(f,"InfinityExtremeFloorCheckModal")
+                if(extension.size>1)return CruisePlanRunner.stop(s,"通关提示无法核对，奖励已保留")
+                extension.singleOrNull()?.let {modal->
+                    val boundary=if(modal.optString("type")=="InfinityExtremeFloorCheckModal")10 else 5
+                    val extend=step.options.optBoolean("hard")&&endFloor>boundary
+                    val button=CruisePlanRunner.button(f,modal,if(extend)"confirm" else "cancel")?.takeIf {
+                        it.path.startsWith("[Canvas]MirrorDungeonPanels/${modal.optString("type")}/")
+                    }
+                    if(!modal.optBoolean("opened")||button==null)
+                        return CruisePlanRunner.waitOrPause(s,now,"等待通关提示就绪")
+                    return CruisePlanRunner.send(s,f,button,if(extend)"继续第 ${boundary+1} 层" else "结束本轮探索",now)
+                }
+                if(finished==null) {
+                    // IsEndDungeon becomes true before the final victory screen closes.
+                    // Neither it nor IsClearDungeon proves that rewards were received.
+                    val battleResults=CruisePlanRunner.data(f,"MainUI.BattleResultUIPanel")
+                    if(battleResults.isNotEmpty()) {
+                        val result=battleResults.singleOrNull()
+                        if(result==null||!result.optBoolean("victory")||result.optBoolean("defeat"))
+                            return CruisePlanRunner.stop(s,"无法核对战斗结果，探索已保留")
+                        val confirm=CruisePlanRunner.button(f,result,"confirm")?.takeIf {
+                            it.path.startsWith("[Canvas]MirrorDungeonPanels/BattleResultPanel_renewal/")
+                        }
+                        if(confirm==null)return CruisePlanRunner.waitOrPause(s,now,"等待战斗结果就绪")
+                        return CruisePlanRunner.send(s,f,confirm,"确认已完成战斗",now)
+                    }
+                    if(saved.optBoolean("ended")&&step.options.optBoolean("saveRewards",true)) {
+                        if(CruiseAdversity.target(step.options)>0)
+                            return CruisePlanRunner.stop(s,"已通关，奖励已保留；无法核对本轮制约分数")
+                        CruisePlanRunner.finishStep(s,step);return null
+                    }
+                    if(entrance?.optBoolean("running")==true) {
+                        val root="[Canvas]RatioMainUI/[Rect]PanelRoot/[UIPanel]MirrorDungeonEntranceScrollUIPanel(Clone)/"
+                        val check=root+"[Rect]CheckPopup/"
+                        if(f.controls.any{it.path.startsWith(root)&&it.path.contains("/MirrorDungeonRewardPopup")})
+                            return CruisePlanRunner.waitOrPause(s,now,"等待通关奖励信息")
+                        val resume=f.controls.singleOrNull {
+                            it.path==check+"PanelGroup/PopupBase/Container/[Script]ReEntryPanel/[Button]ConfirmReEnter"
+                        }
+                        if(resume!=null)return CruisePlanRunner.send(s,f,resume,"返回已通关探索",now)
+                        if(f.controls.none{it.path.startsWith(check)}) {
+                            val enter=CruisePlanRunner.button(f,entrance,"enter")?.takeIf{it.path.startsWith(root)}
+                            if(enter!=null)return CruisePlanRunner.send(s,f,enter,"查看通关探索",now)
+                        }
+                    }
+                    return CruisePlanRunner.waitOrPause(s,now,"等待通关结果")
+                }
+
+            }
+        }
+        val constraint=CruisePlanRunner.data(f,"MirrorDungeonSelectConstraintUIPanel").singleOrNull()
+        if(constraint!=null) {
+            if(!constraint.has("accumulated")||!constraint.has("selectedScore"))return CruisePlanRunner.stop(s,"无法核对制约分数，未确认选择")
+            val required=(CruiseAdversity.target(step.options)-constraint.getInt("accumulated")).coerceAtLeast(0)
+            val current=constraint.getInt("selectedScore")
+            val candidates=CruisePlanRunner.data(f,"MirrorDungeonSelectConstraintUISlot")
+            if(candidates.any{!it.has("selected")||!it.has("score")})return CruisePlanRunner.stop(s,"当前制约选项尚未适配，未改变选择")
+            val custom=CruiseAdversity.read(step.options)
+            val chosen=if(custom!=null) {
+                val effective=custom.filterKeys{it<=step.options.optInt("endFloor",5)}
+                val match=CruiseAdversity.match(candidates,effective)
+                    ?:return CruisePlanRunner.stop(s,"游戏制约选项与配置不符，请核对后继续")
+                if(match.floor>step.options.optInt("endFloor",5))
+                    return CruisePlanRunner.stop(s,"已到达配置的结束层数，未进入下一层")
+                if(constraint.getInt("accumulated")!=CruiseAdversity.total(effective,match.floor-1))
+                    return CruisePlanRunner.stop(s,"已选制约分数与逐层配置不符，请核对后继续")
+                if(match.selected.size>constraint.optInt("selectableCount"))
+                    return CruisePlanRunner.stop(s,"本层选择超过游戏允许的制约数量")
+                match.selected
+            } else selectConstraints(candidates.map{it.optInt("score")},constraint.optInt("selectableCount"),required)
+                ?:return CruisePlanRunner.stop(s,"本层制约无法在目标范围内选择")
+            val change=candidates.indices.firstOrNull{candidates[it].optBoolean("selected")!=(it in chosen)}
+            if(change!=null) {
+                val signature=candidates.joinToString(","){it.optBoolean("selected").toString()}
+                if(s.optString("constraintSelection")!=signature){s.put("constraintSelection",signature);s.remove("planNavigation")}
+                return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,candidates[change],"select"),"选择本层制约",now)
+            }
+            if(current!=chosen.sumOf{candidates[it].optInt("score")})return CruisePlanRunner.stop(s,"制约合计尚未确认，未继续")
+            s.put("observedConstraintScore",constraint.getInt("accumulated"))
+            return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,constraint,"confirm"),"确认本层制约 · 累计 ${constraint.getInt("accumulated")+current}",now)
+        }
+        if(themes.isNotEmpty()||CruisePlanRunner.data(f,"MirrorDungeonSelectThemeUIPanel").isNotEmpty())
+            return CruiseThemes.next(s,f,themes,strategy,step.options.optBoolean("hard"),now)
+        val gifts=CruisePlanRunner.data(f,"MainUI.SelectEgoGiftPanel").singleOrNull()
+        if(gifts!=null) {
+            if(!gifts.has("maximum")||!gifts.has("selectedCount"))return CruisePlanRunner.stop(s,"无法核对饰品选择数量")
+            if(gifts.getInt("selectedCount")>=gifts.getInt("maximum"))
+                return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,gifts,"confirm"),"确认饰品",now)
+            val items=CruisePlanRunner.data(f,"MainUI.SelectEgoGiftScrollViewItem")
+            val gift=items.filter{it.has("selected")&&!it.optBoolean("selected")}
+                .sortedByDescending{it.optInt("gift") in strategy.preferredGifts}
+                .firstNotNullOfOrNull{CruisePlanRunner.button(f,it,"select")}
+            return if(gift!=null)CruisePlanRunner.send(s,f,gift,"选择饰品",now)
+                else CruisePlanRunner.stop(s,"当前饰品选项尚未识别")
+        }
+        // The selected node opens an overlay while all map models remain alive underneath it.
+        // Advance the overlay before consulting reachable nodes again; a second map click is occluded.
+        val enter=f.controls.filter{it.path.startsWith("[Script]UIFrontCanvas/[UIPanel]StageInfoUI/") &&
+            it.path.endsWith("/[Button]EnterButton")}.singleOrNull()
+        if(enter!=null)return CruisePlanRunner.send(s,f,enter,"进入已选节点",now)
+        val formation=CruisePlanRunner.data(f,"MainUI.FormationUIPanel").singleOrNull()?.takeIf{it.optBoolean("battle")}
+        val start=if(formation?.has("start")==true)CruisePlanRunner.button(f,formation,"start")
+            else f.controls.filter{it.path.endsWith("/[Button]StartBattle")}.singleOrNull()
+        if(formation!=null&&!CruiseFormation.ready(s,f,formation))return CruiseFormation.select(s,f,formation,now)
+        if(start!=null) {
+            if(formation==null)return CruisePlanRunner.stop(s,"尚未核对当前战斗编队")
+            s.put("expectedBattleEntry",JSONObject().put("pid",f.pid).put("at",now))
+            return CruisePlanRunner.send(s,f,start,"开始镜像迷宫战斗",now,"plan_battle_entry")
+        }
+        if(formation!=null)return CruisePlanRunner.waitOrPause(s,now,"等待编队确认")
+        val nodes=CruisePlanRunner.data(f,"Dungeon.Mirror.Map.UI.MirrorDungeonNodeUI")
+        if(nodes.isNotEmpty()) {
+            if(saved==null)return CruisePlanRunner.stop(s,"地图已读取，但无法核对当前镜像迷宫设置")
+            val reachable=nodes.filter{it.optBoolean("shown")&&it.optBoolean("next")&&it.optBoolean("interactable")}
+            val node=reachable.sortedWith(compareBy<JSONObject>{it.optInt("sector")}.thenBy{routePriority(it.optString("encounterName"),strategy.route)}.thenBy{it.optInt("room")})
+                .firstOrNull{CruisePlanRunner.button(f,it,"enter")!=null}
+            if(node!=null) {
+                s.put("shopVisit","${saved.optInt("floor")}:${node.optInt("sector")}:${node.optInt("room")}:${s.optInt("completedInStep")}")
+                return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,node,"enter"),"前往下一节点",now)
+            }
+            return CruisePlanRunner.waitOrPause(s,now,"等待可进入的路线节点")
+        }
+        if(f.controls.any{it.path.contains("SelectTheme")||it.path.contains("ChoiceEvent")||it.path.contains("SelectEgoGift")||it.path.contains("Shop")})
+            return CruisePlanRunner.waitOrPause(s,now,"当前节点需要确认策略")
+        val resume=f.controls.filter{it.path.endsWith("/[Button]ConfirmReEnter")}.singleOrNull()
+        if(resume!=null)return CruisePlanRunner.send(s,f,resume,"继续已有探索",now)
+        if(entrance!=null) {
+            if(!entrance.optBoolean("running")) {
+                if(!CruiseStarlight.beforeRound(s,f,strategy,now))return null
+                if(step.options.optBoolean("repeatUntilNoReward")) {
+                    val resources=CruisePlanRunner.data(f,"Cruise.UserResources").singleOrNull()
+                    if(resources?.has("modules")!=true)return CruisePlanRunner.waitOrPause(s,now,"核对剩余模块")
+                    if(s.has("mirrorBonusRemaining")&&s.optInt("mirrorBonusRemaining")<step.options.optInt("weeklyBonus"))
+                        return CruisePlanRunner.stopRepeating(s,"每周加成次数不足，巡航已停止")
+                    val budget=AutomationPlan.parse(s.getJSONObject("plan")).budget.maxModules
+                    if(!step.options.optBoolean("useRemainingStock")&&budget-s.optInt("modulesUsed")<s.optInt("mirrorLastCost",1))
+                        return CruisePlanRunner.stopRepeating(s,"已达到本次模块上限，巡航已停止")
+                    if(resources.optInt("modules")<s.optInt("mirrorLastCost",1)) {
+                        if(CruiseSupply.begin(s,s.optInt("mirrorLastCost",1).coerceAtLeast(1),step.options,now))
+                            return CruiseSupply.next(s,f,now)
+                        return null
+                    }
+                }
+                val extend=step.options.optBoolean("hard")&&step.options.optInt("endFloor",5)>5
+                if(!entrance.has("infinityMode"))return CruisePlanRunner.waitOrPause(s,now,"等待镜像迷宫模式读取")
+                if(entrance.getBoolean("infinityMode")!=extend) {
+                    val cancel=CruisePlanRunner.button(f,entrance,"entryCancel")
+                    if(cancel!=null)return CruisePlanRunner.send(s,f,cancel,"调整本轮层数",now)
+                    return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,entrance,"infinityToggle"),
+                        if(extend)"开启后续楼层" else "设置五层探索",now)
+                }
+                val confirm=CruisePlanRunner.button(f,entrance,"entryConfirm")
+                if(confirm!=null)return CruisePlanRunner.send(s,f,confirm,"确认进入镜像迷宫",now)
+            }
+            return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,entrance,"enter"),"进入镜像迷宫",now)
+        }
+        return CruisePlanRunner.goDrive(s,f,"mirror",now)
+    }
+    private fun exitAtFloor(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):CruiseBattle.Action? {
+        if(step.options.optBoolean("saveRewards")) {
+            CruisePlanRunner.finishStep(s,step);s.put("label","已完成第 ${step.options.optInt("endFloor")} 层，探索已保留");return null
+        }
+        if(!s.has("mirrorEarlyExit"))s.put("mirrorEarlyExit",JSONObject().put("pid",f.pid).put("at",now))
+        val exit=s.getJSONObject("mirrorEarlyExit")
+        if(exit.optInt("pid")!=f.pid)return CruisePlanRunner.stop(s,"游戏已重启，请先核对探索是否结束")
+        val confirm=CruisePlanRunner.data(f,"MirrorDungeonExitPopup").singleOrNull()
+        if(confirm!=null) {
+            if(!confirm.has("giveUp")||!confirm.getBoolean("giveUp"))return CruisePlanRunner.stop(s,"退出提示与计划不符，未确认")
+            return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,confirm,"confirm"),"结束本轮探索，查看奖励",now)
+        }
+        val menu=CruisePlanRunner.data(f,"MirrorDungeonProgressPopup").singleOrNull()
+        if(menu!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,menu,"giveUp"),"按指定层数结束探索",now)
+        val themes=CruisePlanRunner.data(f,"MirrorDungeonSelectThemeUIPanel").singleOrNull()
+        if(themes!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,themes,"settings"),"打开探索菜单",now)
+        return CruisePlanRunner.waitOrPause(s,now,"等待探索结算")
+    }
+    private fun nextFloorReady(f:CruiseFrame):Boolean {
+        // The saved floor advances before queued gift notices are shown. A gap between
+        // popups is not completion: stop at the next playable theme selection boundary.
+        if(CruiseMirrorScenes.floorRewardPresent(f)||CruiseMirrorScenes.rewardPresent(f)||
+            CruiseMirrorScenes.giftNoticePresent(f)||
+            CruisePlanRunner.data(f,"MainUI.SelectEgoGiftPanel").isNotEmpty())return false
+        if(CruisePlanRunner.data(f,"MirrorDungeonSelectThemeUIPanel").size!=1)return false
+        return CruisePlanRunner.data(f,"MirrorDungeonSelectThemeItemUI")
+            .any{CruisePlanRunner.button(f,it,"select")!=null}
+    }
+    internal fun routePriority(type:String,route:CruiseRoute):Int {
+        if(type in setOf("STAIRS","SAVE"))return 0
+        when(route) {
+            CruiseRoute.Shop->if(type=="MIRROR_SHOP")return 1 else if(type in setOf("EVENT","MIRROR_SELECT_EVENT"))return 2
+            CruiseRoute.Battle->if(type=="BATTLE")return 1 else if(type in setOf("EVENT","MIRROR_SELECT_EVENT"))return 4
+            CruiseRoute.Short->if(type=="MIRROR_SHOP")return 1 else if(type in setOf("EVENT","MIRROR_SELECT_EVENT"))return 2
+            else->Unit
+        }
+        return when(type) {
+        "STAIRS","SAVE"->0;"EVENT","MIRROR_SELECT_EVENT"->1;"MIRROR_SHOP"->2
+        "BATTLE"->3;"EVENT_BATTLE"->4;"AB_BATTLE"->5;"HARD_BATTLE","HARD_AB_BATTLE"->6;else->7
+        }
+    }
+    /** Choose a bounded subset for this floor, never mistake a 15-point run goal for 15 points per floor. */
+    internal fun selectConstraints(scores:List<Int>,limit:Int,remaining:Int):Set<Int>? {
+        if(scores.size>16||limit !in 0..16||remaining<0||scores.any{it !in 1..15})return null
+        var best:Set<Int>?=if(remaining==0)emptySet() else null
+        var value=-1
+        fun visit(index:Int,chosen:Set<Int>,sum:Int) {
+            if(sum>remaining||chosen.size>limit)return
+            if(chosen.isNotEmpty()&&sum>value){best=chosen;value=sum}
+            if(index>=scores.size)return
+            visit(index+1,chosen+index,sum+scores[index]);visit(index+1,chosen,sum)
+        }
+        visit(0,emptySet(),0);return best
+    }
+}

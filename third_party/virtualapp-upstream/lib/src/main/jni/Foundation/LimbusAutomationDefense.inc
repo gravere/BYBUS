@@ -1,0 +1,81 @@
+// Read-only defense observations. No skill, targeting or turn handler is invoked.
+void *defense_stage() {
+    void *klass=api.klass("StageController");
+    void *instance=api.call(api.method(klass,"get_Instance","","StageController",true,true));
+    if(instance&&api.assignable(klass,api.object_class(instance)))return instance;
+    void *c=klass;
+    for(int depth=0;c&&depth<12;++depth,c=api.parent(c)) {
+        void *iter=nullptr;int count=0;
+        while(const void *f=api.fields(c,&iter)) {
+            if(++count>128)return nullptr;
+            if(!(api.field_flags(f)&0x10u)||api.type(api.field_type(f))!="StageController")continue;
+            void *value=nullptr;api.static_value(f,&value);
+            if(value&&api.assignable(klass,api.object_class(value)))return value;
+        }
+    }
+    return nullptr;
+}
+template<typename Emit> std::string capture_defense(void *controller,Emit emit) {
+    std::ostringstream out;int32_t round=0;bool first=false;
+    void *stage=defense_stage();Root stage_root(stage);
+    const bool turn_known=stage_root.valid()&&get_int(stage,"GetCurrentRound",round)&&get_bool(stage,"IsFirstRound",first);
+    out<<",\"turnKnown\":"<<(turn_known?"true":"false")<<",\"round\":"<<round
+        <<",\"firstRound\":"<<(first?"true":"false")<<",\"defenseSlots\":[";
+    void *list=list_field(controller,"_sinActionSlotList","BattleUI.Operation.NewOperationSinActionSlot");
+    int32_t count=0;bool complete=get_int(list,"get_Count",count)&&count>0&&count<=64;
+    Method item=list?api.method(api.object_class(list),"get_Item","System.Int32","BattleUI.Operation.NewOperationSinActionSlot"):nullptr;
+    int emitted=0;
+    if(complete&&item)for(int i=0;i<count;++i) {
+        void *args[]={&i};void *slot=api.call(item,list,args);if(!slot||!visible(slot))continue;
+        bool usable=false;
+        if(!get_bool(slot,"IsPossiblePointerCommon",usable)){complete=false;break;}
+        if(!usable)continue;
+        void *action=get_ref(slot,"get_SinAction","SinActionModel");
+        void *portrait=get_ref(slot,"get_PortraitSlot","BattleUI.Operation.NewOperationPortraitSlot");
+        void *def=get_ref(slot,"GetDefSlot","BattleUI.Operation.NewOperationSinSlot");
+        bool equipped=false;int32_t action_id=0;
+        if(!get_bool(action,"IsAlreadyEquipedDefense",equipped)||!get_int(action,"get_InstanceID",action_id)){complete=false;break;}
+        void *selected=get_ref(slot,"GetSelectedSlot","BattleUI.Operation.NewOperationParentSlot");
+        void *sin=get_ref(selected,"get_UnitSin","UnitSinModel");
+        void *skill=get_ref(sin,"GetSkill","SkillModel");
+        bool defense=false;int32_t kind=0;
+        const bool selected_known=!selected || (skill&&get_bool(skill,"IsDefense",defense));
+        const bool kind_known=defense&&api.value(api.method(api.object_class(skill),"GetDefenseType","","DEFENSE_TYPE",false,true),skill,kind);
+        if(!selected_known){complete=false;break;}
+        int32_t unit_id=0;get_int(get_ref(action,"get_UnitModel","BattleUnitModel"),"get_InstanceID",unit_id);
+        void *battle_action=get_ref(action,"get_CurrentBattleAction","BattleActionModel");
+        void *main_target=get_ref(battle_action,"GetMainTargetSinAction","SinActionModel");
+        int32_t target_id=0,target_faction=0;
+        if(main_target&&api.value(api.method(api.object_class(main_target),"GetFaction","","UNIT_FACTION",false,true),main_target,target_faction)&&
+            enum_is(target_faction,"UNIT_FACTION","ENEMY"))get_int(main_target,"get_InstanceID",target_id);
+        if(emitted++)out<<',';
+        out<<"{\"action\":"<<action_id<<",\"equipped\":"<<(equipped?"true":"false")
+            <<",\"selectedDefense\":"<<(defense?"true":"false")
+            <<",\"unit\":"<<unit_id<<",\"evade\":"<<(kind_known&&enum_is(kind,"DEFENSE_TYPE","EVADE")?"true":"false")
+            <<",\"portrait\":"<<id_of(portrait)<<",\"defense\":"<<id_of(def)
+            <<",\"targetAction\":"<<target_id<<'}';
+        // Pointer handlers are resolved as capability checks only. All actions use normal input.
+        if(portrait&&api.method(api.object_class(portrait),"OnPointerUp","UnityEngine.EventSystems.PointerEventData","System.Void",false,true))
+            emit(portrait,true,"battle_defense_portrait");
+        if(def&&visible(def))emit(def,true,"battle_defense_skill");
+    }
+    out<<"],\"defenseComplete\":"<<(complete&&item&&emitted>0?"true":"false")<<",\"defenseTargets\":[";
+    bool abnormal=false;int targets=0;
+    if(get_bool(controller,"IsAbnormalityBattle",abnormal)&&abnormal) {
+        auto array=objects(api.klass("BattleUI.Abnormality.AbnormalityTargetActionSlot"));Root hold(array);
+        if(hold.valid()&&length(array)<=128)for(int i=0;i<length(array);++i) {
+            void *slot=element(array,i);bool active=false,targetable=false;
+            if(!slot||!visible(slot)||!get_bool(slot,"IsActive",active)||!active||
+                !get_bool(slot,"IsCanTargetting_ForSlotContent",targetable)||!targetable)continue;
+            void *action=get_ref(slot,"GetActionSlot","SinActionModel");int32_t faction=0,action_id=0;
+            if(!action||!api.value(api.method(api.object_class(action),"GetFaction","","UNIT_FACTION",false,true),action,faction)||
+                !enum_is(faction,"UNIT_FACTION","ENEMY")||!get_int(action,"get_InstanceID",action_id)||!action_id)continue;
+            void *rect=get_ref(slot,"get_Rect_Slot","UnityEngine.RectTransform");
+            if(!rect||!visible(rect)||!id_of(rect))continue;
+            if(targets++)out<<',';
+            out<<"{\"action\":"<<action_id<<",\"control\":"<<id_of(rect)<<'}';
+            emit(rect,true,"battle_defense_target");
+        }
+    }
+    out<<']';return out.str();
+}

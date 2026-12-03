@@ -1,0 +1,597 @@
+package com.example.limbuszhcn.automation
+
+import android.content.Intent
+import android.os.Bundle
+import android.os.SystemClock
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.staggeredgrid.*
+import androidx.compose.foundation.pager.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import com.example.limbuszhcn.*
+import com.example.limbuszhcn.ui.theme.LimbusZhCNTheme
+import com.example.limbuszhcn.ui.theme.LauncherColors as C
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+
+class AutomationActivity : ComponentActivity() {
+    private val store by lazy { AutomationStore(File(filesDir,"automation")) }
+    private val runtime by lazy { AutomationStore(File(filesDir,"automation-runtime")) }
+    private val settings by lazy { CruiseSettings(this) }
+    private val importer by lazy { AalcImport(JSONObject(assets.open("automation/aalc-v1.6.2-schema.json").bufferedReader().use { it.readText() })) }
+    private var resumed by mutableIntStateOf(0)
+    private var requestedTab by mutableIntStateOf(0)
+    private var tabRequestSerial by mutableIntStateOf(0)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (!BuildConfig.CRUISE_AVAILABLE) { finish();return }
+        enableEdgeToEdge()
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        if(android.os.Build.VERSION.SDK_INT>=29) window.isNavigationBarContrastEnforced=false
+        requestedTab=intent.getIntExtra("tab",0).coerceIn(0,2)
+        if(BuildConfig.BUILD_TYPE=="debug") {
+            val minutes=intent.getIntExtra("observe_minutes",0).coerceIn(0,15)
+            if(minutes>0) observe(minutes)
+            if(intent.getBooleanExtra("export_observation",false)) lifecycleScope.launch(Dispatchers.IO) {
+                runtime.read("snapshot.json")?.let { source ->
+                    source.optJSONArray("controls")?.let { a->for(i in 0 until a.length())a.getJSONObject(i).remove("labels") }
+                    File(getExternalFilesDir("automation"),"last-observation.json").writeText(source.toString(),Charsets.UTF_8)
+                }
+            }
+        }
+        setContent { LimbusZhCNTheme { Content() } }
+    }
+    override fun onResume() {
+        super.onResume();resumed++
+        lifecycleScope.launch {
+            CruiseForeground.restore(this@AutomationActivity)
+        }
+    }
+    override fun onNewIntent(intent:Intent) { super.onNewIntent(intent);requestedTab=intent.getIntExtra("tab",2).coerceIn(0,2);tabRequestSerial++ }
+    private fun observe(minutes:Int)=runtime.write("observe.json",JSONObject().put("schema",1)
+        .put("untilElapsed",if(minutes>0)SystemClock.elapsedRealtime()+minutes*60_000L else 0))
+    private val gameRuntime by lazy {com.example.limbuszhcn.container.AndroidContainerRuntimeFactory.create(applicationContext,filesDir.toPath().resolve("container-workspace"))}
+    private fun returnToGame() {lifecycleScope.launch {
+        val task=withContext(Dispatchers.IO){CruiseService.snapshot(this@AutomationActivity)}
+        if(CruiseRecovery.unfinished(task)) {
+            startActivity(CruiseLaunch.gameIntent(this@AutomationActivity,requireNotNull(task).getString("id")))
+            finish()
+        }
+    }}
+
+    @OptIn(ExperimentalFoundationApi::class,ExperimentalLayoutApi::class)
+    @Composable private fun Content() {
+        val scope=rememberCoroutineScope()
+        val pager=rememberPagerState(initialPage=if(requestedTab==2)3 else requestedTab){4}
+        val enabled=rememberCruiseEnabled()
+        var profiles by remember {mutableStateOf(emptyList<AutomationProfile>())}
+        var selected by remember {mutableStateOf(settings.selected)}
+        var preview by remember {mutableStateOf<AalcImportResult?>(null)}
+        var codeError by remember {mutableStateOf<String?>(null)}
+        var inventory by remember {mutableStateOf<JSONObject?>(null)}
+        var error by remember {mutableStateOf<String?>(null)}
+        var notice by remember {mutableStateOf<String?>(null)}
+        var dismissedDuplicate by remember {mutableStateOf<String?>(null)}
+        var requestTeamRefresh by remember {mutableStateOf(false)}
+        var clearTeams by remember {mutableStateOf(false)}
+        var dailyCatalog by remember {mutableStateOf<JSONObject?>(null)}
+        var requestDailyRead by remember {mutableStateOf(false)}
+        val snackbar=remember {SnackbarHostState()}
+        var nameCatalog by remember {mutableStateOf<FormationNameCatalog?>(null)}
+        var pendingDelete by remember {mutableStateOf<AutomationProfile?>(null)}
+        var editProfile by remember {mutableStateOf<AutomationProfile?>(null)}
+        var remarkProfile by remember {mutableStateOf<AutomationProfile?>(null)}
+        var pendingEnd by remember {mutableStateOf(false)}
+        var codeDialog by remember {mutableStateOf(false)}
+        var code by rememberSaveable {mutableStateOf("")}
+        var weights by remember {mutableStateOf(false)}
+        var busy by remember {mutableStateOf(false)}
+        var history by remember {mutableStateOf<List<CruiseHistory.Entry>>(emptyList())}
+        var task by remember {mutableStateOf<JSONObject?>(null)}
+        var gameRunning by remember {mutableStateOf<Boolean?>(null)}
+        var risk by remember {mutableStateOf(false)}
+        var policy by rememberSaveable {mutableStateOf(settings.preferences.getString("battle_policy","winrate")?.takeIf{it in setOf("winrate","damage")}?:"winrate")}
+        LaunchedEffect(policy){settings.preferences.edit().putString("battle_policy",policy).apply()}
+        var query by rememberSaveable {mutableStateOf("")}
+        var category by rememberSaveable {mutableStateOf("全部")}
+        var nextPlan by remember {mutableStateOf(CruisePlanSettings.load(this@AutomationActivity))}
+        var confirmPlan by remember {mutableStateOf(false)}
+        var observationTask by remember {mutableStateOf<Pair<String,MirrorStrategy>?>(null)}
+        var quickDraft by remember {mutableStateOf(runCatching {
+            settings.preferences.getString("quick_setup_draft",null)?.let{CruisePlanSettings.parse(JSONObject(it))}
+        }.getOrNull())}
+        var quickSetup by remember {mutableStateOf(quickDraft!=null)}
+        var importedTasks by remember {mutableStateOf<CruisePlanSettings?>(null)}
+        var exportProfile by remember {mutableStateOf<AutomationProfile?>(null)}
+        var preparedExport by remember {mutableStateOf<CruiseExport?>(null)}
+        val exportDraft=remember {CruiseExportDraft(File(cacheDir,"cruise-export.json"))}
+        var exportWarnings by remember {mutableStateOf(false)}
+        val exportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->
+            if(uri!=null)scope.launch {
+                busy=true;error=null;notice=null
+                runCatching{withContext(Dispatchers.IO){
+                    val data=preparedExport?:exportDraft.read()?:error("导出内容已失效")
+                    contentResolver.openOutputStream(uri,"wt")?.use{it.write(data.text.toByteArray(Charsets.UTF_8))}
+                    ?:error("无法写入所选文件")}}
+                    .onSuccess{notice="配置已导出"}.onFailure{error="导出失败，请重试"}
+                busy=false;preparedExport=null;exportDraft.clear()
+            } else {preparedExport=null;exportDraft.clear()}
+        }
+        fun selectProfile(profile:AutomationProfile) {
+            runCatching{CruiseTeams.selectPlan(profile,nextPlan)}.onSuccess {
+                nextPlan=it;selected=profile.id;settings.selected=profile.id
+                CruisePlanSettings.save(this@AutomationActivity,it);error=null;notice=null
+            }.onFailure {error=it.message?:"无法应用队伍配置"}
+        }
+        val active=task?.optString("status") in setOf("waiting","running","recovering","paused")
+        fun beginCruise() {if(busy)return;scope.launch {
+            busy=true
+            runCatching {withContext(Dispatchers.IO){CruiseService.begin(this@AutomationActivity,policy,nextPlan.plan(selected))}}
+                .onSuccess {
+                    val id=CruiseService.snapshot(this@AutomationActivity)?.optString("id")
+                    if(!id.isNullOrBlank()) {
+                        startActivity(CruiseLaunch.intent(this@AutomationActivity,id));finish()
+                    }
+                }.onFailure {error=it.message?:"无法开始巡航"}
+            busy=false
+        }}
+        val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){ granted ->
+            if(granted)beginCruise() else error="允许通知后即可开始，暂停和结束按钮会显示在通知中。"
+        }
+        suspend fun refresh() {
+            nameCatalog=withContext(Dispatchers.IO){FormationNameCatalog.parse(runtime.read("formation-names.json")?.optJSONObject("catalog"))}
+            withContext(Dispatchers.IO){store.recoverNames(nameCatalog)}
+            profiles=withContext(Dispatchers.IO){store.profiles()};selected=settings.selected
+            if(profiles.none{it.id==selected&&CruiseTeamBinding.real(it)}) {selected=null;settings.selected=null}
+            dailyCatalog=withContext(Dispatchers.IO){runtime.read("daily-catalog.json")}
+        }
+        suspend fun syncSavedTeams():Int=withContext(Dispatchers.IO) {
+            store.syncGameTeams(requireNotNull(runtime.savedGameTeams()) {"还没有保存的游戏编队"})
+        }
+        CruiseTeamChangeReminder(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),resumed) {
+            scope.launch {refresh()}
+        }
+        LaunchedEffect(notice) {notice?.let{snackbar.showSnackbar(it,duration=SnackbarDuration.Short);notice=null}}
+        fun cancelDailyRead(){requestDailyRead=false;if(quickDraft!=null)quickSetup=true}
+        fun keepQuickDraft(plan:CruisePlanSettings){
+            quickDraft=plan;settings.preferences.edit().putString("quick_setup_draft",plan.json().toString()).apply()
+            quickSetup=false;importedTasks=null;requestDailyRead=true
+        }
+        fun clearQuickDraft(){quickDraft=null;settings.preferences.edit().remove("quick_setup_draft").apply()}
+        if(requestDailyRead)BybusDialog(onDismissRequest=::cancelDailyRead,title={Text("读取采光关卡")},
+            text={Text("进入游戏读取已解锁关卡、名称与连续运行上限，完成后自动返回。不会开始战斗或消耗模块。")},
+            confirmButton={TextButton({requestDailyRead=false;startActivity(CruiseLaunch.catalogIntent(this@AutomationActivity))}){Text("开始读取")}},
+            dismissButton={TextButton(::cancelDailyRead){Text("取消")}})
+        if(requestTeamRefresh) BybusDialog(onDismissRequest={requestTeamRefresh=false},
+            title={Text("读取游戏编队")},text={Text("进入游戏读取现有编队与名称，完成后自动返回。")},
+            confirmButton={TextButton({requestTeamRefresh=false;startActivity(CruiseLaunch.syncIntent(this@AutomationActivity))}){Text("开始同步")}},
+            dismissButton={TextButton({requestTeamRefresh=false}){Text("取消")}})
+        LaunchedEffect(resumed) {
+            withContext(Dispatchers.IO){runCatching{RetiredCruiseData.clear(filesDir)}}
+            withContext(Dispatchers.IO){runCatching{CruiseInventory.syncLocal(this@AutomationActivity)}}
+            runCatching {refresh()}.onFailure {error="保存的配置无法读取"}
+            if(!active && settings.preferences.getBoolean("sync_pending",false)) {
+                runCatching{syncSavedTeams()}.onSuccess{count->
+                    settings.preferences.edit().remove("sync_pending").apply();notice="已同步 $count 支游戏编队";refresh()
+                }
+            }
+        }
+        LaunchedEffect(tabRequestSerial) {if(tabRequestSerial>0)pager.animateScrollToPage(if(requestedTab==2)3 else requestedTab)}
+        LaunchedEffect(pager.currentPage){error=null;notice=null}
+        LaunchedEffect(pager.currentPage) {while(true) {
+            if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !pager.isScrollInProgress) {
+                val latestInventory=withContext(Dispatchers.IO){CruiseInventory.load(this@AutomationActivity)}
+                if(inventory?.toString()!=latestInventory?.toString())inventory=latestInventory
+                withContext(Dispatchers.IO) {runCatching {
+                    val run=CruiseService.snapshot(this@AutomationActivity)?.let(CruiseProgress::uiSnapshot)
+                    val today=if(pager.currentPage==3)CruiseHistory.today(runtime.read(CruiseHistory.FILE)) else history
+                    Triple(today,run,if(run!=null)gameRuntime.hasRunningGame() else false)
+                }}.onSuccess {(today,run,running)->
+                    gameRunning=running
+                    if(history!=today)history=today
+                    if(task?.toString()!=run?.toString())task=run
+                }
+            }
+            delay(1400)
+        }}
+        val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri->
+            if(uri!=null)scope.launch {busy=true;error=null
+                runCatching {withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.use { input->
+                        val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192)
+                        while(true){val n=input.read(buffer);if(n<0)break
+                            require(out.size()+n<=AalcImport.MAX_BYTES){"配置文件超过 1 MB"};out.write(buffer,0,n)}
+                        importer.read(out.toByteArray())
+                    }?:throw IllegalArgumentException("无法打开配置")
+                }}.onSuccess {preview=it}.onFailure {error=it.message};busy=false
+            }
+        }
+        CompositionLocalProvider(LocalCruiseInventory provides inventory) {
+        observationTask?.let{edit->CruiseObservationPicker(edit.second,{observationTask=null}){value->
+            scope.launch {runCatching{withContext(Dispatchers.IO){CruiseService.updateObservation(this@AutomationActivity,edit.first,value)}}
+                .onSuccess{notice="观测设置已更新"}.onFailure{error=it.message}}
+        }}
+        Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
+            BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
+                val wide=maxWidth>=840.dp && maxWidth>maxHeight && LocalDensity.current.fontScale<=1.3f
+                val gutter=if(maxWidth<400.dp)16.dp else 24.dp
+                Column(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal=gutter)) {
+                    CruiseHeader("巡航",{finish()}) {Switch(enabled,{on->
+                        if(on&&!settings.acknowledged)risk=true
+                        else {settings.enabled=on;if(!on)CruiseService.end(this@AutomationActivity)}
+                    })}
+                    CruiseTabs(if(pager.currentPage==3)2 else minOf(pager.currentPage,1)){scope.launch {pager.animateScrollToPage(if(it==2)3 else it)}}
+                    if(task?.has("teamDuplicate")==true&&dismissedDuplicate!=null)FilledTonalButton({dismissedDuplicate=null},Modifier.fillMaxWidth()){Text("处理重复编队")}
+                    if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp))
+                    error?.let {Text(it,color=C.Error,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(vertical=10.dp))}
+                    }
+                    if(pager.currentPage in 1..2)CruiseLibraryTabs(
+                        position={pager.currentPage-1+pager.currentPageOffsetFraction},
+                        onTab={scope.launch{pager.animateScrollToPage(it+1)}})
+                    HorizontalPager(pager,Modifier.weight(1f).fillMaxWidth(),verticalAlignment=Alignment.Top,
+                        pageSpacing=0.dp,beyondBoundsPageCount=0,
+                        flingBehavior=PagerDefaults.flingBehavior(state=pager,snapPositionalThreshold=.25f)) { page->
+                        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter) {
+                        if(page==1||page==2)CruiseLibraryPage(profiles,selected,!active&&!busy,wide,
+                            selectedTab=page-1,
+                            onSelect={profile->
+                                if(profile.kind==AalcImportKind.ThemeWeights) {
+                                    val chosen=profiles.firstOrNull{it.id==selected&&it.kind!=AalcImportKind.ThemeWeights}
+                                    if(chosen==null)error="请先选择要配置的队伍" else scope.launch {
+                                        busy=true
+                                        runCatching {withContext(Dispatchers.IO) {
+                                            val plan=nextPlan.copy(strategy=MirrorThemeImport.apply(nextPlan.strategy,profile.configuration))
+                                            store.update(chosen.id,chosen.name,CruiseTeams.resolve(chosen),plan) to plan
+                                        }}.onSuccess {(_,plan)->
+                                            nextPlan=plan;CruisePlanSettings.save(this@AutomationActivity,plan)
+                                            refresh();error=null;notice="卡包优先级已保存到「${chosen.displayName}」"
+                                        }.onFailure{error=it.message}
+                                        busy=false
+                                    }
+                                } else selectProfile(profile)
+                            } ,onDelete={pendingDelete=it},onImport={result->preview=result},onFile={picker.launch(arrayOf("*/*"))},onCode={weights=it;code="";codeError=null;codeDialog=true},
+                            onExport={exportProfile=it},onEdit={editProfile=it},onRemark={remarkProfile=it},onGameSync={scope.launch {
+                                    busy=true
+                                    runCatching{syncSavedTeams()}.onSuccess{count->notice="已载入 $count 支保存的编队";refresh()}
+                                        .onFailure{if(enabled)requestTeamRefresh=true else error="还没有保存的编队，请启用巡航后读取"}
+                                    busy=false
+                                }},onGameRefresh={if(enabled)requestTeamRefresh=true else error="请先启用巡航"},onClear={clearTeams=true})
+                        else LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Fixed(if(wide)2 else 1),modifier=Modifier.fillMaxSize(),
+                             contentPadding=PaddingValues(16.dp,16.dp,16.dp,28.dp),verticalItemSpacing=14.dp,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+                            when(page) {
+                                0->{
+                                    item("hero",span=StaggeredGridItemSpan.FullLine) {CruiseHero(enabled,active,task)}
+                                    if(!active)item("setup",span=StaggeredGridItemSpan.FullLine) {
+                                        CruiseStartSteps(profiles.any{it.id==selected&&CruiseTeamBinding.real(it)},!busy,
+                                            {scope.launch{pager.animateScrollToPage(1)}},{quickSetup=true},{
+                                                runCatching {CruiseTeams.resolve(profiles.firstOrNull{it.id==selected});nextPlan.plan(selected)}
+                                                    .onSuccess{if(enabled)confirmPlan=true else error="请先启用巡航"}.onFailure{error=it.message}
+                                            })
+                                    }
+                                    cruiseTaskOptions(nextPlan,!active&&!busy,wide,dailyCatalog,{if(enabled)requestDailyRead=true else error="请先启用巡航"}) {
+                                        nextPlan=it;CruisePlanSettings.save(this@AutomationActivity,it)
+                                    }
+                                    item("run"){CruisePanel {
+                                        SectionTitle(CruiseIcon.Compass,"本次巡航")
+                                        val frozen=if(active)task?.optJSONObject("plan")?.let{runCatching{AutomationPlan.parse(it)}.getOrNull()} else null
+                                        if(frozen!=null)CruisePlanSummary(frozen) else CruisePlanSummary(nextPlan)
+                                        SourceTabs(listOf("winrate","damage"),if(active)task?.optString("policy",policy)?:policy else policy,{if(it=="winrate")"胜率优先" else "伤害优先"},"战斗方式",{if(!active)policy=it})
+                                        if(active) {
+                                            Text(task?.optString("label").orEmpty(),color=C.Muted,style=MaterialTheme.typography.bodyMedium)
+                                            CruiseActionPair({sizing->FilledTonalButton({returnToGame()},sizing,enabled=gameRunning!=null){Text(CruiseRecovery.gameAction(gameRunning))}},
+                                                {sizing->OutlinedButton({pendingEnd=true},sizing){Text("结束",color=C.Error)}})
+                                        } else Button(onClick={
+                                            runCatching {CruiseTeams.resolve(profiles.firstOrNull{it.id==selected});nextPlan.plan(selected)}.onSuccess {confirmPlan=true}.onFailure {error=it.message}
+                                        },enabled=enabled&&!busy&&profiles.any{it.id==selected&&it.kind!=AalcImportKind.ThemeWeights},modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) {
+                                            CruiseGlyph(CruiseIcon.Start,C.OnPrimary,Modifier.size(18.dp));Spacer(Modifier.width(10.dp));Text(if(profiles.none{it.id==selected&&it.kind!=AalcImportKind.ThemeWeights})"请先选择队伍" else "开始巡航")
+                                        }
+                                    }
+                                    }
+                                    val chosen=profiles.firstOrNull {it.id==selected}
+                                    item("team"){CruisePanel {
+                                        SectionTitle(CruiseIcon.Crew,"队伍与策略")
+                                        if(chosen!=null) {
+                                            TeamArtStrip(chosen)
+                                            CruiseTeamHeading(chosen)
+                                            CruiseActionPair({sizing->
+                                                FilledTonalButton({editProfile=chosen},sizing.heightIn(min=48.dp),enabled=!active&&!busy) {
+                                                    Text("编辑队伍",style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium)
+                                                }
+                                            },{sizing->
+                                                OutlinedButton({scope.launch {pager.animateScrollToPage(1)}},sizing.heightIn(min=48.dp)) {
+                                                    Text("管理队伍",style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium)
+                                                }
+                                            })
+                                            if(chosen.kind==AalcImportKind.Configuration||chosen.configuration.has("_bybus_plan"))TextButton(
+                                                enabled=!active&&!busy,modifier=Modifier.fillMaxWidth(),onClick={
+                                                    importedTasks=CruiseTeams.selectPlan(chosen,chosen.configuration.optJSONObject("_bybus_plan")?.let(CruisePlanSettings::parse)
+                                                        ?:CruisePlanSettings.fromAalc(chosen))
+                                                }){Text("载入这支队伍附带的任务",style=MaterialTheme.typography.bodyMedium)}
+                                        } else {
+                                            Text("尚未选择队伍",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
+                                            FilledTonalButton({scope.launch {pager.animateScrollToPage(1)}},Modifier.fillMaxWidth().heightIn(min=48.dp)) {
+                                                Text("选择队伍",style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium)
+                                            }
+                                        }
+                                    }
+                                    }
+                                }
+                                3->{
+                                    item("hero",span=StaggeredGridItemSpan.FullLine) {CruiseHero(enabled,active,task)}
+                                    if(active)item("current-task"){CruisePanel {
+                                        SectionTitle(CruiseIcon.Signal,"当前任务")
+                                        Text(task?.optString("label").orEmpty(),style=MaterialTheme.typography.titleMedium)
+                                        if(task?.optString("status")=="paused"&&task?.optBoolean("popupPaused")==true)
+                                            task?.optJSONObject("popupLast")?.optString("description")?.takeIf{it.isNotBlank()}?.let {
+                                                Text(it.replace(Regex("<[^>]*>"),""),style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                                            }
+                                        Text(task?.let{CruisePlanRunner.progress(it)}?:"已进行 "+(task?.optInt("turns")?:0)+" 个回合",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                                        if(task?.has("plan")==true)Text("已用模块 ${task?.optInt("modulesUsed")?:0} · 狂气 ${task?.optInt("lunacyUsed")?:0}",style=MaterialTheme.typography.bodySmall,color=C.Muted)
+                                        CruiseTaskControls(task?.optString("status")=="paused",
+                                            {CruiseService.pause(this@AutomationActivity,"已暂停")},::returnToGame,{pendingEnd=true},gameRunning)
+                                        val step=task?.optJSONObject("plan")?.let{runCatching{AutomationPlan.parse(it).steps.getOrNull(task!!.optInt("planStep"))}.getOrNull()}
+                                        if(task?.optString("status")=="paused"&&step?.job==AutomationJob.Mirror)
+                                            OutlinedButton({observationTask=task!!.getString("id") to MirrorStrategy.parse(step.options.optJSONObject("strategy"))},Modifier.fillMaxWidth()) {Text("调整饰品观测")}
+                                    }
+                                    }
+                                    item("floating_controls") {CruiseDisplaySettings()}
+                                    if(task?.has("plan")==true)item("earnings"){CruisePanel {
+                                        SectionTitle(CruiseIcon.Rewards,"本次收益")
+                                        CruiseEarnings.summary(task!!).forEach{(name,value)->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                                            Text(name,style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                                            Text(value,style=MaterialTheme.typography.titleSmall,color=C.Accent)
+                                        }}
+                                        if(task!!.has("latestStarlight"))Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                                            Text("本轮结算后星芒",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                                            Text(task!!.getInt("latestStarlight").toString(),style=MaterialTheme.typography.titleSmall,color=C.Accent)
+                                        }
+                                        if(task!!.optLong("observationSpent")>0)Text("观测已用 ${task!!.optLong("observationSpent")} 星芒",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                                    }}
+                                    item("history"){CruiseHistoryCard(history)}
+                                }
+                            }
+                        }
+                        }
+                    }
+                }
+                SnackbarHost(snackbar,Modifier.align(Alignment.BottomCenter).widthIn(max=480.dp).padding(16.dp)) {data->
+                    Snackbar(data,shape=RoundedCornerShape(16.dp),containerColor=C.Ink,contentColor=C.Panel)
+                }
+            }
+        }
+        if(risk)CruiseRiskDialog({risk=false}){settings.acknowledged=true;settings.enabled=true;risk=false}
+        remarkProfile?.let {profile->CruiseRemarkDialog(profile,busy,{remarkProfile=null}){value->scope.launch {
+            busy=true
+            runCatching{withContext(Dispatchers.IO){store.updateRemark(profile.id,value)}}.onSuccess {
+                remarkProfile=null;refresh();notice="备注已保存"
+            }.onFailure{error=it.message?:"无法保存备注"}
+            busy=false
+        }}}
+        editProfile?.let {profile->CruiseTeamEditor(profile,CruiseTeams.editorPlan(profile,selected,nextPlan),{editProfile=null},nameCatalog){name,team,plan->scope.launch {
+            busy=true
+            runCatching {withContext(Dispatchers.IO){store.update(profile.id,name,team,plan,nameCatalog)}}.onSuccess {
+                if(selected==profile.id){nextPlan=plan;CruisePlanSettings.save(this@AutomationActivity,plan)}
+                editProfile=null;refresh();notice=if(it.configuration.has("_pendingGameNameParts"))"已保存，下次启动游戏时同步名称" else "队伍配置已保存"
+            }.onFailure{error=it.message};busy=false
+        }}}
+        if(quickSetup)CruiseQuickSetup(onDismiss={quickSetup=false;clearQuickDraft()},initial=quickDraft?:nextPlan,catalog=dailyCatalog,
+            restored=quickDraft!=null,onReadCatalog=::keepQuickDraft,onApply={plan->
+            nextPlan=plan;CruisePlanSettings.save(this@AutomationActivity,plan);quickSetup=false;clearQuickDraft();error=null;notice=null
+        })
+        importedTasks?.let {draft->CruiseQuickSetup(onDismiss={importedTasks=null},initial=draft,catalog=dailyCatalog,imported=true,
+            onReadCatalog=::keepQuickDraft,onApply={plan->
+                nextPlan=plan;CruisePlanSettings.save(this@AutomationActivity,plan);importedTasks=null;error=null;notice="任务设置已载入"
+            })}
+        if(clearTeams)BybusDialog(onDismissRequest={clearTeams=false},title={Text("清空 BYBUS 队伍？")},
+            text={Text("只移除 BYBUS 保存的队伍与同步记录。游戏内编队、账号和下载资源会保留。")},
+            confirmButton={TextButton({scope.launch {
+                busy=true
+                runCatching {withContext(Dispatchers.IO){runtime.forgetTeams();store.clearTeams()}}.onSuccess {
+                    settings.selected=null;settings.preferences.edit().remove("sync_pending").apply();selected=null
+                    clearTeams=false;refresh();notice="队伍已清空"
+                }.onFailure{error=it.message?:"无法清空队伍，请重试"}
+                busy=false
+            }}){Text("清空队伍",color=C.Error)}},dismissButton={TextButton({clearTeams=false}){Text("取消")}})
+        exportProfile?.let{profile->BybusDialog(onDismissRequest={exportProfile=null},title={Text("导出")},
+            text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
+                Text(profile.displayName,style=MaterialTheme.typography.titleSmall)
+                if(profile.kind!=AalcImportKind.ThemeWeights)CruiseDialogChoice("复制完整配置码",CruiseIcon.Crew){
+                    runCatching {
+                        val code=CruiseShareCode.encode(CruiseConfigExport.build(profile,CruiseTeams.exportPlan(profile,selected,nextPlan),
+                            if(profile.id==selected)policy else profile.configuration.optString("_bybus_policy",policy),false).text)
+                        getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("BYBUS 巡航配置",code))
+                    }.onSuccess{notice="完整配置码已复制";exportProfile=null}.onFailure{error=it.message}
+                }
+                if(profile.kind!=AalcImportKind.ThemeWeights)listOf(true).forEach{aalc->CruiseDialogChoice("队伍文件（AALC）",if(aalc)CruiseIcon.Export else CruiseIcon.Plans){
+                    error=null;notice=null
+                    runCatching{CruiseConfigExport.build(profile,CruiseTeams.exportPlan(profile,selected,nextPlan),
+                        if(profile.id==selected)policy else profile.configuration.optString("_bybus_policy",policy),aalc).also(exportDraft::save)}.onSuccess {
+                        preparedExport=it;exportProfile=null
+                        if(it.warnings.isEmpty())exportPicker.launch(it.name)else exportWarnings=true
+                    }.onFailure{error=it.message;exportProfile=null}
+                }}
+                CruiseDialogChoice("复制主题权重码",CruiseIcon.Library){
+                    runCatching {
+                        val strategy=if(profile.kind==AalcImportKind.ThemeWeights)MirrorThemeImport.apply(MirrorStrategy(),profile.configuration)
+                            else CruiseTeams.exportPlan(profile,selected,nextPlan).strategy
+                        val code=CruiseShareCode.encode(CruiseThemeExport.build(profile.displayName,strategy,false).text)
+                        getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("BYBUS 主题权重",code))
+                    }.onSuccess{notice="主题权重码已复制";exportProfile=null}.onFailure{error=it.message}
+                }
+                listOf(true).forEach{aalc->CruiseDialogChoice("主题权重文件（AALC）",CruiseIcon.Library){
+                    error=null;notice=null
+                    runCatching {
+                        val strategy=if(profile.kind==AalcImportKind.ThemeWeights)MirrorThemeImport.apply(MirrorStrategy(),profile.configuration)
+                            else CruiseTeams.exportPlan(profile,selected,nextPlan).strategy
+                        CruiseThemeExport.build(profile.displayName,strategy,aalc).also(exportDraft::save)
+                    }.onSuccess{preparedExport=it;exportProfile=null;if(it.warnings.isEmpty())exportPicker.launch(it.name)else exportWarnings=true}
+                        .onFailure{error=it.message;exportProfile=null}
+                }}
+            }},confirmButton={TextButton({exportProfile=null}){Text("取消")}})}
+        if(exportWarnings)BybusDialog(onDismissRequest={exportWarnings=false;preparedExport=null;exportDraft.clear()},title={Text("导出前请留意")},
+            text={Column(verticalArrangement=Arrangement.spacedBy(10.dp)){preparedExport?.warnings?.forEach{Text(it,style=MaterialTheme.typography.bodyMedium)}}},
+            confirmButton={TextButton({exportWarnings=false;preparedExport?.let{exportPicker.launch(it.name)}}){Text("继续导出")}},
+            dismissButton={TextButton({exportWarnings=false;preparedExport=null;exportDraft.clear()}){Text("取消")}})
+        if(confirmPlan)CruiseStartDialog(nextPlan,profiles.firstOrNull{it.id==selected},inventory,
+            dismiss={confirmPlan=false},start={confirmPlan=false
+                if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                else beginCruise()
+            })
+        if(pendingEnd)BybusDialog(onDismissRequest={pendingEnd=false},title={Text("结束本次巡航？")},
+            text={Text("游戏会保持当前页面，队伍和配置仍会保留。")},
+            confirmButton={TextButton({CruiseService.end(this@AutomationActivity);pendingEnd=false}){Text("结束巡航",color=C.Error)}},
+            dismissButton={TextButton({pendingEnd=false}){Text("取消")}})
+        preview?.let { result->
+            val duplicate=remember(result,profiles){AutomationImportIdentity.duplicate(profiles,result)}
+            fun saveImport(forceNew:Boolean) {if(busy)return;busy=true;scope.launch {
+                runCatching {withContext(Dispatchers.IO){store.import(result,forceNew=forceNew)}}.onSuccess {
+                    if(it.kind!=AalcImportKind.ThemeWeights) {
+                        selectProfile(it)
+                        it.configuration.optJSONObject("_bybus_plan")?.let { saved ->
+                            nextPlan=CruiseTeams.selectPlan(it,CruisePlanSettings.parse(saved))
+                            CruisePlanSettings.save(this@AutomationActivity,nextPlan)
+                            policy=it.configuration.optString("_bybus_policy","winrate").takeIf{p->p in setOf("winrate","damage")}?:"winrate"
+                        }
+                    }
+                    refresh();preview=null
+                    notice=if(duplicate!=null&&!forceNew)"已沿用「${it.displayName}」" else "已导入「${it.displayName}」"
+                }.onFailure {error=it.message;preview=null}
+                busy=false
+            }}
+            if(duplicate!=null)CruiseDuplicateDialog(duplicate.displayName,busy=busy,dismiss={if(!busy)preview=null},reuse={saveImport(false)},create={saveImport(true)})
+            else BybusDialog(onDismissRequest={preview=null},title={Text("确认导入")},text={CruiseImportPreview(result)},
+                confirmButton={TextButton({saveImport(false)},enabled=!busy){Text("导入")}},dismissButton={TextButton({preview=null}){Text("取消")}})
+        }
+        task?.takeIf{it.optString("status")=="paused"}?.optJSONObject("teamDuplicate")?.let { question->
+            val token=task!!.optString("id")+":"+question.optString("request",question.optString("profile"))
+            if(dismissedDuplicate!=token) {
+                val rows=question.getJSONArray("matches")
+                fun choose(slot:Int?) {if(busy)return;busy=true;scope.launch {
+                    runCatching{withContext(Dispatchers.IO){CruiseService.chooseDuplicate(this@AutomationActivity,task!!.getString("id"),question.getString("profile"),slot)}}
+                        .onSuccess{dismissedDuplicate=token;returnToGame()}.onFailure{error=it.message}
+                    busy=false
+                }}
+                CruiseDuplicateDialog(question.optString("name"),true,(0 until rows.length()).map{rows.getJSONObject(it).let{r->r.getInt("id") to r.optString("name")}},
+                    busy=busy,dismiss={if(!busy)dismissedDuplicate=token},reuse={choose(it)},create={choose(null)})
+            }
+        }
+        if(codeDialog)BybusDialog(onDismissRequest={codeDialog=false},title={Text(if(weights)"主题包分享码" else "导入编队")},
+            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(code,{if(it.length<=AalcImport.MAX_BYTES){code=it;codeError=null}},Modifier.fillMaxWidth(),minLines=2,maxLines=4,
+                    enabled=!busy,isError=codeError!=null,textStyle=MaterialTheme.typography.bodyMedium,shape=RoundedCornerShape(16.dp),
+                    placeholder={Text(if(weights)"粘贴分享码" else "BYBUS 码含队伍与任务。",style=MaterialTheme.typography.bodyMedium)})
+                codeError?.let{Text(it,style=MaterialTheme.typography.bodyMedium,color=C.Error)}
+            }},
+            confirmButton={TextButton(enabled=code.isNotBlank()&&!busy,onClick={busy=true;scope.launch {
+                runCatching {withContext(Dispatchers.IO){importer.read(code.toByteArray(),if(weights)AalcImportKind.ThemeWeights else AalcImportKind.TeamCode)}}
+                    .onSuccess {preview=it;codeDialog=false;codeError=null}.onFailure {codeError=it.message}
+                busy=false
+            }}){Text(if(busy)"正在读取" else "继续")}},dismissButton={TextButton({codeDialog=false},enabled=!busy){Text("取消")}})
+        pendingDelete?.let {profile->BybusDialog(onDismissRequest={pendingDelete=null},title={Text("删除这份配置？")},text={Text(profile.displayName)},
+            confirmButton={TextButton({scope.launch {withContext(Dispatchers.IO){store.delete(profile.id)}
+                if(selected==profile.id)settings.selected=null;refresh();pendingDelete=null}}){Text("删除",color=C.Error)}},
+            dismissButton={TextButton({pendingDelete=null}){Text("取消")}})}
+    }
+    }
+    companion object {const val ACTION="io.github.gravere.bybus.AUTOMATION"}
+}
+
+@Composable internal fun CruisePanel(modifier:Modifier=Modifier,content:@Composable ColumnScope.()->Unit) {
+    Surface(modifier.fillMaxWidth(),color=C.Panel,shape=RoundedCornerShape(24.dp)) {
+        Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp),content=content)
+    }
+}
+@Composable internal fun CruiseActionPair(first: @Composable (Modifier) -> Unit, second: @Composable (Modifier) -> Unit) {
+    val scale=LocalDensity.current.fontScale
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if(maxWidth<(260f*scale).dp)Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            first(Modifier.fillMaxWidth());second(Modifier.fillMaxWidth())
+        } else Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            first(Modifier.weight(1f));second(Modifier.weight(1f))
+        }
+    }
+}
+@OptIn(ExperimentalFoundationApi::class)
+@Composable internal fun CruiseTaskControls(paused:Boolean,onPause:()->Unit,onReturn:()->Unit,onEnd:()->Unit,gameRunning:Boolean?=null) {
+    CruiseActionPair({sizing->FilledTonalButton(if(paused)onReturn else onPause,sizing.heightIn(min=48.dp),enabled=!paused||gameRunning!=null){
+        Text(if(paused)CruiseRecovery.gameAction(gameRunning) else "暂停",modifier=Modifier.fillMaxWidth().basicMarquee(iterations=Int.MAX_VALUE),textAlign=androidx.compose.ui.text.style.TextAlign.Center,style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium,maxLines=1,softWrap=false)
+    }},{sizing->OutlinedButton(onEnd,sizing.heightIn(min=48.dp)){Text("结束",modifier=Modifier.fillMaxWidth(),textAlign=androidx.compose.ui.text.style.TextAlign.Center,style=MaterialTheme.typography.bodyMedium,color=C.Error,maxLines=1)}})
+}
+@Composable internal fun SectionTitle(icon:CruiseIcon,title:String,subtitle:String?=null) {
+    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        CruiseIconTile(icon)
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+            Text(title,style=MaterialTheme.typography.titleMedium)
+            subtitle?.let {Text(it,style=MaterialTheme.typography.bodySmall,color=C.Muted)}
+        }
+    }
+}
+@Composable private fun CruiseTabs(selected:Int,onSelect:(Int)->Unit) {
+    val largeText=LocalDensity.current.fontScale>1.5f
+    Surface(color=C.Panel,shape=RoundedCornerShape(20.dp)) {
+        Row(Modifier.fillMaxWidth().padding(5.dp)) {
+            listOf("任务" to CruiseIcon.Plans,"队伍" to CruiseIcon.Crew,"状态" to CruiseIcon.Signal).forEachIndexed {i,(title,icon)->
+                val tint by animateColorAsState(if(i==selected)C.AccentSoft else C.Panel,tween(200),label="巡航分页")
+                Row(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(tint).clickable{onSelect(i)}
+                    .heightIn(min=48.dp).padding(horizontal=6.dp,vertical=10.dp),
+                    horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
+                    if(!largeText){CruiseGlyph(icon,if(i==selected)C.Accent else C.Muted,Modifier.size(19.dp));Spacer(Modifier.width(8.dp))}
+                    Text(title,style=MaterialTheme.typography.labelLarge,
+                        color=if(i==selected)C.Ink else C.Muted,maxLines=1)
+                }
+            }
+        }
+    }
+}
+@Composable private fun CruiseHero(enabled:Boolean,active:Boolean,task:JSONObject?) {
+    val running=active&&task?.optString("status")!="paused"
+    val completed=enabled&&!active&&task?.optString("status")=="done"
+    val rotation=if(running)rememberInfiniteTransition(label="巡航状态").animateFloat(0f,360f,
+        infiniteRepeatable(tween(9000,easing=LinearEasing)),label="指南针") else null
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Brush.linearGradient(listOf(C.AccentSoft,C.Panel)))) {
+        Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(44.dp).clip(CircleShape).background(C.Background.copy(alpha=.7f)),contentAlignment=Alignment.Center) {
+                CruiseGlyph(if(completed)CruiseIcon.Check else if(active&&!running)CruiseIcon.Pause else CruiseIcon.Compass,C.Accent,Modifier.size(25.dp).graphicsLayer {rotationZ=rotation?.value?:0f})
+            }
+            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                AnimatedContent(if(active)if(running)"巡航运行中" else "巡航已暂停" else if(completed)"巡航已完成" else if(enabled)"准备出发" else "巡航未启用",label="巡航标题") {
+                    Text(it,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+                }
+                if(active)task?.let(CruiseProgress::location)?.let {
+                    Text(it,style=MaterialTheme.typography.titleMedium,color=C.Accent)
+                }
+                if(active||completed)task?.optString("label")?.takeIf{it.isNotBlank()}?.let {
+                    Text(it,style=MaterialTheme.typography.bodySmall,color=C.Muted)
+                }
+            }
+        }
+    }
+}

@@ -837,6 +837,7 @@ public final class VClient extends IVClient.Stub {
             @Override
             public void onActivityResumed(Activity activity) {
                 logGameLifecycle(activity, "resume");
+                if (NativeEngine.isLimbusAutomationEnabled()) com.lody.virtual.client.automation.LimbusAutomationGuest.resumed(activity);
                 // Limbus 是面向普通玩家的游戏，不应继承上游企业容器的防截屏策略。
                 // 这里先清除 Activity 当前状态；窗口会话层还会拦截游戏稍后的重复设置。
                 if (LIMBUS_PACKAGE_NAME.equals(activity.getPackageName())) {
@@ -858,9 +859,13 @@ public final class VClient extends IVClient.Stub {
                 }
             }
             @Override
-            public void onActivityPaused(Activity activity) { logGameLifecycle(activity, "pause"); }
+            public void onActivityPaused(Activity activity) {
+                if (NativeEngine.isLimbusAutomationEnabled()) com.lody.virtual.client.automation.LimbusAutomationGuest.paused(activity);
+                logGameLifecycle(activity, "pause");
+            }
             @Override
             public void onActivityStopped(Activity activity) {
+                if (NativeEngine.isLimbusAutomationEnabled()) com.lody.virtual.client.automation.LimbusAutomationGuest.stopped(activity);
                 logGameLifecycle(activity, "stop");
                 ActivityCounterManager.get().activityCountReduce(activity.getPackageName(),activity.getClass().getName(),android.os.Process.myPid());
                 countOfActivity--;
@@ -869,6 +874,7 @@ public final class VClient extends IVClient.Stub {
             public void onActivitySaveInstanceState(Activity activity, Bundle bundle) { }
             @Override
             public void onActivityDestroyed(Activity activity) {
+                if (NativeEngine.isLimbusAutomationEnabled()) com.lody.virtual.client.automation.LimbusAutomationGuest.destroyed(activity);
                 logGameLifecycle(activity, "destroy");
             }
             private void logGameLifecycle(Activity activity, String event) {

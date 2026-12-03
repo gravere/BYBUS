@@ -1,0 +1,147 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONObject
+import java.util.UUID
+
+/** A pause must not discard an in-flight result or turn an uncertain operation into a retry. */
+internal object CruiseReceipts {
+    /** Replan a rejected battle tap; never replay an attempted or uncertain touch. */
+    fun retryBattle(state: JSONObject, frame: CruiseFrame, receipt: JSONObject, now: Long): Boolean {
+        val pending = state.optJSONObject("pending") ?: return false
+        val purpose = pending.optString("purpose")
+        val battle = frame.raw.optJSONObject("battle") ?: return false
+        if (purpose !in setOf("select", "start") || receipt.optString("id") != pending.optString("id") ||
+            receipt.optBoolean("delivered") || !receipt.has("attempted") || receipt.optBoolean("attempted") ||
+            receipt.optString("reason") !in setOf("target_missing", "target_disabled", "target_unlocated",
+                "capture_incomplete", "expired", "hit_test_pending") || frame.pid != pending.optInt("pid") ||
+            frame.generation < pending.optLong("generation") || frame.raw.optBoolean("truncated") ||
+            !(frame.raw.optBoolean("focused") || frame.raw.optBoolean("privateDisplay")) ||
+            !battle.optBoolean("active") || !battle.optBoolean("turnKnown") ||
+            pending.optInt("battleController") == 0 || pending.optInt("battleController") != battle.optInt("controllerId") ||
+            pending.optInt("battleRound", -1) != battle.optInt("round") ||
+            (frame.raw.optJSONObject("lastUserInput")?.optLong("at") ?: 0) > pending.optLong("createdAt") ||
+            now - pending.optLong("createdAt") !in 0..10_000) return false
+        val previous = state.optJSONObject("battleInputRetry")
+        val same = previous?.optInt("controller") == battle.optInt("controllerId") &&
+            previous.optInt("round") == battle.optInt("round") && previous.optString("purpose") == purpose
+        val attempts = if (same) previous!!.optInt("attempts") else 0
+        if (attempts >= 3) return false
+        state.put("battleInputRetry", JSONObject().put("controller", battle.optInt("controllerId"))
+            .put("round", battle.optInt("round")).put("purpose", purpose).put("attempts", attempts + 1))
+            .put("nextActionAt", now + 1400).put("phaseSince", now)
+        return true
+    }
+    /** Only an epoch rejection before DOWN may be recomputed after a display handoff. */
+    fun retryHandoff(state:JSONObject,frame:CruiseFrame,receipt:JSONObject,now:Long):Boolean {
+        val pending=state.optJSONObject("pending")?:return false
+        if(receipt.optString("id")!=pending.optString("id")||receipt.optBoolean("delivered")||
+            !receipt.has("attempted")||receipt.optBoolean("attempted")||receipt.optString("reason")!="display_changed"||
+            frame.pid!=pending.optInt("pid")||
+            (frame.raw.optJSONObject("lastUserInput")?.optLong("at")?:0)>pending.optLong("createdAt"))return false
+        state.put("nextActionAt",now+1500)
+        return true
+    }
+    /** A rejected, never-attempted navigation is safe to recompute after a scene animation. */
+    fun retryNavigation(state:JSONObject,frame:CruiseFrame,receipt:JSONObject,now:Long):Boolean {
+        val pending=state.optJSONObject("pending")?:return false
+        val title=pending.optString("purpose")=="plan_login"&&
+            pending.optString("path").startsWith("[Script]LoginSceneManager/")
+        val team=pending.optString("purpose")=="plan_team_select"
+        if(receipt.optString("id")!=pending.optString("id")||receipt.optBoolean("delivered")||
+            !receipt.has("attempted")||receipt.optBoolean("attempted")||(!title&&!team&&pending.optString("purpose")!="plan_navigate")||
+            frame.pid!=pending.optInt("pid")||!(frame.raw.optBoolean("focused")||frame.raw.optBoolean("privateDisplay"))||frame.generation<pending.optLong("generation")||
+            (frame.raw.optJSONObject("lastUserInput")?.optLong("at")?:0)>pending.optLong("createdAt")||
+            (state.has("planTransaction")||state.has("shopTransaction")||state.has("mirrorRewardTx")||state.has("supplyTransaction")))return false
+        // The previous sheet can disappear after a successful transition, before a queued
+        // navigation reaches it. Nothing was touched: re-enter the semantic planner with
+        // the current frame instead of requiring the obsolete button to remain present.
+        val untouchedTransition=receipt.optString("reason") in
+            setOf("target_not_ready","target_missing","target_disabled","target_unlocated")
+        // Login may already be progressing when its old title target is covered.
+        // Replan after the animation; no input was sent and no account choice is replayed.
+        val titleTransition=title&&receipt.optString("reason") in setOf("occluded","hit_test_pending","expired")
+        if(title&&!untouchedTransition&&!titleTransition)return false
+        if(!untouchedTransition&&!titleTransition&&frame.controls.none{it.path==pending.optString("path")}&&
+            !CruiseMirror.enteredExploration(state,frame,pending.optString("path")))return false
+        val previous=state.optJSONObject("navigationRetry")
+        val same=previous?.optString("path")==pending.optString("path")&&previous.optInt("pid")==frame.pid
+        val attempts=if(same)previous!!.optInt("attempts") else 0
+        if(attempts>=3)return false
+        state.put("navigationRetry",JSONObject().put("path",pending.optString("path")).put("pid",frame.pid).put("attempts",attempts+1))
+            .put("nextActionAt",now+if(team)650 else 2000)
+        return true
+    }
+
+    fun cancellation(state: JSONObject?): JSONObject = JSONObject().put("schema", 1)
+        .put("id", state?.optJSONObject("pending")?.optString("id")?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString())
+        .put("cancelled", true)
+
+    fun settle(state: JSONObject, receipt: JSONObject?): Boolean {
+        val pending = state.optJSONObject("pending") ?: return true
+        if (receipt?.optString("id") != pending.optString("id")) return false
+        CruisePopups.receipt(state,pending,receipt)
+        if(receipt.optBoolean("delivered")) { state.remove("navigationRetry"); state.remove("battleInputRetry") }
+        if (receipt.optBoolean("delivered")) when (pending.optString("purpose")) {
+            "plan_login" -> state.put("loginDeliveredAt", pending.optLong("createdAt"))
+            "select" -> state.put("selected", true).put("battlePhase", "selecting")
+                .put("phaseSince", pending.optLong("createdAt"))
+            "start" -> state.put("selected", false).put("turns", state.optInt("turns") + 1)
+                .put("battlePhase", "await_transition").put("phaseSince", pending.optLong("createdAt"))
+        }
+        if (!receipt.optBoolean("delivered") && receipt.has("attempted") && !receipt.optBoolean("attempted") &&
+            pending.optString("purpose")=="battle_description") state.remove("descriptionSent")
+        if(!receipt.optBoolean("delivered")&&receipt.has("attempted")&&!receipt.optBoolean("attempted")&&
+            pending.optString("purpose")=="battle_defense")state.remove("defenseWaiting")
+        if(!receipt.optBoolean("delivered")&&receipt.has("attempted")&&!receipt.optBoolean("attempted")&&
+            pending.optString("purpose")=="start")state.remove("defenseStarted")
+        if (!receipt.optBoolean("delivered") && receipt.has("attempted") && !receipt.optBoolean("attempted") &&
+            pending.optString("purpose").startsWith("plan_")) {
+            // Reject only the journal created for this exact action. Closing a menu or
+            // reopening a purchase panel cannot erase an earlier unconfirmed purchase.
+            val purpose = pending.optString("purpose")
+            val kind = state.optJSONObject("planTransaction")?.optString("kind")
+            if (purpose == "plan_refill" && kind == "refill" || purpose == "plan_module" && kind == "module" ||
+                purpose == "plan_daily_entry" && kind == "daily_entry") state.remove("planTransaction")
+            if (purpose == "plan_battle_entry") state.remove("expectedBattleEntry")
+            state.remove("planNavigation")
+            when(pending.optString("purpose")) {
+                "plan_team_select" -> if(state.optJSONObject("teamApplyWait")?.optString("phase")=="select")state.remove("teamApplyWait")
+                "plan_supply_module","plan_supply_box","plan_supply_lunacy" -> {
+                    if(state.optJSONObject("supplyTransaction")?.optString("kind")==purpose.removePrefix("plan_supply_"))state.remove("supplyTransaction")
+                }
+                "plan_observation_review" -> state.remove("observationTx")
+                "plan_observation_confirm" -> state.optJSONObject("observationTx")?.put("phase","review")
+                "plan_start_buffs_review" -> state.remove("startBuffConfirm")
+                "plan_start_buffs_confirm" -> state.optJSONObject("startBuffConfirm")?.put("phase","review")
+                "plan_mirror_review" -> state.remove("mirrorRewardTx")
+                "plan_mirror_receive" -> state.optJSONObject("mirrorRewardTx")?.put("phase","review")
+                "plan_level_notice" -> {state.remove("levelNotice");state.remove("levelNoticeAt")}
+                // A rejected retry cannot undo the earlier delivered title touch.
+                // Keep waiting for that login instead of repeatedly redispatching
+                // the disappearing title until the navigation retry budget runs out.
+                "plan_login" -> if (!state.has("loginDeliveredAt")) state.remove("loginSentAt")
+                "plan_shop_buy" -> state.optJSONObject("shopTransaction")?.put("phase","open")
+                "plan_shop_fuse" -> state.optJSONObject("shopTransaction")?.put("phase","select")
+                "plan_shop_service" -> state.optJSONObject("shopTransaction")?.let {tx->
+                    if(tx.optString("kind") in setOf("refresh","keywordRefresh"))state.remove("shopTransaction")
+                    else tx.put("phase",when(tx.optString("kind")){"heal"->if(tx.optString("action")=="revive")
+                        tx.optString("retryPhase").takeIf{it in setOf("reviveSelect","reviveConfirm")}?:"reviveSelect" else "open";"skill","skillSearch"->"review";else->"selected"})
+                }
+                "plan_team_confirm" -> {state.remove("appliedTeamCode");state.remove("teamApplyWait")}
+                "plan_team_input" -> state.optJSONObject("teamCodeInput")?.remove("sent")
+                "plan_navigate" -> state.optJSONObject("shopTransaction")?.let{tx->
+                    when(tx.optString("phase")) {
+                        "open","enter" -> state.remove("shopTransaction")
+                        "selected" -> if(CruiseShopServices.handles(tx))tx.put("phase","select")
+                    }
+                }
+            }
+            if(pending.optString("purpose")=="plan_reward") {
+                state.remove("rewardMission"); state.remove("claimSent"); state.remove("claimObserved")
+            }
+        }
+        state.remove("pending")
+        return true
+    }
+}

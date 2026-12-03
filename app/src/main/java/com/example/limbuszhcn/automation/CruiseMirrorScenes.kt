@@ -1,0 +1,160 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONObject
+
+/** Decisions use the visible event's typed state; game handlers are never invoked. */
+internal object CruiseMirrorScenes {
+    fun giftNoticePresent(f:CruiseFrame)=CruisePlanRunner.data(f,"MainUI.EgoGiftPopup").isNotEmpty()
+    fun giftNotice(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
+        val popup=CruisePlanRunner.data(f,"MainUI.EgoGiftPopup").singleOrNull()
+            ?:return CruisePlanRunner.waitOrPause(s,now,"等待饰品提示就绪")
+        if(!popup.has("acquired")||!popup.has("index"))
+            return CruisePlanRunner.waitOrPause(s,now,"等待饰品提示就绪")
+        if(!popup.getBoolean("acquired"))
+            return CruisePlanRunner.stop(s,"当前是饰品详情，请关闭后继续")
+        s.remove("planWait")
+        s.optJSONObject("observationTx")?.let{if(it.optInt("pid")==f.pid)it.put("acquired",true)}
+        val signature="${popup.optInt("instance")}:${popup.getInt("index")}:${popup.optString("name")}"
+        val previous=s.optJSONObject("giftNoticeState")
+        if(previous?.optString("signature")!=signature) {
+            s.put("giftNoticeState",JSONObject().put("signature",signature).put("at",now).put("generation",f.generation))
+            s.remove("planNavigation");return null
+        }
+        if(f.generation<=previous.optLong("generation")||now-previous.optLong("at")<1200)return null
+        if(s.optInt("giftNotices")>=128)return CruisePlanRunner.stop(s,"饰品提示过多，已暂停")
+        val action=CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,popup,"close"),"确认获得饰品",now,"plan_notice")
+        if(action!=null)s.put("giftNotices",s.optInt("giftNotices")+1)
+        return action
+    }
+    fun eventPresent(f:CruiseFrame)=CruisePlanRunner.data(f,"ChoiceEvent.ChoiceEventController").any{it.optBoolean("active")}
+
+    fun event(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
+        val controllers=CruisePlanRunner.data(f,"ChoiceEvent.ChoiceEventController").filter{it.optBoolean("active")}
+        val controller=controllers.singleOrNull()?:return CruisePlanRunner.waitOrPause(s,now,"等待事件画面就绪")
+        if(CruisePlanRunner.data(f,"TutorialUIManager").any{it.optBoolean("blocksEvent")})
+            return CruisePlanRunner.waitOrPause(s,now,"等待事件引导结束")
+        val choices=CruisePlanRunner.data(f,"ActionChoiceButton")
+        val people=CruisePlanRunner.data(f,"ChoiceEvent.PersonalityChoiceButton")
+        val confirms=CruisePlanRunner.data(f,"ChoiceEvent.ChoiceConfirmButton").filter{it.optBoolean("opened")}
+            .mapNotNull{CruisePlanRunner.button(f,it,"confirm")}.distinctBy{it.id}
+        val skip=skipControl(f,controller)
+        val signature=controller.optInt("event").toString()+":"+choices.joinToString("|"){it.optString("text")}+
+            ":"+controller.optInt("instance")+":"+controller.optString("eventType")+":"+controller.optBoolean("judgementVisible")+
+            ":"+controller.optBoolean("canSelectPersonality")+":"+people.joinToString(","){it.optBoolean("selected").toString()}+
+            ":"+controller.optInt("selectedPeople",-1)+":"+controller.optBoolean("judgementReady")+
+            ":"+controller.optBoolean("participantsVisible")+
+            ":"+confirms.joinToString(","){it.id.toString()}+
+            ":"+controller.optBoolean("resultVisible")+":"+(skip?.id?:0)+
+            ":"+f.controls.filter{it.role in setOf("event_continue","event_dialogue","event_result_dialogue")}.joinToString("|"){it.id.toString()+it.role+it.labels.joinToString()}
+        if(s.optString("eventState")!=signature) {
+            s.put("eventState",signature).put("eventSince",now).put("eventGeneration",f.generation)
+            s.remove("planWait")
+            s.remove("planNavigation");return null
+        }
+        if(f.generation<=s.optLong("eventGeneration")||now-s.optLong("eventSince")<1200)return null
+        f.controls.singleOrNull{it.role=="event_continue"}?.let {
+            return CruisePlanRunner.send(s,f,it,"继续事件结果",now)
+        }
+        dialogue(f,controller,"event_result_dialogue")?.let {
+            val section=CruisePlanRunner.data(f,"ChoiceEvent.ResultSectionUI").singleOrNull()
+            if(section?.optBoolean("blocked",true)==true)
+                return CruisePlanRunner.waitOrPause(s,now,"等待事件结果显示")
+            val root=controller.optJSONArray("root")?.let {p->(0 until p.length()).joinToString("/"){p.optString(it)}}.orEmpty()
+            // Results can keep the old judgement fields and the narrative visible. Once the
+            // result opens its normal Continue button, another touch on the text does nothing.
+            // Match ownership and typed readiness, never the translated button caption.
+            val confirm=confirms.singleOrNull()?.takeIf {button->
+                root.isNotBlank()&&button.path.startsWith("$root/")&&section?.has("blocked")==true
+            }
+            if(confirm!=null)return CruisePlanRunner.send(s,f,confirm,"继续事件结果",now)
+            if(skip!=null)return CruisePlanRunner.send(s,f,skip,"跳过结果说明",now)
+            return CruisePlanRunner.send(s,f,it,"继续判定结果说明",now)
+        }
+        if(controller.optBoolean("resultVisible"))
+            return CruisePlanRunner.waitOrPause(s,now,"等待事件结果就绪")
+        val options=choices.filter{CruisePlanRunner.button(f,it,"select")!=null}.sortedBy{it.optInt("index")}
+        // Skip unrevealed choices and prefer the first known option; do not infer hidden rewards.
+        val choice=options.firstOrNull{!it.optString("text").contains(Regex("[?？]{2,}"))}
+        if(choice!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,choice,"select"),"选择事件选项",now)
+        // Portraits remain alive and clickable during dialogue. They are not judgement choices then.
+        if(options.isEmpty() && controller.optString("eventType")=="COIN_EVENT" &&
+            controller.optBoolean("judgementVisible")) {
+            if(controller.optBoolean("judgementReady") && controller.optInt("selectedPeople")>0 && confirms.size==1)
+                return CruisePlanRunner.send(s,f,confirms.single(),"开始事件判定",now)
+            val selectable=people.filter{controller.optBoolean("canSelectPersonality")&&it.has("success")&&it.has("selected")&&!it.optBoolean("blocked",true)&&!it.optBoolean("selected")}
+                .filter{it.optDouble("success").isFinite()&&CruisePlanRunner.button(f,it,"select")!=null}
+            selectable.maxByOrNull{it.getDouble("success")}?.let {
+                return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,it,"select"),"选择判定成功率最高的罪人",now)
+            }
+            if(people.none{CruisePlanRunner.button(f,it,"select")!=null} &&
+                controller.has("participantsVisible") && !controller.getBoolean("participantsVisible")) {
+                // Battle events may expose only their bound Skip control while the
+                // narrative scroll box has no tappable surface. Skip does not depend
+                // on a separately captured dialogue rectangle.
+                (skip?:dialogue(f,controller))?.let {
+                    return CruisePlanRunner.send(s,f,it,if(skip!=null)"跳过事件说明" else "展开事件判定",now)
+                }
+            }
+            s.put("label","等待事件判定就绪")
+            return if(now-s.optLong("eventSince",now)>CruiseWaitClock.RESPONSE_LIMIT)CruisePlanRunner.stop(s,"判定选项尚未就绪，进度已保留") else null
+        }
+        if(confirms.size==1)return CruisePlanRunner.send(s,f,confirms.single(),"继续事件",now)
+        if(options.isEmpty()&&skip!=null)return CruisePlanRunner.send(s,f,skip,"跳过事件说明",now)
+        dialogue(f,controller)?.let { return CruisePlanRunner.send(s,f,it,"继续事件说明",now) }
+        s.put("label","等待事件继续")
+        return if(now-s.optLong("eventSince",now)>CruiseWaitClock.RESPONSE_LIMIT)CruisePlanRunner.stop(s,"事件暂时无法继续，进度已保留") else null
+    }
+
+    private fun skipControl(f:CruiseFrame,controller:JSONObject):CruiseControl? {
+        val root=controller.optJSONArray("root")?.let { p -> (0 until p.length()).joinToString("/"){p.optString(it)} }.orEmpty()
+        if(root.isBlank())return null
+        return CruisePlanRunner.data(f,"ChoiceEvent.ChoiceSectionUI").mapNotNull{CruisePlanRunner.button(f,it,"skip")}
+                .filter{it.path.startsWith("$root/")}.singleOrNull()
+                ?:f.controls.singleOrNull{it.path=="$root/active/[Script]SkipButton/[Button]ButtonPanel"}
+    }
+
+    private fun dialogue(f:CruiseFrame,controller:JSONObject,role:String="event_dialogue"):CruiseControl? {
+        if(CruisePlanRunner.data(f,"TutorialUIManager").any{it.optBoolean("blocksEvent")})return null
+        val root=controller.optJSONArray("root")?.let {p->(0 until p.length()).joinToString("/"){p.optString(it)}}.orEmpty()
+        if(root.isBlank())return null
+        return f.controls.filter{it.role==role&&it.path.startsWith("$root/")}.singleOrNull()
+    }
+
+    fun floorRewardPresent(f:CruiseFrame)=CruisePlanRunner.data(f,"MainUI.SelectEgoGiftWithEnemyBuffPanel").isNotEmpty()
+    fun floorReward(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
+        val panel=CruisePlanRunner.data(f,"MainUI.SelectEgoGiftWithEnemyBuffPanel").singleOrNull()
+            ?:return CruisePlanRunner.stop(s,"层间奖励页面尚未稳定")
+        val count=Regex("(\\d{1,2})\\s*/\\s*(\\d{1,2})").matchEntire(panel.optString("countText").replace(Regex("<[^>]+>"),"").trim())
+            ?:return CruisePlanRunner.stop(s,"无法核对层间奖励数量")
+        val selected=count.groupValues[1].toInt();val maximum=count.groupValues[2].toInt()
+        val items=CruisePlanRunner.data(f,"MainUI.SelectEgoGiftWithEnemyBuffScrollViewItem")
+        if(maximum !in 1..12||selected !in 0..maximum||items.size !in maximum..16||
+            items.any{!it.has("selected")||!it.has("enemyLevels")||it.optInt("enemyLevels") !in 0..100}||
+            items.count{it.optBoolean("selected")}!=selected)
+            return CruisePlanRunner.waitOrPause(s,now,"等待层间奖励选择状态")
+        if(selected==maximum)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,panel,"confirm"),"确认层间奖励",now)
+        val item=items.filter{!it.optBoolean("selected")&&CruisePlanRunner.button(f,it,"select")!=null}
+            .sortedWith(CruiseEnemyBuffRisk.comparator).firstOrNull()
+        item?.let {s.put("floorRewardChoice",JSONObject().put("gift",it.optInt("gift"))
+            .put("enemyBuff",it.optInt("enemyBuff")).put("enemyLevels",it.optInt("enemyLevels"))
+            .put("risk",org.json.JSONArray(CruiseEnemyBuffRisk.risk(it))))}
+        return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,item,"select"),"选择层间饰品 · $selected/$maximum",now)
+    }
+    fun rewardPresent(f:CruiseFrame)=CruisePlanRunner.data(f,"MirrorDungeonBattleRewardPopup").isNotEmpty()
+    fun reward(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
+        val panel=CruisePlanRunner.data(f,"MirrorDungeonBattleRewardPopup").singleOrNull()
+            ?:return CruisePlanRunner.stop(s,"战斗奖励页面尚未稳定")
+        if(!panel.has("selectedCount")||!panel.has("maximum"))return CruisePlanRunner.stop(s,"无法核对战斗奖励数量")
+        if(panel.getInt("selectedCount")>=panel.getInt("maximum"))
+            return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,panel,"confirm"),"确认局内奖励",now)
+        val items=CruisePlanRunner.data(f,"MirrorDungeonBattleRewardCardUI")
+        if(items.any{!it.has("selected")})return CruisePlanRunner.stop(s,"无法核对奖励选择状态")
+        val team=s.optJSONObject("teamSnapshot")?:JSONObject()
+        val types=panel.optJSONArray("rewardTypes")
+        if(team.optBoolean("reward_cards")&&(types==null||items.any{CruiseTeamChoices.rewardRank(types.optString(it.optInt("index",-1)),team.optInt("reward_cards_select"))==99}))
+            return CruisePlanRunner.stop(s,"未能核对奖励类别，未改变选择")
+        val card=items.filter{!it.optBoolean("selected")&&CruisePlanRunner.button(f,it,"select")!=null}
+            .minWithOrNull(compareBy<JSONObject>{if(team.optBoolean("reward_cards"))CruiseTeamChoices.rewardRank(types!!.optString(it.optInt("index")),team.optInt("reward_cards_select")) else 0}.thenBy{it.optInt("index")})
+        return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,card,"select"),"选择局内奖励",now)
+    }
+}

@@ -251,8 +251,8 @@ class AiTaskService : Service() {
         @Volatile private var active: Session? = null
         internal fun currentSession(): Session? = active?.takeUnless { it.closed.get() }
         internal fun pause() { currentSession()?.pause() }
-        internal fun hasActiveTask(): Boolean = active?.closed?.get() == false
-        internal fun activeSessionId(): String? = active?.takeUnless { it.closed.get() }?.id
+        internal fun hasActiveTask(): Boolean = currentSession()!=null
+        internal fun activeSessionId(): String? = currentSession()?.id
 
         internal fun restorePaused(context: Context, task: AiTaskSnapshot?) = synchronized(lock) {
             if (active?.closed?.get() == false) return@synchronized
@@ -261,8 +261,9 @@ class AiTaskService : Service() {
             }
         }
 
-        internal fun start(context: Context, useJob: Boolean = Build.VERSION.SDK_INT >= 34, onPause: () -> Unit): Session = synchronized(lock) {
-            check(active == null) { "已有翻译任务正在运行" }
+        internal fun start(context: Context, useJob: Boolean = Build.VERSION.SDK_INT >= 34,
+            onPause: () -> Unit): Session = synchronized(lock) {
+            check(active == null) { "已有 AI 任务正在运行" }
             val application = context.applicationContext
             val session = Session(application, useJob, onPause)
             active = session
@@ -280,7 +281,7 @@ class AiTaskService : Service() {
             session
         }
 
-        internal fun update(label: String, done: Int = 0, total: Int = 0) { active?.update(label, done, total) }
-        internal fun elapsed(elapsedMillis: Long) { active?.elapsed(elapsedMillis) }
+        internal fun update(label: String, done: Int = 0, total: Int = 0) { currentSession()?.update(label, done, total) }
+        internal fun elapsed(elapsedMillis: Long) { currentSession()?.elapsed(elapsedMillis) }
     }
 }

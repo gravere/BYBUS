@@ -35,6 +35,7 @@
     <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="com.example.limbuszhcn.permission.BYBUS_MIGRATION" />
@@ -70,6 +71,12 @@
             <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
         </receiver>
         <activity android:name=".migration.MigrationActivity" android:exported="false" />
+        <activity android:name=".automation.AutomationActivity" android:exported="false" android:resizeableActivity="true" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".automation.CommunityTeamsActivity" android:exported="false" android:resizeableActivity="true" />
+        <service android:name=".automation.CruiseService" android:exported="false" android:foregroundServiceType="specialUse" android:stopWithTask="false">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-controlled foreground game automation with persistent pause and end controls" />
+        </service>
+        <receiver android:name=".automation.CruiseService$ControlReceiver" android:exported="false" />
         <provider
             android:name=".selfupdate.AppUpdateFileProvider"
             android:authorities="${applicationId}.app-updates"

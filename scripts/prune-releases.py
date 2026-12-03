@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep three verified stable releases; never delete tags or source history."""
+"""Keep three current stable releases plus the final 1.0; never delete tags."""
 import argparse
 import hashlib
 import json
@@ -9,7 +9,8 @@ import urllib.request
 
 REPO = "gravere/BYBUS"
 BASE = f"/repos/{REPO}"
-TAG = re.compile(r"v1\.0\.(\d+)-build\.(\d+)")
+TAG = re.compile(r"(v(\d+)\.(\d+)\.(\d+))-build\.(\d+)")
+PROTECTED_TAG = "v1.0.151-build.207"
 FILES = ("BYBUS-Android.apk", "bybus-app-update.json", "SHA256SUMS.txt")
 
 
@@ -24,9 +25,19 @@ def stable_releases(releases):
               and r.get("published_at")]
     require(len({r["id"] for r in result}) == len(result), "Duplicate release IDs")
     require(len({r["tag_name"] for r in result}) == len(result), "Duplicate release tags")
-    require(len({int(TAG.fullmatch(r["tag_name"])[2]) for r in result}) == len(result),
+    require(len({int(TAG.fullmatch(r["tag_name"])[5]) for r in result}) == len(result),
             "Duplicate stable build numbers")
-    return sorted(result, key=lambda r: int(TAG.fullmatch(r["tag_name"])[2]), reverse=True)
+    return sorted(result, key=lambda r: int(TAG.fullmatch(r["tag_name"])[5]), reverse=True)
+
+
+def retention_plan(releases):
+    protected = [r for r in releases if r["tag_name"] == PROTECTED_TAG]
+    require(len(protected) == 1, "Final 1.0 release is missing; refusing cleanup")
+    current = [r for r in releases if tuple(map(int, TAG.fullmatch(r["tag_name"]).groups()[1:4])) >= (1, 1, 0)]
+    require(current, "Publish and verify 1.1 before retiring older 1.0 releases")
+    keep_ids = {r["id"] for r in current[:3] + protected}
+    return ([r for r in releases if r["id"] in keep_ids],
+            [r for r in releases if r["id"] not in keep_ids])
 
 
 def list_releases(api):
@@ -65,10 +76,11 @@ def verify_release(release, read_url):
 
     raw = small_file("bybus-app-update.json", 256 * 1024)
     manifest = json.loads(raw)
-    patch, code = TAG.fullmatch(tag).groups()
+    match = TAG.fullmatch(tag)
+    version, code = match[1], match[5]
     apk = required["BYBUS-Android.apk"]
     require(manifest.get("packageName") == "io.github.gravere.bybus"
-            and manifest.get("versionName") == f"v1.0.{patch}"
+            and manifest.get("versionName") == version
             and manifest.get("versionCode") == int(code)
             and manifest.get("apkName") == apk["name"]
             and manifest.get("size") == apk["size"]
@@ -86,12 +98,13 @@ def verify_release(release, read_url):
 
 def prune(api, read_url, apply=False):
     releases = list_releases(api)
-    keep, old = releases[:3], releases[3:]
-    report = dict(keep=[r["tag_name"] for r in keep], remove=[r["tag_name"] for r in old], deleted=[])
+    keep, old = retention_plan(releases)
+    report = dict(protected=PROTECTED_TAG, keep=[r["tag_name"] for r in keep],
+                  remove=[r["tag_name"] for r in old], deleted=[])
     if not old:
         return report
     require(api(f"{BASE}/releases/latest")["id"] == keep[0]["id"], "Latest release is not the newest stable build")
-    # Check all three before making any deletion; partial uploads/network failures stop here.
+    # The archived 1.0 is verified too, but never consumes a current-release slot.
     for release in keep:
         verify_release(release, read_url)
     if apply:
@@ -99,12 +112,13 @@ def prune(api, read_url, apply=False):
         refreshed = list_releases(api)
         require(identity(refreshed) == identity(releases), "Releases changed during validation; retry")
         assets = lambda rows: [[(a["name"], a.get("state"), a.get("size"), a.get("digest"),
-                                a.get("browser_download_url")) for a in r["assets"]] for r in rows[:3]]
-        require(assets(refreshed) == assets(releases), "Retained assets changed during validation; retry")
+                                a.get("browser_download_url")) for a in r["assets"]] for r in rows]
+        require(assets(retention_plan(refreshed)[0]) == assets(keep), "Retained assets changed during validation; retry")
         for release in old:
             path = f"{BASE}/releases/{release['id']}"
             current = api(path)
-            require(current["tag_name"] == release["tag_name"] and stable_releases([current]),
+            require(current["tag_name"] != PROTECTED_TAG and
+                    current["tag_name"] == release["tag_name"] and stable_releases([current]),
                     "Release changed before deletion")
             api(path, "DELETE")
             report["deleted"].append(release["tag_name"])

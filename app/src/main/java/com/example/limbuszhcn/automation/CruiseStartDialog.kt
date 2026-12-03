@@ -1,0 +1,92 @@
+package com.example.limbuszhcn.automation
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.limbuszhcn.BybusDialog
+import com.example.limbuszhcn.ui.theme.LauncherColors as C
+import org.json.JSONObject
+
+/** A review of the frozen next run. Resource consent stays visible and explicit. */
+@Composable internal fun CruiseStartDialog(plan: CruisePlanSettings, profile: AutomationProfile?,
+    inventory: JSONObject?, dismiss: () -> Unit, start: () -> Unit) {
+    BybusDialog(onDismissRequest = dismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                CruiseIconTile(CruiseIcon.Compass)
+                Text("开始巡航", style = MaterialTheme.typography.titleMedium)
+            }
+        }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                profile?.let {
+                    Surface(color = C.AccentSoft, shape = RoundedCornerShape(16.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            CruiseGlyph(CruiseIcon.Crew)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(it.name, style = MaterialTheme.typography.titleSmall, color = C.OnAccentSoft)
+                            }
+                        }
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    plan.plan().steps.forEach { step ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            CruiseGlyph(when (step.job) {
+                                AutomationJob.Mirror -> CruiseIcon.Maze
+                                AutomationJob.Experience, AutomationJob.Thread -> CruiseIcon.Daily
+                                AutomationJob.RefillEnergy, AutomationJob.MakeModules -> CruiseIcon.Energy
+                                AutomationJob.Battle -> CruiseIcon.Start
+                                else -> CruiseIcon.Rewards
+                            }, modifier = Modifier.padding(top = 2.dp).size(20.dp))
+                            Text(step.cruiseSummary(), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = C.Ink)
+                        }
+                    }
+                }
+                if (plan.refill || plan.boxes || plan.daily || plan.mirror) {
+                    HorizontalDivider(color = C.Line)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (plan.refill) {
+                            ResourceRow("狂气上限", "${plan.lunacyLimit}", warning = true)
+                            ResourceRow("今日兑换上限", "${plan.refillTarget} 次")
+                        }
+                        if(plan.boxes)ResourceRow("启动时使用盒子","${plan.boxCount} 个",true)
+                        if (plan.daily || plan.mirror) ResourceRow(if(plan.automaticModules)"预计消耗模块" else "模块使用上限",
+                            if (plan.unlimitedMirror() && plan.automaticModules) "补给不足即停" else if(plan.automaticModules)"最多 ${plan.moduleBudget()} 个" else "${plan.moduleBudget()} 个")
+                        if(plan.mirror&&!plan.saveRewards) {
+                            val supply=plan.mirrorSupply
+                            if(supply.boxes)ResourceRow("循环补给 · 盒子",if(supply.boxLimit==0)"不限" else "最多 ${supply.boxLimit} 个",true)
+                            if(supply.lunacy)ResourceRow("循环补给 · 狂气",if(supply.refillLimit==0)"不限次数" else "最多 ${supply.refillLimit} 次",true)
+                        }
+                        if (plan.mirror) ResourceRow("镜像迷宫奖励", if (plan.saveRewards) "保留，不结算" else "通关后领取")
+                        if (plan.mirror) ResourceRow("已有探索",plan.existingMirror.title,plan.existingMirror==ExistingMirrorAction.Discard)
+                        if (plan.mirror && !plan.saveRewards) ResourceRow("每周加成",
+                            if (plan.weeklyBonus == 0) "不使用" else "每轮 ${plan.weeklyBonus} 次")
+                    }
+                }
+                profile?.let {
+                    val missing = CruiseInventory.missing(CruiseTeams.resolve(it), inventory)
+                    if (missing.isNotEmpty()) Text("${missing.size} 个人格未拥有，游戏内将用初始人格替代。保存的队伍不变。",
+                        style = MaterialTheme.typography.bodyMedium, color = C.Error)
+                }
+            }
+        }, confirmButton = {
+            Button(start, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) { Text("开始巡航") }
+        }, dismissButton = {
+            TextButton(dismiss, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) { Text("取消") }
+        })
+}
+
+@Composable private fun ResourceRow(label: String, value: String, warning: Boolean = false) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = C.Muted)
+        Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+            color = if (warning) C.Error else C.Ink, textAlign = androidx.compose.ui.text.style.TextAlign.End)
+    }
+}

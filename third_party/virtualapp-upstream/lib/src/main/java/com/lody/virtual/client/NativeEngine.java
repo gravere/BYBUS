@@ -280,8 +280,18 @@ public class NativeEngine {
         }
     }
 
+    private static volatile boolean limbusAutomationEnabled;
+    public static boolean isLimbusAutomationEnabled() { return limbusAutomationEnabled; }
+    public static void disableLimbusAutomation() {
+        limbusAutomationEnabled = false;
+        nativeConfigureLimbusAutomation(false);
+    }
     public static void configureLimbusTranslationRuntime(String activeIndexPointer) {
         try {
+            String automationPath = VirtualCore.getConfig().getLimbusAutomationDirectory();
+            limbusAutomationEnabled = automationPath != null;
+            nativeConfigureLimbusAutomation(limbusAutomationEnabled);
+            if (limbusAutomationEnabled) com.lody.virtual.client.automation.LimbusAutomationGuest.configure(automationPath);
             nativeConfigureLimbusTranslationRuntime(activeIndexPointer, VirtualCore.getConfig().prepareLimbusTranslationResources());
         } catch (Throwable e) {
             VLog.e(TAG, VLog.getStackTraceString(e));
@@ -605,6 +615,12 @@ public class NativeEngine {
     private static native int nativeMaintainLimbusAppSealingPatches();
 
     private static native void nativeConfigureLimbusTranslationRuntime(String activeIndexPointer, boolean liveResources);
+
+    private static native void nativeConfigureLimbusAutomation(boolean enabled);
+
+    @Keep
+    public static native String nativeReadLimbusAutomation(int leaseMillis, int targetId);
+    public static native long nativeLimbusAutomationInputFrame(int leaseMillis);
 
     private static native void nativeMark();
 

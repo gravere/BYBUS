@@ -45,6 +45,9 @@ public abstract class SettingConfig {
 
     public void onLimbusTextLanguage(String language) { }
 
+    /** Null on stable builds. A private host directory, never supplied by the guest app. */
+    public String getLimbusAutomationDirectory() { return null; }
+
     /** Already reduced to safe metadata by the server; observation must not affect activity dispatch. */
     public void onLimbusSafetyAlert(int callerPid, com.lody.virtual.helper.compat.LimbusSafetyAlert.Summary summary) {
     }

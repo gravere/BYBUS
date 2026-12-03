@@ -22,6 +22,14 @@
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault,Signature,InnerClasses,EnclosingMethod
 -keepclasseswithmembernames,includedescriptorclasses class * { native <methods>; }
 -keep class ** implements java.io.Serializable { *; }
+
+# AALC YAML is decoded with SafeConstructor into maps/lists only; Android does not
+# expose the desktop JavaBeans introspection API used by SnakeYAML's bean mapper.
+-dontwarn java.beans.BeanInfo
+-dontwarn java.beans.FeatureDescriptor
+-dontwarn java.beans.IntrospectionException
+-dontwarn java.beans.Introspector
+-dontwarn java.beans.PropertyDescriptor
 # You can control the set of applied configuration files using the
 # proguardFiles setting in build.gradle.
 #

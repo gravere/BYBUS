@@ -1,0 +1,686 @@
+package com.lody.virtual.client.automation;
+
+import android.app.Activity;
+import android.os.SystemClock;
+import android.util.AtomicFile;
+import com.lody.virtual.client.NativeEngine;
+import org.json.JSONObject;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.lang.ref.WeakReference;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.app.KeyguardManager;
+import android.graphics.Rect;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.SurfaceView;
+import android.view.Window;
+import android.view.MotionEvent;
+import java.lang.reflect.Proxy;
+import java.lang.reflect.InvocationTargetException;
+import org.json.JSONArray;
+
+/** Copies captured state and delivers narrowly validated ordinary touch input to the current game surface. */
+public final class LimbusAutomationGuest {
+    private static final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "bybus-game-observer"); t.setDaemon(true); return t;
+    });
+    private static File directory;
+    private static ScheduledFuture<?> polling;
+    private static long nextPollAt;
+    private static WeakReference<Activity> foreground = new WeakReference<>(null);
+    private static long activityGeneration;
+    private static final LimbusObservationPayload payloadCache=new LimbusObservationPayload();
+    private static String lastWindowState;
+    private static String lastPayload;
+    private static String lastInputId;
+    private static JSONObject lastUserInput;
+    private static final Handler main = new Handler(Looper.getMainLooper());
+    private static final java.util.concurrent.ExecutorService windowWriter = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "bybus-window-observer"); t.setDaemon(true); return t;
+    });
+    // Main-thread lifecycle state, independent of native capture and its worker queue.
+    private static WeakReference<Activity> windowActivity = new WeakReference<>(null);
+    private static final Runnable windowHeartbeat = new Runnable() {
+        @Override public void run() {
+            Activity activity=windowActivity.get();
+            if(activity==null)return;
+            writeWindow(activity);
+            main.postDelayed(this,500);
+        }
+    };
+    private static boolean injecting;
+    private static volatile boolean manualTouchActive;
+    private static volatile boolean teamCodeEditor;
+    private static final java.util.WeakHashMap<Activity, WeakReference<Window.Callback>> touchCallbacks = new java.util.WeakHashMap<>();
+    private static final java.util.WeakHashMap<Activity, WeakReference<Window.Callback>> originalCallbacks = new java.util.WeakHashMap<>();
+
+    public static synchronized void configure(String path) {
+        directory = path == null ? null : new File(path);
+    }
+
+    public static synchronized void resumed(Activity activity) {
+        if (directory == null) return;
+        if (!isGame(activity)) {
+            LimbusCruiseDisplay.guestWindowOpened();
+            main.post(() -> {windowActivity.clear();main.removeCallbacks(windowHeartbeat);writeWindow(null);});
+            return;
+        }
+        if (!enabled(directory)) { shutdown(); return; }
+        LimbusCruiseDisplay.foregrounded(activity);
+        foreground = new WeakReference<>(activity);
+        main.post(() -> {
+            windowActivity=new WeakReference<>(activity);
+            main.removeCallbacks(windowHeartbeat);
+            windowHeartbeat.run();
+        });
+        installTouchObserver(activity);
+        final long id = ++activityGeneration;
+        if (polling != null) polling.cancel(false);
+        nextPollAt = 0;
+        polling = worker.scheduleWithFixedDelay(() -> poll(id), 0, 200, TimeUnit.MILLISECONDS);
+    }
+
+    public static synchronized void paused(Activity activity) {
+        if (foreground.get() != activity) return;
+        // onUserLeaveHint is absent for screen-off and some task switches. Keep the
+        // observer alive until the same game's private-display handoff is resolved.
+        if(LimbusCruiseDisplay.armed(activity))LimbusCruiseDisplay.leaving(activity);
+        if(windowActivity.get()==activity) {
+            windowActivity.clear();main.removeCallbacks(windowHeartbeat);writeWindow(null);
+        }
+        if(LimbusCruiseDisplay.owns(activity)||LimbusCruiseDisplay.transitioning())return;
+        foreground.clear(); final long id = ++activityGeneration;
+        if (polling != null) polling.cancel(false);
+        polling = null; payloadCache.clear();lastWindowState=null;lastPayload=null;
+        worker.execute(() -> {
+            synchronized (LimbusAutomationGuest.class) {
+                if (id != activityGeneration || foreground.get() != null) return;
+                NativeEngine.nativeReadLimbusAutomation(0, 0);
+                writeStatus("game_not_foreground");
+            }
+        });
+    }
+
+    private static boolean isGame(Activity a) {
+        return a != null && "com.ProjectMoon.LimbusCompany".equals(a.getPackageName())
+                && (a.getClass().getName().equals("com.ProjectMoon.LimbusCompany.LimbusCompanyActivity")
+                || a.getClass().getName().equals("com.unity3d.player.UnityPlayerActivity")
+                || a.getClass().getName().equals("com.google.firebase.MessagingUnityPlayerActivity"));
+    }
+
+    public static void leaving(Activity activity) {
+        if(directory!=null&&isGame(activity))LimbusCruiseDisplay.leaving(activity);
+    }
+    public static void stopped(Activity activity) {
+        if(directory!=null&&isGame(activity))LimbusCruiseDisplay.stopped(activity);
+    }
+    public static void destroyed(Activity activity) {
+        if(directory!=null&&isGame(activity))LimbusCruiseDisplay.close(activity);
+    }
+    private static boolean inputWindow(Activity activity) {
+        return activity!=null && (activity.hasWindowFocus() || LimbusCruiseDisplay.owns(activity));
+    }
+    private static boolean inputPowerReady(Activity activity) {
+        if(activity==null)return false;
+        if(LimbusCruiseDisplay.owns(activity))return LimbusCruiseDisplay.inputRoot(activity)!=null;
+        return activity.getSystemService(PowerManager.class).isInteractive() &&
+            !activity.getSystemService(KeyguardManager.class).isKeyguardLocked();
+    }
+
+    private static void poll(long id) {
+        File dir;
+        synchronized (LimbusAutomationGuest.class) {
+            if (id != activityGeneration || foreground.get() == null) return;
+            if (SystemClock.elapsedRealtime() < nextPollAt) return;
+            nextPollAt = SystemClock.elapsedRealtime() + 650;
+            dir = directory;
+        }
+        if (dir == null) return;
+        if (!enabled(dir)) { shutdown(); return; }
+        try {
+            File request = new File(dir, "observe.json");
+            boolean requested = false;
+            if (request.isFile() && request.length() <= 4096) {
+                byte[] bytes = new AtomicFile(request).readFully();
+                JSONObject json = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+                long until = json.optLong("untilElapsed", 0);
+                long now = SystemClock.elapsedRealtime();
+                requested = json.optInt("schema") == 1 && until > now && until-now <= 15*60_000L;
+            }
+            JSONObject task = read(dir, "cruise.json");
+            String phase = task == null ? "" : task.optString("status");
+            synchronized (LimbusAutomationGuest.class) {
+                if (id != activityGeneration) return;
+                if (phase.equals("running") || phase.equals("recovering") || phase.equals("waiting"))
+                    nextPollAt = SystemClock.elapsedRealtime();
+            }
+            Activity current=foreground.get();
+            if(task!=null && (phase.equals("waiting")||phase.equals("running")||phase.equals("recovering")||phase.equals("paused")))
+                LimbusCruiseDisplay.prepare(current,task.optString("id"));
+            else if(task!=null)LimbusCruiseDisplay.close(current);
+            JSONObject displayCommand=read(dir,"display-command.json");
+            if(displayCommand!=null && displayCommand.optInt("pid")==android.os.Process.myPid() &&
+                displayCommand.optLong("untilElapsed")>SystemClock.elapsedRealtime())LimbusCruiseDisplay.restore(current);
+            requested = requested || phase.equals("waiting") || phase.equals("running") || phase.equals("recovering") || phase.equals("paused");
+            String payload;
+            JSONObject candidate = read(dir, "input.json");
+            int target = candidate != null && !candidate.optBoolean("cancelled") &&
+                candidate.optLong("expires") >= SystemClock.elapsedRealtime() ? candidate.optInt("control") : 0;
+            synchronized (LimbusAutomationGuest.class) {
+                if (id != activityGeneration || foreground.get() == null) return;
+                payload = NativeEngine.nativeReadLimbusAutomation(2000, requested ? target : -1);
+            }
+            if (payload == null || payload.length() > 512*1024) return;
+            LimbusObservationPayload.Frame captured=payloadCache.read(payload,SystemClock.elapsedRealtime(),SystemClock.uptimeMillis());
+            boolean changed=captured.changed;
+            JSONObject json=captured.value;
+            if(changed) {
+                if(json.has("inventory"))saveInventory(dir,json);
+                try {saveFormations(dir,json);} catch(Exception ignored) {json.put("catalogStatus","write_failed");}
+            }
+            if(!requested)return;
+            if ("observing".equals(json.optString("status"))) {
+                long age = SystemClock.uptimeMillis() - json.optLong("capturedMs", -1);
+                if (age < 0 || age > 2000) { writeStatus("waiting_for_capture"); return; }
+            }
+            synchronized (LimbusAutomationGuest.class) {
+                if (id != activityGeneration || foreground.get() == null) return;
+                json.put("focused", foreground.get().hasWindowFocus());
+                json.put("teamCodeEditor",teamCodeEditor);
+                json.put("privateDisplay",LimbusCruiseDisplay.owns(foreground.get()));
+                json.put("displayTransition",LimbusCruiseDisplay.transitioning());
+                json.put("displayState",LimbusCruiseDisplay.status());
+                json.put("displayEpoch",LimbusCruiseDisplay.epoch());
+                json.put("displayFrames",LimbusCruiseDisplay.frames());
+                json.put("displayLastFrameElapsed",LimbusCruiseDisplay.lastFrameElapsed());
+                json.put("touchActive",manualTouchActive);
+                if (lastUserInput != null) json.put("lastUserInput", lastUserInput);
+                String windowState=json.optBoolean("focused")+":"+teamCodeEditor+":"+json.optBoolean("privateDisplay")+":"+
+                    json.optBoolean("displayTransition")+":"+json.optString("displayState")+":"+json.optLong("displayEpoch")+":"+
+                    manualTouchActive+":"+(lastUserInput==null?0:lastUserInput.optLong("at"));
+                if(changed||!windowState.equals(lastWindowState)) {
+                    write(dir,json.toString());lastWindowState=windowState;
+                }
+                lastPayload=payload;
+            }
+            processInput(dir, id, json);
+        } catch (Exception e) {
+            // Error classification only: neither private UI text nor account data enter logcat.
+            synchronized (LimbusAutomationGuest.class) {
+                if (id == activityGeneration && foreground.get() != null) writeStatus("observation_io_error");
+            }
+        }
+    }
+
+    private static JSONObject read(File dir, String name) {
+        try {
+            File file = new File(dir, name);
+            if (!file.isFile() || file.length() > 512 * 1024) return null;
+            return new JSONObject(new String(new AtomicFile(file).readFully(), StandardCharsets.UTF_8));
+        } catch (Exception ignored) { return null; }
+    }
+
+    /** Window visibility has its own heartbeat; render/capture gaps do not hide the overlay. */
+    private static void writeWindow(Activity activity) {
+        File dir=directory;if(dir==null)return;
+        try {
+            teamCodeEditor=activity!=null&&LimbusTeamCodeInput.editor(activity)!=null;
+            // onPause clears windowActivity immediately. A temporary decor layout/visibility
+            // change inside the same resumed game is not an app switch and must not blink the overlay.
+            boolean visible=activity!=null&&!activity.isDestroyed()&&!activity.isFinishing()&&
+                windowActivity.get()==activity&&
+                !LimbusCruiseDisplay.owns(activity)&&!LimbusCruiseDisplay.transitioning()&&
+                activity.getSystemService(PowerManager.class).isInteractive()&&
+                !activity.getSystemService(KeyguardManager.class).isKeyguardLocked();
+            String payload=new JSONObject().put("schema",1).put("pid",android.os.Process.myPid())
+                .put("foreground",visible).put("focused",visible&&activity.hasWindowFocus())
+                .put("observedElapsed",SystemClock.elapsedRealtime()).toString();
+            windowWriter.execute(()->{try{writeFile(dir,"window.json",payload);}catch(Exception ignored){}});
+        }catch(Exception ignored){}
+    }
+
+    private static boolean enabled(File dir) {
+        JSONObject gate = read(dir, "enabled.json");
+        return gate != null && gate.optInt("schema") == 1 && gate.optBoolean("enabled", false);
+    }
+
+    private static synchronized void shutdown() {
+        LimbusCruiseDisplay.close(foreground.get());
+        NativeEngine.disableLimbusAutomation();
+        ++activityGeneration;
+        if (polling != null) polling.cancel(false);
+        polling = null; foreground.clear(); lastPayload = null; payloadCache.clear();lastWindowState=null;directory = null;
+        main.post(() -> {
+            windowActivity.clear();main.removeCallbacks(windowHeartbeat);
+            synchronized (LimbusAutomationGuest.class) {
+                for (java.util.Map.Entry<Activity, WeakReference<Window.Callback>> entry : originalCallbacks.entrySet()) {
+                    Activity a=entry.getKey(); WeakReference<Window.Callback> wrapper=touchCallbacks.get(a);
+                    Window.Callback original=entry.getValue().get();
+                    if (a!=null && original!=null && wrapper!=null && a.getWindow().getCallback()==wrapper.get())
+                        a.getWindow().setCallback(original);
+                }
+                touchCallbacks.clear(); originalCallbacks.clear();
+            }
+        });
+        worker.shutdown();
+    }
+
+    private static void processInput(File dir, long activityId, JSONObject frame) {
+        if(manualTouchActive)return;
+        JSONObject request = read(dir, "input.json");
+        if (request == null) return;
+        // Wait for the render thread's hit test of this exact target, without queuing past expiry.
+        if (!request.optBoolean("cancelled") && request.optLong("expires") >= SystemClock.elapsedRealtime() &&
+            (frame.optBoolean("truncated") || frame.optInt("hitTestTarget") != request.optInt("control") ||
+             frame.optLong("capturedElapsed") < request.optLong("createdAt"))) return;
+        String id = request.optString("id");
+        synchronized (LimbusAutomationGuest.class) {
+            if (id.isEmpty() || id.equals(lastInputId)) return;
+            lastInputId = id; // Consumed even if rejected. Never replay it after returning to the app.
+        }
+        if (request.optBoolean("cancelled")) {
+            // This ID has not been consumed: acknowledge that it cannot execute. A previously
+            // consumed ID returned above, preserving its queued or already delivered receipt.
+            reportInput(dir, id, false);
+            return;
+        }
+        main.post(() -> {
+            boolean scheduled = false;
+            boolean attempted = false;
+            boolean captureDeferred = false;
+            String rejection = "user_input";
+            try {
+                Activity activity;
+                synchronized (LimbusAutomationGuest.class) {
+                    activity = activityId == activityGeneration ? foreground.get() : null;
+                    if (lastUserInput != null && lastUserInput.optLong("at") >= request.optLong("createdAt")) return;
+                }
+                JSONObject current = read(dir, "input.json"), task = read(dir, "cruise.json");
+                long now = SystemClock.elapsedRealtime();
+                boolean codeInput=request.optString("purpose").equals("plan_team_input");
+                android.widget.EditText codeEditor=codeInput?LimbusTeamCodeInput.editor(activity):null;
+                rejection="display_changed";
+                if(LimbusCruiseDisplay.transitioning()||request.optLong("displayEpoch")!=LimbusCruiseDisplay.epoch())return;
+                rejection = now > request.optLong("expires") ? "expired" : "session_or_frame_changed";
+                if (!enabled(dir) || activity == null || (!inputWindow(activity)&&codeEditor==null) || activity.isFinishing() || activity.isDestroyed() ||
+                    current == null || !id.equals(current.optString("id")) || current.optBoolean("cancelled") ||
+                    task == null || !request.optString("task").equals(task.optString("id")) ||
+                    !(task.optString("status").equals("running") || task.optString("status").equals("recovering")) ||
+                    request.optInt("pid") != android.os.Process.myPid() || now > request.optLong("expires") ||
+                    now - request.optLong("createdAt") < 0 || frame.optLong("generation") < request.optLong("generation") ||
+                    now - frame.optLong("receivedElapsed") > 1600 ||
+                    SystemClock.uptimeMillis() - frame.optLong("capturedMs", -1) > 2000 ||
+                    !inputPowerReady(activity)) return;
+                int width = frame.optInt("width"), height = frame.optInt("height");
+                rejection = "geometry_changed";
+                if (width != request.optInt("width") || height != request.optInt("height") || width <= 0 || height <= 0) return;
+                JSONArray controls = frame.optJSONArray("controls"); JSONObject target = null;
+                rejection = "capture_incomplete";
+                if (controls == null || frame.optBoolean("truncated")) return;
+                for (int i=0;i<controls.length();i++) {
+                    JSONObject c=controls.getJSONObject(i);
+                    if (c.optInt("id") == request.optInt("control") && path(c).equals(request.optString("path"))) {
+                        if (target != null) return; target=c;
+                    }
+                }
+                rejection = "target_missing";
+                if (target == null) return;
+                rejection = "target_disabled";
+                if (!target.optBoolean("enabled")) return;
+                rejection = "target_unlocated";
+                if (!target.optBoolean("located") || !target.optBoolean("centered")) return;
+                rejection = "hit_test_pending";
+                if (frame.optInt("hitTestTarget") != request.optInt("control")) return;
+                rejection = "occluded";
+                if (!target.optBoolean("hittable")) return;
+                if(codeInput) {
+                    rejection="team_code_target_mismatch";
+                    JSONObject team=task.optJSONObject("transferTeamSnapshot");if(team==null)team=task.optJSONObject("teamSnapshot");
+                    String code=team==null?"":team.optString("team_code","");
+                    JSONArray models=frame.optJSONArray("models");int matches=0;
+                    if(models!=null)for(int i=0;i<models.length();i++) {
+                        JSONObject model=models.optJSONObject(i);
+                        if(model!=null&&model.optString("type").equals("LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup")&&
+                            model.optBoolean("pasting")&&model.optInt("input")==target.optInt("id")&&target.optString("role").equals("formation_code_input"))matches++;
+                    }
+                    if(matches!=1||codeEditor==null||code.isEmpty()||code.length()>8192||!code.matches("[A-Za-z0-9+/=]+"))return;
+                    attempted=true;
+                    boolean delivered;
+                    try{injecting=true;delivered=LimbusTeamCodeInput.paste(activity,codeEditor,code);}finally{injecting=false;}
+                    reportInput(dir,id,delivered,true,delivered?"delivered":"team_code_input_failed");scheduled=true;
+                    return;
+                }
+                rejection = "surface_not_ready";
+                SurfaceView surface = surface(LimbusCruiseDisplay.inputRoot(activity));
+                if (surface == null || !surface.isShown() || surface.getWidth() <= 0 || surface.getHeight() <= 0) return;
+                Rect visible = new Rect();
+                if (!surface.getGlobalVisibleRect(visible) || visible.width() != surface.getWidth() || visible.height() != surface.getHeight()) return;
+                if (Math.abs((double)width / height - (double)surface.getWidth() / surface.getHeight()) > .03) return;
+                int[] location = new int[2]; surface.getLocationInWindow(location);
+                float x = location[0] + (float)(target.optDouble("x") * surface.getWidth() / width);
+                float y = location[1] + (float)(target.optDouble("y") * surface.getHeight() / height);
+                if (!Float.isFinite(x) || !Float.isFinite(y) || x < location[0] || y < location[1] ||
+                    x >= location[0]+surface.getWidth() || y >= location[1]+surface.getHeight()) return;
+                final double drag = request.optDouble("dragY",0);
+                final double dragX = request.optDouble("dragX",0);
+                final String purpose=request.optString("purpose");
+                if (purpose.equals("plan_team_paste")) {
+                    rejection="team_code_target_mismatch";
+                    JSONObject team=task.optJSONObject("transferTeamSnapshot");
+                    if(team==null)team=task.optJSONObject("teamSnapshot");
+                    String code=team==null?"":team.optString("team_code","");
+                    JSONArray models=frame.optJSONArray("models");int matches=0;
+                    if(models!=null)for(int i=0;i<models.length();i++) {
+                        JSONObject model=models.optJSONObject(i);
+                        if(model!=null&&model.optString("type").equals("LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup")&&
+                            model.optInt("paste")==target.optInt("id"))matches++;
+                    }
+                    if(matches!=1||code.length()<1||code.length()>8192||!code.matches("[A-Za-z0-9+/=]+"))return;
+                    android.content.ClipboardManager clipboard=activity.getSystemService(android.content.ClipboardManager.class);
+                    if(clipboard==null)return;
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("BYBUS 编队",code));
+                }
+                rejection = "invalid_gesture";
+                final double dragLimit=purpose.equals("plan_theme")&&target.optString("role").equals("mirror_theme")?.70:.35;
+                if(!Double.isFinite(drag)||Math.abs(drag)>dragLimit || (drag!=0 &&
+                    !(purpose.equals("plan_theme")&&target.optString("role").equals("mirror_theme") ||
+                      purpose.equals("plan_scroll_missions")&&path(target).contains("PassMissionRoot") ||
+                      purpose.equals("plan_scroll_formation")&&target.optString("role").equals("formation_team_scroll") ||
+                      purpose.equals("plan_scroll_fusion")&&target.optString("role").equals("fusion_scroll") ||
+                      purpose.equals("plan_scroll_shop")&&target.optString("role").equals("shop_scroll") ||
+                      purpose.equals("plan_scroll_observation")&&target.optString("role").equals("observation_scroll") ||
+                      purpose.equals("plan_scroll_name")&&target.optString("role").equals("formation_name_scroll"))))return;
+                if(!Double.isFinite(dragX)||Math.abs(dragX)>.35 || (dragX!=0 &&
+                    (drag!=0 || !purpose.equals("plan_scroll_daily") || !target.optString("role").equals("daily_scroll"))))return;
+                final boolean dragging=drag!=0||dragX!=0;
+                final float endX=x+(float)dragX*surface.getWidth();
+                if(endX<location[0]||endX>=location[0]+surface.getWidth())return;
+                final float endY=y+(float)drag*surface.getHeight();
+                if(endY<location[1]||endY>=location[1]+surface.getHeight())return;
+                if(purpose.equals("plan_scroll_fusion")||purpose.equals("plan_scroll_observation")||purpose.equals("plan_scroll_shop")) {
+                    String panelType=purpose.equals("plan_scroll_shop")?"Dungeon.Shop.MirrorDungeonShopUIController":
+                        purpose.equals("plan_scroll_observation")?"MainUI.ObservationEgoGiftUI":"EGOGift.EgoGiftCombinePanelUI";
+                    JSONArray models=frame.optJSONArray("models");JSONObject panel=null;
+                    if(models!=null)for(int i=0;i<models.length();i++) {
+                        JSONObject m=models.optJSONObject(i);
+                        if(m!=null&&m.optString("type").equals(panelType)&&m.optInt("scroll")==target.optInt("id")) {
+                            if(panel!=null)return;panel=m;
+                        }
+                    }
+                    if(panel==null||drag==0||dragX!=0)return;
+                    final double destination=target.optDouble("y")+drag*height;
+                    double top=panel.optDouble("scrollTop"),bottom=panel.optDouble("scrollBottom");
+                    if(!Double.isFinite(top)||!Double.isFinite(bottom)||destination<=top||destination>=bottom||
+                        target.optDouble("x")<=panel.optDouble("scrollLeft")||target.optDouble("x")>=panel.optDouble("scrollRight"))return;
+                }
+                final int originalWidth=surface.getWidth(), originalHeight=surface.getHeight();
+                rejection = "expired";
+                if(!LimbusGestureFrames.canBegin(request.optLong("createdAt"),request.optLong("expires"),SystemClock.elapsedRealtime()))return;
+                long downAt = SystemClock.uptimeMillis();
+                rejection = "game_frames_unavailable";
+                final long firstFrame = NativeEngine.nativeLimbusAutomationInputFrame(2000);
+                captureDeferred = true;
+                if(firstFrame < 0) return;
+                final LimbusGestureFrames pacing = new LimbusGestureFrames(downAt, firstFrame, dragging);
+                rejection = "touch_dispatch";
+                MotionEvent down = MotionEvent.obtain(downAt, downAt, MotionEvent.ACTION_DOWN, x, y, 0);
+                down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                boolean accepted;
+                try {
+                    injecting = true;
+                    attempted = true;
+                    accepted = LimbusCruiseDisplay.dispatch(activity,down);
+                } catch (Exception failure) {
+                    cancelTouch(activity,downAt,x,y);
+                    accepted = false;
+                } finally { injecting = false; down.recycle(); }
+                final boolean downAccepted = accepted;
+                scheduled = main.postDelayed(new Runnable() {
+                    float currentX=x, currentY=y;
+                    @Override public void run() {
+                    boolean delivered = false;
+                    boolean finished = true;
+                    boolean released = false;
+                    String reason = "touch_cancelled";
+                    long gameFrame = -1;
+                    try {
+                        JSONObject latest = read(dir, "input.json"), currentTask = read(dir, "cruise.json");
+                        boolean valid;
+                        synchronized (LimbusAutomationGuest.class) {
+                            valid = activityId == activityGeneration && foreground.get() == activity;
+                            if (lastUserInput != null && lastUserInput.optLong("at") >= request.optLong("createdAt")) valid = false;
+                        }
+                        valid = valid && request.optLong("displayEpoch")==LimbusCruiseDisplay.epoch() &&
+                            (!LimbusCruiseDisplay.transitioning() || activity.hasWindowFocus()&&!LimbusCruiseDisplay.owns(activity)) &&
+                            enabled(dir) && inputWindow(activity) && latest != null && id.equals(latest.optString("id")) &&
+                            // expires gated DOWN above. The pacing clock bounds an already-started
+                            // gesture; expiring its queue window must not cancel UP halfway through.
+                            !latest.optBoolean("cancelled") &&
+                            currentTask != null && request.optString("task").equals(currentTask.optString("id")) &&
+                            (currentTask.optString("status").equals("running") || currentTask.optString("status").equals("recovering"));
+                        int[] currentLocation=new int[2];surface.getLocationInWindow(currentLocation);
+                        valid=valid&&surface.isShown()&&surface.getWidth()==originalWidth&&surface.getHeight()==originalHeight&&
+                            currentLocation[0]==location[0]&&currentLocation[1]==location[1]&&
+                            inputPowerReady(activity);
+                        gameFrame=NativeEngine.nativeLimbusAutomationInputFrame(-1);
+                        int action=valid&&downAccepted?pacing.next(SystemClock.uptimeMillis(),gameFrame):LimbusGestureFrames.CANCEL;
+                        if(action==LimbusGestureFrames.WAIT) {finished=!main.postDelayed(this,16);return;}
+                        if(action==LimbusGestureFrames.CANCEL&&valid&&downAccepted)reason="game_frames_stalled";
+                        final boolean moving=action==LimbusGestureFrames.MOVE;
+                        if(dragging&&action!=LimbusGestureFrames.CANCEL) {
+                            currentY=y+(endY-y)*pacing.fraction();
+                            currentX=x+(endX-x)*pacing.fraction();
+                        }
+                        MotionEvent up = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action==LimbusGestureFrames.CANCEL ? MotionEvent.ACTION_CANCEL : moving?MotionEvent.ACTION_MOVE:MotionEvent.ACTION_UP, currentX, currentY, 0);
+                        up.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                        try {
+                            injecting = true;
+                            delivered = LimbusCruiseDisplay.dispatch(activity,up) && downAccepted && valid && action!=LimbusGestureFrames.CANCEL;
+                            released=!moving;
+                            if(delivered)reason="delivered";
+                        }
+                        finally { injecting = false; up.recycle(); }
+                        if(moving&&delivered) {finished=!main.postDelayed(this,16);return;}
+                    } catch (Exception ignored) { }
+                    finally {
+                        if(finished) {
+                            if(!released) {cancelTouch(activity,downAt,currentX,currentY);delivered=false;reason="touch_cancelled";}
+                            NativeEngine.nativeLimbusAutomationInputFrame(0);
+                            reportInput(dir,id,delivered,true,reason,SystemClock.uptimeMillis()-downAt,
+                                gameFrame<0?-1:gameFrame-firstFrame);
+                        }
+                    }
+                    }
+                }, 16);
+                if(!scheduled)cancelTouch(activity,downAt,x,y);
+            } catch (Exception ignored) { }
+            finally {
+                if (!scheduled) {
+                    if(captureDeferred)NativeEngine.nativeLimbusAutomationInputFrame(0);
+                    reportInput(dir, id, false, attempted, rejection);
+                }
+            }
+        });
+    }
+
+    private static void cancelTouch(Activity activity,long downAt,float x,float y) {
+        MotionEvent cancel=MotionEvent.obtain(downAt,SystemClock.uptimeMillis(),MotionEvent.ACTION_CANCEL,x,y,0);
+        cancel.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        try {injecting=true;LimbusCruiseDisplay.dispatch(activity,cancel);} catch(Exception ignored) { }
+        finally {injecting=false;cancel.recycle();}
+    }
+
+    private static void reportInput(File dir, String id, boolean result) {
+        reportInput(dir,id,result,false);
+    }
+    private static void reportInput(File dir, String id, boolean result, boolean attempted) {
+        reportInput(dir,id,result,attempted,result?"delivered":attempted?"touch_cancelled":"cancelled");
+    }
+    private static void reportInput(File dir, String id, boolean result, boolean attempted, String reason) {
+        reportInput(dir,id,result,attempted,reason,-1,-1);
+    }
+    private static void reportInput(File dir, String id, boolean result, boolean attempted, String reason, long touchMillis, long gameFrames) {
+        if(worker.isShutdown())return;
+        try { worker.execute(() -> {
+            try {
+                JSONObject receipt=new JSONObject().put("schema",1).put("id",id)
+                    .put("delivered",result).put("attempted",attempted).put("reason",reason).put("at",SystemClock.elapsedRealtime());
+                if(touchMillis>=0)receipt.put("touchMillis",touchMillis);
+                if(gameFrames>=0)receipt.put("gameFrames",gameFrames);
+                writeFile(dir,"input-result.json",receipt.toString());
+            }
+            catch (Exception ignored) { }
+        }); } catch (java.util.concurrent.RejectedExecutionException ignored) { }
+    }
+
+    private static String path(JSONObject control) {
+        JSONArray names=control.optJSONArray("path");StringBuilder result=new StringBuilder();
+        if(names!=null)for(int i=0;i<names.length();i++){if(i>0)result.append('/');result.append(names.optString(i));}
+        return result.toString();
+    }
+
+    private static SurfaceView surface(View root) {
+        if(root==null)return null;
+        java.util.ArrayDeque<View> pending=new java.util.ArrayDeque<>();pending.add(root);
+        SurfaceView found=null;int seen=0;
+        while(!pending.isEmpty() && ++seen<=256) {
+            View view=pending.removeFirst();
+            if(!view.isShown())continue;
+            if(view instanceof SurfaceView) { if(found!=null)return null;found=(SurfaceView)view; }
+            if(view instanceof ViewGroup) {
+                ViewGroup group=(ViewGroup)view;
+                for(int i=0;i<group.getChildCount();i++)pending.add(group.getChildAt(i));
+            }
+        }
+        return seen>256?null:found;
+    }
+
+    private static void installTouchObserver(Activity activity) {
+        Window window=activity.getWindow();Window.Callback original=window.getCallback();
+        WeakReference<Window.Callback> installed = touchCallbacks.get(activity);
+        if(original==null || (installed != null && installed.get() == original))return;
+        Window.Callback wrapped = (Window.Callback)Proxy.newProxyInstance(Window.Callback.class.getClassLoader(),new Class<?>[]{Window.Callback.class},(proxy,method,args)->{
+            if(method.getName().equals("dispatchTouchEvent") && args!=null && args.length==1 && args[0] instanceof MotionEvent) {
+                MotionEvent event=(MotionEvent)args[0];
+                if(!injecting) {
+                    if(event.getActionMasked()==MotionEvent.ACTION_DOWN)manualTouchActive=true;
+                    else if(event.getActionMasked()==MotionEvent.ACTION_UP) {manualTouchActive=false;recordTouch(activity,event);}
+                    else if(event.getActionMasked()==MotionEvent.ACTION_CANCEL)manualTouchActive=false;
+                }
+            }
+            try {return method.invoke(original,args);}catch(InvocationTargetException e){throw e.getCause();}
+        });
+        window.setCallback(wrapped);
+        originalCallbacks.put(activity, new WeakReference<>(original));
+        touchCallbacks.put(activity, new WeakReference<>(wrapped));
+    }
+
+    private static void recordTouch(Activity activity, MotionEvent event) {
+        try {
+            String payload;
+            synchronized(LimbusAutomationGuest.class){if(foreground.get()!=activity)return;payload=lastPayload;}
+            JSONObject frame=payload==null?null:new JSONObject(payload);
+            SurfaceView surface=surface(activity.getWindow().getDecorView());
+            JSONObject input=new JSONObject().put("at",SystemClock.elapsedRealtime()).put("path","");
+            if(frame!=null && surface!=null && surface.getWidth()>0 && surface.getHeight()>0) {
+                int[] location=new int[2];surface.getLocationInWindow(location);
+                double x=(event.getX()-location[0])*frame.optInt("width")/surface.getWidth();
+                double y=(event.getY()-location[1])*frame.optInt("height")/surface.getHeight();
+                JSONArray controls=frame.optJSONArray("controls");JSONObject selected=null;
+                double threshold=32*activity.getResources().getDisplayMetrics().density;
+                double distance=threshold;
+                if(controls!=null)for(int i=0;i<controls.length();i++) {
+                    JSONObject c=controls.getJSONObject(i);
+                    if(!c.optBoolean("enabled")||!c.optBoolean("located")||!c.optBoolean("centered"))continue;
+                    double d=Math.hypot(c.optDouble("x")-x,c.optDouble("y")-y);
+                    if(d<distance){distance=d;selected=c;}
+                }
+                if(selected!=null)input.put("path",path(selected));
+            }
+            synchronized(LimbusAutomationGuest.class){lastUserInput=input;}
+        }catch(Exception ignored){ }
+    }
+
+    private static void writeStatus(String status) {
+        File dir;
+        synchronized (LimbusAutomationGuest.class) {dir=directory;}
+        if (dir != null) try {
+            JSONObject state=new JSONObject().put("schema",1).put("status",status);
+            File previous=new File(dir,"snapshot.json");
+            if(previous.isFile() && previous.length()<512*1024) {
+                state=new JSONObject(new String(new AtomicFile(previous).readFully(),StandardCharsets.UTF_8));
+                state.put("status",status);
+            }
+            Activity activity=foreground.get();
+            state.put("focused",activity!=null&&activity.hasWindowFocus());
+            state.put("privateDisplay",LimbusCruiseDisplay.owns(activity));
+            state.put("displayTransition",LimbusCruiseDisplay.transitioning());
+            state.put("displayState",LimbusCruiseDisplay.status());
+            state.put("displayEpoch",LimbusCruiseDisplay.epoch());
+            write(dir,state.put("receivedElapsed",SystemClock.elapsedRealtime()).toString());
+        } catch (Exception ignored) { }
+    }
+    private static String savedFormations;
+    private static String savedInventory;
+    private static void saveInventory(File dir,JSONObject frame) throws Exception {
+        JSONObject inventory=frame.optJSONObject("inventory");
+        if(!LimbusInventoryCache.canSave(inventory))return;
+        String content=inventory.toString();
+        if(content.length()>128*1024)return;
+        if(content.equals(savedInventory)&&new File(dir,"inventory.json").isFile())return;
+        writeFile(dir,"inventory.json",new JSONObject().put("schema",1).put("capturedAt",System.currentTimeMillis())
+            .put("inventory",inventory).toString());
+        savedInventory=content;
+    }
+    private static String savedFormationNames;
+    private static void saveFormations(File dir,JSONObject frame) throws Exception {
+        org.json.JSONArray rows=frame.optJSONArray("formations");
+        if(rows==null||rows.length()<1||rows.length()>40)return;
+        org.json.JSONArray clean=new org.json.JSONArray();
+        java.util.HashSet<Integer> ids=new java.util.HashSet<>();
+        for(int i=0;i<rows.length();i++) {
+            JSONObject row=rows.optJSONObject(i);if(row==null)return;
+            int id=row.optInt("id",-1);String code=row.optString("code"),name=row.optString("name");
+            if(id<0||id>=40||!ids.add(id)||code.isEmpty()||code.length()>8192||name.length()>160)return;
+            JSONObject item=new JSONObject().put("id",id).put("code",code).put("name",name);
+            if(row.has("current"))item.put("current",row.getBoolean("current"));
+            if(row.has("empty"))item.put("empty",row.getBoolean("empty"));
+            if(row.has("defaultCode")&&row.optString("defaultCode").length()<=8192)item.put("defaultCode",row.getString("defaultCode"));
+            JSONArray nameParts=row.optJSONArray("nameParts");
+            if(nameParts!=null&&nameParts.length()<=12)item.put("nameParts",nameParts);
+            clean.put(item);
+        }
+        JSONObject names=frame.optJSONObject("formationNames");
+        String namesText=names==null?null:names.toString();
+        if(namesText!=null&&namesText.length()<=128*1024&&
+            (!namesText.equals(savedFormationNames)||!new File(dir,"formation-names.json").isFile())) {
+            writeFile(dir,"formation-names.json",new JSONObject().put("schema",1).put("catalog",names).toString());
+            savedFormationNames=namesText;
+        }
+        String content=clean.toString();
+        if(content.equals(savedFormations)&&new File(dir,"formations.json").isFile())return;
+        writeFile(dir,"formations.json",new JSONObject().put("schema",1)
+                .put("capturedAt",System.currentTimeMillis()).put("formations",clean).toString());
+        savedFormations=content;
+    }
+    private static void write(File dir,String text) throws Exception {
+        writeFile(dir,"snapshot.json",text);
+    }
+    private static void writeFile(File dir,String name,String text) throws Exception {
+        if (!dir.isDirectory() && !dir.mkdirs()) return;
+        AtomicFile output = new AtomicFile(new File(dir,name));
+        FileOutputStream stream=null;
+        try {
+            stream=output.startWrite();stream.write(text.getBytes(StandardCharsets.UTF_8));output.finishWrite(stream);
+        } catch (Exception e) {output.failWrite(stream);throw e;}
+    }
+}

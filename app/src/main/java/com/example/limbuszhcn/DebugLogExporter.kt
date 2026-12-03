@@ -28,10 +28,17 @@ internal class DebugLogExporter(private val context: Context) {
     ): File {
         val outputDirectory = File(context.filesDir, "diagnostics").apply {
             require(isDirectory || mkdirs()) { "无法创建诊断目录" }
-            listFiles()?.filter { it.name.startsWith(FILE_PREFIX) }?.forEach(File::delete)
+            listFiles()?.filter { DiagnosticArchiveName.accepts(it.name) }?.forEach(File::delete)
         }
         val stamp = LocalDateTime.now().format(FILE_STAMP)
-        val output = File(outputDirectory, "$FILE_PREFIX$stamp.zip")
+        val gameVersion=if(containerStatus.gameImported)runCatching {
+            com.lody.virtual.client.ipc.VPackageManager.get().getPackageInfo(LocalContainerRuntime.GAME_PACKAGE,0,0)
+                ?.takeIf {info->
+                    (if(Build.VERSION.SDK_INT>=28)info.longVersionCode else info.versionCode.toLong())==containerStatus.importedVersionCode
+                }?.versionName
+        }.getOrNull() else null
+        val output = File(outputDirectory,DiagnosticArchiveName.create(BuildConfig.VERSION_NAME,BuildConfig.VERSION_CODE,
+            gameVersion,containerStatus.importedVersionCode,stamp))
         val captureStarted = Instant.now()
         ZipOutputStream(BufferedOutputStream(FileOutputStream(output))).use { zip ->
             zip.writeText("README.txt", README)
@@ -495,7 +502,6 @@ internal class DebugLogExporter(private val context: Context) {
         private val exportLogReader = BoundedDiagnosticRead()
         private val startupLogReader = BoundedDiagnosticRead()
         private val javaFaultLogReader = BoundedDiagnosticRead()
-        private const val FILE_PREFIX = "limbus-diagnostics-"
         private const val MAX_ARCHIVE_BYTES = 8L * 1024L * 1024L
         private const val MAX_LOGCAT_BYTES = 3 * 1024 * 1024
         private const val MAX_PERSISTENT_LOG_BYTES = 768 * 1024

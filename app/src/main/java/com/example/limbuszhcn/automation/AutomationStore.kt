@@ -1,0 +1,239 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
+
+internal data class AutomationProfile(val id: String, val name: String, val kind: AalcImportKind,
+    val addedAt: Long, val configuration: JSONObject, val warnings: List<String>) {
+    val remark: String get() = configuration.optString(CruiseTeamLabels.KEY).trim()
+    val displayName: String get() = remark.ifEmpty { name }
+}
+
+internal class AutomationStore(private val directory: File) {
+    fun profiles(): List<AutomationProfile> = synchronized(lock) {
+        val saved = read("profiles.json")?.optJSONArray("profiles")?.let { array -> (0 until array.length()).map { i ->
+            val obj = array.getJSONObject(i)
+            AutomationProfile(obj.getString("id"), obj.getString("name"), AalcImportKind.valueOf(obj.getString("kind")),
+                obj.getLong("addedAt"), obj.getJSONObject("configuration"), obj.getJSONArray("warnings").let { a -> (0 until a.length()).map(a::getString) })
+        } } ?: emptyList()
+        // Older builds persisted loading placeholders as names. Repair those records
+        // even when the captured-at stamp has not changed since the last sync.
+        val repaired = saved.map { FormationNames.recover(it, null) }
+        if (repaired != saved) saveProfiles(repaired)
+        repaired
+    }
+    fun recoverNames(catalog: FormationNameCatalog?) = synchronized(lock) {
+        val saved = profiles()
+        val repaired = saved.map { FormationNames.recover(it, catalog) }
+        if (repaired != saved) saveProfiles(repaired)
+    }
+    fun updateRemark(id: String, value: String): AutomationProfile = synchronized(lock) {
+        val saved = profiles()
+        val current = requireNotNull(saved.firstOrNull { it.id == id }) { "队伍已被删除" }
+        val copy = JSONObject(current.configuration.toString())
+        CruiseTeamLabels.set(copy, value)
+        current.copy(configuration = copy).also { updated ->
+            saveProfiles(saved.map { if (it.id == id) updated else it })
+        }
+    }
+    fun import(value: AalcImportResult, now: Long = System.currentTimeMillis(), forceNew:Boolean=false): AutomationProfile = synchronized(lock) {
+        val existing = profiles()
+        val fingerprint = AutomationImportIdentity.fingerprint(value.kind, value.data)
+        if(!forceNew)AutomationImportIdentity.duplicate(existing,value)?.let { return@synchronized it }
+        require(existing.size < 100) { "最多保存 100 份配置" }
+        val names = existing.map { it.name }.toSet()
+        var name = value.title; var index = 2
+        while(name in names) name = "${value.title} ${index++}"
+        val config=JSONObject(value.data.toString()).put("_importFingerprint",fingerprint)
+        // External files cannot claim a binding to this device's game slots.
+        fun unbind(value:JSONObject) {
+            value.keys().asSequence().toList().filter{it.startsWith("_game")||it.startsWith("_pending")}.forEach(value::remove)
+        }
+        unbind(config)
+        config.optJSONObject("teams")?.let {teams->teams.keys().forEach {key->teams.optJSONObject(key)?.let(::unbind)}}
+        // Portable requested names are distinct from another device's slot binding.
+        // The live game catalog is checked again before the normal rename UI is used.
+        config.optJSONArray("_bybus_name_parts")?.let {
+            config.put("_pendingGameNameParts",CruiseConfigExport.nameParts(it)).put("_pendingNameDisplay",name)
+        }
+        if(value.kind!=AalcImportKind.ThemeWeights)config.put("_gameCreatePending",true).put("_importTitle",name)
+        val profile = AutomationProfile(UUID.randomUUID().toString(), name, value.kind, now,config,value.warnings)
+        if(value.kind!=AalcImportKind.ThemeWeights)config.put("_importTemplateCode",CruiseTeams.resolve(profile).optString("team_code"))
+        saveProfiles(existing + profile); profile
+    }
+    fun delete(id: String) = synchronized(lock) { saveProfiles(profiles().filterNot { it.id == id }) }
+    // Formation content is durable data, not an input observation. Uptime/15-minute leases
+    // only apply to touch dispatch; applying a saved team is verified again inside the game.
+    fun savedGameTeams(): JSONArray? = synchronized(lock) {
+        read("formations.json")?.optJSONArray("formations")?.takeIf { it.length() in 1..40 }
+            ?: read("snapshot.json")?.optJSONArray("formations")?.takeIf { it.length() in 1..40 }
+    }
+    fun clearTeams() = synchronized(lock) {saveProfiles(profiles().filter{it.kind==AalcImportKind.ThemeWeights})}
+    fun forgetTeams() = synchronized(lock) {
+        for(name in listOf("formations.json","formation-names.json")) {
+            val file=File(directory,name)
+            check(!file.exists()||file.delete()){ "无法清除已保存的编队记录" }
+        }
+        read("snapshot.json")?.let {it.remove("formations");it.remove("formationNames");write("snapshot.json",it)}
+    }
+    fun syncGameTeams(rows:org.json.JSONArray,now:Long=System.currentTimeMillis()):Int = synchronized(lock) {
+        require(rows.length() in 1..40) {"尚未读到游戏内编队，请先进入游戏首页"}
+        val incoming=(0 until rows.length()).mapNotNull {i->
+            val row=rows.getJSONObject(i);val slot=row.optInt("id",-1);val code=row.optString("code")
+            val formation=(FormationCode.read(code) as? FormationRead.Known)?.formation
+            if(slot !in 0..39 || formation==null || formation.active.isEmpty() || (row.optBoolean("empty")&&!row.optBoolean("current")))null else Triple(slot,code,
+                row.optString("name").trim().take(160))
+        }
+        require(incoming.map{it.first}.distinct().size==incoming.size&&incoming.isNotEmpty()) {"游戏内没有可用的参战编队"}
+        val all=profiles().toMutableList()
+        for((slot,code) in incoming) {
+            // A newly imported slot may be visible before its creator saves the binding.
+            // Leave that reservation to the transfer reconciler instead of adding a second profile.
+            if(all.any{it.configuration.optBoolean("_gameCreatePending")&&
+                    it.configuration.optInt("_gameTargetId",-1)==slot})continue
+            // Several task presets may deliberately reuse one game formation.
+            // Merge the observed edit into each preset's own requested roster.
+            val indices=all.indices.filter{all[it].configuration.optInt("_gameFormationId",-1)==slot}.ifEmpty{listOf(-1)}
+            for(index in indices) {
+            val old=all.getOrNull(index)
+            val config=old?.configuration?.let{JSONObject(it.toString())}?:JSONObject()
+            CruiseTeamChanges.capture(config,old,code,now)
+            val row=(0 until rows.length()).map{rows.getJSONObject(it)}.first{it.optInt("id")==slot}
+            val name=FormationNames.resolve(row,old)
+            config.put(FormationNames.UNAVAILABLE,FormationNames.needsRecovery(row,old))
+            row.optJSONArray("nameParts")?.let {config.put("_gameNameParts",it)}
+            config.put("_gameName",name)
+            config.remove("_gameCreatePending")
+            val displayed=if(old!=null&&config.has(CruiseTeamChanges.RESTORE))CruiseTeams.resolve(old).getString("team_code")
+                else if(old!=null&&config.has("_importTemplateCode"))CruiseInventory.merge(
+                CruiseTeams.resolve(old).optString("team_code"),config.optString("_gameCode"),code) else code
+            config.put("_gameFormationId",slot).put("_gameSyncedAt",now).put("remark_name",name).put("_gameCode",code)
+                .put("team_number",slot+1)
+            setTeamCode(config,old?.kind?:AalcImportKind.Team,displayed)
+            val profile=AutomationProfile(old?.id?:UUID.randomUUID().toString(),name,old?.kind?:AalcImportKind.Team,
+                old?.addedAt?:now,config,old?.warnings?:emptyList())
+            CruiseTeams.resolve(profile)
+                if(index>=0)all[index]=profile else all.add(profile)
+            }
+        }
+        require(all.size<=100){"队伍已满，请先删除不再使用的配置"}
+        saveProfiles(all);incoming.size
+    }
+    fun chooseGameChange(id:String,expected:String,restore:Boolean):AutomationProfile=synchronized(lock) {
+        val all=profiles();val old=requireNotNull(all.firstOrNull{it.id==id}){"队伍已删除"}
+        val config=JSONObject(old.configuration.toString())
+        val change=requireNotNull(config.optJSONObject(CruiseTeamChanges.SAVED)){"编队提醒已处理"}
+        require(change.getString("current")==expected){"游戏编队又有变动，请重新查看"}
+        if(restore) {
+            CruiseTeamChanges.restoreTeam(teamObject(config,old.kind),change.getJSONObject("savedTeam"))
+            config.put(CruiseTeamChanges.RESTORE,expected)
+        } else {
+            val team=teamObject(config,old.kind)
+            CruiseTeamChanges.putCode(team,expected)
+            team.remove("_requestedCode")
+        }
+        config.remove(CruiseTeamChanges.SAVED)
+        val updated=old.copy(configuration=config)
+        saveProfiles(all.map{if(it.id==id)updated else it});updated
+    }
+    fun update(id:String,name:String,team:JSONObject,plan:CruisePlanSettings,catalog:FormationNameCatalog?=null):AutomationProfile = synchronized(lock) {
+        val all=profiles();val current=requireNotNull(all.firstOrNull{it.id==id}) { "队伍已被删除" }
+        require(name==current.name) { "队伍名称只能选择游戏内词条" }
+        val pending=team.optJSONArray("_pendingGameNameParts")
+        if(pending!=null&&pending.toString()!=current.configuration.optJSONArray("_pendingGameNameParts")?.toString())
+            requireNotNull(catalog){"请先同步游戏名称词条"}.validate(FormationNameCatalog.parts(pending))
+        val copy=JSONObject(current.configuration.toString())
+        val replacement=JSONObject(team.toString()).apply { remove("profileId");remove("profileName");remove(CruiseTeamLabels.KEY);put("remark_name",name.trim()) }
+        if(current.kind==AalcImportKind.Configuration) {
+            val teams=copy.getJSONObject("teams")
+            val key=copy.optJSONArray("teams_active_queue")?.opt(0)?.toString()?:teams.keys().next()
+            teams.put(key,replacement)
+        } else { copy.keys().asSequence().toList().forEach(copy::remove);replacement.keys().forEach {copy.put(it,replacement.get(it))} }
+        // Editor snapshots omit some local-only bookkeeping. Editing task options must
+        // not discard a reserved game slot or turn an in-flight import into a new import.
+        current.configuration.keys().asSequence().filter{it.startsWith("_game")||it.startsWith("_import")}.forEach {
+            copy.put(it,current.configuration.get(it))
+        }
+        copy.put("_bybus_team_plan",JSONObject().put("strategy",plan.strategy.json())
+            .put("battleOptions",plan.battleOptions.json()))
+        CruiseTeamLabels.set(copy,team.optString(CruiseTeamLabels.KEY,current.remark))
+        if(pending!=null) {
+            copy.put("_pendingGameNameParts",pending)
+            catalog?.let{copy.put("_pendingNameDisplay",it.display(FormationNameCatalog.parts(pending)))}
+        } else {copy.remove("_pendingGameNameParts");copy.remove("_pendingNameDisplay")}
+        val updated=current.copy(name=name.trim(),configuration=copy)
+        CruiseTeams.resolve(updated)
+        saveProfiles(all.map{if(it.id==id)updated else it});updated
+    }
+    fun reserve(id:String,slot:Int,code:String)=synchronized(lock) {
+        require(slot in 0..39)
+        val all=profiles();val old=requireNotNull(all.firstOrNull{it.id==id})
+        val copy=JSONObject(old.configuration.toString()).put("_gameTargetId",slot).put("_gameTargetBeforeCode",code)
+        saveProfiles(all.map{if(it.id==id)old.copy(configuration=copy) else it})
+    }
+    fun bind(id:String,row:JSONObject):AutomationProfile=synchronized(lock) {
+        val all=profiles();val old=requireNotNull(all.firstOrNull{it.id==id})
+        val copy=JSONObject(old.configuration.toString());val slot=row.getInt("id");require(slot in 0..39)
+        val name=FormationNames.resolve(row,old)
+        copy.put(FormationNames.UNAVAILABLE,FormationNames.needsRecovery(row,old)).put("remark_name",name)
+        copy.put("_gameFormationId",slot).put("_gameName",name).put("_gameCode",row.getString("code"))
+            .put("_gameNameParts",row.optJSONArray("nameParts")?:JSONArray()).put("_gameSyncedAt",System.currentTimeMillis())
+        copy.remove("_gameCreatePending")
+        copy.remove(CruiseTeamChanges.RESTORE)
+        copy.remove("_gameTargetId");copy.remove("_gameTargetBeforeCode")
+        if(!copy.has("_importTemplateCode"))setTeamCode(copy,old.kind,row.getString("code"))
+        val requested=copy.optJSONArray("_pendingGameNameParts")
+        if(requested!=null&&requested.toString()==row.optJSONArray("nameParts")?.toString()) {
+            copy.remove("_pendingGameNameParts");copy.remove("_pendingNameDisplay")
+        }
+        val updated=old.copy(name=name,configuration=copy)
+        saveProfiles(all.map{if(it.id==id)updated else it});updated
+    }
+    private fun saveProfiles(profiles: List<AutomationProfile>) = write("profiles.json", JSONObject().put("schema", 1)
+        .put("profiles", JSONArray(profiles.map { p -> JSONObject().put("id", p.id).put("name", p.name)
+            .put("kind", p.kind.name).put("addedAt", p.addedAt).put("configuration", p.configuration).put("warnings", JSONArray(p.warnings)) })))
+    private fun teamObject(config:JSONObject,kind:AalcImportKind):JSONObject = if(kind==AalcImportKind.Configuration) {
+            val teams=config.getJSONObject("teams")
+            val key=config.optJSONArray("teams_active_queue")?.opt(0)?.toString()?:teams.keys().next()
+            teams.getJSONObject(key)
+        } else config
+    private fun setTeamCode(config:JSONObject,kind:AalcImportKind,code:String) {
+        teamObject(config,kind).put("team_code",code).put("use_team_code",true)
+    }
+    fun read(name: String): JSONObject? = synchronized(lock) {
+        check(name in ALLOWED)
+        val file = File(directory, name)
+        if (!file.isFile) return@synchronized null
+        require(file.length() <= 4L * AalcImport.MAX_BYTES) { "任务存档过大" }
+        JSONObject(file.readText(Charsets.UTF_8)).also { require(it.optInt("schema") == 1) { "任务存档版本不支持" } }
+    }
+    fun write(name: String, value: JSONObject):Unit = synchronized(lock) {
+        check(name in ALLOWED)
+        require(value.optInt("schema") == 1)
+        val previous=if(name=="cruise.json")read(name) else null
+        if(name=="cruise.json")CruiseHistory.track(previous,value,System.currentTimeMillis())
+        check(directory.isDirectory || directory.mkdirs()) { "无法保存自动化配置" }
+        val target = File(directory, name).toPath()
+        val temp = File(directory, "$name.pending")
+        val bytes = value.toString().toByteArray(Charsets.UTF_8)
+        require(bytes.size <= 4 * AalcImport.MAX_BYTES)
+        java.io.FileOutputStream(temp).use { it.write(bytes); it.fd.sync() }
+        Files.move(temp.toPath(), target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        if(name=="cruise.json")runCatching {
+            var history=read(CruiseHistory.FILE)
+            if(previous!=null&&previous.optString("id")!=value.optString("id"))
+                CruiseHistory.update(history,previous,System.currentTimeMillis())?.let{history=it;write(CruiseHistory.FILE,it)}
+            CruiseHistory.update(history,value,System.currentTimeMillis())?.let{write(CruiseHistory.FILE,it)}
+        }.onFailure {android.util.Log.w("BybusCruise","Task history could not be saved: "+it.javaClass.simpleName)}
+        Unit
+    }
+    companion object {
+        private val lock = Any()
+        private val ALLOWED = setOf("profiles.json", "task.json", "observe.json", "plan.json", "snapshot.json",
+            "cruise.json", "task-history.json", "input.json", "input-result.json", "routes.json", "enabled.json", "display-command.json", "window.json", "formations.json", "formation-names.json", "daily-catalog.json", "inventory.json", "observation-catalog.json")
+    }
+}
