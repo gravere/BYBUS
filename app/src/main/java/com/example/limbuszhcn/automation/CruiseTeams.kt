@@ -35,6 +35,9 @@ internal object CruiseTeams {
         if(!copy.has("shop_strategy"))copy.put("shop_strategy",0)
         if(before.system!=plan.strategy.system || source.has("team_system"))
             copy.put("team_system",plan.strategy.system.aalc.coerceAtLeast(0))
+        if(before.selectedSystems!=plan.strategy.selectedSystems)MirrorSystem.entries.filter{it!=MirrorSystem.Any}.forEach {
+            copy.put("system_${it.name.lowercase()}",it in plan.strategy.selectedSystems)
+        }
         copy.put("do_not_buy",!plan.strategy.buy)
         if(before.fusion!=plan.strategy.fusion) copy
             .put("shop_strategy",plan.strategy.fusion.aalcShopStrategy())

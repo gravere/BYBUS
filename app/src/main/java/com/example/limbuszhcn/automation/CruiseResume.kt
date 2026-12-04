@@ -5,14 +5,14 @@ import org.json.JSONObject
 
 /** Re-enter the saved job from live controls. Navigation is not evidence of a purchase/result. */
 internal object CruiseResume {
-    private val navigationPurposes = setOf("recover", "plan_navigate", "plan_team_select", "plan_scroll_formation", "plan_notice", "plan_login", "plan_counter", "plan_level_notice", "plan_scroll_fusion", "plan_scroll_observation", "plan_scroll_shop", CruisePopups.ACK, CruisePopups.RECONNECT)
+    private val navigationPurposes = setOf("recover", "plan_navigate", "plan_team_select", "plan_scroll_formation", "plan_notice", "plan_login", "plan_counter", "plan_level_notice", "plan_scroll_fusion", "plan_scroll_observation", "plan_scroll_shop", "plan_scroll_daily", CruisePopups.ACK, CruisePopups.RECONNECT)
     private val transient = listOf("planNavigation", "navigationRetry", "recoveryFrom", "resumeNavigation",
-        "resumeScene", "jobScene", "jobSceneSince", "jobGeneration", "eventState", "eventSince",
+        "resumeScene", "jobScene", "jobSceneSince", "jobGeneration", "jobFrameAt", "eventState", "eventSince",
         "eventGeneration", "dailyCounterState", "dailyScrollState", "teamReveal", "teamCodeInput",
         "priceWaitAt", "descriptionSignature", "descriptionSent", "manualScene", "manualSince",
         "levelNotice", "levelNoticeAt", "planWait", "unknownBattlePopup", "unknownBattlePopupAt")
 
-    fun begin(s: JSONObject, f: CruiseFrame, receipt: JSONObject?, now: Long): Boolean {
+    fun begin(s: JSONObject, f: CruiseFrame, receipt: JSONObject?, now: Long, automatic:Boolean=false): Boolean {
         if (!CruiseReceipts.settle(s, receipt)) {
             val pending = s.getJSONObject("pending")
             val purpose = pending.optString("purpose")
@@ -21,6 +21,7 @@ internal object CruiseResume {
             // Resource operations have their own before/after journal. Hand them back to
             // its reconciler, never fabricate an input receipt or remove that journal.
             val journal = when (purpose) {
+                "plan_daily_skip" -> s.has("dailySkipTx")
                 "plan_supply_module","plan_supply_box","plan_supply_lunacy" -> s.optJSONObject("supplyTransaction")?.optString("kind")==purpose.removePrefix("plan_supply_")
                 "plan_refill" -> s.optJSONObject("planTransaction")?.optString("kind") == "refill"
                 "plan_module" -> s.optJSONObject("planTransaction")?.optString("kind") == "module"
@@ -42,7 +43,7 @@ internal object CruiseResume {
         }
         val previousPid = s.optJSONObject("checkpoint")?.optInt("pid") ?: f.pid
         transient.forEach(s::remove)
-        CruisePopups.resumed(s,now)
+        if(!automatic)CruisePopups.resumed(s,now)
         // Keep the import confirmation journal. Its result is reconciled against the
         // same saved slot; resuming is not permission to submit a second import.
         s.optJSONObject("teamApplyWait")?.let {

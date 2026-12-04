@@ -26,6 +26,7 @@ internal class CruiseSettings(private val context: Context) {
         set(value) {
             CruiseRuntimeGate.write(context, value)
             preferences.edit().putBoolean("enabled", value).apply()
+            if(value) CruiseService.keepEnabled(context) else CruiseService.end(context)
         }
     var acknowledged: Boolean
         get() = preferences.getBoolean("risk_acknowledged", false)
@@ -72,7 +73,7 @@ internal class CruiseSettings(private val context: Context) {
             }
             Switch(checked = enabled, onCheckedChange = { on ->
                 if (on && !settings.acknowledged) confirm = true
-                else { settings.enabled = on; if (!on) CruiseService.end(context) }
+                else settings.enabled = on
             }, modifier = Modifier.padding(end = 16.dp))
         }
     }

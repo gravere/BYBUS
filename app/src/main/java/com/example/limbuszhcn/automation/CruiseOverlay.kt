@@ -36,23 +36,23 @@ internal class CruiseOverlay(private val context:Context) {
     fun update(state:JSONObject,visible:Boolean=gameVisible) {
         task=state
         gameVisible=visible
-        if(!prefs.getBoolean("overlay_enabled",true)||!Settings.canDrawOverlays(context)||
-            state.optString("status") in setOf("done","ended")) {close();return}
+        if(!CruiseSettings(context).enabled||!prefs.getBoolean("overlay_enabled",true)||!Settings.canDrawOverlays(context)) {close();return}
         if(!visible){setVisible(false);return}
         val metrics=android.util.DisplayMetrics().also {wm.defaultDisplay.getRealMetrics(it)}
         screenW=metrics.widthPixels;screenH=metrics.heightPixels
         val collapsed=prefs.getBoolean("overlay_collapsed",false)
         val edge=prefs.getString("overlay_dock","auto")?:"auto"
         val horizontal=CruiseOverlayPlacement.horizontal(edge,screenW,screenH)
-        val key="$screenW/$screenH/$collapsed/$edge/$details"
+        val active=CruiseRecovery.unfinished(state)
+        val key="$screenW/$screenH/$collapsed/$edge/$details/$active"
         if(root==null||layoutKey!=key) {layoutKey=key;create(collapsed,horizontal)}
         setVisible(true)
-        val headline=if(collapsed) "巡航" else if(state.optString("status")=="paused")"巡航已暂停"
+        val headline=if(collapsed) "巡航" else if(!active)"巡航待命" else if(state.optString("status")=="paused")"巡航已暂停"
             else CruiseProgress.location(state)?:CruisePlanRunner.progress(state)?:
                 if(state.optString("status")=="waiting")"准备进入游戏" else "巡航进行中"
         title?.setChangedText(headline)
         badge?.update(state)
-        subtitle?.setChangedText(state.optString("label","准备中"))
+        subtitle?.setChangedText(if(active)state.optString("label","准备中") else "选择配置，开始下一次任务")
         updateDetails(state)
         toggle?.apply {
             action=if(state.optString("status")=="paused")"play" else "pause"
@@ -105,7 +105,12 @@ internal class CruiseOverlay(private val context:Context) {
         if(!collapsed) {subtitle=text("准备中",12f).apply{setTextColor(0xFF56675F.toInt());setPadding(0,dp(5),0,0)};info.addView(subtitle)}
         bar.addView(info,if(horizontal||collapsed||details)LinearLayout.LayoutParams(0,-2,1f) else LinearLayout.LayoutParams(-1,-2))
         info.contentDescription="查看巡航任务进度"
-        info.setOnClickListener {savePosition();details=if(collapsed)false else !details;prefs.edit().putBoolean("overlay_collapsed",false).apply();task?.let{update(it)}}
+        info.setOnClickListener {
+            savePosition()
+            details=if(collapsed)!CruiseRecovery.unfinished(task) else !details
+            prefs.edit().putBoolean("overlay_collapsed",false).apply()
+            task?.let{update(it)}
+        }
         var downX=0f;var downY=0f;var x=0;var y=0;var dragging=false
         info.setOnTouchListener {v,event->
             val p=params?:return@setOnTouchListener false
@@ -125,21 +130,36 @@ internal class CruiseOverlay(private val context:Context) {
         }
         if(!collapsed) {
             val actions=LinearLayout(context).apply {orientation=if(horizontal||details)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL;gravity=Gravity.CENTER}
+            if(CruiseRecovery.unfinished(task)) {
             toggle=button("pause","暂停巡航") {task?.let {if(it.optString("status")=="paused") {
                 if(!CruiseService.resume(context))Toast.makeText(context,"游戏画面尚未就绪，请先返回游戏",Toast.LENGTH_SHORT).show()
             } else CruiseService.pause(context,"已暂停")}}
             actions.addView(toggle)
             actions.addView(button("stop","结束巡航"){CruiseService.end(context) })
+            }
             actions.addView(button(CruiseOverlayPlacement.arrow(prefs.getString("overlay_dock","auto")?:"auto",false),"收起巡航状态条"){savePosition();details=false;prefs.edit().putBoolean("overlay_collapsed",true).apply();task?.let{update(it)}})
             bar.addView(actions)
         }
         detailList=null;detailKey=""
         if(details&&!collapsed) {
             val list=LinearLayout(context).apply {orientation=LinearLayout.VERTICAL;setPadding(dp(4),dp(8),dp(4),dp(4))}
-            val scroll=ScrollView(context).apply {isFillViewport=false;addView(list);isVerticalScrollBarEnabled=false}
+            val content=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;addView(list)}
+            val scroll=ScrollView(context).apply {isFillViewport=false;addView(content);isVerticalScrollBarEnabled=false}
             val count=task?.let{CruiseProgress.tasks(it).size}?:1
-            box.addView(scroll,LinearLayout.LayoutParams(-1,minOf(dp(count*56+12),(screenH*.45).toInt())))
+            box.addView(scroll,LinearLayout.LayoutParams(-1,minOf(dp(count*56+220),(screenH-dp(110)).coerceAtLeast(dp(100)))))
             detailList=list
+            fun menu(label:String,danger:Boolean=false,action:()->Unit) {
+                val row=text(label,14f).apply {
+                    gravity=Gravity.CENTER;setTextColor(if(danger)0xFFB33D38.toInt() else ink)
+                    background=GradientDrawable().apply{cornerRadius=dp(14).toFloat();setColor(if(danger)0x0FB33D38 else 0x121E493C)}
+                    setOnClickListener{action()}
+                }
+                content.addView(row,LinearLayout.LayoutParams(-1,dp(46)).apply{topMargin=dp(6)})
+            }
+            menu("选择任务配置") {openTasks(true)}
+            menu("任务设置") {openTasks(false)}
+            menu("隐藏悬浮窗") {prefs.edit().putBoolean("overlay_enabled",false).apply();close()}
+            menu("关闭巡航",true) {CruiseSettings(context).enabled=false;close()}
         }
         val p=WindowManager.LayoutParams(width,-2,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
@@ -159,6 +179,10 @@ internal class CruiseOverlay(private val context:Context) {
             }
             runCatching{wm.updateViewLayout(box,p)}
         }}
+    }
+    private fun openTasks(presets:Boolean) {
+        context.startActivity(Intent(context,AutomationActivity::class.java).putExtra("tab",0).putExtra("presets",presets)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
     }
     private fun updateDetails(state:JSONObject) {
         val list=detailList?:return

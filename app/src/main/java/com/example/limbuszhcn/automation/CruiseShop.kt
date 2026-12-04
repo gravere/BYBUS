@@ -17,7 +17,7 @@ internal object CruiseShop {
             it.optInt("price").toLong()+strategy.reserve<=balance.toLong()&&
             spent.toLong()+it.optInt("price")<=strategy.spendLimit&&
             (it.optInt("gift") in strategy.purchasePriority||it.optInt("gift") in strategy.preferredGifts||
-                it.optString("keyword")==if(strategy.system==MirrorSystem.Any)"None" else strategy.system.keyword)}
+                strategy.accepts(it.optString("keyword")))}
         .sortedWith(compareBy<JSONObject>{strategy.purchasePriority.indexOf(it.optInt("gift")).takeIf{rank->rank>=0}?:Int.MAX_VALUE}
             .thenByDescending{it.optInt("gift") in strategy.preferredGifts}.thenByDescending{it.optInt("tier")}.thenBy{it.optInt("price")}).firstOrNull()
 
@@ -36,14 +36,14 @@ internal object CruiseShop {
                 val needed=(0 until ids.length()).map{ids.optInt(it)}
                 val chosen=mutableListOf<JSONObject>()
                 for(id in needed){val slot=eligible.firstOrNull{it.optInt("gift")==id&&it !in chosen&&
-                    (strategy.system==MirrorSystem.Any||it.optString("keyword") in setOf(strategy.system.keyword,"None"))}?:break;chosen+=slot}
+                    (strategy.selectedSystems.isEmpty()||it.optString("keyword") in strategy.keywords+"None")}?:break;chosen+=slot}
                 if(chosen.size==needed.size)return chosen
             }
             if(strategy.fusion==FusionPolicy.Fixed)return emptyList()
         }
         if(strategy.fusion==FusionPolicy.Off)return emptyList()
         return eligible.filter {it.optInt("tier") in 1..2&&
-            (strategy.fusion==FusionPolicy.Aggressive||it.has("keyword")&&(strategy.system==MirrorSystem.Any||it.optString("keyword")!=strategy.system.keyword))}
+            (strategy.fusion==FusionPolicy.Aggressive||it.has("keyword")&&(strategy.selectedSystems.isEmpty()||it.optString("keyword") !in strategy.keywords))}
             .sortedBy{it.optInt("tier")}.take(minOf(3,maximum)).takeIf{it.size>=2}.orEmpty()
     }
 
@@ -257,7 +257,7 @@ internal object CruiseShop {
                 return CruisePlanRunner.stop(s,"合成材料或额外消耗未能核对，未确认")
             if(tx.has("expectedResult")&&panel.optInt("resultId")!=tx.getInt("expectedResult"))
                 return CruisePlanRunner.stop(s,"当前游戏未确认这份固定配方，未消耗材料")
-            if(tx.has("expectedResult")&&strategy.system!=MirrorSystem.Any&&panel.optString("resultKeyword")!=strategy.system.keyword)
+            if(tx.has("expectedResult")&&strategy.selectedSystems.isNotEmpty()&&panel.optString("resultKeyword") !in strategy.keywords)
                 return CruisePlanRunner.stop(s,"固定配方结果与所选体系不符，材料已保留")
             val button=CruisePlanRunner.button(f,confirmation,"confirm")?:return wait(s,tx,now,"等待合成确认")
             tx.put("phase","sent").put("generation",f.generation).put("at",now);s.remove("planNavigation")
@@ -276,7 +276,7 @@ internal object CruiseShop {
         if(!panel.has("starlight")||panel.optBoolean("starlight"))return CruisePlanRunner.stop(s,"合成存在额外消耗或无法核对，未提交")
         if(tx.has("expectedResult")&&panel.optInt("resultId")!=tx.getInt("expectedResult"))
             return CruisePlanRunner.stop(s,"当前游戏未确认这份固定配方，未消耗材料")
-        if(tx.has("expectedResult")&&strategy.system!=MirrorSystem.Any&&panel.optString("resultKeyword")!=strategy.system.keyword)
+        if(tx.has("expectedResult")&&strategy.selectedSystems.isNotEmpty()&&panel.optString("resultKeyword") !in strategy.keywords)
             return CruisePlanRunner.stop(s,"固定配方结果与所选体系不符，材料已保留")
         return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,panel,"combine"),"查看合成确认",now)
     }

@@ -28,14 +28,16 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
                 }
             }
             DailyStagePicker(CruiseDailyCatalog.choices(catalog,true),value.expStage,editable){onChange(value.copy(expStage=it))}
-            CountOption("完成次数 · 0 为不运行",value.exp,0..99,editable){onChange(value.copy(exp=it))}
+            CountOption("战斗次数",value.exp,0..99,editable){onChange(value.copy(exp=it))}
+            CountOption("跳过次数 · 0 为不跳过",value.expSkip,0..99,editable){onChange(value.copy(expSkip=it))}
             val expLimit=CruiseDailyCatalog.choices(catalog,true).firstOrNull{it.number==value.expStage}?.maximum?:0
             ToggleOption("连续运行",value.expContinuous,editable&&value.exp>0){onChange(value.copy(expContinuous=it))}
             if(value.expContinuous&&expLimit>0&&value.exp>0)CountOption("每批次数",(value.expBatch.takeIf{it>0}?:value.exp).coerceIn(1,expLimit),1..expLimit,editable){onChange(value.copy(expBatch=it))}
             HorizontalDivider(color=C.Line.copy(alpha=.35f))
             Text("纺锤采光",style=MaterialTheme.typography.titleSmall,color=C.Accent)
             DailyStagePicker(CruiseDailyCatalog.choices(catalog,false),value.threadStage,editable){onChange(value.copy(threadStage=it))}
-            CountOption("完成次数 · 0 为不运行",value.thread,0..99,editable){onChange(value.copy(thread=it))}
+            CountOption("战斗次数",value.thread,0..99,editable){onChange(value.copy(thread=it))}
+            CountOption("跳过次数 · 0 为不跳过",value.threadSkip,0..99,editable){onChange(value.copy(threadSkip=it))}
             val threadLimit=CruiseDailyCatalog.choices(catalog,false).firstOrNull{it.number==value.threadStage}?.maximum?:0
             ToggleOption("连续运行",value.threadContinuous,editable&&value.thread>0){onChange(value.copy(threadContinuous=it))}
             if(value.threadContinuous&&threadLimit>0&&value.thread>0)CountOption("每批次数",(value.threadBatch.takeIf{it>0}?:value.thread).coerceIn(1,threadLimit),1..threadLimit,editable){onChange(value.copy(threadBatch=it))}

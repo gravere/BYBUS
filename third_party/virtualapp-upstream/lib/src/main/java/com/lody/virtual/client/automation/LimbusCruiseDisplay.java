@@ -164,6 +164,7 @@ final class LimbusCruiseDisplay {
             presentation.getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
             presentation.show();presentation.getWindow().setLayout(-1,-1);
             unity.setVisibility(View.VISIBLE);background=true;status="background";
+            com.lody.virtual.client.NativeEngine.nativeLimbusBackgroundAudio(true);
             resumeRenderer();
             MAIN.postDelayed(()->{if(owns(a)){resumeRenderer();handoffUntil=0;}},500);
             Log.i("BybusCruise","Unity presentation ready display="+display.getDisplay().getDisplayId()+" epoch="+epoch);
@@ -199,6 +200,7 @@ final class LimbusCruiseDisplay {
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->restore(a,foreground));return;}
         if(a!=bound.get()||returning)return;
         returning=true;boolean wasBackground=background;background=false;handoffUntil=0;
+        com.lody.virtual.client.NativeEngine.nativeLimbusBackgroundAudio(false);
         try {
             if(unity!=null&&originalParent!=null&&unity.getParent()!=originalParent) {
                 if(pause!=null)try{pause.invoke(player);}catch(Exception ignored){}

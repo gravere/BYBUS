@@ -164,6 +164,7 @@ public final class LimbusAutomationGuest {
                     nextPollAt = SystemClock.elapsedRealtime();
             }
             Activity current=foreground.get();
+            NativeEngine.nativeLimbusBackgroundAudio(LimbusCruiseDisplay.owns(current));
             if(task!=null && (phase.equals("waiting")||phase.equals("running")||phase.equals("recovering")||phase.equals("paused")))
                 LimbusCruiseDisplay.prepare(current,task.optString("id"));
             else if(task!=null)LimbusCruiseDisplay.close(current);
@@ -171,6 +172,9 @@ public final class LimbusAutomationGuest {
             if(displayCommand!=null && displayCommand.optInt("pid")==android.os.Process.myPid() &&
                 displayCommand.optLong("untilElapsed")>SystemClock.elapsedRealtime())LimbusCruiseDisplay.restore(current);
             requested = requested || phase.equals("waiting") || phase.equals("running") || phase.equals("recovering") || phase.equals("paused");
+            if(!requested) {
+                synchronized (LimbusAutomationGuest.class) { nextPollAt=SystemClock.elapsedRealtime()+2500; }
+            }
             String payload;
             JSONObject candidate = read(dir, "input.json");
             int target = candidate != null && !candidate.optBoolean("cancelled") &&
@@ -256,12 +260,13 @@ public final class LimbusAutomationGuest {
     private static synchronized void shutdown() {
         LimbusCruiseDisplay.close(foreground.get());
         NativeEngine.disableLimbusAutomation();
-        ++activityGeneration;
+        final long stoppedGeneration=++activityGeneration;
         if (polling != null) polling.cancel(false);
         polling = null; foreground.clear(); lastPayload = null; payloadCache.clear();lastWindowState=null;directory = null;
         main.post(() -> {
-            windowActivity.clear();main.removeCallbacks(windowHeartbeat);
             synchronized (LimbusAutomationGuest.class) {
+                if(activityGeneration!=stoppedGeneration)return;
+                windowActivity.clear();main.removeCallbacks(windowHeartbeat);
                 for (java.util.Map.Entry<Activity, WeakReference<Window.Callback>> entry : originalCallbacks.entrySet()) {
                     Activity a=entry.getKey(); WeakReference<Window.Callback> wrapper=touchCallbacks.get(a);
                     Window.Callback original=entry.getValue().get();
@@ -271,7 +276,7 @@ public final class LimbusAutomationGuest {
                 touchCallbacks.clear(); originalCallbacks.clear();
             }
         });
-        worker.shutdown();
+        // The process can outlive the switch. Cancel polling, not its reusable executor.
     }
 
     private static void processInput(File dir, long activityId, JSONObject frame) {

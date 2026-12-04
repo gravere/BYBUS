@@ -17,15 +17,15 @@ internal object CruiseForeground {
     }
 
     suspend fun restore(activity: ComponentActivity): JSONObject? {
-        val task = read(activity) ?: return null
+        val task = read(activity)
         if (activity.isFinishing || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
-            !CruiseSettings(activity).enabled) return null
+            !BuildConfig.CRUISE_AVAILABLE || !CruiseSettings(activity).enabled) return null
         // onStartCommand rechecks persisted state. A completed task cannot be restarted by
         // an older UI snapshot, and an existing service retains its single execution loop.
         runCatching { activity.startForegroundService(Intent(activity, CruiseService::class.java)) }
             .onFailure { PersistentDiagnosticLog.warn("BybusCruise", "Foreground task recovery unavailable", it) }
         PersistentDiagnosticLog.info("BybusCruise",
-            "Foreground task checked page=${activity.javaClass.simpleName} status=${task.optString("status")}")
+            "Foreground task checked page=${activity.javaClass.simpleName} status=${task?.optString("status")?:"idle"}")
         return task
     }
 }

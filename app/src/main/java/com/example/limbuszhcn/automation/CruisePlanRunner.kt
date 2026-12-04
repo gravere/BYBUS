@@ -46,7 +46,7 @@ internal object CruisePlanRunner {
         val last=s.optJSONObject("planNavigation")
         if(last?.optString("scene")==f.scene && last.optInt("id")==c.id) {
             val limit=if(purpose.startsWith("plan_scroll"))12_000L else CruiseWaitClock.RESPONSE_LIMIT
-            if(now-last.optLong("at")>limit)pause(s,"页面没有切换，已暂停")
+            if(now-last.optLong("at")>limit)CruiseTakeover.request(s,"页面响应较慢，正在重新定位")
             return null
         }
         s.put("planNavigation",JSONObject().put("scene",f.scene).put("id",c.id).put("at",now))
@@ -130,9 +130,9 @@ internal object CruisePlanRunner {
         // Never act on a one-frame pool/scene transition.
         if(s.optString("jobScene")!=f.scene) {
             s.remove("planWait")
-            s.put("jobScene",f.scene).put("jobSceneSince",now).put("jobGeneration",f.generation);return null
+            s.put("jobScene",f.scene).put("jobSceneSince",now).put("jobGeneration",f.generation).put("jobFrameAt",f.elapsed);return null
         }
-        if(f.generation<=s.optLong("jobGeneration")||now-s.optLong("jobSceneSince")<1200)return null
+        if(f.elapsed<=s.optLong("jobFrameAt")||now-s.optLong("jobSceneSince")<1200)return null
         if(step.job !in setOf(AutomationJob.RefillEnergy,AutomationJob.MakeModules) &&
             (models(f,"MainUI.ChargeEnkephalinByLunacyPanel").isNotEmpty()||models(f,"MainUI.PurchaseEnkephalinModulePanel").isNotEmpty())) {
             val close=f.controls.singleOrNull{it.path.contains("PurchaseEnkephalinUIPopup")&&it.path.endsWith("/[Button]Cancel")}
@@ -147,7 +147,7 @@ internal object CruisePlanRunner {
         return when(step.job) {
             AutomationJob.RefillEnergy->refill(s,f,step,now)
             AutomationJob.MakeModules->modules(s,f,step,now)
-            AutomationJob.Experience,AutomationJob.Thread->daily(s,f,step,plan.budget,now)
+            AutomationJob.Experience,AutomationJob.Thread->if(step.options.optBoolean("skip"))CruiseDailySkip.next(s,f,step,plan.budget,now) else daily(s,f,step,plan.budget,now)
             AutomationJob.ClaimMissions,AutomationJob.ClaimPass,AutomationJob.ClaimMail->rewards(s,f,step,now)
             AutomationJob.Mirror->CruiseMirror.next(s,f,step,now)
             AutomationJob.Battle->CruiseBattle.next(s,f,now)
@@ -317,6 +317,7 @@ internal object CruisePlanRunner {
         return null
     }
     internal fun finishStep(s:JSONObject,step:AutomationStep)=complete(s,step)
+    internal fun finishIterations(s:JSONObject,step:AutomationStep,count:Int)=complete(s,step,count)
     internal fun stopRepeating(s:JSONObject,reason:String,endTask:Boolean=false):CruiseBattle.Action? {
         CruiseHistory.result(s,s.optInt("planStep"),s.optInt("completedInStep"),false,reason)
         if(endTask)s.put("planStoppedAt",s.optInt("planStep"))

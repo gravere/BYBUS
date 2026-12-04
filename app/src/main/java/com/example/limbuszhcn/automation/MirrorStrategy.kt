@@ -24,8 +24,16 @@ internal data class MirrorStrategy(
     val skipGiftObservation:Boolean=false,
     val observedGifts:List<Int> = emptyList(), val observationBudget:Int=0,
     val convertRemainingPoints:Boolean=false, val manualStartBuffs:Boolean=false,
-    val purchasePriority:List<Int> = emptyList()
+    val purchasePriority:List<Int> = emptyList(),
+    val systems:Set<MirrorSystem> = emptySet()
 ) {
+    val selectedSystems:Set<MirrorSystem> get()=systems.ifEmpty{setOf(system)}.filterTo(linkedSetOf()){it!=MirrorSystem.Any}
+    val keywords:Set<String> get()=selectedSystems.mapTo(linkedSetOf()){it.keyword}
+    fun accepts(keyword:String)=keyword in keywords || selectedSystems.isEmpty()&&keyword=="None"
+    fun withSystem(value:MirrorSystem):MirrorStrategy {
+        val next=if(value==MirrorSystem.Any)emptySet() else selectedSystems.toMutableSet().apply{if(!add(value))remove(value)}
+        return copy(system=next.firstOrNull()?:MirrorSystem.Any,systems=next)
+    }
     init { require(reserve in 0..100000 && spendLimit in 0..100000 && maxPurchases in 0..30 && maxFusions in 0..20)
         require(protectedGifts.size<=200 && preferredGifts.size<=200 && themeWeights.size<=500 && themeRules.size<=3000)
         require(themeThreshold in -1000000..1000000&&themeRefreshLimit in 0..99)
@@ -46,11 +54,12 @@ internal data class MirrorStrategy(
         .put("skipGiftObservation",skipGiftObservation)
         .put("observedGifts",JSONArray(observedGifts)).put("observationBudget",observationBudget)
         .put("convertRemainingPoints",convertRemainingPoints).put("manualStartBuffs",manualStartBuffs)
-        .put("purchasePriority",JSONArray(purchasePriority))
+        .put("purchasePriority",JSONArray(purchasePriority)).put("systems",JSONArray(systems.map{it.name}))
     fun themeScore(id:Int,labels:List<String>,hard:Boolean)=themeWeights[id]?:CruiseThemeRules.score(themeRules,labels,hard)
     companion object {
         fun fromAalc(team:JSONObject):MirrorStrategy = MirrorStrategy(
             system=MirrorSystem.entries.firstOrNull{it.aalc==team.optInt("team_system",-1)}?:MirrorSystem.Any,
+            systems=MirrorSystem.entries.filterTo(linkedSetOf()){it!=MirrorSystem.Any && team.optBoolean("system_${it.name.lowercase()}")},
             buy=!team.optBoolean("do_not_buy"),
             fusion=when {
                 team.optBoolean("do_not_fuse") || team.optInt("shop_strategy",0)==0->FusionPolicy.Off
@@ -74,7 +83,8 @@ internal data class MirrorStrategy(
                 o.optBoolean("useAvailableSubstitutes"),o.optBoolean("skipGiftObservation"),
                 o.optJSONArray("observedGifts")?.let{a->require(a.length()<=16);(0 until a.length()).map(a::getInt)}.orEmpty(),
                 o.optInt("observationBudget"),o.optBoolean("convertRemainingPoints"),o.optBoolean("manualStartBuffs"),
-                o.optJSONArray("purchasePriority")?.let{a->require(a.length()<=200);(0 until a.length()).map(a::getInt)}.orEmpty())
+                o.optJSONArray("purchasePriority")?.let{a->require(a.length()<=200);(0 until a.length()).map(a::getInt)}.orEmpty(),
+                o.optJSONArray("systems")?.let{a->require(a.length()<=10);(0 until a.length()).map{MirrorSystem.valueOf(a.getString(it))}.toSet()}.orEmpty())
         }
     }
 }

@@ -48,6 +48,7 @@ class AutomationActivity : ComponentActivity() {
     private var resumed by mutableIntStateOf(0)
     private var requestedTab by mutableIntStateOf(0)
     private var tabRequestSerial by mutableIntStateOf(0)
+    private var showPresets by mutableStateOf(false)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!BuildConfig.CRUISE_AVAILABLE) { finish();return }
@@ -55,6 +56,7 @@ class AutomationActivity : ComponentActivity() {
         window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         if(android.os.Build.VERSION.SDK_INT>=29) window.isNavigationBarContrastEnforced=false
         requestedTab=intent.getIntExtra("tab",0).coerceIn(0,2)
+        showPresets=intent.getBooleanExtra("presets",false)
         if(BuildConfig.BUILD_TYPE=="debug") {
             val minutes=intent.getIntExtra("observe_minutes",0).coerceIn(0,15)
             if(minutes>0) observe(minutes)
@@ -73,7 +75,7 @@ class AutomationActivity : ComponentActivity() {
             CruiseForeground.restore(this@AutomationActivity)
         }
     }
-    override fun onNewIntent(intent:Intent) { super.onNewIntent(intent);requestedTab=intent.getIntExtra("tab",2).coerceIn(0,2);tabRequestSerial++ }
+    override fun onNewIntent(intent:Intent) { super.onNewIntent(intent);setIntent(intent);requestedTab=intent.getIntExtra("tab",2).coerceIn(0,2);showPresets=intent.getBooleanExtra("presets",false);tabRequestSerial++ }
     private fun observe(minutes:Int)=runtime.write("observe.json",JSONObject().put("schema",1)
         .put("untilElapsed",if(minutes>0)SystemClock.elapsedRealtime()+minutes*60_000L else 0))
     private val gameRuntime by lazy {com.example.limbuszhcn.container.AndroidContainerRuntimeFactory.create(applicationContext,filesDir.toPath().resolve("container-workspace"))}
@@ -150,6 +152,17 @@ class AutomationActivity : ComponentActivity() {
             }.onFailure {error=it.message?:"无法应用队伍配置"}
         }
         val active=task?.optString("status") in setOf("waiting","running","recovering","paused")
+        val presets=remember{CruisePresets(store)}
+        if(showPresets)CruisePresetDialog(presets,profiles,active,{showPresets=false},{name->
+            runCatching{presets.save(name,selected,policy,nextPlan,System.currentTimeMillis())}
+                .fold({showPresets=false;notice="配置已保存";null},{it.message?:"配置未保存，请检查任务设置"})
+        },{preset->
+            if(profiles.none{it.id==preset.profile&&CruiseTeamBinding.real(it)}){showPresets=false;error="原队伍已不存在，请先选择队伍"}
+            else {
+                selected=preset.profile;settings.selected=preset.profile;nextPlan=preset.plan;policy=preset.policy
+                CruisePlanSettings.save(this@AutomationActivity,nextPlan);showPresets=false;confirmPlan=true
+            }
+        })
         fun beginCruise() {if(busy)return;scope.launch {
             busy=true
             runCatching {withContext(Dispatchers.IO){CruiseService.begin(this@AutomationActivity,policy,nextPlan.plan(selected))}}
@@ -288,6 +301,13 @@ class AutomationActivity : ComponentActivity() {
                             when(page) {
                                 0->{
                                     item("hero",span=StaggeredGridItemSpan.FullLine) {CruiseHero(enabled,active,task)}
+                                    item("presets",span=StaggeredGridItemSpan.FullLine) {
+                                        FilledTonalButton({showPresets=true},Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),contentPadding=PaddingValues(16.dp)) {
+                                            CruiseGlyph(CruiseIcon.Plans,C.Accent,Modifier.size(22.dp));Spacer(Modifier.width(12.dp))
+                                            Text("我的任务配置",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+                                            Text("保存 / 切换",style=MaterialTheme.typography.labelLarge)
+                                        }
+                                    }
                                     if(!active)item("setup",span=StaggeredGridItemSpan.FullLine) {
                                         CruiseStartSteps(profiles.any{it.id==selected&&CruiseTeamBinding.real(it)},!busy,
                                             {scope.launch{pager.animateScrollToPage(1)}},{quickSetup=true},{

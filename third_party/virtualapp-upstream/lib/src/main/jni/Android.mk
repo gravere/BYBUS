@@ -150,3 +150,6 @@ endif
 LOCAL_LDLIBS := -llog -latomic
 
 include $(BUILD_SHARED_LIBRARY)
+
+# Content changes must invalidate objects even when source timestamps go back.
+$(LOCAL_OBJECTS): $(wildcard $(LOCAL_PATH)/../../../build/generated/native-inputs.sha256)

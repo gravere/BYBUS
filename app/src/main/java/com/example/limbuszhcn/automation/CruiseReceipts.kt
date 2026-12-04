@@ -106,6 +106,7 @@ internal object CruiseReceipts {
             if (purpose == "plan_battle_entry") state.remove("expectedBattleEntry")
             state.remove("planNavigation")
             when(pending.optString("purpose")) {
+                "plan_daily_skip" -> state.remove("dailySkipTx")
                 "plan_team_select" -> if(state.optJSONObject("teamApplyWait")?.optString("phase")=="select")state.remove("teamApplyWait")
                 "plan_supply_module","plan_supply_box","plan_supply_lunacy" -> {
                     if(state.optJSONObject("supplyTransaction")?.optString("kind")==purpose.removePrefix("plan_supply_"))state.remove("supplyTransaction")

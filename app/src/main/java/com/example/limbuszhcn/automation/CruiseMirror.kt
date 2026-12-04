@@ -115,6 +115,8 @@ internal object CruiseMirror {
                         val check=root+"[Rect]CheckPopup/"
                         if(f.controls.any{it.path.startsWith(root)&&it.path.contains("/MirrorDungeonRewardPopup")})
                             return CruisePlanRunner.waitOrPause(s,now,"等待通关奖励信息")
+                        if(extended(step)&&endFloor>saved.optInt("clearedFloor",4)+1&&!entranceModeReady(entrance,step))
+                            return adjustEntranceMode(s,f,entrance,step,now)
                         val resume=f.controls.singleOrNull {
                             it.path==check+"PanelGroup/PopupBase/Container/[Script]ReEntryPanel/[Button]ConfirmReEnter"
                         }
@@ -203,8 +205,6 @@ internal object CruiseMirror {
         }
         if(f.controls.any{it.path.contains("SelectTheme")||it.path.contains("ChoiceEvent")||it.path.contains("SelectEgoGift")||it.path.contains("Shop")})
             return CruisePlanRunner.waitOrPause(s,now,"当前节点需要确认策略")
-        val resume=f.controls.filter{it.path.endsWith("/[Button]ConfirmReEnter")}.singleOrNull()
-        if(resume!=null)return CruisePlanRunner.send(s,f,resume,"继续已有探索",now)
         if(entrance!=null) {
             if(!entrance.optBoolean("running")) {
                 if(!CruiseStarlight.beforeRound(s,f,strategy,now))return null
@@ -222,20 +222,34 @@ internal object CruiseMirror {
                         return null
                     }
                 }
-                val extend=step.options.optBoolean("hard")&&step.options.optInt("endFloor",5)>5
-                if(!entrance.has("infinityMode"))return CruisePlanRunner.waitOrPause(s,now,"等待镜像迷宫模式读取")
-                if(entrance.getBoolean("infinityMode")!=extend) {
-                    val cancel=CruisePlanRunner.button(f,entrance,"entryCancel")
-                    if(cancel!=null)return CruisePlanRunner.send(s,f,cancel,"调整本轮层数",now)
-                    return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,entrance,"infinityToggle"),
-                        if(extend)"开启后续楼层" else "设置五层探索",now)
-                }
+            }
+            // The switch is an entrance preference, not the save's current floor range.
+            // Re-entry must recheck it too: it can change while an exploration is saved.
+            if(!entranceModeReady(entrance,step))return adjustEntranceMode(s,f,entrance,step,now)
+            if(!entrance.optBoolean("running")) {
                 val confirm=CruisePlanRunner.button(f,entrance,"entryConfirm")
                 if(confirm!=null)return CruisePlanRunner.send(s,f,confirm,"确认进入镜像迷宫",now)
             }
+            val resume=CruisePlanRunner.button(f,entrance,"resumeConfirm")
+                ?:f.controls.singleOrNull{it.path==ENTRANCE_ROOT+"[Rect]CheckPopup/PanelGroup/PopupBase/Container/[Script]ReEntryPanel/[Button]ConfirmReEnter"}
+            if(resume!=null)return CruisePlanRunner.send(s,f,resume,"继续已有探索",now)
             return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,entrance,"enter"),"进入镜像迷宫",now)
         }
         return CruisePlanRunner.goDrive(s,f,"mirror",now)
+    }
+    private const val ENTRANCE_ROOT="[Canvas]RatioMainUI/[Rect]PanelRoot/[UIPanel]MirrorDungeonEntranceScrollUIPanel(Clone)/"
+    private fun extended(step:AutomationStep)=step.options.optBoolean("hard")&&step.options.optInt("endFloor",5)>5
+    private fun entranceModeReady(entrance:JSONObject,step:AutomationStep)=
+        entrance.has("infinityMode")&&entrance.getBoolean("infinityMode")==extended(step)
+    private fun adjustEntranceMode(s:JSONObject,f:CruiseFrame,entrance:JSONObject,step:AutomationStep,now:Long):CruiseBattle.Action? {
+        if(!entrance.has("infinityMode"))return CruisePlanRunner.waitOrPause(s,now,"等待镜像迷宫模式读取")
+        val cancel=CruisePlanRunner.button(f,entrance,"entryCancel")?:CruisePlanRunner.button(f,entrance,"resumeCancel")
+        if(cancel!=null)return CruisePlanRunner.send(s,f,cancel,"返回入口设置平行叠加",now)
+        // Do not tap the switch through an unrecognized confirmation overlay.
+        if(f.controls.any{it.path.startsWith(ENTRANCE_ROOT+"[Rect]CheckPopup/")})
+            return CruisePlanRunner.waitOrPause(s,now,"等待入口提示关闭")
+        return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,entrance,"infinityToggle"),
+            if(extended(step))"开启平行叠加" else "关闭平行叠加",now)
     }
     private fun exitAtFloor(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):CruiseBattle.Action? {
         if(step.options.optBoolean("saveRewards")) {

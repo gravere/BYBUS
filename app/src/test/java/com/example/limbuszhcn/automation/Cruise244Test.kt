@@ -31,7 +31,7 @@ class Cruise244Test {
         assertEquals(101000L,s.getJSONObject("planNavigation").getLong("at"))
         val stalled=JSONObject(s.toString())
         assertNull(CruisePlanRunner.send(stalled,frame(221001),f.controls.first(),"打开商店",221001))
-        assertEquals("paused",stalled.getString("status"))
+        assertEquals("recovering",stalled.getString("status"));assertTrue(stalled.getBoolean("takeoverRequested"))
         // A new page is used immediately, without waiting for the old deadline.
         assertNotNull(CruisePlanRunner.send(s,frame(170001).copy(scene="next"),f.controls[1],"下一步",170001))
     }
@@ -41,7 +41,7 @@ class Cruise244Test {
         assertNull(CruisePlanRunner.send(s,frame(120000),f.controls.first(),"打开商店",120000))
         assertEquals("running",s.getString("status"))
         assertNull(CruisePlanRunner.send(s,frame(121001),f.controls.first(),"打开商店",121001))
-        assertEquals("paused",s.getString("status"))
+        assertEquals("recovering",s.getString("status"));assertTrue(s.getBoolean("takeoverRequested"))
     }
     @Test fun clockCreditsOnlyOverlappingNetworkPeriodsAndSurvivesPersistence() {
         var s=state()

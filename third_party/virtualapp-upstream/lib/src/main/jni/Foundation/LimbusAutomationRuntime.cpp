@@ -20,6 +20,11 @@ using Method = const void *;
 using Clock = std::chrono::steady_clock;
 int64_t millis() { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count(); }
 std::atomic<bool> available{false};
+std::atomic<bool> background_muted{false};
+bool audio_owned=false,audio_previous=false;
+bool audio_known=false,audio_current=false;
+int64_t audio_checked=0;
+Method audio_get=nullptr,audio_set=nullptr;
 std::atomic<int64_t> lease_until{0};
 std::atomic<int32_t> requested_target{0};
 std::atomic<int64_t> input_until{0};
@@ -32,6 +37,8 @@ void (*original_render)(Method) = nullptr;
 int64_t last_capture = 0;
 uint64_t generation = 0;
 bool initialized = false;
+std::mutex initialization_lock;
+limbus_runtime::Symbols deferred_symbols;
 
 struct Api {
     void *(*domain)();
@@ -489,6 +496,8 @@ void capture() {
     if(diagnostic)__android_log_print(ANDROID_LOG_INFO,"LimbusAutomation","first capture controls=%d",count);
     std::ostringstream json;
     json<<"{\"schema\":1,\"status\":\"observing\",\"pid\":"<<getpid()
+        <<",\"audioMuteAvailable\":"<<(audio_get&&audio_set?"true":"false")
+        <<",\"audioMuteKnown\":"<<(audio_known?"true":"false")<<",\"audioMuted\":"<<(audio_current?"true":"false")
         <<",\"generation\":"<<++generation<<",\"capturedMs\":"<<started
         <<",\"width\":"<<width<<",\"height\":"<<height<<",\"hitTestTarget\":"<<hit_target
         <<",\"geometry\":"<<geometry_capabilities()<<",\"controls\":[";
@@ -825,8 +834,25 @@ void capture() {
 }
 void render(Method method) {
     original_render(method);
-    if(!available.load()||lease_until.load()==0)return;
+    // FMOD belongs to this game's process; Android media volume is untouched.
+    const bool mute=background_muted.load();
     const int64_t now=millis();
+    if(audio_get&&audio_set&&(mute||audio_owned)&&(mute!=audio_owned||now-audio_checked>=500)) {
+        audio_checked=now;
+        bool current=false;
+        if(api.value(audio_get,nullptr,current)) {
+            audio_known=true;audio_current=current;
+            if(mute&&!audio_owned){audio_previous=current;audio_owned=true;}
+            bool desired=mute?true:audio_previous;
+            if(current!=desired) {
+                void *args[]={&desired};void *error=nullptr;
+                api.invoke_boxed(audio_set,nullptr,args,&error);
+                if(!error)audio_current=desired;
+                if(!error&&!mute)audio_owned=false;
+            } else if(!mute)audio_owned=false;
+        }
+    }
+    if(!available.load()||lease_until.load()==0)return;
     if(now>lease_until.load())return;
     if(now<input_until.load()) {
         // Read Unity's frame number only on its render thread, and only during
@@ -846,7 +872,15 @@ void render(Method method) {
 }
 }
 
-void configure(bool enabled) {available.store(enabled);if(!enabled){lease_until=0;input_until=0;}}
+void configure(bool enabled) {
+    available.store(enabled);
+    if(!enabled){background_muted=false;lease_until=0;input_until=0;return;}
+    limbus_runtime::Symbols symbols;
+    {std::lock_guard<std::mutex> guard(initialization_lock);symbols=deferred_symbols;}
+    if(symbols.ready())initialize(symbols);
+    else publish("{\"schema\":1,\"status\":\"engine_symbols_pending\"}");
+}
+void background_audio(bool muted) {background_muted.store(muted&&available.load());}
 int64_t input_frame(int lease) {
     if(lease==0)input_until=0;
     if(!available.load()||!input_frame_ready.load()||millis()>lease_until.load())return -1;
@@ -860,7 +894,31 @@ void request_observation(int lease, int target) {
 std::string snapshot() {std::lock_guard<std::mutex> guard(result_lock);return result;}
 
 void initialize(const limbus_runtime::Symbols &symbols) {
+    std::lock_guard<std::mutex> guard(initialization_lock);
+    deferred_symbols=symbols;
     if(!available.load()||initialized)return;
+    // Late enable runs on the Android resume thread. Attach only this call, without
+    // resolving game metadata at all while cruise is disabled.
+    struct ThreadScope {
+        void *thread=nullptr;
+        void (*detach)(void *)=nullptr;
+        ~ThreadScope(){if(thread&&detach)detach(thread);}
+    } scope;
+    auto current=symbols.resolve<void *(*)()>("il2cpp_thread_current");
+    auto attach=symbols.resolve<void *(*)(void *)>("il2cpp_thread_attach");
+    auto domain=symbols.resolve<void *(*)()>("il2cpp_domain_get");
+    scope.detach=symbols.resolve<void (*)(void *)>("il2cpp_thread_detach");
+    if(!current||!attach||!domain||!scope.detach) {
+        publish("{\"schema\":1,\"status\":\"thread_api_unavailable\",\"threadCurrent\":"+std::string(current?"true":"false")+
+            ",\"threadAttach\":"+(attach?"true":"false")+",\"domain\":"+(domain?"true":"false")+",\"threadDetach\":"+(scope.detach?"true":"false")+"}");
+        return;
+    }
+    if(!current()){
+        void *root=domain();
+        if(!root){publish("{\"schema\":1,\"status\":\"domain_pending\"}");return;}
+        scope.thread=attach(root);
+        if(!scope.thread){publish("{\"schema\":1,\"status\":\"thread_attach_pending\"}");return;}
+    }
     initialized=true;
 #define LOAD(member,name) api.member=symbols.resolve<decltype(api.member)>(name);if(!api.member){publish("{\"schema\":1,\"status\":\"api_unavailable\"}");return;}
     LOAD(domain,"il2cpp_domain_get") LOAD(assemblies,"il2cpp_domain_get_assemblies")
@@ -900,6 +958,8 @@ void initialize(const limbus_runtime::Symbols &symbols) {
         }
     }
     auto method=[](const char *c,const char *n,const char *a,const char *r,bool s=false){return api.method(api.klass(c),n,a,r,s);};
+    audio_get=method("FMODUnity.RuntimeManager","get_IsMuted","","System.Boolean",true);
+    audio_set=method("FMODUnity.RuntimeManager","MuteAllEvents","System.Boolean","System.Void",true);
     find_objects=method("UnityEngine.Object","FindObjectsOfType","System.Type,System.Boolean","UnityEngine.Object[]",true);
     find_objects_unsorted=method("UnityEngine.Object","FindObjectsByType","System.Type,UnityEngine.FindObjectsInactive,UnityEngine.FindObjectsSortMode","UnityEngine.Object[]",true);
     auto enum_literal=[](const char *type,const char *name,int32_t &value) {

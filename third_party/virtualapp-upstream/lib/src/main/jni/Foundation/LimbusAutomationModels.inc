@@ -79,8 +79,8 @@ void add_bool(std::ostringstream &out,void *owner,const char *field,const char *
     bool value;if(bool_field(owner,field,value))out<<','<<quote(key)<<':'<<(value?"true":"false");
 }
 bool enum_is(int32_t value,const char *type,const char *literal);
-void add_daily_currency(std::ostringstream &out,void *data) {
-    void *item=get_ref(data,"get_RequiredItem","Element");int32_t type=0,id=0;
+void add_daily_currency(std::ostringstream &out,void *data,const char *getter="get_RequiredItem") {
+    void *item=get_ref(data,getter,"Element");int32_t type=0,id=0;
     if(!item)return;
     add_get_int(out,item,"get_Num","unitCost");
     if(api.value(api.method(api.object_class(item),"get_Type","","ELEMENT_TYPE"),item,type)&&get_int(item,"get_Id",id))
@@ -370,6 +370,11 @@ std::string capture_models(const std::string &paths) {
     if(paths.find("ExpDungeon")!=std::string::npos)visible_models(out,"MainUI.ExpDungeonItem",[](std::ostringstream &s,void *o){
         void *data=ref_field(o,"_dungeonData","ExpDungeonStaticData");
         add_button(s,o,"btn_entrance","enter");add_get_int(s,data,"get_StageId","stage");
+        add_button(s,o,"btn_skip","skipButton");
+        s<<",\"skipData\":{";
+        void *skip=ref_field(o,"_skip_requiredItem","RequiredItemUI");
+        s<<"\"schema\":1";add_int(s,skip,"_requiredItemCount","cost");add_text(s,skip,"tmp_count","costText");
+        add_daily_currency(s,data,"get_SkipRequiredItem");s<<'}';
         add_text(s,o,"tmp_number","numberText");
         // Some cards render a title sprite, so their TMP title is inactive. Use the same
         // read-only title getter as the game's card rather than requiring that TMP to be visible.
@@ -388,6 +393,7 @@ std::string capture_models(const std::string &paths) {
     });
     if(paths.find("ThreadDungeon")!=std::string::npos) {
         visible_models(out,"MainUI.ThreadDungeonItem",[](std::ostringstream &s,void *o){
+            add_button(s,o,"btn_skip","skipButton");
             add_button(s,o,"btn_entrance","enter");add_int(s,o,"_dungeonProgressCount","count");
             add_text(s,o,"tmp_title","name");add_get_int(s,o,"get_Index","index");
             void *data=ref_field(o,"_dungeonData","ThreadDungeonStaticData");
@@ -414,9 +420,22 @@ std::string capture_models(const std::string &paths) {
             void *required=ref_field(o,"_requiredItem","RequiredItemUI");
             add_int(s,required,"_requiredItemCount","cost");
             add_text(s,required,"tmp_count","costText");
-            add_daily_currency(s,data);
+            bool skip=false;bool_field(o,"_isSkip",skip);
+            add_daily_currency(s,data,skip?"get_SkipRequiredItem":"get_RequiredItem");
         });
     }
+    if(paths.find("CheckSkip")!=std::string::npos)visible_models(out,"MainUI.RewardDungeon.RewardDungeonCheckSkipPopup",[](std::ostringstream &s,void *o){
+        add_button(s,o,"btn_confirm","confirm");add_button(s,o,"btn_cancel","cancel");
+        // This popup describes a currency and multiplier, not a RequiredItemUI.
+        // The actual charged amount remains on the selected dungeon card.
+        const void *field=typed_field(o,"_consumptionItem","ITEM_ID");
+        void *type=api.klass("ITEM_ID");uint32_t alignment=0;int32_t currency=0;
+        if(field&&type&&api.value_size(type,&alignment)==sizeof(currency)) {
+            api.field_value(o,field,&currency);
+            s<<",\"usesModules\":"<<(enum_is(currency,"ITEM_ID","ENKEPHALIN_MODULE")?"true":"false");
+        }
+        add_int(s,o,"_consumptionMultiples","multiplier");
+    });
     if(paths.find("ContMine")!=std::string::npos||paths.find("ExpDungeon")!=std::string::npos||paths.find("ThreadDungeon")!=std::string::npos)visible_models(out,"MainUI.ContMineCounterUI",[](std::ostringstream &s,void *o){
         void *t=api.call(get_transform,o);s<<",\"ancestors\":[";
         for(int depth=0;t&&depth<8;++depth){if(depth)s<<',';s<<id_of(t);t=api.call(transform_parent,t);}s<<']';
@@ -608,6 +627,7 @@ std::string capture_models(const std::string &paths) {
         void *ask=model_field(o,"_checkPopup","MirrorDungeonAskPopup");
         if(ask&&visible(ask)&&owned_by(ask,o)) {
             add_button(s,ask,"_entryConfirmButton","entryConfirm");add_button(s,ask,"_entryCancelButton","entryCancel");
+            add_button(s,ask,"_reEntryConfirmButton","resumeConfirm");add_button(s,ask,"_reEntryCancelButton","resumeCancel");
         }
     });
     if(paths.find("LevelUp")!=std::string::npos)visible_models(out,"MainUI.BattleResult.PlayerLevelUpUIPopup",[](std::ostringstream &s,void *o){

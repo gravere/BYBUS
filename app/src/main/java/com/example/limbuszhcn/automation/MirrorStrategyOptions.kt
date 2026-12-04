@@ -11,7 +11,7 @@ import com.example.limbuszhcn.DetailDisclosure
 @Composable internal fun MirrorStrategyOptions(value:MirrorStrategy,editable:Boolean,identities:List<Int> = emptyList(),onChange:(MirrorStrategy)->Unit) {
     Text("队伍体系",style=MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-        MirrorSystem.entries.forEach { system->FilterChip(value.system==system,{onChange(value.copy(system=system))},
+        MirrorSystem.entries.forEach { system->FilterChip(if(system==MirrorSystem.Any)value.selectedSystems.isEmpty() else system in value.selectedSystems,{onChange(value.withSystem(system))},
             enabled=editable,label={Text(system.title)}) }
     }
     ToggleOption("无法参战时使用队内替补",value.useAvailableSubstitutes,editable){onChange(value.copy(useAvailableSubstitutes=it))}

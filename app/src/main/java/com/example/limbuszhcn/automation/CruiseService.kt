@@ -23,6 +23,7 @@ class CruiseService : Service() {
     private var lastNotice = ""
     private var leaseAt = 0L
     private var returning=false
+    private var completedId=""
     private var tickInterval=650L
     private val data by lazy { storage(this) }
     private val observations by lazy {CruiseObservationReader(File(filesDir,"automation-runtime/snapshot.json").toPath())}
@@ -45,9 +46,8 @@ class CruiseService : Service() {
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!BuildConfig.CRUISE_AVAILABLE) { stopSelf(); return START_NOT_STICKY }
-        val state = snapshot(this)
-        if (!CruiseSettings(this).enabled || !CruiseRecovery.unfinished(state)) { stopSelf(); return START_NOT_STICKY }
-        requireNotNull(state)
+        if (!CruiseSettings(this).enabled) { stopSelf(); return START_NOT_STICKY }
+        val state = snapshot(this) ?: idleState()
         channel(this)
         if (Build.VERSION.SDK_INT >= 34) startForeground(ID, notice(this, state), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(ID, notice(this, state))
@@ -63,15 +63,23 @@ class CruiseService : Service() {
     }
 
     private fun tick() = synchronized(lock) {
-        val state = data.read("cruise.json") ?: return@synchronized
+        val state = data.read("cruise.json") ?: idleState()
         val previousState = state.toString()
-        if (state.optString("status") in setOf("ended", "done")) {
-            finishTask(state); return@synchronized
-        }
         if (!CruiseSettings(this).enabled) {
             end(this); stopSelf(); return@synchronized
         }
         val now = SystemClock.elapsedRealtime()
+        if (!CruiseRecovery.unfinished(state)) {
+            if (state.optString("status") == "done" && completedId!=state.optString("id")) finishTask(state)
+            keepAwake(false,now)
+            tickInterval=1000
+            lastWindow=data.read("window.json")
+            overlayUpdate=JSONObject(state.toString()) to CruiseProgress.showOverlay(lastWindow,now)
+            main.removeCallbacks(renderOverlay);main.post(renderOverlay)
+            if(lastNotice!="idle") {getSystemService(NotificationManager::class.java).notify(ID,notice(this,state));lastNotice="idle"}
+            return@synchronized
+        }
+        returning=false
         if (now - leaseAt > 30_000 || leaseAt == 0L) {
             data.write("observe.json", JSONObject().put("schema", 1).put("untilElapsed", now + 120_000)); leaseAt = now
         }
@@ -85,7 +93,7 @@ class CruiseService : Service() {
         if (touchAt > userInputAt) {
             if (CruiseResume.manualInput(state, touchAt, userInputAt) && status in setOf("running", "recovering")) {
                 lastFrame?.let { state.put("checkpoint", it.checkpoint()) }
-                state.put("status", "paused").put("label", "已暂停 · 你正在操作游戏")
+                CruiseTakeover.request(state,"正在重新定位任务入口")
                 invalidate(this)
             }
             userInputAt = touchAt
@@ -116,6 +124,9 @@ class CruiseService : Service() {
             }
             lastFrame = frame
         }
+        if(frame!=null && state.optBoolean("takeoverRequested") && !frame.raw.optBoolean("touchActive") &&
+            state.optString("status")!="paused" && CruiseResume.begin(state,frame,data.read("input-result.json"),now,automatic=true))
+            state.remove("takeoverRequested")
         val teamChangeBlocked=frame!=null&&state.optString("status") in setOf("waiting","running","recovering")&&CruiseTeamChanges.checkTask(state,frame)
         if(teamChangeBlocked&&state.optString("status")=="paused")invalidate(this)
         when (if(teamChangeBlocked)"team_changed" else state.optString("status")) {
@@ -130,8 +141,7 @@ class CruiseService : Service() {
             "running", "recovering" -> if (frame == null) {
                 // Allow the display handoff to publish a fresh frame before treating it as interrupted.
                 if (raw?.optString("status") == "game_not_foreground" && now-(lastFrame?.elapsed?:0)>6500 || now - (lastFrame?.elapsed ?: 0) > CruisePlanRunner.loadingGrace(state)) {
-                    state.put("status", "paused").put("label", if (raw?.optString("status") == "game_not_foreground")
-                        "游戏已切到后台" else "画面读取暂时中断，进度已保留")
+                    CruiseTakeover.request(state,"等待游戏画面恢复")
                     invalidate(this)
                 } else state.put("label","等待游戏加载")
             } else if (state.optJSONObject("pending") != null) {
@@ -149,7 +159,7 @@ class CruiseService : Service() {
                     CruiseReceipts.settle(state, result)
                     if (!result.optBoolean("delivered")) {
                         if(retryNavigation)state.put("label",if(checkBattle)"正在核对回合状态" else "等待页面就绪")
-                        else state.put("status", "paused").put("label", "界面已变化，已暂停")
+                        else CruiseTakeover.request(state,"界面已变化，正在重新定位")
                     } else {
                         // Do not add a second animation timer after delivery. The planner
                         // still requires a post-touch frame and each transaction's receipt.
@@ -158,7 +168,7 @@ class CruiseService : Service() {
                 } else if (com.lody.virtual.client.automation.LimbusGestureFrames.receiptExpired(
                         pending.optLong("createdAt"),pending.optLong("expires"),now)) {
                     invalidate(this)
-                    state.put("status", "paused").put("label", "操作未确认，已暂停")
+                    CruiseTakeover.request(state,"正在核对上次操作并重新定位")
                 }
             } else if(state.has(CruiseBattleReceipt.KEY)) {
                 CruiseBattleReceipt.next(state,frame,now)
@@ -252,8 +262,9 @@ class CruiseService : Service() {
             return
         }
         data.write("cruise.json",state)
-        if(!CruiseCompletion.shouldReturn(state,processSession)) {finishObservation();return}
+        if(!CruiseCompletion.shouldReturn(state,processSession)) {completedId=state.optString("id");finishObservation();return}
         returning=true
+        completedId=state.optString("id")
         invalidate(this)
         state.put("returnClaimed",true);data.write("cruise.json",state)
         main.post {
@@ -275,8 +286,7 @@ class CruiseService : Service() {
     private fun finishObservation() {
         invalidate(this)
         data.write("observe.json", JSONObject().put("schema", 1).put("untilElapsed", 0))
-        stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
-        getSystemService(NotificationManager::class.java).cancel(ID)
+        keepAwake(false,SystemClock.elapsedRealtime())
     }
 
     private fun recover(state: JSONObject, frame: CruiseFrame) {
@@ -356,6 +366,11 @@ class CruiseService : Service() {
         private const val RESUME = "io.github.gravere.bybus.CRUISE_RESUME"
         private const val END = "io.github.gravere.bybus.CRUISE_END"
         private val processSession = UUID.randomUUID().toString()
+        private fun idleState()=JSONObject().put("schema",1).put("status","idle").put("label","选择配置，开始下一次巡航")
+        internal fun keepEnabled(context:Context) {
+            if(BuildConfig.CRUISE_AVAILABLE&&CruiseSettings(context).enabled)
+                context.startForegroundService(Intent(context,CruiseService::class.java))
+        }
         private fun storage(context: Context) = AutomationStore(File(context.filesDir, "automation-runtime"))
         fun snapshot(context: Context): JSONObject? = synchronized(lock) { runCatching {
             storage(context).read("cruise.json")?.also { state ->
@@ -412,6 +427,7 @@ class CruiseService : Service() {
             val frame = CruiseFrame.read(storage(context).read("snapshot.json"), SystemClock.elapsedRealtime())
             if (frame != null) state.put("checkpoint", frame.checkpoint())
             state.put("status", "paused").put("label", reason)
+            state.remove("takeoverRequested")
             storage(context).write("cruise.json", state); invalidate(context)
             channel(context); context.getSystemService(NotificationManager::class.java).notify(ID, notice(context, state))
         }
@@ -475,8 +491,10 @@ class CruiseService : Service() {
                 storage(context).write("cruise.json", it) }
             invalidate(context)
             storage(context).write("observe.json", JSONObject().put("schema", 1).put("untilElapsed", 0))
-            context.stopService(Intent(context, CruiseService::class.java))
-            context.getSystemService(NotificationManager::class.java).cancel(ID)
+            if(CruiseSettings(context).enabled) keepEnabled(context) else {
+                context.stopService(Intent(context, CruiseService::class.java))
+                context.getSystemService(NotificationManager::class.java).cancel(ID)
+            }
         }
         private fun invalidate(context: Context) {
             val data = storage(context)
@@ -485,18 +503,20 @@ class CruiseService : Service() {
         private fun channel(context: Context) { context.getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL, "巡航任务", NotificationManager.IMPORTANCE_LOW)) }
         private fun notice(context: Context, state: JSONObject): Notification {
+            val active=CruiseRecovery.unfinished(state)
             val paused = state.optString("status") == "paused"
-            val open = PendingIntent.getActivity(context, ID, Intent(context, AutomationActivity::class.java).putExtra("tab", 2)
+            val open = PendingIntent.getActivity(context, ID, Intent(context, AutomationActivity::class.java).putExtra("tab", if(active)2 else 0).putExtra("presets",!active)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             fun action(name: String) = PendingIntent.getBroadcast(context, name.hashCode(), Intent(context, ControlReceiver::class.java)
                 .setAction(name).putExtra("task", state.optString("id")), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            return Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_notification_bus)
-                .setContentTitle(CruiseProgress.notificationTitle(state)).setContentText(CruiseProgress.mainProgress(state))
-                .setStyle(Notification.BigTextStyle().bigText(CruiseProgress.mainProgress(state)+"\n"+state.optString("label")))
-                .setProgress(CruiseProgress.tasks(state).size,CruiseProgress.tasks(state).count{it.state=="done"},false)
+            val builder=Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_notification_bus)
+                .setContentTitle(if(active)CruiseProgress.notificationTitle(state) else "巡航待命").setContentText(if(active)CruiseProgress.mainProgress(state) else "点按配置下一次任务")
                 .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false).setContentIntent(open)
+            if(active)builder.setStyle(Notification.BigTextStyle().bigText(CruiseProgress.mainProgress(state)+"\n"+state.optString("label")))
+                .setProgress(CruiseProgress.tasks(state).size,CruiseProgress.tasks(state).count{it.state=="done"},false)
                 .addAction(Notification.Action.Builder(null, if (paused) "继续" else "暂停", action(if (paused) RESUME else PAUSE)).build())
-                .addAction(Notification.Action.Builder(null, "结束", action(END)).build()).build()
+                .addAction(Notification.Action.Builder(null, "结束", action(END)).build())
+            return builder.build()
         }
     }
 }

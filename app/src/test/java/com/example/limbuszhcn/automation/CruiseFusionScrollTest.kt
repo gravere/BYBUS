@@ -34,7 +34,7 @@ class CruiseFusionScrollTest {
         p.put("scrollPosition",.3)
         assertNotNull(CruiseFusionScroll.reveal(s,frame(),tx,p,m,5000)?.action)
         assertNull(CruiseFusionScroll.reveal(s,frame(),tx,p,m,18000)?.action)
-        assertEquals("paused",s.optString("status"))
+        assertEquals("recovering",s.optString("status"));assertTrue(s.getBoolean("takeoverRequested"))
     }
     @Test fun scrollAtItsEndCannotBecomeAHiddenMaterialTap() {
         val s=JSONObject().put("status","running")

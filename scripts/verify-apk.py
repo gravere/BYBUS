@@ -106,6 +106,7 @@ with zipfile.ZipFile(apk) as archive:
     result['bundled_asset_hashes'] = {}
     result['bundled_google_16k_alignment'] = {}
     native_runtime = archive.read('lib/arm64-v8a/libv++_64.so')
+    assert b'automation_metadata' in native_runtime, 'Stale native object: game startup lacks cruise initialization'
     font_name = 'ChineseFont-' + expected_assets['Chinese font'][1][:8] + '.ttf'
     assert font_name.encode('ascii') in native_runtime, 'Native font path does not match the bundled face'
     result['native_font_filename'] = font_name

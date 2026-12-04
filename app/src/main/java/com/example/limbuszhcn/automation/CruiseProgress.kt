@@ -61,6 +61,12 @@ internal object CruiseProgress {
         val floor = state.optInt("mirrorFloor", -1)
         if (floor !in 0..14) return null
         val total = state.optInt("mirrorFloors", 0)
+        val target=runCatching{AutomationPlan.parse(state.getJSONObject("plan")).steps[state.optInt("planStep")]
+            .options.optInt("endFloor",5)}.getOrDefault(5)
+        // GetMaxFloorCount reports the currently unlocked 5/10/15-floor segment.
+        // It must not silently turn an extended or early-exit plan into a five-floor task.
+        if(target in 1..15&&target!=total&&target>floor)
+            return "镜像迷宫 · 第 ${floor+1} 层 / 目标 $target 层"
         return "镜像迷宫 · 第 ${floor + 1} 层" + if (total > floor && total <= 100) " / 共 $total 层" else ""
     }
 

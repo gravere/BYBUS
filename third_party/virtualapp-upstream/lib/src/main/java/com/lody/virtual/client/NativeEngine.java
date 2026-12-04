@@ -282,7 +282,20 @@ public class NativeEngine {
 
     private static volatile boolean limbusAutomationEnabled;
     public static boolean isLimbusAutomationEnabled() { return limbusAutomationEnabled; }
+    /** Re-read the atomic host gate on resume; a previous disable must be reversible. */
+    public static void refreshLimbusAutomation() {
+        try {
+            String path = VirtualCore.getConfig().getLimbusAutomationDirectory();
+            if (path == null) return;
+            if (!limbusAutomationEnabled) {
+                limbusAutomationEnabled = true;
+                nativeConfigureLimbusAutomation(true);
+                com.lody.virtual.client.automation.LimbusAutomationGuest.configure(path);
+            }
+        } catch (Throwable e) { VLog.e(TAG, VLog.getStackTraceString(e)); }
+    }
     public static void disableLimbusAutomation() {
+        nativeLimbusBackgroundAudio(false);
         limbusAutomationEnabled = false;
         nativeConfigureLimbusAutomation(false);
     }
@@ -620,6 +633,7 @@ public class NativeEngine {
 
     @Keep
     public static native String nativeReadLimbusAutomation(int leaseMillis, int targetId);
+    public static native void nativeLimbusBackgroundAudio(boolean muted);
     public static native long nativeLimbusAutomationInputFrame(int leaseMillis);
 
     private static native void nativeMark();

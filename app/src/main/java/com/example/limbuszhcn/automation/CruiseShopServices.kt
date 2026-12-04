@@ -25,7 +25,7 @@ internal object CruiseShopServices {
     internal fun enhancement(items:List<JSONObject>,strategy:MirrorStrategy)=items.filter {m->
         m.optBoolean("allowed")&&m.has("upgrade")&&m.has("maximum")&&m.optInt("gift")>0&&
             m.optInt("upgrade")<minOf(m.optInt("maximum"),strategy.shop.enhancementTarget(m.optInt("gift")))&&
-            (strategy.shop.enhancements.any{it.gift==m.optInt("gift")}||m.optInt("gift") in strategy.preferredGifts || strategy.system!=MirrorSystem.Any&&m.optString("keyword")==strategy.system.keyword)
+            (strategy.shop.enhancements.any{it.gift==m.optInt("gift")}||m.optInt("gift") in strategy.preferredGifts || m.optString("keyword") in strategy.keywords)
     }.sortedWith(compareBy<JSONObject>{m->strategy.shop.enhancements.indexOfFirst{it.gift==m.optInt("gift")}.takeIf{it>=0}?:Int.MAX_VALUE}
         .thenByDescending{it.optInt("gift") in strategy.preferredGifts}.thenByDescending{it.optInt("tier")}).firstOrNull()
     internal fun sale(items:List<JSONObject>,strategy:MirrorStrategy)=items.filter {m->
@@ -33,7 +33,7 @@ internal object CruiseShopServices {
             m.optInt("gift") !in strategy.preferredGifts&&m.optInt("gift") !in strategy.protectedGifts&&m.optInt("gift") !in strategy.purchasePriority&&
             m.has("upgrade")&&m.optInt("upgrade")==0&&m.optInt("tier") in 1..2&&(!m.has("stack")||m.optInt("stack")<=1)&&
             m.has("constraint")&&!m.optBoolean("constraint")&&m.has("hardship")&&!m.optBoolean("hardship")&&
-            strategy.system!=MirrorSystem.Any&&m.optString("keyword") !in setOf("","None","Random",strategy.system.keyword)
+            strategy.selectedSystems.isNotEmpty()&&m.optString("keyword") !in strategy.keywords+setOf("","None","Random")
     }.minByOrNull{it.optInt("tier")}
     private fun wanted(s:JSONObject,rule:CruiseShopOptions)=CruiseSkillSelection(s.optJSONObject("teamSnapshot"),rule)
     internal fun skillChoice(choices:List<JSONObject>,rule:CruiseShopOptions)=choices.filter {

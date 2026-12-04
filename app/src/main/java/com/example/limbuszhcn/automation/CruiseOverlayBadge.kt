@@ -15,9 +15,9 @@ internal class CruiseOverlayBadge(context:Context):View(context) {
     private var paused=false
     fun update(state:JSONObject) {
         val nextPaused=state.optString("status")=="paused"
-        val next=if(state.has("mirrorFloor")&&!state.optBoolean("mirrorProgressStale"))
+        val next=if(CruiseRecovery.unfinished(state)&&state.has("mirrorFloor")&&!state.optBoolean("mirrorProgressStale"))
             (state.optInt("mirrorFloor")+1).takeIf{it in 1..15}?.toString().orEmpty() else ""
-        contentDescription=(if(nextPaused)"巡航已暂停" else CruiseProgress.location(state)?:"巡航进行中")+"，点按展开，拖动移动"
+        contentDescription=(if(nextPaused)"巡航已暂停" else if(!CruiseRecovery.unfinished(state))"巡航待命" else CruiseProgress.location(state)?:"巡航进行中")+"，点按展开，拖动移动"
         if(next!=label||nextPaused!=paused){label=next;paused=nextPaused;invalidate()}
     }
     override fun onDraw(canvas:Canvas) {

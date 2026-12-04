@@ -837,6 +837,7 @@ public final class VClient extends IVClient.Stub {
             @Override
             public void onActivityResumed(Activity activity) {
                 logGameLifecycle(activity, "resume");
+                if (LIMBUS_PACKAGE_NAME.equals(activity.getPackageName())) NativeEngine.refreshLimbusAutomation();
                 if (NativeEngine.isLimbusAutomationEnabled()) com.lody.virtual.client.automation.LimbusAutomationGuest.resumed(activity);
                 // Limbus 是面向普通玩家的游戏，不应继承上游企业容器的防截屏策略。
                 // 这里先清除 Activity 当前状态；窗口会话层还会拦截游戏稍后的重复设置。

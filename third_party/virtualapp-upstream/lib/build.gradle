@@ -1,5 +1,31 @@
 apply plugin: 'com.android.library'
 
+// ndk-build uses mtimes; restored/cherry-picked sources may be older than cached
+// objects. Gradle fingerprints contents and advances this dependency on changes.
+def nativeInputs = fileTree('src/main/jni') {
+    include '**/*.cpp', '**/*.c', '**/*.h', '**/*.hpp', '**/*.inc', '**/*.S', '**/*.s', '**/*.mk'
+}
+def nativeRevision = layout.buildDirectory.file('generated/native-inputs.sha256')
+def prepareNativeRevision = tasks.register('prepareNativeRevision') {
+    inputs.files(nativeInputs, file('build.gradle'))
+    outputs.file(nativeRevision)
+    doLast {
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        (nativeInputs.files + file('build.gradle')).sort { it.path }.each { source ->
+            digest.update(project.relativePath(source).replace('\\', '/').getBytes('UTF-8'))
+            digest.update((byte) 0)
+            digest.update(source.bytes)
+        }
+        def target = nativeRevision.get().asFile
+        target.parentFile.mkdirs()
+        target.text = digest.digest().encodeHex().toString() + '\n'
+    }
+}
+tasks.configureEach {
+    if (name.startsWith('configureNdkBuild') || name.startsWith('buildNdkBuild')) {
+        dependsOn prepareNativeRevision
+    }
+}
 
 android {
     namespace 'com.lody.virtual'

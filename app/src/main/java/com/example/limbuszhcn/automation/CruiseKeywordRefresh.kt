@@ -23,10 +23,12 @@ internal object CruiseKeywordRefresh {
         val choices=CruisePlanRunner.data(f,"MirrorDungeonKeywordButton").filter {m->
             m.has("index")&&CruisePlanRunner.button(f,m,"select")?.path?.startsWith("$root/")==true
         }
-        val choice=choices.singleOrNull{it.optString("keyword")==strategy.system.keyword}
+        val targets=strategy.selectedSystems.toList()
+        val selected=targets.getOrNull((s.optJSONObject("shopProgress")?.optInt("keywordRefresh")?:0) % targets.size.coerceAtLeast(1))?:strategy.system
+        val choice=choices.singleOrNull{it.optString("keyword")==selected.keyword}
             ?:return CruisePlanRunner.stop(s,"当前商店没有所选体系的刷新选项")
         if(panel.getInt("selectedIndex")!=choice.getInt("index"))
-            return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,choice,"select"),"选择${strategy.system.title}刷新",now)
+            return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,choice,"select"),"选择${selected.title}刷新",now)
         val confirm=CruisePlanRunner.button(f,panel,"confirm")?.takeIf{it.path.startsWith("$root/")}
             ?:return CruisePlanRunner.waitOrPause(s,now,"等待刷新确认")
         tx.put("phase","sent").put("generation",f.generation).put("at",now);s.remove("planNavigation")
