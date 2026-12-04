@@ -69,7 +69,10 @@ internal object CruiseDiagnostics {
                 if(size>512*1024)null else JSONObject(String(bytes,0,size,Charsets.UTF_8))
             }
         }.getOrNull()
-        return snapshot(read("cruise.json"),read("snapshot.json"),read("window.json"),read("input-result.json"),now).toString(2)
+        return snapshot(read("cruise.json"),read("snapshot.json"),read("window.json"),read("input-result.json"),now)
+            .put("gate",select(read("enabled.json"),"","enabled"))
+            .put("observer",select(read("observer.json"),"pid at","nativeEnabled gatePresent gateEnabled gamePackage","event activity"))
+            .toString(2)
     }
 
     @Synchronized fun record(task:JSONObject,frame:JSONObject?,window:JSONObject?,now:Long) {

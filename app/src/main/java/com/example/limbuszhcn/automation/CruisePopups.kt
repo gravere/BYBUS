@@ -120,10 +120,19 @@ internal object CruisePopups {
             return Decision(true)
         }
         if (n.optString("phase") == "sent") {
-            s.put("label", "等待重连结果")
-            return Decision(true)
+            // A cancelled/expired input may never produce a receipt. Reconcile
+            // the current network modal instead of waiting forever for that id.
+            // Reconnect is idempotent; no purchase/reward confirmation uses this.
+            val sentAt=n.optLong("sentAt",now)
+            if(s.optJSONObject("pending")?.optString("purpose")!=RECONNECT &&
+                now-sentAt>=8000 && f.elapsed>sentAt) {
+                n.put("phase","uncertain").put("deliveredAt",sentAt)
+            } else {
+                s.put("label", "等待重连结果")
+                return Decision(true)
+            }
         }
-        if (n.optString("phase") == "delivered") {
+        if (n.optString("phase") in setOf("delivered","uncertain")) {
             if (f.elapsed <= n.optLong("deliveredAt") ||
                 !n.optBoolean("leftError") && now - n.optLong("deliveredAt") < 8000) {
                 s.put("label", "等待重连结果"); return Decision(true)
@@ -153,6 +162,7 @@ internal object CruisePopups {
                 n.put("attempts", n.optInt("attempts") + 1).put("phase", "delivered")
                     .put("deliveredAt", result.optLong("at", pending.optLong("createdAt")))
             } else if (result.has("attempted") && !result.optBoolean("attempted")) n.put("phase", "ready")
+            else n.put("phase","uncertain").put("deliveredAt",result.optLong("at",pending.optLong("createdAt")))
         } else if (pending.optString("purpose") == ACK && result.has("attempted") && !result.optBoolean("attempted")) {
             s.remove("popupAck")
         }

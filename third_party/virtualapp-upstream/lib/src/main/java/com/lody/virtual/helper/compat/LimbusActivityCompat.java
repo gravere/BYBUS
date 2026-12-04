@@ -23,6 +23,40 @@ public final class LimbusActivityCompat {
         return ACTION_REQUEST_PERMISSIONS.equals(action);
     }
 
+    public static boolean isTextShareChooser(String caller, String action, String targetPackage,
+            String componentPackage, String nestedAction, String mimeType, boolean hasUri) {
+        return "com.ProjectMoon.LimbusCompany".equals(caller)
+                && ("android.intent.action.CHOOSER".equals(action)
+                    || "com.huawei.intent.action.hwCHOOSER".equals(action))
+                && (targetPackage == null || "com.huawei.android.internal.app".equals(targetPackage))
+                && componentPackage == null && "android.intent.action.SEND".equals(nestedAction)
+                && "text/plain".equals(mimeType) && !hasUri;
+    }
+
+    /** Copy only user-selected plain text, never guest grants, URIs or arbitrary extras. */
+    public static String selectedShareText(String caller, Intent intent) {
+        try {
+            Intent target = intent == null ? null : intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (target == null || intent.getSelector() != null || target.getSelector() != null
+                    || target.getComponent() != null || target.getPackage() != null
+                    || !isTextShareChooser(caller, intent.getAction(), intent.getPackage(),
+                        intent.getComponent() == null ? null : intent.getComponent().getPackageName(),
+                        target.getAction(), target.getType(), target.getData() != null
+                            || hasShareAttachment(target) || target.hasExtra(Intent.EXTRA_STREAM))) return null;
+            CharSequence text = target.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            return text != null && text.length() > 0 && text.length() <= 65536 ? text.toString() : null;
+        } catch (RuntimeException ignored) { return null; }
+    }
+
+    private static boolean hasShareAttachment(Intent target) {
+        android.content.ClipData clip=target.getClipData();
+        if(clip==null)return false;
+        if(clip.getItemCount()>16)return true;
+        for(int i=0;i<clip.getItemCount();i++)
+            if(clip.getItemAt(i).getUri()!=null || clip.getItemAt(i).getIntent()!=null)return true;
+        return false;
+    }
+
     /**
      * Restore the OAuth client identity after the GMS broker request has crossed the host Binder
      * boundary on the legacy system-service route. Bundled microG identity and authorization

@@ -173,13 +173,15 @@ class CruiseService : Service() {
                     invalidate(this)
                     CruiseTakeover.request(state,"正在核对上次操作并重新定位")
                 }
-            } else if(state.has(CruiseBattleReceipt.KEY)) {
-                CruiseBattleReceipt.next(state,frame,now)
             } else if (executable(frame) && !frame.raw.optBoolean("touchActive") && !frame.raw.optBoolean("displayTransition") && now >= state.optLong("nextActionAt") && CruisePacing.fresh(state,frame)) {
                 val popup=CruisePopups.next(state,frame,now)
                 CruisePopups.holdNavigationClock(state,popup.handled,now)
                 if(popup.handled) {
                     popup.action?.let{send(state,frame,it.control,it.purpose)}
+                } else if(state.has(CruiseBattleReceipt.KEY)) {
+                    // A network modal owns input even while a turn start is
+                    // being reconciled. Otherwise it times out without retrying.
+                    CruiseBattleReceipt.next(state,frame,now)
                 } else if (state.optString("status") == "recovering") {
                     recover(state, frame)
                 }

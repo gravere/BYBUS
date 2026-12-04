@@ -56,8 +56,9 @@ internal fun selectStartupThreadSummaries(summaries: List<String>): List<String>
     fun priority(value: String) = when (value.substringBefore(' ')) {
         "thread=unity" -> 0
         "thread=main" -> 1
-        "thread=firebase" -> 2
-        else -> 3
+        "thread=cruise_observer", "thread=cruise_window" -> 2
+        "thread=firebase" -> 3
+        else -> 4
     }
     return summaries.distinct().sortedWith(compareBy(::priority).thenBy { it }).take(8)
 }
@@ -66,6 +67,8 @@ internal fun startupThreadSummary(name: String, state: Thread.State, frames: Arr
     val role = when {
         name == "main" -> "main"
         name == "UnityMain" -> "unity"
+        name == "bybus-game-observer" -> "cruise_observer"
+        name == "bybus-window-observer" -> "cruise_window"
         name == "bybus-log-read" -> "diagnostic_reader"
         name == "bybus-log-cleanup" -> "diagnostic_cleanup"
         name == "bybus-fault" -> "diagnostic_sampler"

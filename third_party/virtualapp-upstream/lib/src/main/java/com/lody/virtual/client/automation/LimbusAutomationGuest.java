@@ -60,21 +60,29 @@ public final class LimbusAutomationGuest {
     private static boolean injecting;
     private static volatile boolean manualTouchActive;
     private static volatile boolean teamCodeEditor;
+    private static final LimbusAutomationActivity.ResumeState<Activity> resumedWindow =
+            new LimbusAutomationActivity.ResumeState<>();
     private static final java.util.WeakHashMap<Activity, WeakReference<Window.Callback>> touchCallbacks = new java.util.WeakHashMap<>();
     private static final java.util.WeakHashMap<Activity, WeakReference<Window.Callback>> originalCallbacks = new java.util.WeakHashMap<>();
 
     public static synchronized void configure(String path) {
         directory = path == null ? null : new File(path);
+        recordObserver("configured", null);
     }
 
     public static synchronized void resumed(Activity activity) {
         if (directory == null) return;
         if (!isGame(activity)) {
+            resumedWindow.clear();
+            recordObserver("not_player", activity);
             LimbusCruiseDisplay.guestWindowOpened();
             main.post(() -> {windowActivity.clear();main.removeCallbacks(windowHeartbeat);writeWindow(null);});
             return;
         }
         if (!enabled(directory)) { shutdown(); return; }
+        // Application callbacks and Instrumentation can both report resume.
+        // Do not reset a healthy observer or invalidate an in-flight input.
+        if (!resumedWindow.enter(activity, polling != null && !polling.isDone())) return;
         LimbusCruiseDisplay.foregrounded(activity);
         foreground = new WeakReference<>(activity);
         main.post(() -> {
@@ -87,9 +95,13 @@ public final class LimbusAutomationGuest {
         if (polling != null) polling.cancel(false);
         nextPollAt = 0;
         polling = worker.scheduleWithFixedDelay(() -> poll(id), 0, 200, TimeUnit.MILLISECONDS);
+        recordObserver("attached", activity);
+        android.util.Log.i("LimbusAutomation", "observer=attached pid=" + android.os.Process.myPid()
+                + " activity=" + activity.getClass().getName());
     }
 
     public static synchronized void paused(Activity activity) {
+        resumedWindow.leave(activity);
         if (foreground.get() != activity) return;
         // onUserLeaveHint is absent for screen-off and some task switches. Keep the
         // observer alive until the same game's private-display handoff is resolved.
@@ -111,10 +123,10 @@ public final class LimbusAutomationGuest {
     }
 
     private static boolean isGame(Activity a) {
-        return a != null && "com.ProjectMoon.LimbusCompany".equals(a.getPackageName())
-                && (a.getClass().getName().equals("com.ProjectMoon.LimbusCompany.LimbusCompanyActivity")
-                || a.getClass().getName().equals("com.unity3d.player.UnityPlayerActivity")
-                || a.getClass().getName().equals("com.google.firebase.MessagingUnityPlayerActivity"));
+        if(a == null || !"com.ProjectMoon.LimbusCompany".equals(a.getPackageName())) return false;
+        for(Class<?> type=a.getClass(); type!=null; type=type.getSuperclass())
+            if(LimbusAutomationActivity.isPlayerClass(type.getName())) return true;
+        return false;
     }
 
     public static void leaving(Activity activity) {
@@ -260,6 +272,8 @@ public final class LimbusAutomationGuest {
     }
 
     private static synchronized void shutdown() {
+        recordObserver("stopped", foreground.get());
+        resumedWindow.clear();
         LimbusCruiseDisplay.close(foreground.get());
         NativeEngine.disableLimbusAutomation();
         final long stoppedGeneration=++activityGeneration;
@@ -619,6 +633,21 @@ public final class LimbusAutomationGuest {
 
     private static void writeStatus(String status) {
         writeStatus(status,"");
+    }
+    private static void recordObserver(String event, Activity activity) {
+        File dir=directory;
+        if(dir==null)return;
+        try {
+            JSONObject row=new JSONObject().put("schema",1).put("pid",android.os.Process.myPid())
+                .put("at",SystemClock.elapsedRealtime()).put("event",event)
+                .put("nativeEnabled",NativeEngine.isLimbusAutomationEnabled())
+                .put("gatePresent",new File(dir,"enabled.json").isFile());
+            JSONObject gate=read(dir,"enabled.json");
+            if(gate!=null)row.put("gateEnabled",gate.optBoolean("enabled"));
+            if(activity!=null)row.put("activity",activity.getClass().getName())
+                .put("gamePackage","com.ProjectMoon.LimbusCompany".equals(activity.getPackageName()));
+            writeFile(dir,"observer.json",row.toString());
+        }catch(Exception error){android.util.Log.w("LimbusAutomation","observer="+event+" io="+error.getClass().getSimpleName());}
     }
     private static void writeStatus(String status,String error) {
         File dir;

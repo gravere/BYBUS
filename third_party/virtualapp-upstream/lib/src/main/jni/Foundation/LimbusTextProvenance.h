@@ -8,6 +8,30 @@
 #include "LimbusRichText.h"
 
 namespace limbus_text_provenance {
+// Used only for verified single-line caption fields. Keep rich-text styling
+// and qualifiers intact; paragraph/typewriter content must never call this.
+inline std::string inline_caption(const std::string &text) {
+    std::string result;
+    for (size_t i = 0; i < text.size();) {
+        size_t end = i + 1;
+        bool line_break = text[i] == '\r' || text[i] == '\n';
+        if (text[i] == '<') {
+            const auto close = text.find('>', i + 1);
+            if (close != std::string::npos && close - i <= 8) {
+                std::string tag = text.substr(i + 1, close - i - 1);
+                for (auto &c : tag) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                tag.erase(std::remove_if(tag.begin(), tag.end(), [](char c) { return c == ' ' || c == '/'; }), tag.end());
+                if (tag == "br") { line_break = true; end = close + 1; }
+            }
+        }
+        if (line_break) {
+            if (!result.empty() && result.back() != ' ') result += ' ';
+            while (end < text.size() && (text[end] == '\r' || text[end] == '\n' || text[end] == ' ')) ++end;
+        } else result += text[i];
+        i = end;
+    }
+    return result;
+}
 // Own only values we actually change. A later game write becomes the new
 // baseline; neither recycled controls nor translated refreshes replay old state.
 template<class T> struct LayoutOverride {

@@ -39,6 +39,31 @@ class CruiseBattleReceiptTest {
         assertEquals("paused",s.getString("status"));assertEquals(4,s.getInt("turns"))
         assertTrue(s.has(CruiseBattleReceipt.KEY));assertFalse(s.has("pending"))
     }
+    @Test fun networkRecoveryPreservesTheUncertainBattleAndDoesNotSpendItsDeadline() {
+        val s=begin()
+        fun network(at:Long,connecting:Boolean)=frame(at,bar=false).let { base ->
+            base.raw.put("models",org.json.JSONArray().put(JSONObject().put("type","NetworkingUI")
+                .put("instance",77).put("errorActive",!connecting).put("connecting",connecting)
+                .put("retry",8).put("retryEnabled",true)))
+            base.copy(elapsed=at,controls=listOf(CruiseControl(8,"Canvas/NetworkingUI/Retry",emptyList(),10.0,10.0)))
+        }
+        val reconnect=CruisePopups.next(s,network(3500,false),3500)
+        assertTrue(reconnect.handled);assertEquals(CruisePopups.RECONNECT,reconnect.action?.purpose)
+        s.put("pending",JSONObject().put("id","retry-1").put("purpose",CruisePopups.RECONNECT)
+            .put("pid",12).put("createdAt",3500))
+        CruiseReceipts.settle(s,JSONObject().put("id","retry-1").put("delivered",true).put("at",3600))
+        for(at in listOf(4000L,15000L,45000L)) {
+            assertTrue(CruisePopups.next(s,network(at,true),at).handled)
+            assertTrue(s.has(CruiseBattleReceipt.KEY));assertEquals(4,s.getInt("turns"))
+        }
+        val recovered=frame(46000).copy(elapsed=46000)
+        assertFalse(CruisePopups.next(s,recovered,46000).handled)
+        CruiseBattleReceipt.next(s,recovered,46000)
+        assertEquals("running",s.getString("status"));assertEquals(4,s.getInt("turns"))
+        assertEquals(500,CruiseWaitClock.elapsed(s,3000,46000))
+        CruiseBattleReceipt.next(s,frame(47000,round=4).copy(elapsed=47000),47000)
+        assertFalse(s.has(CruiseBattleReceipt.KEY));assertEquals(5,s.getInt("turns"))
+    }
     @Test fun nextRoundInTheSameControllerIsProgressButAReusedDifferentControllerIsNot() {
         val s=begin();CruiseBattleReceipt.next(s,frame(22,round=4),3200);assertEquals(5,s.getInt("turns"))
         val other=begin();val changed=frame(22,round=4);changed.raw.getJSONObject("battle").put("controllerId",45)

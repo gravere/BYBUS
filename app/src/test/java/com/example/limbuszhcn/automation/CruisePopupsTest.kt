@@ -191,6 +191,34 @@ class CruisePopupsTest {
             JSONObject().put("id","b").put("delivered",true))
         assertEquals(0,s.getJSONObject("popupNetwork").getInt("attempts"))
     }
+    @Test fun lostReconnectReceiptIsReconciledFromFreshErrorAfterTheInputHasExpired() {
+        val s=state();val action=CruisePopups.next(s,frame(1000,net()),1000).action!!
+        s.put("pending",JSONObject().put("purpose",action.purpose))
+        assertNull(CruisePopups.next(s,frame(12000,net()),12000).action)
+        s.remove("pending") // recovery retired the expired input; no fabricated receipt
+        assertNull(CruisePopups.next(s,frame(1000,net()),13000).action)
+        assertNull(CruisePopups.next(s,frame(14000,net()),14000).action)
+        assertEquals(1,s.getJSONObject("popupNetwork").getInt("failures"))
+        assertEquals(0,s.getJSONObject("popupNetwork").getInt("attempts"))
+        assertEquals(CruisePopups.RECONNECT,CruisePopups.next(s,frame(16000,net()),16000).action?.purpose)
+    }
+    @Test fun uncertainReconnectDoesNotStickOrRepeatWhileTheSlowConnectionIsActive() {
+        for(attempted in listOf(true,null)) {
+            val s=state();CruisePopups.next(s,frame(1000,net()),1000)
+            val p=JSONObject().put("id","n").put("purpose",CruisePopups.RECONNECT).put("createdAt",1000)
+            val r=JSONObject().put("id","n").put("delivered",false).put("at",1100)
+            if(attempted!=null)r.put("attempted",attempted)
+            CruisePopups.receipt(s,p,r)
+            for(now in listOf(3000L,20000L,90000L)) {
+                assertNull(CruisePopups.next(s,frame(now,net(true,true)),now).action)
+                assertEquals("running",s.getString("status"))
+                assertEquals(0,s.getJSONObject("popupNetwork").getInt("failures"))
+            }
+            assertNull(CruisePopups.next(s,frame(91000,net()),91000).action)
+            assertEquals(1,s.getJSONObject("popupNetwork").getInt("failures"))
+            assertNotNull(CruisePopups.next(s,frame(93000,net()),93000).action)
+        }
+    }
     @Test fun aNewModalDefersAnOccludedJobClickOnlyWhenItWasNeverAttempted() {
         val s=state().put("pending",JSONObject().put("id","p").put("pid",99).put("createdAt",1000)
             .put("generation",1000).put("purpose","plan_navigate"))

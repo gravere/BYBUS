@@ -689,6 +689,18 @@ class MethodProxies {
 
             com.lody.virtual.client.hook.proxies.pm.PackageManagerStub.recordBeforeSafetyAlert(intent);
 
+            // Huawei TextView uses a private hwCHOOSER action. Returning
+            // START_INTENT_NOT_RESOLVED here crashes the caller's UI thread.
+            String selectedText = LimbusActivityCompat.selectedShareText(getAppPkg(), intent);
+            if (selectedText != null) {
+                args[intentIndex] = new Intent().setClassName(getHostPkg(),
+                        "com.lody.virtual.client.stub.LimbusTextShareActivity")
+                        .putExtra(Intent.EXTRA_TEXT, selectedText).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                args[intentIndex + 1] = null;
+                MethodParameterUtils.replaceFirstAppPkg(args);
+                return method.invoke(who, args);
+            }
+
             // Resolve the one approved store link in the host process, before FakeStore/chooser
             // resolution. A fresh intent prevents guest extras, grants and selectors escaping.
             ComponentName storeComponent = intent.getComponent();

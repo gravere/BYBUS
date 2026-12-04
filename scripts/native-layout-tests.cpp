@@ -32,7 +32,7 @@ struct Control {
     bool clickable=false,reflection_error=false;
     bool fitter=false,measure_error=false,reenter=false,measuring=false;
     Control *skill_owner=nullptr,*material_owner=nullptr,*exp_owner=nullptr,*label=nullptr,*counter=nullptr,*tutorial_owner=nullptr,*card_owner=nullptr;
-    Control *battle_tutorial_owner=nullptr;
+    Control *battle_tutorial_owner=nullptr,*announcer_name_owner=nullptr;
     float bounds[6]={300,0,0,50,20,0},local_rect[4]={0,-20,400,40};
     float margins[4]={0,0,0,0},preferred[2]={0,0},glyph_em=2;
     int measurements=0;
@@ -49,7 +49,7 @@ int g_tmp_get_wrapping_mode_info=Wrap,g_tmp_set_wrapping_mode_info=Wrap;
 int g_tmp_set_overflow_mode_info=Overflow,g_tmp_get_overflow_mode_info=Overflow;
 int g_tmp_get_auto_sizing_info=AutoSize,base_field;
 const void *g_tmp_base_size_field=&base_field;
-int measuring_field,label_field,counter_field,skill_type,material_type,exp_type,tutorial_type,card_type,battle_tutorial_type;
+int measuring_field,label_field,counter_field,skill_type,material_type,exp_type,tutorial_type,card_type,battle_tutorial_type,announcer_name_type;
 void field_get(void *i,const void *field,void *out) {
     auto c=static_cast<Control *>(i);
     if(field==&measuring_field){*static_cast<bool *>(out)=c->measuring;return;}
@@ -88,7 +88,7 @@ void *invoke_component(int key,void *i,void **args,void **error) {
     if(key==107)return static_cast<Control *>(args[1])->bounds;
     auto c=static_cast<Control *>(i);
     if(c->reflection_error){*error=c;return nullptr;}
-    if(key==104){assert(args[1]&&*static_cast<bool *>(args[1]));return args[0]==&battle_tutorial_type?c->battle_tutorial_owner:args[0]==&skill_type?c->skill_owner:args[0]==&exp_type?c->exp_owner:args[0]==&tutorial_type?c->tutorial_owner:args[0]==&card_type?c->card_owner:c->material_owner;}
+    if(key==104){assert(args[1]&&*static_cast<bool *>(args[1]));return args[0]==&announcer_name_type?c->announcer_name_owner:args[0]==&battle_tutorial_type?c->battle_tutorial_owner:args[0]==&skill_type?c->skill_owner:args[0]==&exp_type?c->exp_owner:args[0]==&tutorial_type?c->tutorial_owner:args[0]==&card_type?c->card_owner:c->material_owner;}
     if(key==105){std::copy(static_cast<float *>(args[0]),static_cast<float *>(args[0])+4,c->margins);return nullptr;}
     if(key==106)return c->local_rect;
     if(key==103){assert(args[0]==g_content_fitter_runtime_type);return c->fitter?i:nullptr;}
@@ -151,6 +151,33 @@ int main() {
     g_skill_label_owner={&skill_type,&label_field,nullptr};
     g_material_label_owner={&material_type,&label_field,&counter_field};
     g_exp_gain_owner={&exp_type,&label_field,nullptr};
+    // A translated desktop name has an explicit subtitle break. Only the
+    // typed caption becomes inline; dialogue in the same panel stays intact.
+    g_announcer_name_owners[0]={&announcer_name_type,&label_field,nullptr};
+    Control announcer_owner,announcer_name,announcer_dialogue;
+    announcer_owner.label=&announcer_name;
+    announcer_name.announcer_name_owner=announcer_dialogue.announcer_name_owner=&announcer_owner;
+    announcer_name.values[AutoSize]=0;announcer_name.values[Wrap]=1;
+    announcer_name.values[Size]=announcer_name.values[Base]=40;
+    announcer_name.rect={300,50};announcer_name.glyph_em=20;
+    for(const char *text:{"Angela\n<size=90%>（脑叶公司AI）</size>","安吉拉\r\n<size=90%>（图书馆馆长-初期）</size>","安吉拉<BR />（图书馆馆长-初期）"}) {
+        auto input=codec.from_bytes(text);
+        auto output=static_cast<std::u16string *>(apply_tmp_component_layout_markup(&announcer_name,&input));
+        auto inline_text=codec.to_bytes(*output);
+        assert(inline_text.find('\n')==std::string::npos&&inline_text.find('\r')==std::string::npos);
+        assert(inline_text.find("<BR")==std::string::npos&&inline_text.find("（")!=std::string::npos);
+        if(std::string(text).find("<size=")!=std::string::npos) assert(inline_text.find("<size=90%>")!=std::string::npos);
+        assert(apply_tmp_component_layout_markup(&announcer_dialogue,&input)==&input);
+        assert(apply_tmp_component_layout_markup(&announcer_name,output)==output);
+        apply_translated_tmp_style(&announcer_name,output,announcer_name.tmp);
+        assert(announcer_name.values[Wrap]==0);
+        assert(announcer_name.values[Size]*announcer_name.glyph_em<=announcer_name.rect.width+0.1f);
+        assert(announcer_name.values[Vertical]==256); // no anchor/alignment rewriting
+    }
+    announcer_name.glyph_em=2;
+    auto short_name=codec.from_bytes("但丁");apply_translated_tmp_style(&announcer_name,&short_name,announcer_name.tmp);
+    assert(announcer_name.values[Size]==40); // pooled names recover their game size
+    announcer_name.values[AutoSize]=1;apply(announcer_name,"安吉拉（图书馆馆长-初期）");
     g_tutorial_label_owner={&tutorial_type,&label_field,nullptr};
     g_card_title_owner={&card_type,&label_field,nullptr};
     Control tutorial_owner,tutorial;

@@ -3253,6 +3253,7 @@ TextRowBinding g_skill_label_owner, g_material_label_owner, g_exp_gain_owner;
 TextRowBinding g_tutorial_label_owner, g_card_title_owner, g_card_upper_title_owner;
 TextRowBinding g_battle_tutorial_body_owner, g_battle_tutorial_popup_owner;
 TextRowBinding g_observation_balance_owner;
+TextRowBinding g_announcer_name_owners[4];
 const void *g_text_owner_info = nullptr, *g_text_margin_set_info = nullptr;
 const void *g_text_relative_bounds_info = nullptr;
 const void *g_text_vertical_get_info = nullptr, *g_text_vertical_set_info = nullptr;
@@ -3272,6 +3273,12 @@ void *text_layout_owner(void *target, const TextRowBinding &binding) {
     void *actual = nullptr;
     g_field_get_value(owner, binding.target, &actual);
     return actual == target ? owner : nullptr;
+}
+
+bool is_announcer_name(void *target) {
+    for (const auto &binding : g_announcer_name_owners)
+        if (text_layout_owner(target, binding)) return true;
+    return false;
 }
 
 bool read_text_margin(void *target, float (&margin)[4]) {
@@ -3700,9 +3707,10 @@ void fit_fixed_tmp_label(void *instance, void *managed_text, const std::string &
     float desired = baseline;
     const bool card_title = text_layout_owner(instance, g_card_title_owner) ||
             text_layout_owner(instance, g_card_upper_title_owner);
+    const bool announcer_name = is_announcer_name(instance);
     const bool plain_label = single && text.find_first_of("<\r\n") == std::string::npos;
-    const bool eligible = (material_name || card_title || is_exp_counter_caption(instance)) &&
-            (plain_label || card_title) && han && count_visible_codepoints(text) <= (card_title || material_name ? 128 : 12) &&
+    const bool eligible = (material_name || card_title || announcer_name || is_exp_counter_caption(instance)) &&
+            (plain_label || card_title || announcer_name) && han && count_visible_codepoints(text) <= (card_title || material_name || announcer_name ? 128 : 12) &&
             rect.height > 0 && (card_title || rect.height <= baseline * 1.8f) && rect.width >= baseline &&
             std::isfinite(rect.width) && fixed_label_dimensions(instance);
     if (eligible && g_fixed_label_preferred_info && g_fixed_label_margin_info &&
@@ -3723,7 +3731,7 @@ void fit_fixed_tmp_label(void *instance, void *managed_text, const std::string &
                 const float fitted = current * (rect.width - margins) / (preferred[0] - margins);
                 // Small labels may shrink modestly, never enlarge or become
                 // unreadably tiny. Rich text and paragraphs are excluded above.
-                if (std::isfinite(fitted) && fitted >= baseline * 0.5f) desired = std::min(baseline, fitted);
+                if (std::isfinite(fitted) && fitted >= baseline * (announcer_name ? 0.25f : 0.5f)) desired = std::min(baseline, fitted);
                 if (std::fabs(desired - current) < 0.05f) desired = current;
             }
         }
@@ -3773,6 +3781,7 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
         return;
     }
     const bool material_name = reserve_material_counter(instance, state);
+    const bool announcer_name = is_announcer_name(instance);
     const float live_size = read_tmp_layout_size(instance);
     bool automatic = true;
     invoke_bool_getter(g_tmp_get_auto_sizing_info, instance, &automatic);
@@ -3797,13 +3806,13 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
     // Give the material's existing auto-sizer both dimensions. A long name
     // cannot fit the header on one line at its game-defined minimum size.
     const bool material_body = material_name && automatic;
-    const bool single = !tutorial && !material_body && ((material_name && !explicit_break && !managed_flow) || limbus_text_provenance::single_line_label(visible, explicit_break,
-            has_wrap && !original_wrap, rect.height, size, original_overflow, fitted, interactive));
+    const bool single = announcer_name || (!tutorial && !material_body && ((material_name && !explicit_break && !managed_flow) || limbus_text_provenance::single_line_label(visible, explicit_break,
+            has_wrap && !original_wrap, rect.height, size, original_overflow, fitted, interactive)));
     const bool title = !managed_flow && (text_layout_owner(instance, g_card_title_owner) ||
             text_layout_owner(instance, g_card_upper_title_owner));
     const bool body = tutorial || material_body || fitted || explicit_break || visible > 48 || rect.height > size * 1.8f || original_wrap;
     if (has_wrap) {
-        const int32_t desired = managed_flow || title ? original_mode : tmp_wrapping_mode(original_mode, !single && body);
+        const int32_t desired = (managed_flow || title) && !announcer_name ? original_mode : tmp_wrapping_mode(original_mode, !single && body);
         if (current_wrap != desired) write_tmp_wrapping(instance, desired);
         state.wrapping.record(desired);
     }
@@ -3843,6 +3852,18 @@ void *apply_tmp_component_layout_markup(void *instance, void *managed_text) {
     }
     auto markup = text;
     for (char &c : markup) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    // The translation package can include desktop-only line breaks in names.
+    // Match the actual name field, never the announcer's scrolling dialogue.
+    if (is_announcer_name(instance)) {
+        auto formatted = limbus_text_provenance::inline_caption(text);
+        if (formatted == text) return managed_text;
+        void *replacement = new_managed_string(formatted);
+        if (!replacement) return managed_text;
+        pthread_mutex_lock(&g_font_state_lock);
+        const bool retained = remember_translated_text(replacement, formatted);
+        pthread_mutex_unlock(&g_font_state_lock);
+        return retained ? replacement : managed_text;
+    }
     if (markup.find("<line-height=") != std::string::npos) return managed_text;
     std::string component_name = read_unity_object_name(instance);
     if (!text_layout_owner(instance, g_card_title_owner) && !text_layout_owner(instance, g_card_upper_title_owner)) {
@@ -6242,6 +6263,16 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
         g_text_vertical_get_info = diagnostic_method(tmp_text_class, "get_verticalAlignment", "", "TMPro.VerticalAlignmentOptions", false);
         g_text_vertical_set_info = diagnostic_method(tmp_text_class, "set_verticalAlignment", "TMPro.VerticalAlignmentOptions", "System.Void", false);
         if (class_get_type && type_get_object && g_text_owner_info) {
+            const char *announcer_namespaces[] = {"MainUI", "BattleUI.Announcer", "", ""};
+            const char *announcer_classes[] = {"AnnouncerPreviewUIPopup", "BattleAnnouncerUI", "AnnouncerSlotCoordinator", "FormationBattleAnnouncerUI"};
+            for (size_t i = 0; i < 4; ++i) {
+                void *owner_class = nullptr;
+                for (size_t a = 0; a < assembly_count && !owner_class; ++a)
+                    owner_class = class_from_name(assembly_get_image(assemblies[a]), announcer_namespaces[i], announcer_classes[i]);
+                auto &binding = g_announcer_name_owners[i];
+                binding.target = choice_field(owner_class, i == 0 ? "tmp_itemName" : "tmp_name", "TMPro.TextMeshProUGUI");
+                if (binding.target) binding.type = type_get_object(class_get_type(owner_class));
+            }
             g_tutorial_label_owner.target = choice_field(g_start_tutorial.owner_class, "tmp_description", "TMPro.TextMeshProUGUI");
             if (g_tutorial_label_owner.target) g_tutorial_label_owner.type = type_get_object(class_get_type(g_start_tutorial.owner_class));
             // Battle tutorials use a separate presenter. Its Faust description

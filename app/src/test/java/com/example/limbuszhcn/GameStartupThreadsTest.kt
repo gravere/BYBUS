@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GameStartupThreadsTest {
+    @Test fun `cruise observer stalls remain visible even with many firebase threads`() {
+        val observer=startupThreadSummary("bybus-game-observer",Thread.State.BLOCKED,
+            arrayOf(StackTraceElement("com.lody.virtual.client.NativeEngine","nativeReadLimbusAutomation",null,-2)))!!
+        val window=startupThreadSummary("bybus-window-observer",Thread.State.WAITING,emptyArray())!!
+        val workers=List(20){"thread=firebase state=WAITING frames=worker$it"}
+        val result=selectStartupThreadSummaries(workers+observer+window)
+        assertEquals(listOf(observer,window),result.take(2))
+        assertEquals(8,result.size)
+    }
     @Test fun `repeated firebase workers cannot evict the blocked game thread`() {
         val unity = "thread=unity state=RUNNABLE frames=java.lang.UNIXProcess.forkAndExec:native"
         val main = "thread=main state=RUNNABLE frames=android.os.MessageQueue.nativePollOnce:native"

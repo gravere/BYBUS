@@ -1,5 +1,7 @@
 package com.lody.virtual.client.hook.delegate;
 
+import com.lody.virtual.client.NativeEngine;
+
 import android.app.Activity;
 import android.app.Application;
 import android.app.Fragment;
@@ -534,6 +536,18 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         applyLimbusThreadContextClassLoader(mirror.android.app.Activity.mActivityInfo.get(activity), "callActivityOnResume");
         com.lody.virtual.helper.compat.GoogleAuthDiagnostics.activity(activity, "RESUME");
         super.callActivityOnResume(activity);
+        // Do not depend only on callbacks registered on the original guest
+        // Application: Instrumentation also covers a replaced Application.
+        // resumed() is idempotent when that callback already attached.
+        if ("com.ProjectMoon.LimbusCompany".equals(VClient.get().getCurrentPackage())) {
+            try {
+                NativeEngine.refreshLimbusAutomation();
+                if (NativeEngine.isLimbusAutomationEnabled())
+                    com.lody.virtual.client.automation.LimbusAutomationGuest.resumed(activity);
+            } catch (RuntimeException error) {
+                Log.w("LimbusAutomation", "observer=resume_failed type=" + error.getClass().getSimpleName());
+            }
+        }
         // A newly launched child Activity can replace ActivityClient's known controller.
         if (com.lody.virtual.helper.compat.LimbusGameOrientation.prepare(activity)
                 && Build.VERSION.SDK_INT >= 31) {
@@ -575,6 +589,8 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
     @Override
     public void callActivityOnDestroy(Activity activity) {
         try {
+            if (NativeEngine.isLimbusAutomationEnabled())
+                com.lody.virtual.client.automation.LimbusAutomationGuest.destroyed(activity);
             com.lody.virtual.helper.compat.GoogleAuthDiagnostics.activity(activity,
                     activity.isChangingConfigurations() ? "RECREATE" : "FINISH");
             super.callActivityOnDestroy(activity);
@@ -587,6 +603,15 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
     @Override
     public void callActivityOnPause(Activity activity) {
         super.callActivityOnPause(activity);
+        if (NativeEngine.isLimbusAutomationEnabled())
+            com.lody.virtual.client.automation.LimbusAutomationGuest.paused(activity);
+    }
+
+    @Override
+    public void callActivityOnStop(Activity activity) {
+        if (NativeEngine.isLimbusAutomationEnabled())
+            com.lody.virtual.client.automation.LimbusAutomationGuest.stopped(activity);
+        super.callActivityOnStop(activity);
     }
 
     @Override
