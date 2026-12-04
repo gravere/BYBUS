@@ -223,8 +223,8 @@ internal object CruiseMirror {
                     }
                 }
             }
-            // The switch is an entrance preference, not the save's current floor range.
-            // Re-entry must recheck it too: it can change while an exploration is saved.
+            // Check the entrance preference before extending a base run. Once the save
+            // is already extended, its active mode takes precedence over this switch.
             if(!entranceModeReady(entrance,step))return adjustEntranceMode(s,f,entrance,step,now)
             if(!entrance.optBoolean("running")) {
                 val confirm=CruisePlanRunner.button(f,entrance,"entryConfirm")
@@ -239,8 +239,13 @@ internal object CruiseMirror {
     }
     private const val ENTRANCE_ROOT="[Canvas]RatioMainUI/[Rect]PanelRoot/[UIPanel]MirrorDungeonEntranceScrollUIPanel(Clone)/"
     private fun extended(step:AutomationStep)=step.options.optBoolean("hard")&&step.options.optInt("endFloor",5)>5
-    private fun entranceModeReady(entrance:JSONObject,step:AutomationStep)=
-        entrance.has("infinityMode")&&entrance.getBoolean("infinityMode")==extended(step)
+    private fun entranceModeReady(entrance:JSONObject,step:AutomationStep):Boolean {
+        // Restarting the game may reset/disable the entrance switch while the server
+        // save remains in Infinity/Extreme. Re-entry must not wait on a disabled switch.
+        if(extended(step)&&entrance.optBoolean("running")&&entrance.optBoolean("hard")&&
+            entrance.optBoolean("infinity"))return true
+        return entrance.has("infinityMode")&&entrance.getBoolean("infinityMode")==extended(step)
+    }
     private fun adjustEntranceMode(s:JSONObject,f:CruiseFrame,entrance:JSONObject,step:AutomationStep,now:Long):CruiseBattle.Action? {
         if(!entrance.has("infinityMode"))return CruisePlanRunner.waitOrPause(s,now,"等待镜像迷宫模式读取")
         val cancel=CruisePlanRunner.button(f,entrance,"entryCancel")?:CruisePlanRunner.button(f,entrance,"resumeCancel")

@@ -1,6 +1,7 @@
 #include "LimbusAutomationRuntime.h"
 #include "LimbusCodeIntegrityCompat.h"
 #include "LimbusManagedState.h"
+#include "LimbusCaptureBudget.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -36,6 +37,7 @@ std::string result = "{\"schema\":1,\"status\":\"waiting_for_game\"}";
 void (*original_render)(Method) = nullptr;
 int64_t last_capture = 0;
 uint64_t generation = 0;
+CaptureWalkBudget control_walk_budget;
 bool initialized = false;
 std::mutex initialization_lock;
 limbus_runtime::Symbols deferred_symbols;
@@ -594,14 +596,21 @@ void capture() {
     // turn an otherwise complete battle frame into a truncated, unusable frame.
     const auto walk_budget_started=millis();
     const auto initial_hit_test_ms=hit_test_ms;
+    const auto walk_allowance=control_walk_budget.allowance();
+    bool walk_timed_out=false;
     for(int i=0;i<count;++i) {
-        if(emitted>=240 || millis()-walk_budget_started-(hit_test_ms-initial_hit_test_ms)>20) {truncated=true;break;}
+        if(emitted>=240) {truncated=true;break;}
+        if(millis()-walk_budget_started-(hit_test_ms-initial_hit_test_ms)>walk_allowance) {
+            truncated=true;walk_timed_out=true;break;
+        }
         visited++;
         void *button=element(buttons,i);
         if(!button)continue;
         bool enabled=false;if(!api.value(interactable,button,enabled))continue;
         emit(button,enabled);
     }
+    const auto walk_elapsed=millis()-walk_budget_started-(hit_test_ms-initial_hit_test_ms);
+    control_walk_budget.completed(walk_elapsed,walk_timed_out);
     capture_network_controls(emit);
     if(visible_paths.find("SelectTheme")!=std::string::npos) {
         auto cards=objects(api.klass("MirrorDungeonSelectThemeItemUI"));Root hold_cards(cards);
@@ -824,6 +833,8 @@ void capture() {
         <<",\"controllerId\":"<<controller_id
         <<",\"endEnabled\":"<<(end_enabled?"true":"false")<<",\"slotCount\":"<<active_slots<<defense_json<<'}'
         <<",\"truncated\":"<<(truncated?"true":"false")<<",\"queryMs\":"<<(walking_started-started)
+        <<",\"walkBudgetMs\":"<<walk_allowance<<",\"walkMs\":"<<walk_elapsed
+        <<",\"truncatedReason\":"<<quote(!truncated?"":walk_timed_out?"time_budget":"control_limit")
         <<",\"hitTestMs\":"<<hit_test_ms<<",\"captureMs\":"<<(millis()-started)
         <<",\"controlsMs\":"<<(controls_done-started)<<",\"inventoryMs\":"<<(inventory_done-controls_done)
         <<",\"formationsMs\":"<<(formations_done-inventory_done)<<",\"modelsMs\":"<<(models_done-formations_done)

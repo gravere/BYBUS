@@ -71,6 +71,8 @@ internal class DebugLogExporter(private val context: Context) {
             }.getOrElse { "live snapshot unavailable: ${it.javaClass.simpleName}\n" })
             zip.writeText("app-install.txt", com.example.limbuszhcn.selfupdate.AppUpdateInstaller(context).summary())
             zip.writeText("game-install.txt", GameInstallationDiagnostics.collect(context))
+            zip.writeText("cruise-state.json", com.example.limbuszhcn.automation.CruiseDiagnostics.collect(
+                File(context.filesDir,"automation-runtime"),android.os.SystemClock.elapsedRealtime()))
             // Recover only old host/server crash records omitted by earlier diagnostic exports.
             val legacyNames = Regex("(?:null|${Regex.escape(context.packageName.replace(':', '_') + "_x")})_\\d{4}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-\\d{2}\\.log")
             val legacyDirectory = File(context.filesDir, "saftySandBoxExceptionLog")
@@ -142,6 +144,7 @@ internal class DebugLogExporter(private val context: Context) {
                 appendLine("classLookup=first_32_fallback_results_per_process")
                 appendLine("memory=5_second_startup_samples_then_30_seconds_with_summary_categories")
                 appendLine("gameFaultPersistence=5_second_game_pid_fixed_markers_via_container_service")
+                appendLine("cruise=structural_capture_window_input_and_task_state_without_teams_or_ui_text")
                 appendLine("startupThreads=three_startup_samples_fixed_roles_and_stack_methods_only")
                 appendLine("javaFaults=own_uid_exception_types_and_stack_methods_only")
                 appendLine("nativeTerminationFiles=${nativeTraces.size}")
@@ -274,6 +277,7 @@ internal class DebugLogExporter(private val context: Context) {
             // and crash tags; regex redaction alone cannot safely strip arbitrary receipts.
             "LimbusZhCNApp:I", "LimbusLauncher:I", "LimbusContainer:I", "LimbusVA:I",
             "LimbusZhCN:I", "LimbusSIG:I", "GameMemory:I", "GameNetwork:I", "PackageQueries:I", "LimbusJNI:I", "GameExit:I", "GameFault:I", "GameStartup:I",
+            "BybusCruise:I", "LimbusAutomation:I",
             "NativeEngine:I", "AndroidRuntime:E", "libc:F", "*:S"
         )
         val result = exportLogReader.read({ ProcessBuilder(appLogcatArguments(command, Build.VERSION.SDK_INT)).redirectErrorStream(true).start() }) {

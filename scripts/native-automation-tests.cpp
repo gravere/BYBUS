@@ -175,6 +175,69 @@ void shop_price_tests() {
     assert(!shop_price_value(nullptr,amount));
     std::puts("Shop price regression: real quote, free price, INT_MAX, hidden and unknown prices");
 }
+void mirror_difficulty_tests() {
+    using namespace limbus_automation;
+    const auto saved=api;
+    static int save_class=0,phase=0;
+    static bool boxed=false,failed=false;
+    static FakeMethod getters[]={
+        {reinterpret_cast<void *>(7),"IsHardMode","","System.Boolean",false},
+        {reinterpret_cast<void *>(8),"IsHardModeOrHigher","","System.Boolean",false},
+        {reinterpret_cast<void *>(9),"IsInfinityOrHigher","","System.Boolean",false}
+    };
+    api.methods=[](void *,void **cursor)->Method {
+        const auto i=reinterpret_cast<uintptr_t>(*cursor);*cursor=reinterpret_cast<void *>(i+1);
+        return i<3?&getters[i]:nullptr;
+    };
+    api.object_class=[](void *)->void *{return &save_class;};
+    api.value_size=[](void *,uint32_t *)->int32_t{return sizeof(bool);};
+    api.field=[](void *,const char *)->const void *{return nullptr;};
+    api.unbox=[](void *p)->void *{return p;};
+    api.invoke=[](Method m,void *,void **,void **error)->void * {
+        *error=nullptr;
+        if(m==&getters[1]&&failed){*error=&save_class;return nullptr;}
+        boxed=m==&getters[0]?phase==1:m==&getters[1]?phase>=1:phase>=2;
+        return &boxed;
+    };
+    // The real fifth-floor receipt is hard-only=false, infinity=true. Higher
+    // stages remain in the hard family for progress, resume and reward checks.
+    for(phase=0;phase<=3;++phase) {
+        std::ostringstream out;add_mirror_save(out,&save_class);
+        assert(out.str().find(phase==0?"\"hard\":false":"\"hard\":true")!=std::string::npos);
+        assert(out.str().find(phase>=2?"\"infinity\":true":"\"infinity\":false")!=std::string::npos);
+    }
+    failed=true;
+    std::ostringstream out;add_mirror_save(out,&save_class);
+    assert(out.str().find("\"hard\":")==std::string::npos);
+    api=saved;
+    std::puts("Mirror difficulty: normal, hard, infinity, extreme and unavailable getter passed");
+}
+void mirror_theme_difficulty_tests() {
+    using namespace limbus_automation;
+    const auto saved=api;
+    static int enum_class=0;
+    struct Literal {const char *name;int32_t value;};
+    static Literal literals[]={{"NONE",0},{"NORMAL",10},{"HARD",50},{"INFINITY",30},{"EXTREME",40}};
+    api.classes["Dungeon.Mirror.MIRROR_DUNGEON_DIFFICULTY_TYPEINDEX"]=&enum_class;
+    api.field=[](void *c,const char *name)->const void * {
+        if(c!=&enum_class)return nullptr;
+        for(const auto &literal:literals)if(!strcmp(literal.name,name))return &literal;
+        return nullptr;
+    };
+    api.field_flags=[](const void *)->uint32_t{return 0x10;};
+    api.field_type=[](const void *)->const void *{return "Dungeon.Mirror.MIRROR_DUNGEON_DIFFICULTY_TYPEINDEX";};
+    api.value_size=[](void *,uint32_t *)->int32_t{return sizeof(int32_t);};
+    api.static_value=[](const void *f,void *out){*static_cast<int32_t *>(out)=static_cast<const Literal *>(f)->value;};
+    for(int32_t value:{0,10,50,30,40,999}) {
+        std::ostringstream out;add_mirror_theme_difficulty(out,value);
+        const bool hard=value==50||value==30||value==40;
+        assert(out.str().find(hard?"\"hard\":true":"\"hard\":false")!=std::string::npos);
+        assert(out.str().find(value==10?"\"normal\":true":"\"normal\":false")!=std::string::npos);
+        assert(out.str().find(value==30||value==40?"\"infinity\":true":"\"infinity\":false")!=std::string::npos);
+    }
+    api=saved;
+    std::puts("Theme difficulty: explicit normal/hard/infinity/extreme literals, none and unknown passed");
+}
 }
 
 void button_hit_tests() {
@@ -236,7 +299,25 @@ int main() {
     number(u"1/2/3",-1,3);number(u"1 /",-1);number(u"007",-1);
     std::puts("Formation label numbers passed: zero, totals, separators and invalid text");
     std::puts("Observer handle lifecycle passed: high bits, nested arrays, null and invalid retain");
+    {
+        CaptureWalkBudget budget;
+        // A 55 ms scene never completed with the former fixed 20 ms restart.
+        int completed=0;
+        for(int retry=0;retry<3;++retry) {
+            const bool timeout=55>budget.allowance();
+            budget.completed(timeout?budget.allowance()+1:55,timeout);
+            if(!timeout)++completed;
+        }
+        assert(completed==1&&budget.allowance()>=55&&budget.allowance()<=80);
+        for(int i=0;i<100;++i)budget.completed(500,true);
+        assert(budget.allowance()==80); // A hung scene cannot grow the render budget indefinitely.
+        budget.completed(5,false);
+        assert(budget.allowance()==20); // A fast scene immediately recovers its small budget.
+        std::puts("Control capture: slow scenes complete after bounded retries; fast scenes reset");
+    }
     input_frame_tests();
     shop_price_tests();
+    mirror_difficulty_tests();
+    mirror_theme_difficulty_tests();
     button_hit_tests();
 }

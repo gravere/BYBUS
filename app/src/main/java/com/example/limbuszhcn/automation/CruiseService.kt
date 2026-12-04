@@ -68,7 +68,7 @@ class CruiseService : Service() {
         if (!CruiseSettings(this).enabled) {
             end(this); stopSelf(); return@synchronized
         }
-        val now = SystemClock.elapsedRealtime()
+        var now = SystemClock.elapsedRealtime()
         if (!CruiseRecovery.unfinished(state)) {
             if (state.optString("status") == "done" && completedId!=state.optString("id")) finishTask(state)
             keepAwake(false,now)
@@ -84,6 +84,9 @@ class CruiseService : Service() {
             data.write("observe.json", JSONObject().put("schema", 1).put("untilElapsed", now + 120_000)); leaseAt = now
         }
         val raw = observations.read()
+        // A guest may replace the snapshot during file IO. Sample time afterwards,
+        // otherwise a newly written frame is rejected as being "from the future".
+        now = SystemClock.elapsedRealtime()
         val frame = if(raw!=null&&lastFrame?.raw===raw)lastFrame?.takeIf{CruiseFrame.current(raw,now)}
             else CruiseFrame.read(raw, now)
         val status = state.optString("status")
@@ -230,6 +233,7 @@ class CruiseService : Service() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))}}
         }
         runCatching{CruiseLocalObservation.record(this,state,raw)}
+        runCatching{CruiseDiagnostics.record(state,raw,lastWindow,now)}
         if (state.optString("status") == "done") {
             if(!state.has("completionPid"))state.put("completionPid",frame?.pid?:0)
             data.write("cruise.json",state)

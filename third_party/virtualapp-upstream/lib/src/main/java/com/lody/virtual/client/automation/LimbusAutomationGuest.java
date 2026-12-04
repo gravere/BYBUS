@@ -220,7 +220,9 @@ public final class LimbusAutomationGuest {
         } catch (Exception e) {
             // Error classification only: neither private UI text nor account data enter logcat.
             synchronized (LimbusAutomationGuest.class) {
-                if (id == activityGeneration && foreground.get() != null) writeStatus("observation_io_error");
+                if (id == activityGeneration && foreground.get() != null) {
+                    writeStatus("observation_io_error",e.getClass().getSimpleName());
+                }
             }
         }
     }
@@ -616,6 +618,9 @@ public final class LimbusAutomationGuest {
     }
 
     private static void writeStatus(String status) {
+        writeStatus(status,"");
+    }
+    private static void writeStatus(String status,String error) {
         File dir;
         synchronized (LimbusAutomationGuest.class) {dir=directory;}
         if (dir != null) try {
@@ -626,6 +631,9 @@ public final class LimbusAutomationGuest {
                 state.put("status",status);
             }
             Activity activity=foreground.get();
+            state.put("pid",android.os.Process.myPid());
+            state.remove("ioError");
+            if(!error.isEmpty())state.put("ioError",error);
             state.put("focused",activity!=null&&activity.hasWindowFocus());
             state.put("privateDisplay",LimbusCruiseDisplay.owns(activity));
             state.put("displayTransition",LimbusCruiseDisplay.transitioning());

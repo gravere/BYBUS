@@ -52,6 +52,24 @@ class CruiseMirrorModeTest {
         val panel=entrance().put("hard",true).put("theme",1002).put("floor",3).put("clearedFloor",2)
         assertEquals(1,CruiseMirror.next(state(),frame(panel),plan().steps.single(),3000)?.control?.id)
     }
+    @Test fun extendedSaveResumesWhenEntranceSwitchIsOffOrUnavailable() {
+        for(boundary in listOf(5,10))for(prompt in listOf(false,true))for(missingMode in listOf(false,true)) {
+            val s=state()
+            val panel=entrance().put("hard",true).put("hardOnly",false).put("infinity",true)
+                .put("theme",1116).put("floor",boundary-1).put("clearedFloor",boundary-1)
+                .put("floors",boundary+5)
+            if(missingMode)panel.remove("infinityMode")
+            if(prompt)panel.put("resumeConfirm",3).put("resumeCancel",4)
+            val f=frame(panel,prompt).let{it.copy(controls=it.controls.filter{c->c.id!=toggle.id})}
+            assertEquals(if(prompt)3 else 2,CruiseMirror.next(s,f,plan().steps.single(),3000)?.control?.id)
+            assertEquals("running",s.optString("status"))
+            assertFalse(s.has("mirrorRewardTx"))
+        }
+    }
+    @Test fun inactiveSaveStillUsesEntrancePreference() {
+        val panel=entrance(false).put("hard",true).put("infinity",true)
+        assertEquals(1,CruiseMirror.next(state(),frame(panel),plan().steps.single(),3000)?.control?.id)
+    }
     @Test fun freshAndRepeatedFiveFloorPlansDisableModeButFifteenNeverDoes() {
         for(running in listOf(false,true)) {
             val panel=entrance(running,true)
@@ -63,6 +81,33 @@ class CruiseMirrorModeTest {
         val s=state();val panel=entrance().put("theme",1002).put("floor",2).put("clearedFloor",1)
         assertNull(CruiseMirror.next(s,frame(panel),plan().steps.single(),3000))
         assertEquals("paused",s.optString("status"))
+    }
+    @Test fun extendedRunKeepsSelectingGiftsAtFiveAndTenFloorBoundaries() {
+        for(boundary in listOf(5,10)) {
+            val s=state()
+            val model=entrance(true,true).put("type","Dungeon.Mirror.MirrorDungeonUIManager")
+                .put("hard",true).put("hardOnly",false).put("infinity",true)
+                .put("theme",1116).put("floor",boundary-1).put("clearedFloor",boundary-1)
+                .put("floors",boundary+5)
+            val gift=toggle.copy(id=11,path="[Canvas]MirrorDungeonPanels/SelectEgoGiftPanel_CoinLocker/SelectEgoItem_CoinLocker")
+            val raw=JSONObject().put("models",JSONArray().put(model)
+                .put(JSONObject().put("type","MainUI.SelectEgoGiftPanel").put("maximum",1).put("selectedCount",0))
+                .put(JSONObject().put("type","MainUI.SelectEgoGiftScrollViewItem").put("gift",9068)
+                    .put("selected",false).put("select",11)))
+            val f=frame(model).copy(controls=listOf(gift),raw=raw)
+            assertEquals(11,CruiseMirror.next(s,f,plan().steps.single(),3000)?.control?.id)
+            assertEquals("running",s.optString("status"))
+            assertEquals("选择饰品",s.optString("label"))
+        }
+    }
+    @Test fun extendedDifficultyStillRejectsNormalPlans() {
+        val normal=CruisePlanSettings(mirror=true,hard=false,endFloor=5).plan()
+        val s=JSONObject().put("status","running").put("planStep",0).put("plan",normal.json())
+        val model=entrance(true,true).put("hard",true).put("hardOnly",false).put("infinity",true)
+            .put("theme",1116).put("floor",5).put("clearedFloor",4).put("floors",10)
+        assertNull(CruiseMirror.next(s,frame(model),normal.steps.single(),3000))
+        assertEquals("paused",s.optString("status"))
+        assertTrue(s.optString("label").contains("难度与计划不同"))
     }
     @Test fun plannedFifteenIsNotReportedAsFiveBeforeExtension() {
         val s=state()

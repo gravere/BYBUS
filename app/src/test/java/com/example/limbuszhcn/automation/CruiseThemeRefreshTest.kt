@@ -25,6 +25,21 @@ class CruiseThemeRefreshTest {
         val s=JSONObject();assertEquals(2,next(s,frame())?.control?.id)
         assertEquals(7,s.getJSONObject("themeRefreshTx").getInt("before"))
     }
+    @Test fun extendedHardCardsUseTheConfiguredRefreshAndSelection() {
+        for(floor in listOf(5,10)) {
+            theme.put("normal",false).put("hard",true).put("hardOnly",false).put("infinity",true)
+            val s=JSONObject()
+            val f=frame(left="1/1",floor=floor)
+            val offered=CruisePlanRunner.data(f,"MirrorDungeonSelectThemeItemUI")
+            assertEquals(2,CruiseThemes.next(s,f,offered,strategy,true,3000)?.control?.id)
+            val after=frame(left="0/1",floor=floor,generation=5)
+            val selected=CruiseThemes.next(s,after,CruisePlanRunner.data(after,"MirrorDungeonSelectThemeItemUI"),strategy,true,5000)
+            assertEquals(1,selected?.control?.id)
+            assertEquals("plan_theme",selected?.purpose)
+            assertEquals(1,s.optInt("themeRefreshUsed"))
+            assertFalse(s.has("themeRefreshTx"))
+        }
+    }
     @Test fun waitsThroughEmptyAnimationAndCountsOnlyOneConfirmedDebit() {
         val s=JSONObject();next(s,frame())
         assertNull(next(s,frame(cards=false,generation=5),4000))

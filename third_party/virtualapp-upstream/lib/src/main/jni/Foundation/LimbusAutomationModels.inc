@@ -112,8 +112,20 @@ bool enum_is(int32_t value,const char *type,const char *literal) {
     if(!f||!(api.field_flags(f)&0x10u)||api.type(api.field_type(f))!=type||api.value_size(c,&align)!=sizeof(known))return false;
     api.static_value(f,&known);return value==known;
 }
+void add_mirror_theme_difficulty(std::ostringstream &s,int32_t difficulty) {
+    const char *type="Dungeon.Mirror.MIRROR_DUNGEON_DIFFICULTY_TYPEINDEX";
+    const bool hard=enum_is(difficulty,type,"HARD");
+    const bool infinity=enum_is(difficulty,type,"INFINITY")||enum_is(difficulty,type,"EXTREME");
+    s<<",\"difficulty\":"<<difficulty<<",\"hard\":"<<(hard||infinity?"true":"false")
+        <<",\"hardOnly\":"<<(hard?"true":"false")<<",\"infinity\":"<<(infinity?"true":"false")
+        <<",\"normal\":"<<(enum_is(difficulty,type,"NORMAL")?"true":"false");
+}
 void add_mirror_save(std::ostringstream &s,void *save) {
-    add_get_bool(s,save,"IsRunnginMirrorDungeon","running");add_get_bool(s,save,"IsHardMode","hard");
+    add_get_bool(s,save,"IsRunnginMirrorDungeon","running");
+    // IsHardMode becomes false after entering Infinity/Extreme. Every consumer
+    // uses "hard" as the plan's difficulty family, including resume and rewards.
+    add_get_bool(s,save,"IsHardModeOrHigher","hard");
+    add_get_bool(s,save,"IsHardMode","hardOnly");
     add_get_bool(s,save,"IsInfinityOrHigher","infinity");add_get_bool(s,save,"IsClearDungeon","cleared");
     add_get_bool(s,save,"get_IsEndDungeon","ended");
     add_get_bool(s,save,"CanEnter_InfinityFloor","canExtend");
@@ -490,8 +502,7 @@ std::string capture_models(const std::string &paths) {
             }
             int32_t difficulty=0;
             if(api.value(api.method(api.object_class(o),"GetDifficulty","","Dungeon.Mirror.MIRROR_DUNGEON_DIFFICULTY_TYPEINDEX"),o,difficulty)) {
-                s<<",\"hard\":"<<(enum_is(difficulty,"Dungeon.Mirror.MIRROR_DUNGEON_DIFFICULTY_TYPEINDEX","HARD")?"true":"false");
-                s<<",\"normal\":"<<(enum_is(difficulty,"Dungeon.Mirror.MIRROR_DUNGEON_DIFFICULTY_TYPEINDEX","NORMAL")?"true":"false");
+                add_mirror_theme_difficulty(s,difficulty);
             }
         });
         visible_models(out,"MirrorDungeonSelectThemeUIPanel",[](std::ostringstream &s,void *o){
