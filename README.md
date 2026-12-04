@@ -37,7 +37,9 @@ BYBUS 让你在安卓手机和平板上使用中文游玩《边狱巴士》。�
 
 ## 宣传视频
 
-[观看 1.1 巡航宣传片](https://www.bilibili.com/video/BV1GKkyzKEt7/)
+https://github.com/user-attachments/assets/646640ae-8290-491a-a80b-892145f4fabf
+
+[下载 1.1 宣传片原片（1080p60）](https://github.com/gravere/BYBUS/raw/refs/heads/main/docs/assets/BYBUS-1.1-promo-1080p60.mp4) · [B 站功能介绍](https://www.bilibili.com/video/BV12pkxzrEp7/)
 
 <details>
 <summary>1.0 汉化功能介绍</summary>
