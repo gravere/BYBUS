@@ -1,0 +1,230 @@
+// Optional, read-only E.G.O observations. Skills are equipped by ordinary pointer input only.
+std::atomic<int32_t> battle_features{0},ego_animation_id{0};
+std::mutex ego_rules_lock;
+std::vector<int32_t> ego_requested_rules;
+limbus_managed::Ref ego_animation;
+// The full E.G.O selector hides/disables the normal operation layer. Bind its
+// live action back to its controller instead of treating hidden UI as combat end.
+void *ego_window_action() {
+    if(!(battle_features.load()&1))return nullptr;
+    auto panels=objects(api.klass("BattleUI.EGOSelectUIController"));Root hold(panels);void *action=nullptr;
+    if(!hold.valid()||length(panels)>2)return nullptr;
+    for(int i=0;i<length(panels);++i) {
+        void *panel=element(panels,i);bool open=false;
+        if(!panel||!visible(panel)||!get_bool(panel,"GetIsActiveUI",open)||!open)continue;
+        void *candidate=get_ref(panel,"GetPortraitSlotSinActionModel","SinActionModel");
+        if(!candidate||action)return nullptr;
+        action=candidate;
+    }
+    return action;
+}
+bool ego_controller_owns(void *controller,void *action) {
+    if(!controller||!action)return false;
+    void *slots=list_field(controller,"_sinActionSlotList","BattleUI.Operation.NewOperationSinActionSlot");int32_t n=0;
+    if(!get_int(slots,"get_Count",n)||n<1||n>64)return false;
+    int matches=0;
+    for(int32_t i=0;i<n;++i) {
+        void *slot=formation_item(slots,i,"BattleUI.Operation.NewOperationSinActionSlot");
+        if(slot&&get_ref(slot,"get_SinAction","SinActionModel")==action)++matches;
+    }
+    return matches==1;
+}
+bool ego_animating(void *view) {
+    bool started=false,done=true,animated=false,ended=true;int32_t phase=0;
+    void *stage=defense_stage();Root stage_root(stage);
+    void *viewer=get_ref(view,"get_SkillsViewer","BattleSkillViewer");
+    return view&&visible(view)&&bool_field(view,"_isStartView",started)&&started&&
+        get_bool(view,"get_IsSkillEGOComplete",done)&&!done&&viewer&&
+        get_bool(viewer,"get_IsAnimated",animated)&&animated&&get_bool(viewer,"get_IsEnd",ended)&&!ended&&
+        stage_root.valid()&&api.value(api.method(api.object_class(stage),"get_Phase","","STAGE_PHASE",false,true),stage,phase)&&
+        enum_is(phase,"STAGE_PHASE","RUN_BATTLE");
+}
+void refresh_ego_hold() {
+    // Called on Unity's thread, including during a hold. Never retain an unrooted managed pointer.
+    if(!(battle_features.load()&2)||!ego_animation||!ego_animating(ego_animation->get())) {
+        ego_animation_id=0;ego_animation.reset();
+    }
+}
+template<typename Emit> std::string capture_ego_animation(Emit emit) {
+    refresh_ego_hold();
+    if(!(battle_features.load()&2))return "";
+    if(!ego_animation) {
+        auto views=objects(api.klass("BattleSkillViewEGOBase"));Root hold(views);void *found=nullptr;
+        if(hold.valid()&&length(views)<=16)for(int i=0;i<length(views);++i) {
+            void *candidate=element(views,i);if(!ego_animating(candidate))continue;
+            if(found){found=nullptr;break;}found=candidate;
+        }
+        if(found)ego_animation=std::make_shared<limbus_managed::Reference>(api.gc,found,true);
+    }
+    void *view=ego_animation?ego_animation->get():nullptr;
+    const int id=view?id_of(view):0;ego_animation_id=id;
+    if(id)emit(view,true,"battle_ego_hold");
+    return ",\"egoAnimation\":"+std::to_string(id);
+}
+int ego_hold_millis(void *owner,const char *name,int minimum=0) {
+    if(!owner)return 0;void *klass=api.object_class(owner);const void *f=api.field(klass,name);float seconds=0;
+    if(!f||api.type(api.field_type(f))!="System.Single")return 0;
+    if(api.field_flags(f)&0x10u)api.static_value(f,&seconds);else api.field_value(owner,f,&seconds);
+    return std::isfinite(seconds)&&seconds>=.1f&&seconds<=1.f?std::max(minimum,int(seconds*1000)+100):0;
+}
+void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,bool overclock) {
+    bool available=false,equip=false,stable=!overclock;int32_t changed=0,mp=0,cost=0,expected=0;
+    bool erode=overclock;
+    void *availability_args[]={&overclock,&erode};void *equip_args[]={ego,&overclock,&erode};
+    bool known=get_int(unit,"get_Mp",mp)&&
+        api.value(api.method(api.object_class(ego),"IsAvailableEgo","System.Boolean,System.Boolean","System.Boolean",false,true),ego,available,availability_args)&&
+        api.value(api.method(api.object_class(action),"CanEquipEgo","BattleEgoModel,System.Boolean,System.Boolean","System.Boolean",false,true),action,equip,equip_args);
+    void *skill=get_ref(ego,overclock?"get_CorrosionSkillModel":"get_AwakeningSkillModel","SkillModel");
+    bool friendly=true;known=known&&skill&&get_int(skill,"GetMpUsage",cost)&&get_bool(skill,"CanTeamKill",friendly);
+    // This game API takes a nullable override in some builds. Resolve only an exact supported
+    // signature; unknown actual sanity costs disable this candidate instead of guessing.
+    Method usage=api.method(api.object_class(unit),"GetExepctedOverClockMpUsage","BattleEgoModel,System.Boolean","System.Int32",false,true);
+    if(!usage)usage=api.method(api.object_class(unit),"GetExepctedOverClockMpUsage","BattleEgoModel,System.Boolean&","System.Int32",false,true);
+    void *usage_args[]={ego,&overclock};bool usage_known=usage&&api.value(usage,unit,expected,usage_args);
+    if(!usage) {
+        for(const char *signature:{"BattleEgoModel,System.Nullable<System.Boolean>","BattleEgoModel,System.Nullable`1<System.Boolean>"}) {
+            usage=api.method(api.object_class(unit),"GetExepctedOverClockMpUsage",signature,"System.Int32",false,true);
+            if(!usage)continue;
+            void *nullable=api.class_from_type(api.param(usage,1));void *boxed=nullable?api.object_new(nullable):nullptr;Root boxed_root(boxed);
+            void *args[]={&overclock};
+            if(boxed_root.valid()&&api.perform(api.method(nullable,".ctor","System.Boolean","System.Void"),boxed,args)) {
+                void *actual[]={ego,api.unbox(boxed)};if(actual[1])usage_known=api.value(usage,unit,expected,actual);
+            }
+            break;
+        }
+    }
+    known=known&&usage_known&&cost>=0&&expected>=0&&expected<=200;
+    if(overclock) {
+        bool possible=false;void *args[]={action,&changed};
+        stable=api.value(api.method(api.object_class(ego),"GetExpectedOverClockStateIfOverClock","SinActionModel,SKILL_TYPE&","System.Boolean",false,true),ego,possible,args)&&possible&&
+            enum_is(changed,"SKILL_TYPE","EGO_EROSION_STABLE");
+        bool team_kill=true;void *current=get_ref(action,"get_CurrentBattleAction","BattleActionModel");void *kill_args[]={current};
+        known=known&&current&&api.value(api.method(api.object_class(skill),"CanTeamKillOnStableOverclock","BattleActionModel","System.Boolean",false,true),skill,team_kill,kill_args);
+        friendly=friendly||team_kill;
+    }
+    out<<",\""<<(overclock?"overclock":"awakening")<<"\":{\"known\":"<<(known?"true":"false")
+        <<",\"available\":"<<(known&&available&&equip&&stable?"true":"false")
+        <<",\"sanityAfter\":"<<(mp-std::max(cost,expected))<<",\"friendlyFire\":"<<(friendly?"true":"false")<<'}';
+}
+template<typename Emit> std::string capture_ego(void *controller,Emit emit,void *popup_action=nullptr) {
+    if(!(battle_features.load()&1))return "";
+    std::vector<int32_t> rules;{std::lock_guard<std::mutex> lock(ego_rules_lock);rules=ego_requested_rules;}
+    std::ostringstream out;bool focused=false,open=false;
+    out<<",\"ego\":{\"encounterKnown\":"<<(get_bool(controller,"IsAbnormalityBattle",focused)?"true":"false")
+        <<",\"focused\":"<<(focused?"true":"false");
+    if(void *user=initialized_user_data())add_get_int(out,get_ref(user,"get_MirrorDungeonSaveData","UserMirrorDungeonSaveData"),"GetCurrentThemeId","theme");
+    get_bool(controller,"IsOpenEgoSelectUI",open);open=open||popup_action;
+    out<<",\"open\":"<<(open?"true":"false");
+    out<<",\"slots\":[";int emitted=0;
+    void *list=list_field(controller,"_sinActionSlotList","BattleUI.Operation.NewOperationSinActionSlot");int32_t count=0;
+    if(get_int(list,"get_Count",count)&&count>0&&count<=64)for(int32_t i=0;i<count;++i) {
+        void *slot=formation_item(list,i,"BattleUI.Operation.NewOperationSinActionSlot");bool usable=false;
+        if(!slot)continue;
+        void *action=get_ref(slot,"get_SinAction","SinActionModel");
+        if(action!=popup_action&&(!visible(slot)||!get_bool(slot,"IsPossiblePointerCommon",usable)||!usable))continue;
+        void *unit=get_ref(action,"get_UnitModel","BattleUnitModel");
+        int32_t action_id=0,identity=0;
+        if(!get_int(action,"get_InstanceID",action_id)||!get_int(unit,"GetUnitID",identity))continue;
+        std::vector<int32_t> requested;
+        for(size_t r=0;r+1<rules.size();r+=2)if(rules[r]==identity)requested.push_back(rules[r+1]);
+        if(requested.empty())continue;
+        void *portrait=get_ref(slot,"get_PortraitSlot","BattleUI.Operation.NewOperationPortraitSlot");
+        void *selected=get_ref(slot,"GetSelectedSlot","BattleUI.Operation.NewOperationParentSlot");
+        void *current=get_ref(action,"get_CurrentBattleAction","BattleActionModel");
+        void *sin=get_ref(current,"get_Sin","UnitSinModel"),*skill=get_ref(current,"get_Skill","SkillModel");
+        void *selected_ego=get_ref(sin,"GetEgoModel","BattleEgoModel");int32_t selected_id=0,skill_type=0;
+        get_int(selected_ego,"get_ID",selected_id);
+        const bool type_known=skill&&api.value(api.method(api.object_class(skill),"GetSkillEgoType","","SKILL_TYPE",false,true),skill,skill_type);
+        void *first=get_ref(slot,"get_FirstSinSlot","BattleUI.Operation.NewOperationSinSlot");
+        void *second=get_ref(slot,"get_SecondSinSlot","BattleUI.Operation.NewOperationSinSlot");
+        // Preserve the ordinary skill chosen by the game's auto-selector if resources change.
+        // Keep both controls observable while the popup is open so an existing intent can restore it.
+        void *ordinary=(selected==first||selected==second)?selected:first;
+        if(emitted++)out<<',';
+        int32_t selected_skill=0;get_int(sin,"get_SkillID",selected_skill);
+        out<<"{\"action\":"<<action_id<<",\"identity\":"<<identity<<",\"portrait\":"<<id_of(portrait)<<",\"selectedSkill\":"<<selected_skill
+            // Focused-battle pointer handling can consume part of the initial hold.
+            // 600ms delivered successfully but did not open; 850ms does on the same live control.
+            <<",\"holdMs\":"<<ego_hold_millis(portrait,"TOUCHDOWN_OPENEGOPOPUP_TIME",850)<<",\"restore\":"<<id_of(ordinary)
+            <<",\"selected\":"<<selected_id<<",\"mode\":"<<quote(type_known&&enum_is(skill_type,"SKILL_TYPE","EGO_AWAKEN")?"Awakening":
+                type_known&&enum_is(skill_type,"SKILL_TYPE","EGO_EROSION_STABLE")?"StableOverclock":"Unknown")<<",\"candidates\":[";
+        void *egos=get_ref(unit,"GetEgoModelList","System.Collections.Generic.List<BattleEgoModel>");
+        if(!egos)egos=get_ref(unit,"GetEgoModelList","System.Collections.Generic.List`1<BattleEgoModel>");
+        int32_t n=0;int e=0;
+        if(get_int(egos,"get_Count",n)&&n<=10)for(int32_t j=0;j<n;++j) {
+            void *ego=formation_item(egos,j,"BattleEgoModel");int32_t id=0;if(!get_int(ego,"get_ID",id))continue;
+            if(std::find(requested.begin(),requested.end(),id)==requested.end())continue;
+            bool equipped=false;void *ego_args[]={ego};
+            const bool equipped_known=api.value(api.method(api.object_class(action),"HasEgoModelInShownSins","BattleEgoModel","System.Boolean",false,true),action,equipped,ego_args);
+            void *equipped_slot=api.call(api.method(api.object_class(slot),"GetEgoSlot","BattleEgoModel","BattleUI.Operation.NewOperationSinSlot",false,true),slot,ego_args);
+            void *equipped_sin=get_ref(equipped_slot,"get_UnitSin","UnitSinModel");int32_t equipped_skill=0,equipped_type=0;
+            get_int(equipped_sin,"get_SkillID",equipped_skill);
+            void *equipped_model=get_ref(equipped_sin,"GetSkill","SkillModel");
+            const bool equipped_type_known=equipped_model&&api.value(api.method(api.object_class(equipped_model),"GetSkillEgoType","","SKILL_TYPE",false,true),equipped_model,equipped_type);
+            if(e++)out<<',';out<<"{\"id\":"<<id<<",\"equippedKnown\":"<<(equipped_known?"true":"false")
+                <<",\"equipped\":"<<(equipped?"true":"false")<<",\"equippedSlot\":"<<id_of(equipped_slot)<<",\"equippedSkill\":"<<equipped_skill
+                <<",\"equippedMode\":"<<quote(equipped_type_known&&enum_is(equipped_type,"SKILL_TYPE","EGO_AWAKEN")?"Awakening":
+                    equipped_type_known&&enum_is(equipped_type,"SKILL_TYPE","EGO_EROSION_STABLE")?"StableOverclock":"Unknown");
+            ego_candidate(out,unit,action,ego,false);ego_candidate(out,unit,action,ego,true);out<<'}';
+        }
+        out<<"]}";
+    }
+    // Ordinary battles clear the rest of the chain when an earlier skill changes.
+    // Expose live skill slots so the original auto-selection can be restored by taps.
+    out<<"],\"chain\":[";int chains=0;
+    if(count>0&&count<=64)for(int32_t i=0;i<count;++i) {
+        void *slot=formation_item(list,i,"BattleUI.Operation.NewOperationSinActionSlot");
+        if(!slot||!visible(slot))continue;
+        void *action=get_ref(slot,"get_SinAction","SinActionModel");int32_t action_id=0;
+        if(!get_int(action,"get_InstanceID",action_id))continue;
+        if(chains++)out<<',';
+        out<<"{\"action\":"<<action_id<<",\"selectedControl\":"<<id_of(get_ref(slot,"GetSelectedSlot","BattleUI.Operation.NewOperationParentSlot"))<<",\"choices\":[";
+        int entries=0;
+        for(const char *getter:{"get_FirstSinSlot","get_SecondSinSlot"}) {
+            void *item=get_ref(slot,getter,"BattleUI.Operation.NewOperationSinSlot");
+            void *sin=get_ref(item,"get_UnitSin","UnitSinModel");int32_t skill_id=0;
+            if(!item||!visible(item)||!get_int(sin,"get_SkillID",skill_id)||skill_id<=0)continue;
+            if(entries++)out<<',';
+            out<<"{\"control\":"<<id_of(item)<<",\"skill\":"<<skill_id<<'}';
+            emit(item,true,"battle_ego_slot");
+        }
+        out<<"]}";
+    }
+    out<<"],\"choices\":[";int choices=0;
+    if(open) {
+        auto panels=objects(api.klass("BattleUI.EGOSelectUIController"));Root hold(panels);
+        if(hold.valid()&&length(panels)<=2)for(int p=0;p<length(panels);++p) {
+            void *panel=element(panels,p);bool active=false;
+            if(!panel||!visible(panel)||!get_bool(panel,"GetIsActiveUI",active)||!active)continue;
+            void *action=get_ref(panel,"GetPortraitSlotSinActionModel","SinActionModel");int32_t action_id=0;
+            if(!get_int(action,"get_InstanceID",action_id))continue;
+            void *slots=list_field(panel,"_egoSlotList","BattleUI.SelectUIEgoSlot");int32_t n=0;
+            if(get_int(slots,"get_Count",n)&&n<=10)for(int32_t i=0;i<n;++i) {
+                void *slot=formation_item(slots,i,"BattleUI.SelectUIEgoSlot");bool enabled=false;
+                if(!slot||!visible(slot)||!bool_field(slot,"_isInteract",enabled)||!enabled)continue;
+                void *ego=get_ref(slot,"GetEgoModel","BattleEgoModel");int32_t ego_id=0;
+                if(!get_int(ego,"get_ID",ego_id))continue;
+                // The centre of _mainRect overlaps the skill-description area. That
+                // descendant can own pointer events; use the actual E.G.O image instead.
+                void *rect=ref_field(slot,"_egoSprite","UnityEngine.UI.Image");
+                if(!rect||!owned_by(rect,slot))continue;
+                if(choices++)out<<',';out<<"{\"action\":"<<action_id<<",\"ego\":"<<ego_id<<",\"control\":"<<id_of(slot)
+                    <<",\"holdMs\":"<<ego_hold_millis(slot,"TOUCHDOWN_EGOSELECT_LONGCLICK_TIME");
+                bool ready=false;int32_t state=0,type=0;
+                if(bool_field(slot,"_isEquipReady",ready))out<<",\"equipReady\":"<<(ready?"true":"false");
+                bool overclock=false;
+                if(bool_field(slot,"_currentIsOverClock",overclock))out<<",\"previewOverclock\":"<<(overclock?"true":"false");
+                if(api.value(api.method(api.object_class(slot),"GetCurrentSkillType","","SKILL_TYPE",false,true),slot,type))
+                    out<<",\"skillType\":"<<type<<",\"mode\":"<<quote(enum_is(type,"SKILL_TYPE","EGO_AWAKEN")?"Awakening":
+                        enum_is(type,"SKILL_TYPE","EGO_EROSION_STABLE")?"StableOverclock":"Unknown");
+                const void *state_field=api.field(api.object_class(slot),"_currentBattleEgoState");
+                if(state_field&&api.type(api.field_type(state_field))=="BATTLE_EGO_STATE"){api.field_value(slot,state_field,&state);out<<",\"equipState\":"<<state;}
+                void *unit=get_ref(action,"get_UnitModel","BattleUnitModel");
+                if(unit){ego_candidate(out,unit,action,ego,false);ego_candidate(out,unit,action,ego,true);}
+                out<<'}';
+                emit(slot,true,"battle_ego_choice",rect);
+            }
+        }
+    }
+    out<<"]}";return out.str();
+}

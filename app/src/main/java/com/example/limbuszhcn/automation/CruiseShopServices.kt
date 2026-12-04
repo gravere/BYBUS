@@ -30,7 +30,7 @@ internal object CruiseShopServices {
         .thenByDescending{it.optInt("gift") in strategy.preferredGifts}.thenByDescending{it.optInt("tier")}).firstOrNull()
     internal fun sale(items:List<JSONObject>,strategy:MirrorStrategy)=items.filter {m->
         m.optBoolean("allowed")&&m.has("price")&&m.optInt("price")>=0&&m.optInt("gift")>0&&
-            m.optInt("gift") !in strategy.preferredGifts&&m.optInt("gift") !in strategy.protectedGifts&&m.optInt("gift") !in strategy.purchasePriority&&
+            strategy.fusionGoals.isEmpty()&&m.optInt("gift") !in strategy.preferredGifts&&m.optInt("gift") !in strategy.protectedGifts&&m.optInt("gift") !in strategy.purchasePriority&&
             m.has("upgrade")&&m.optInt("upgrade")==0&&m.optInt("tier") in 1..2&&(!m.has("stack")||m.optInt("stack")<=1)&&
             m.has("constraint")&&!m.optBoolean("constraint")&&m.has("hardship")&&!m.optBoolean("hardship")&&
             strategy.selectedSystems.isNotEmpty()&&m.optString("keyword") !in strategy.keywords+setOf("","None","Random")

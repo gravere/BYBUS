@@ -48,7 +48,7 @@ internal fun LauncherDetails(page: String, state: LauncherUiState,
                 DetailActionSection("游戏与账号") {
                     SheetAction(Glyph.Gamepad, "游戏更新", navigation = true, onClick = onGameStore)
                     DetailActionDivider()
-                    SheetAction(Glyph.Rotate, "游戏方向", navigation = true, onClick = onGameOrientation)
+                    SheetAction(Glyph.Rotate, "游戏画面", navigation = true, onClick = onGameOrientation)
                     DetailActionDivider()
                     SheetAction(Glyph.Account, "Google 账号与付款", enabled, navigation = true, onClick = onGoogleSettings)
                     DetailActionDivider()
@@ -174,7 +174,7 @@ private fun AboutPane() {
             "网络报错会自动重连；连续失败超过 10 次会暂停。未识别的消费或账号确认不会擅自提交，可在任务详情查看提示。"))
     }
     GuideSection("应用与游戏更新", listOf(
-        "「游戏方向」只控制游戏画面；BYBUS 首页遵循手机的自动旋转和方向锁定。",
+        "「游戏画面」可调整游戏方向和分辨率。分辨率支持运行中切换，也可在巡航悬浮窗中调整；后台自动降分辨率开启后，返回游戏会恢复前台档位。BYBUS 首页遵循手机的方向锁定。",
         "「应用更新」更新 BYBUS；「游戏更新」查看游戏版本并打开安装来源。系统里的官方游戏更新后，BYBUS 会同步安装文件。",
         "保留官方游戏安装包。大型游戏资源只在 BYBUS 内下载一次，日常更新仅补充游戏需要的新资源。"))
     GuideSection("账号、后台与翻译项目", listOf(

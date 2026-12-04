@@ -44,8 +44,9 @@ final class LimbusCruiseDisplay {
     private static Method resume,pause,focus;
     private static boolean returning;
     static String status(){return status;}
-    static long epoch(){return epoch;}
+    static long epoch(){return (epoch<<32)^LimbusGameResolution.epoch();}
     static boolean transitioning(){return SystemClock.elapsedRealtime()<handoffUntil;}
+    static boolean inputTransitioning(){return transitioning()||LimbusGameResolution.transitioning();}
     static boolean owns(Activity a){return a!=null&&bound.get()==a&&background;}
     static long frames(){return frames;}
     static long lastFrameElapsed(){return lastFrameElapsed;}
@@ -164,6 +165,7 @@ final class LimbusCruiseDisplay {
             presentation.getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
             presentation.show();presentation.getWindow().setLayout(-1,-1);
             unity.setVisibility(View.VISIBLE);background=true;status="background";
+            LimbusGameResolution.background(true);
             com.lody.virtual.client.NativeEngine.nativeLimbusBackgroundAudio(true);
             resumeRenderer();
             MAIN.postDelayed(()->{if(owns(a)){resumeRenderer();handoffUntil=0;}},500);
@@ -190,7 +192,7 @@ final class LimbusCruiseDisplay {
     }
     static boolean dispatch(Activity a,MotionEvent e) {
         if(inputRoot(a)==null)return false;
-        return owns(a)?presentation.dispatchTouchEvent(e):a.dispatchTouchEvent(e);
+        return LimbusGameResolution.dispatch(a,owns(a)?presentation:null,e);
     }
     static void restore(Activity a) {
         restore(a,false);
@@ -200,6 +202,7 @@ final class LimbusCruiseDisplay {
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->restore(a,foreground));return;}
         if(a!=bound.get()||returning)return;
         returning=true;boolean wasBackground=background;background=false;handoffUntil=0;
+        LimbusGameResolution.background(false);
         com.lody.virtual.client.NativeEngine.nativeLimbusBackgroundAudio(false);
         try {
             if(unity!=null&&originalParent!=null&&unity.getParent()!=originalParent) {

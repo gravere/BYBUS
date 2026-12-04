@@ -36,6 +36,7 @@ internal object CruiseGiftCatalog {
     }
     fun load(context:Context,live:JSONObject?,includeUnobserved:Boolean=false):List<CruiseGift> {
         val rows=parse(context.assets.open("automation/gift-catalog.json").bufferedReader().use{JSONObject(it.readText())}).associateBy{it.id}.toMutableMap()
+        if(includeUnobserved)parse(context.assets.open("automation/gift-crafting-catalog.json").bufferedReader().use{JSONObject(it.readText())}).forEach{rows.putIfAbsent(it.id,it)}
         val names=mutableMapOf<Int,String>()
         val mirrorNames=mutableMapOf<Int,String>()
         runCatching {

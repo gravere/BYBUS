@@ -109,7 +109,7 @@ public final class LimbusAutomationGuest {
         if(windowActivity.get()==activity) {
             windowActivity.clear();main.removeCallbacks(windowHeartbeat);writeWindow(null);
         }
-        if(LimbusCruiseDisplay.owns(activity)||LimbusCruiseDisplay.transitioning())return;
+        if(LimbusCruiseDisplay.owns(activity)||LimbusCruiseDisplay.inputTransitioning())return;
         foreground.clear(); final long id = ++activityGeneration;
         if (polling != null) polling.cancel(false);
         polling = null; payloadCache.clear();lastWindowState=null;lastPayload=null;
@@ -117,6 +117,7 @@ public final class LimbusAutomationGuest {
             synchronized (LimbusAutomationGuest.class) {
                 if (id != activityGeneration || foreground.get() != null) return;
                 NativeEngine.nativeReadLimbusAutomation(0, 0);
+                NativeEngine.nativeLimbusBattleFeatures(0,null);
                 writeStatus("game_not_foreground");
             }
         });
@@ -184,6 +185,13 @@ public final class LimbusAutomationGuest {
             if(displayCommand!=null && displayCommand.optInt("pid")==android.os.Process.myPid() &&
                 displayCommand.optLong("untilElapsed")>SystemClock.elapsedRealtime())LimbusCruiseDisplay.restore(current);
             requested = requested || phase.equals("waiting") || phase.equals("running") || phase.equals("recovering") || phase.equals("paused");
+            JSONObject battleOptions=task==null?null:task.optJSONObject("battleOptions");
+            JSONArray egoRules=battleOptions==null?null:battleOptions.optJSONArray("egoRules");
+            int[] selectedEgos=new int[egoRules==null?0:Math.min(24,egoRules.length())*2];
+            for(int i=0;i<selectedEgos.length/2;i++){JSONObject rule=egoRules.optJSONObject(i);
+                if(rule!=null){selectedEgos[2*i]=rule.optInt("identity");selectedEgos[2*i+1]=rule.optInt("ego");}}
+            NativeEngine.nativeLimbusBattleFeatures(requested&&battleOptions!=null?
+                ((egoRules!=null&&egoRules.length()>0?1:0)|(battleOptions.optBoolean("accelerateEgo")?2:0)):0,selectedEgos);
             if(!requested) {
                 synchronized (LimbusAutomationGuest.class) { nextPollAt=SystemClock.elapsedRealtime()+2500; }
             }
@@ -213,7 +221,7 @@ public final class LimbusAutomationGuest {
                 json.put("focused", foreground.get().hasWindowFocus());
                 json.put("teamCodeEditor",teamCodeEditor);
                 json.put("privateDisplay",LimbusCruiseDisplay.owns(foreground.get()));
-                json.put("displayTransition",LimbusCruiseDisplay.transitioning());
+                json.put("displayTransition",LimbusCruiseDisplay.inputTransitioning());
                 json.put("displayState",LimbusCruiseDisplay.status());
                 json.put("displayEpoch",LimbusCruiseDisplay.epoch());
                 json.put("displayFrames",LimbusCruiseDisplay.frames());
@@ -256,7 +264,7 @@ public final class LimbusAutomationGuest {
             // change inside the same resumed game is not an app switch and must not blink the overlay.
             boolean visible=activity!=null&&!activity.isDestroyed()&&!activity.isFinishing()&&
                 windowActivity.get()==activity&&
-                !LimbusCruiseDisplay.owns(activity)&&!LimbusCruiseDisplay.transitioning()&&
+                !LimbusCruiseDisplay.owns(activity)&&!LimbusCruiseDisplay.inputTransitioning()&&
                 activity.getSystemService(PowerManager.class).isInteractive()&&
                 !activity.getSystemService(KeyguardManager.class).isKeyguardLocked();
             String payload=new JSONObject().put("schema",1).put("pid",android.os.Process.myPid())
@@ -330,7 +338,7 @@ public final class LimbusAutomationGuest {
                 boolean codeInput=request.optString("purpose").equals("plan_team_input");
                 android.widget.EditText codeEditor=codeInput?LimbusTeamCodeInput.editor(activity):null;
                 rejection="display_changed";
-                if(LimbusCruiseDisplay.transitioning()||request.optLong("displayEpoch")!=LimbusCruiseDisplay.epoch())return;
+                if(LimbusCruiseDisplay.inputTransitioning()||request.optLong("displayEpoch")!=LimbusCruiseDisplay.epoch())return;
                 rejection = now > request.optLong("expires") ? "expired" : "session_or_frame_changed";
                 if (!enabled(dir) || activity == null || (!inputWindow(activity)&&codeEditor==null) || activity.isFinishing() || activity.isDestroyed() ||
                     current == null || !id.equals(current.optString("id")) || current.optBoolean("cancelled") ||
@@ -394,6 +402,16 @@ public final class LimbusAutomationGuest {
                 final double drag = request.optDouble("dragY",0);
                 final double dragX = request.optDouble("dragX",0);
                 final String purpose=request.optString("purpose");
+                final int holdMillis=request.optInt("holdMs");
+                final boolean egoSpeed=purpose.equals("battle_ego_speed");
+                final int egoAnimationTarget=target.optInt("id");
+                rejection="ego_state_changed";
+                if(!LimbusEgoInput.allowed(task,frame,request))return;
+                if(holdMillis<0||holdMillis>1100||holdMillis>0&&(drag!=0||dragX!=0||
+                    !(purpose.equals("battle_ego_open")&&target.optString("role").equals("battle_defense_portrait")||
+                      purpose.equals("battle_ego_select")&&target.optString("role").equals("battle_ego_choice")||
+                      egoSpeed&&target.optString("role").equals("battle_ego_hold"))))return;
+                if(egoSpeed&&(holdMillis<200||NativeEngine.nativeLimbusAutomationInputFrame(-2)!=target.optInt("id")))return;
                 if (purpose.equals("plan_team_paste")) {
                     rejection="team_code_target_mismatch";
                     JSONObject team=task.optJSONObject("transferTeamSnapshot");
@@ -451,7 +469,7 @@ public final class LimbusAutomationGuest {
                 final long firstFrame = NativeEngine.nativeLimbusAutomationInputFrame(2000);
                 captureDeferred = true;
                 if(firstFrame < 0) return;
-                final LimbusGestureFrames pacing = new LimbusGestureFrames(downAt, firstFrame, dragging);
+                final LimbusGestureFrames pacing = new LimbusGestureFrames(downAt, firstFrame, dragging,holdMillis);
                 rejection = "touch_dispatch";
                 MotionEvent down = MotionEvent.obtain(downAt, downAt, MotionEvent.ACTION_DOWN, x, y, 0);
                 down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
@@ -481,7 +499,7 @@ public final class LimbusAutomationGuest {
                             if (lastUserInput != null && lastUserInput.optLong("at") >= request.optLong("createdAt")) valid = false;
                         }
                         valid = valid && request.optLong("displayEpoch")==LimbusCruiseDisplay.epoch() &&
-                            (!LimbusCruiseDisplay.transitioning() || activity.hasWindowFocus()&&!LimbusCruiseDisplay.owns(activity)) &&
+                            (!LimbusCruiseDisplay.inputTransitioning() || activity.hasWindowFocus()&&!LimbusCruiseDisplay.owns(activity)) &&
                             enabled(dir) && inputWindow(activity) && latest != null && id.equals(latest.optString("id")) &&
                             // expires gated DOWN above. The pacing clock bounds an already-started
                             // gesture; expiring its queue window must not cancel UP halfway through.
@@ -493,6 +511,7 @@ public final class LimbusAutomationGuest {
                             currentLocation[0]==location[0]&&currentLocation[1]==location[1]&&
                             inputPowerReady(activity);
                         gameFrame=NativeEngine.nativeLimbusAutomationInputFrame(-1);
+                        if(egoSpeed&&NativeEngine.nativeLimbusAutomationInputFrame(-2)!=egoAnimationTarget)valid=false;
                         int action=valid&&downAccepted?pacing.next(SystemClock.uptimeMillis(),gameFrame):LimbusGestureFrames.CANCEL;
                         if(action==LimbusGestureFrames.WAIT) {finished=!main.postDelayed(this,16);return;}
                         if(action==LimbusGestureFrames.CANCEL&&valid&&downAccepted)reason="game_frames_stalled";
@@ -591,7 +610,7 @@ public final class LimbusAutomationGuest {
         if(original==null || (installed != null && installed.get() == original))return;
         Window.Callback wrapped = (Window.Callback)Proxy.newProxyInstance(Window.Callback.class.getClassLoader(),new Class<?>[]{Window.Callback.class},(proxy,method,args)->{
             if(method.getName().equals("dispatchTouchEvent") && args!=null && args.length==1 && args[0] instanceof MotionEvent) {
-                MotionEvent event=(MotionEvent)args[0];
+                MotionEvent event=LimbusGameResolution.physicalInput((MotionEvent)args[0]);
                 if(!injecting) {
                     if(event.getActionMasked()==MotionEvent.ACTION_DOWN)manualTouchActive=true;
                     else if(event.getActionMasked()==MotionEvent.ACTION_UP) {manualTouchActive=false;recordTouch(activity,event);}
@@ -665,7 +684,7 @@ public final class LimbusAutomationGuest {
             if(!error.isEmpty())state.put("ioError",error);
             state.put("focused",activity!=null&&activity.hasWindowFocus());
             state.put("privateDisplay",LimbusCruiseDisplay.owns(activity));
-            state.put("displayTransition",LimbusCruiseDisplay.transitioning());
+            state.put("displayTransition",LimbusCruiseDisplay.inputTransitioning());
             state.put("displayState",LimbusCruiseDisplay.status());
             state.put("displayEpoch",LimbusCruiseDisplay.epoch());
             write(dir,state.put("receivedElapsed",SystemClock.elapsedRealtime()).toString());

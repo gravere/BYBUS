@@ -17,7 +17,7 @@ struct TmpComponentState {
     limbus_text_provenance::LayoutOverride<float> label_size;
     limbus_text_provenance::LayoutOverride<float> right_margin;
     limbus_text_provenance::LayoutOverride<int32_t> row_alignment;
-    limbus_text_provenance::LayoutOverride<float> row_top, row_bottom;
+    limbus_text_provenance::LayoutOverride<float> row_left, row_top, row_bottom;
 };
 struct UiComponentState { limbus_text_provenance::LayoutOverride<int32_t> horizontal, vertical; };
 struct ComponentRect { float width = 300, height = 40; };
@@ -30,9 +30,11 @@ struct Control {
     UiComponentState ui;
     bool announcer=false,choice=false,ruby=false,fitted=false;
     bool clickable=false,reflection_error=false;
-    bool fitter=false,measure_error=false,reenter=false,measuring=false;
+    bool fitter=false,measure_error=false,reenter=false,measuring=false,measure_caption=false;
     Control *skill_owner=nullptr,*material_owner=nullptr,*exp_owner=nullptr,*label=nullptr,*counter=nullptr,*tutorial_owner=nullptr,*card_owner=nullptr;
     Control *battle_tutorial_owner=nullptr,*announcer_name_owner=nullptr;
+    Control *frame=nullptr,*body=nullptr;
+    float point[3]={};
     float bounds[6]={300,0,0,50,20,0},local_rect[4]={0,-20,400,40};
     float margins[4]={0,0,0,0},preferred[2]={0,0},glyph_em=2;
     int measurements=0;
@@ -49,12 +51,14 @@ int g_tmp_get_wrapping_mode_info=Wrap,g_tmp_set_wrapping_mode_info=Wrap;
 int g_tmp_set_overflow_mode_info=Overflow,g_tmp_get_overflow_mode_info=Overflow;
 int g_tmp_get_auto_sizing_info=AutoSize,base_field;
 const void *g_tmp_base_size_field=&base_field;
-int measuring_field,label_field,counter_field,skill_type,material_type,exp_type,tutorial_type,card_type,battle_tutorial_type,announcer_name_type;
+int measuring_field,label_field,counter_field,frame_field,body_field,skill_type,material_type,exp_type,tutorial_type,card_type,battle_tutorial_type,announcer_name_type;
 void field_get(void *i,const void *field,void *out) {
     auto c=static_cast<Control *>(i);
     if(field==&measuring_field){*static_cast<bool *>(out)=c->measuring;return;}
     if(field==&label_field){*static_cast<void **>(out)=c->label;return;}
     if(field==&counter_field){*static_cast<void **>(out)=c->counter;return;}
+    if(field==&frame_field){*static_cast<void **>(out)=c->frame;return;}
+    if(field==&body_field){*static_cast<void **>(out)=c->body;return;}
     assert(field==&base_field);*static_cast<float *>(out)=c->values.at(Base);
 }
 auto g_field_get_value=field_get;
@@ -88,6 +92,7 @@ void *invoke_component(int key,void *i,void **args,void **error) {
     if(key==107)return static_cast<Control *>(args[1])->bounds;
     auto c=static_cast<Control *>(i);
     if(c->reflection_error){*error=c;return nullptr;}
+    if(key==108||key==109){std::copy(static_cast<float *>(args[0]),static_cast<float *>(args[0])+3,c->point);return c->point;}
     if(key==104){assert(args[1]&&*static_cast<bool *>(args[1]));return args[0]==&announcer_name_type?c->announcer_name_owner:args[0]==&battle_tutorial_type?c->battle_tutorial_owner:args[0]==&skill_type?c->skill_owner:args[0]==&exp_type?c->exp_owner:args[0]==&tutorial_type?c->tutorial_owner:args[0]==&card_type?c->card_owner:c->material_owner;}
     if(key==105){std::copy(static_cast<float *>(args[0]),static_cast<float *>(args[0])+4,c->margins);return nullptr;}
     if(key==106)return c->local_rect;
@@ -98,6 +103,19 @@ void *invoke_component(int key,void *i,void **args,void **error) {
         if(c->measure_error){*error=c;return nullptr;}
         if(c->reenter)apply_translated_tmp_style(i,args[0],c->tmp);
         c->preferred[0]=c->glyph_em*c->values[Size]+c->margins[0]+c->margins[2]+0.01f;
+        if(c->measure_caption) {
+            const auto &text=*static_cast<std::u16string *>(args[0]);
+            float line=0,width=0,scale=1;int lines=1;
+            for(size_t i=0;i<text.size();++i) {
+                if(text[i]=='<') {auto end=text.find(u'>',i);assert(end!=text.npos);
+                    auto tag=text.substr(i,end-i+1);if(tag==u"<size=80%>")scale=.8f;else if(tag==u"</size>")scale=1;
+                    i=end;continue;}
+                if(text[i]=='\n'){width=std::max(width,line);line=0;++lines;continue;}
+                line+=(text[i]<128?.5f:1.f)*scale*c->values[Size];
+            }
+            c->preferred[0]=std::max(width,line)+std::max(0.f,c->margins[0])+std::max(0.f,c->margins[2]);
+            c->preferred[1]=lines*c->values[Size]*1.1f+std::max(0.f,c->margins[1])+std::max(0.f,c->margins[3]);
+        }
         return c->preferred;
     }
     assert(key==3 && args[0]==g_click_handler_runtime_type);
@@ -115,6 +133,8 @@ void save_tmp_layout_state(void *i,const TmpComponentState &s) {static_cast<Cont
 void save_ui_layout_state(void *i,const UiComponentState &s) {static_cast<Control *>(i)->ui=s;}
 std::atomic<uint64_t> g_layout_decisions{0};
 #define LT_LOGI(...) ((void)0)
+bool font_observation_requested() {return false;}
+void append_native_metadata(const char *, const char *) {}
 #include "runtime-label-restore-under-test.inc"
 void *retain(void *p,bool){return p;} void *ref_target(void *p){return p;} void ref_release(void *){}
 limbus_managed::GcApi g_gc{retain,retain,ref_target,ref_release};
@@ -151,29 +171,68 @@ int main() {
     g_skill_label_owner={&skill_type,&label_field,nullptr};
     g_material_label_owner={&material_type,&label_field,&counter_field};
     g_exp_gain_owner={&exp_type,&label_field,nullptr};
-    // A translated desktop name has an explicit subtitle break. Only the
-    // typed caption becomes inline; dialogue in the same panel stays intact.
+    // A full qualifier belongs in the detail heading. Compact portraits keep
+    // a readable name. Width-only fitting previously allowed a 25% font.
     g_announcer_name_owners[0]={&announcer_name_type,&label_field,nullptr};
     Control announcer_owner,announcer_name,announcer_dialogue;
     announcer_owner.label=&announcer_name;
     announcer_name.announcer_name_owner=announcer_dialogue.announcer_name_owner=&announcer_owner;
     announcer_name.values[AutoSize]=0;announcer_name.values[Wrap]=1;
     announcer_name.values[Size]=announcer_name.values[Base]=40;
-    announcer_name.rect={300,50};announcer_name.glyph_em=20;
+    announcer_name.rect={300,90};announcer_name.measure_caption=true;
     for(const char *text:{"Angela\n<size=90%>（脑叶公司AI）</size>","安吉拉\r\n<size=90%>（图书馆馆长-初期）</size>","安吉拉<BR />（图书馆馆长-初期）"}) {
         auto input=codec.from_bytes(text);
         auto output=static_cast<std::u16string *>(apply_tmp_component_layout_markup(&announcer_name,&input));
         auto inline_text=codec.to_bytes(*output);
-        assert(inline_text.find('\n')==std::string::npos&&inline_text.find('\r')==std::string::npos);
+        assert(std::count(inline_text.begin(),inline_text.end(),'\n')==1&&inline_text.find('\r')==std::string::npos);
         assert(inline_text.find("<BR")==std::string::npos&&inline_text.find("（")!=std::string::npos);
-        if(std::string(text).find("<size=")!=std::string::npos) assert(inline_text.find("<size=90%>")!=std::string::npos);
+        assert(inline_text.find("<size=80%>")!=std::string::npos);
         assert(apply_tmp_component_layout_markup(&announcer_dialogue,&input)==&input);
         assert(apply_tmp_component_layout_markup(&announcer_name,output)==output);
         apply_translated_tmp_style(&announcer_name,output,announcer_name.tmp);
         assert(announcer_name.values[Wrap]==0);
-        assert(announcer_name.values[Size]*announcer_name.glyph_em<=announcer_name.rect.width+0.1f);
+        assert(announcer_name.values[Size]>=30&&announcer_name.values[Size]<=40);
+        assert(announcer_name.values[Overflow]==0); // preserve the native caption strip's overflow contract
         assert(announcer_name.values[Vertical]==256); // no anchor/alignment rewriting
     }
+    auto long_name=codec.from_bytes("安吉拉\n<size=90%>（图书馆馆长-初期）</size>");
+    auto detailed=apply_tmp_component_layout_markup(&announcer_name,&long_name);
+    announcer_name.rect.width=120;
+    apply_translated_tmp_style(&announcer_name,detailed,announcer_name.tmp);
+    assert(announcer_name.values[Size]==30); // narrow layouts must not create a miniature caption
+    announcer_name.rect.width=300;
+    apply_translated_tmp_style(&announcer_name,detailed,announcer_name.tmp);
+    assert(announcer_name.values[Size]>30); // rotation/recycling can grow back
+    // Actual detail prefab: the serialized title is only 200 x 50, while
+    // its frame and the dialogue below leave a much wider two-line region.
+    Control portrait,serif;
+    announcer_owner.frame=&portrait;announcer_owner.body=&serif;
+    g_announcer_detail_frame=&frame_field;g_announcer_detail_body=&body_field;
+    g_text_transform_point=reinterpret_cast<void *>(108);g_text_inverse_point=reinterpret_cast<void *>(109);
+    float frame_box[]={-300,25,600,400},body_box[]={-300,-400,600,266},title_box[]={-100,-25,200,50};
+    std::copy(frame_box,frame_box+4,portrait.local_rect);
+    std::copy(body_box,body_box+4,serif.local_rect);
+    std::copy(title_box,title_box+4,announcer_name.local_rect);
+    announcer_name.rect={200,50};
+    apply_translated_tmp_style(&announcer_name,detailed,announcer_name.tmp);
+    assert(announcer_name.values[Size]==40);
+    assert(announcer_name.rect.width-announcer_name.margins[0]-announcer_name.margins[2]>550);
+    assert(announcer_name.rect.height-announcer_name.margins[1]-announcer_name.margins[3]>120);
+    std::vector<float> first_margin(announcer_name.margins,announcer_name.margins+4);
+    apply_translated_tmp_style(&announcer_name,detailed,announcer_name.tmp);
+    assert(std::equal(first_margin.begin(),first_margin.end(),announcer_name.margins));
+    restore_text_row_margin(&announcer_name,announcer_name.tmp);
+    for(float m:announcer_name.margins)assert(m==0);
+    announcer_name.tmp.row_left.active=announcer_name.tmp.right_margin.active=false;
+    announcer_name.tmp.row_top.active=announcer_name.tmp.row_bottom.active=false;
+    announcer_name.rect={300,90};
+    g_announcer_name_owners[1]=g_announcer_name_owners[0];g_announcer_name_owners[0]={};
+    auto compact=static_cast<std::u16string *>(apply_tmp_component_layout_markup(&announcer_name,&long_name));
+    assert(codec.to_bytes(*compact)=="安吉拉");
+    apply_translated_tmp_style(&announcer_name,compact,announcer_name.tmp);
+    assert(announcer_name.values[Size]==40);
+    auto english=codec.from_bytes("Angela\n<size=90%>（脑叶公司AI）</size>");
+    assert(codec.to_bytes(*static_cast<std::u16string *>(apply_tmp_component_layout_markup(&announcer_name,&english)))=="Angela");
     announcer_name.glyph_em=2;
     auto short_name=codec.from_bytes("但丁");apply_translated_tmp_style(&announcer_name,&short_name,announcer_name.tmp);
     assert(announcer_name.values[Size]==40); // pooled names recover their game size

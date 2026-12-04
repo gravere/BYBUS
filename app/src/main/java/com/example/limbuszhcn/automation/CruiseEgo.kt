@@ -1,0 +1,205 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** A selected E.G.O is confirmed from the game, never from a successful touch receipt. */
+internal object CruiseEgo {
+    data class Decision(val handled:Boolean,val action:CruiseBattle.Action?=null)
+    private fun rows(a:JSONArray?)=(0 until (a?.length()?:0)).mapNotNull{a?.optJSONObject(it)}
+    internal fun usable(candidate:JSONObject?,rule:CruiseEgoRule):Boolean {
+        val mode=candidate?.optJSONObject(if(rule.mode==CruiseEgoMode.Awakening)"awakening" else "overclock")?:return false
+        return mode.optBoolean("known")&&mode.optBoolean("available")&&mode.has("sanityAfter")&&
+            mode.optInt("sanityAfter")>=rule.minSanityAfter&&(rule.allowFriendlyFire||!mode.optBoolean("friendlyFire",true))
+    }
+    fun acceleration(s:JSONObject,f:CruiseFrame):CruiseBattle.Action? {
+        if(!CruiseBattleOptions.parse(s.optJSONObject("battleOptions")).accelerateEgo)return null
+        val id=f.raw.optJSONObject("battle")?.optInt("egoAnimation")?:0
+        val control=f.controls.singleOrNull{it.id==id&&it.role=="battle_ego_hold"}?:return null
+        s.put("label","播放 E.G.O · 长按加速")
+        return CruiseBattle.Action(control,"battle_ego_speed",holdMs=900)
+    }
+    fun next(s:JSONObject,f:CruiseFrame,now:Long):Decision {
+        val rules=CruiseBattleOptions.parse(s.optJSONObject("battleOptions")).egoRules
+        if(rules.isEmpty())return Decision(false)
+        val battle=f.raw.optJSONObject("battle")?:return Decision(false)
+        if(!battle.optBoolean("active")||!battle.optBoolean("turnKnown")) {
+            val pending=s.optJSONObject("egoIntent")?:return Decision(false)
+            // An opening/closing selector can hide the operation layer for a frame.
+            // Keep ownership, send no input from stale data, and use the E.G.O deadline.
+            if(CruiseWaitClock.elapsed(s,pending.optLong("sentAt",now),now)>8000)
+                s.put("status","paused").put("label","E.G.O 选择结果未确认，已暂停")
+            else s.put("label","等待 E.G.O 窗口")
+            return Decision(true)
+        }
+        val scope="${s.optInt("planStep")}:${s.optInt("completedInStep")}:${f.pid}:${battle.optInt("controllerId")}"
+        val round=battle.optInt("round")
+        var ledger=s.optJSONObject("egoLedger")
+        if(ledger==null||ledger.optString("scope")!=scope||round<ledger.optInt("round")) {
+            ledger=JSONObject().put("scope",scope).put("round",round).put("uses",JSONObject()).put("done",JSONObject())
+            s.put("egoLedger",ledger);s.remove("egoIntent")
+        }
+        if(round!=ledger.optInt("round")) {
+            ledger.put("round",round).put("done",JSONObject());s.remove("egoIntent")
+        }
+        val done=ledger.getJSONObject("done");val uses=ledger.getJSONObject("uses")
+        val ego=battle.optJSONObject("ego")
+        if(ego==null) {
+            s.put("egoSkipReason","当前游戏版本未提供 E.G.O 选招数据")
+            return Decision(false)
+        }
+        val slots=rows(ego.optJSONArray("slots"))
+        val choices=rows(ego.optJSONArray("choices"))
+        val intent=s.optJSONObject("egoIntent")
+        fun wait(label:String):Decision {s.put("label",label);return Decision(true)}
+        fun pause(label:String):Decision {s.put("status","paused");return wait(label)}
+        fun act(control:CruiseControl,purpose:String,hold:Int=0):Decision {
+            s.optJSONObject("egoIntent")?.put("sentAt",now)?.put("generation",f.generation)?.put("frameAt",f.elapsed)
+            return Decision(true,CruiseBattle.Action(control,purpose,holdMs=hold))
+        }
+        if(intent!=null) {
+            if(intent.optInt("rejectedInputs")>=6)return pause("E.G.O 操作持续受阻，已暂停")
+            val i=intent.optInt("rule",-1);val rule=rules.getOrNull(i)?:return pause("E.G.O 配置已变化，已暂停")
+            val slot=slots.singleOrNull{it.optInt("action")==intent.optInt("action")}
+            val selected=slot?.optInt("selected")==rule.ego&&slot.optString("mode")==rule.mode.name
+            if(selected&&!ego.optBoolean("open")&&battle.optBoolean("selectedAll")&&battle.optBoolean("endEnabled")) {
+                done.put(i.toString(),"selected");s.remove("egoIntent")
+                return wait("E.G.O 已确认")
+            }
+            val age=CruiseWaitClock.elapsed(s,intent.optLong("sentAt",now),now)
+            // Geometry generations can remain unchanged after selecting a skill.
+            // A newer capture of that same page can already expose its target picker.
+            if(f.generation<=intent.optLong("generation")&&f.elapsed<=intent.optLong("frameAt"))return wait("等待 E.G.O 选择")
+            val phase=intent.optString("phase")
+            if(phase=="opening"&&!ego.optBoolean("open")&&slot!=null&&slot.optInt("selected")==0&&age>=1500&&intent.optInt("openRetries")<2) {
+                val candidate=rows(slot.optJSONArray("candidates")).singleOrNull{it.optInt("id")==rule.ego}
+                val control=f.controls.singleOrNull{it.id==slot.optInt("portrait")&&it.role=="battle_defense_portrait"}
+                val hold=slot.optInt("holdMs")
+                if(control!=null&&hold in 200..1100&&usable(candidate,rule)&&!candidate!!.optBoolean("equipped")) {
+                    intent.put("openRetries",intent.optInt("openRetries")+1)
+                    return act(control,"battle_ego_open",hold)
+                }
+            }
+            if(!ego.optBoolean("open")&&phase in setOf("selecting","confirming","chaining","restoring")) {
+                val next=com.lody.virtual.client.automation.LimbusEgoInput.nextSlot(intent,ego,rule.json())
+                val sent=intent.optInt("chainSent")
+                // A tap is only repeated if DOWN was rejected, or after observing a changed next slot.
+                val control=f.controls.singleOrNull{it.id==next&&it.role in setOf("battle_ego_slot","battle_defense_skill")}
+                if(control!=null&&next!=sent) {
+                    intent.put("chainSent",next)
+                    if(phase!="restoring")intent.put("phase","chaining")
+                    s.put("label",if(phase=="restoring")"恢复普通技能链" else "连接 E.G.O 技能链")
+                    return act(control,"battle_ego_slot")
+                }
+            }
+            // The first tap previews the card; a live equip-ready state requires a
+            // second, short confirmation. Never infer this from touch delivery.
+            if(phase in setOf("opening","selecting")&&ego.optBoolean("open")) {
+                val ready=choices.singleOrNull{it.optInt("action")==intent.optInt("action")&&it.optInt("ego")==rule.ego}
+                val control=f.controls.singleOrNull{it.id==ready?.optInt("control")&&it.role=="battle_ego_choice"}
+                if(com.lody.virtual.client.automation.LimbusEgoInput.previewMatches(ready,rule.mode.name)&&usable(ready,rule)&&control!=null) {
+                    intent.put("phase","confirming");s.put("label","确认指定 E.G.O")
+                    return act(control,"battle_ego_confirm")
+                }
+            }
+            if(phase=="opening"&&ego.optBoolean("open")) {
+                val choice=choices.singleOrNull{it.optInt("action")==intent.optInt("action")&&it.optInt("ego")==rule.ego}
+                // Opening the selector and populating its cards are separate frames.
+                // Missing observations cannot prove a resource failure.
+                val cost=choice?.optJSONObject(if(rule.mode==CruiseEgoMode.Awakening)"awakening" else "overclock")
+                if(choice==null||cost?.optBoolean("known")!=true) {
+                    return if(age>8000)pause("E.G.O 卡片尚未就绪，已暂停") else wait("等待 E.G.O 卡片")
+                }
+                if(usable(choice,rule)) {
+                    val control=f.controls.singleOrNull{it.id==choice.optInt("control")&&it.role=="battle_ego_choice"}
+                    val hold=if(rule.mode==CruiseEgoMode.Awakening)0 else choice.optInt("holdMs")
+                    if(control!=null&&(rule.mode==CruiseEgoMode.Awakening||hold in 200..1100)) {
+                        intent.put("phase","selecting");s.put("label","选择指定 E.G.O")
+                        return act(control,"battle_ego_select",hold)
+                    }
+                    return if(age>8000)pause("E.G.O 卡片尚未就绪，已暂停") else wait("等待 E.G.O 卡片")
+                }
+                // A resource change between opening and selecting must not choose a different E.G.O.
+                intent.put("phase","restoring").put("sentAt",now).put("restoreSent",false)
+                s.put("egoSkipReason","指定 E.G.O 当前不可用，保留普通技能")
+            }
+            if(intent.optString("phase")=="restoring") {
+                if(!ego.optBoolean("open")&&slot!=null&&slot.optInt("selected")==0&&battle.optBoolean("selectedAll")) {
+                    done.put(i.toString(),"skipped");s.remove("egoIntent");return Decision(false)
+                }
+                val control=f.controls.singleOrNull{it.id==intent.optInt("restore")&&it.role in setOf("battle_ego_restore","battle_ego_slot")}
+                if(!intent.optBoolean("restoreSent")&&control!=null) {
+                    intent.put("restoreSent",true);return act(control,"battle_ego_restore")
+                }
+            }
+            // Focused battles may require selecting an enemy after choosing the E.G.O.
+            if(phase in setOf("selecting","confirming","chaining","restoring")&&!ego.optBoolean("open")&&!intent.optBoolean("targetSent")&&age>=600) {
+                val target=rows(battle.optJSONArray("defenseTargets")).singleOrNull{it.optInt("action")==intent.optInt("target")}
+                val control=f.controls.singleOrNull{it.id==target?.optInt("control")&&it.role=="battle_defense_target"}
+                if(control!=null){intent.put("targetSent",true);return act(control,"battle_ego_target")}
+            }
+            if(age>8000)return pause("E.G.O 选择结果未确认，已暂停")
+            return wait("核对 E.G.O 选择")
+        }
+        if(ego.optBoolean("open"))return pause("E.G.O 窗口与配置不一致，已暂停")
+        if(!battle.optBoolean("selectedAll"))return Decision(false)
+        val defenses=rows(battle.optJSONArray("defenseSlots"))
+        val focused=if(ego.optBoolean("encounterKnown"))ego.optBoolean("focused") else null
+        val theme=ego.takeIf{it.has("theme")}?.optInt("theme")
+        for((i,rule) in rules.withIndex()) {
+            val key=i.toString()
+            if(done.has(key)||uses.optInt(key)>=rule.maxUses||!rule.matches(round,theme,focused))continue
+            // One E.G.O per identity per round. Defense has priority in explicitly defensive turns.
+            val options=slots.filter{it.optInt("identity")==rule.identity}
+            if(options.any{it.optInt("selected")!=0}){done.put(key,"occupied");continue}
+            val slot=options.firstOrNull{row->defenses.none{it.optInt("action")==row.optInt("action")&&it.optBoolean("selectedDefense")}}
+            val candidate=slot?.let{rows(it.optJSONArray("candidates")).singleOrNull{c->c.optInt("id")==rule.ego}}
+            val hold=slot?.optInt("holdMs")?:0
+            if(slot==null||!usable(candidate,rule)||hold !in 200..1100) {
+                done.put(key,"unavailable");s.put("egoSkipReason","指定 E.G.O 不满足使用条件，沿用当前选招");continue
+            }
+            val control=f.controls.singleOrNull{it.id==slot.optInt("portrait")&&it.role=="battle_defense_portrait"}?:continue
+            val defense=defenses.singleOrNull{it.optInt("action")==slot.optInt("action")}
+            s.put("egoIntent",JSONObject().put("rule",i).put("action",slot.optInt("action"))
+                .put("restore",slot.optInt("restore")).put("target",defense?.optInt("targetAction")?:0).put("phase","opening")
+                .put("chain",ego.optJSONArray("chain")?.let{JSONArray(it.toString())}))
+                .put("label","打开指定 E.G.O")
+            return act(control,"battle_ego_open",hold)
+        }
+        return Decision(false)
+    }
+    fun transitioned(s:JSONObject) {
+        val ledger=s.optJSONObject("egoLedger")?:return
+        if(ledger.optInt("creditedRound",-1)==ledger.optInt("round"))return
+        val uses=ledger.optJSONObject("uses")?:return
+        val done=ledger.optJSONObject("done")?:return
+        done.keys().forEach{if(done.optString(it)=="selected")uses.put(it,uses.optInt(it)+1)}
+        ledger.put("creditedRound",ledger.optInt("round"));s.remove("egoIntent")
+    }
+    fun resumed(s:JSONObject,now:Long,generation:Long) {
+        s.optJSONObject("egoIntent")?.apply {
+            put("sentAt",now);put("generation",generation);put("frameAt",now)
+            remove("rejectedInputs");remove("openRetries")
+        }
+    }
+    fun receipt(s:JSONObject,result:JSONObject):Boolean {
+        val p=s.optJSONObject("pending")?:return false
+        if(!p.optString("purpose").startsWith("battle_ego_"))return false
+        if(p.optString("purpose")=="battle_ego_speed")return true // An ending animation cancels its hold normally.
+        if(!result.optBoolean("attempted")&&!result.optBoolean("delivered")) {
+            // A rejected DOWN changed nothing. Keep ownership of an already-open popup,
+            // recheck it before retrying, and never replay a partially delivered gesture.
+            val intent=s.optJSONObject("egoIntent")
+            intent?.put("rejectedInputs",intent.optInt("rejectedInputs")+1)
+            when(p.optString("purpose")) {
+                "battle_ego_open"->intent?.put("phase","opening")
+                "battle_ego_select"->intent?.put("phase","opening")
+                "battle_ego_confirm"->intent?.put("phase","selecting")
+                "battle_ego_restore"->intent?.put("restoreSent",false)
+                "battle_ego_target"->intent?.put("targetSent",false)
+                "battle_ego_slot"->intent?.remove("chainSent")
+            }
+        }
+        return true
+    }
+}

@@ -4,7 +4,7 @@ import org.json.JSONObject
 
 /** Touch receipts prove delivery only. The next action requires the game's observed state. */
 internal object CruiseBattle {
-    data class Action(val control: CruiseControl, val purpose: String, val dragY: Double = 0.0, val dragX: Double = 0.0)
+    data class Action(val control: CruiseControl, val purpose: String, val dragY: Double = 0.0, val dragX: Double = 0.0,val holdMs:Int=0)
 
     internal fun descriptionControl(frame:CruiseFrame):CruiseControl? {
         if(frame.raw.optJSONObject("battle")?.optBoolean("active")!=true)return null
@@ -63,22 +63,32 @@ internal object CruiseBattle {
         val selected = battle?.optBoolean("selectedAll") == true
         val endEnabled = battle?.optBoolean("endEnabled") == true
         val phase = state.optString("battlePhase", "ready")
+        CruiseEgo.acceleration(state,frame)?.let {
+            if(phase=="await_transition") {
+                CruiseDefense.transitioned(state);CruiseEgo.transitioned(state)
+                state.put("battlePhase","ready")
+            }
+            return it
+        }
         if (phase == "await_transition") {
             // Never send another start just because the delivered touch has a receipt.
-            val operationBarVisible = frame.controls.any { it.role.startsWith("battle_") }
+            val operationBarVisible = frame.controls.any { it.role in setOf("battle_start","battle_winrate","battle_damage") }
             // The controller keeps its selection flags during combat animations. Its operation
             // bar has already closed then; a retained flag is not a failed start.
             if (!active || !selected || !endEnabled || !operationBarVisible) {
                 CruiseDefense.transitioned(state)
+                CruiseEgo.transitioned(state)
                 state.put("battlePhase", "ready").put("label", "等待下个回合")
             } else if (now - state.optLong("phaseSince", now) > 8000) {
                 state.put("status", "paused").put("label", "战斗尚未开始，请确认画面后继续")
             } else state.put("label", "等待战斗开始")
             return null
         }
+        if(state.has("egoIntent")) {val ego=CruiseEgo.next(state,frame,now);if(ego.handled)return ego.action}
         val defense=CruiseDefense.next(state,frame,now)
         if(defense.handled)return defense.action
         if (phase == "selecting") {
+            val ego=CruiseEgo.next(state,frame,now);if(ego.handled)return ego.action
             val start = CruiseNavigation.battleControl(frame, state.optString("policy", "winrate"), true)
             if (start != null) {
                 state.put("label", "正在开始回合")

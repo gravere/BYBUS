@@ -216,7 +216,7 @@ struct TmpComponentState {
     limbus_text_provenance::LayoutOverride<float> label_size;
     limbus_text_provenance::LayoutOverride<float> right_margin;
     limbus_text_provenance::LayoutOverride<int32_t> row_alignment;
-    limbus_text_provenance::LayoutOverride<float> row_top, row_bottom;
+    limbus_text_provenance::LayoutOverride<float> row_left, row_top, row_bottom;
     void *font = nullptr;
     void *shared_material = nullptr;
     limbus_managed::Ref font_root;
@@ -2878,6 +2878,9 @@ bool capture_tmp_component_state(void *instance, void *font, TmpComponentState *
         candidate.line_adjustment = previous->line_adjustment;
         candidate.label_size = previous->label_size;
         candidate.right_margin = previous->right_margin;
+        candidate.row_left = previous->row_left;
+        candidate.row_top = previous->row_top; candidate.row_bottom = previous->row_bottom;
+        candidate.row_alignment = previous->row_alignment;
     }
     bool saved = g_original_tmp_states.put(instance, id, candidate);
     pthread_mutex_unlock(&g_font_state_lock);
@@ -3253,7 +3256,9 @@ TextRowBinding g_skill_label_owner, g_material_label_owner, g_exp_gain_owner;
 TextRowBinding g_tutorial_label_owner, g_card_title_owner, g_card_upper_title_owner;
 TextRowBinding g_battle_tutorial_body_owner, g_battle_tutorial_popup_owner;
 TextRowBinding g_observation_balance_owner;
-TextRowBinding g_announcer_name_owners[4];
+TextRowBinding g_announcer_name_owners[5];
+const void *g_announcer_detail_frame = nullptr, *g_announcer_detail_body = nullptr;
+const void *g_text_transform_point = nullptr, *g_text_inverse_point = nullptr;
 const void *g_text_owner_info = nullptr, *g_text_margin_set_info = nullptr;
 const void *g_text_relative_bounds_info = nullptr;
 const void *g_text_vertical_get_info = nullptr, *g_text_vertical_set_info = nullptr;
@@ -3303,10 +3308,11 @@ void restore_text_row_margin(void *target, const TmpComponentState &state) {
     if (state.row_alignment.active && invoke_int_getter(g_text_vertical_get_info, target, &alignment) &&
             state.row_alignment.restore(alignment))
         invoke_int_setter(g_text_vertical_set_info, target, state.row_alignment.original);
-    if (!state.right_margin.active && !state.row_top.active && !state.row_bottom.active) return;
+    if (!state.row_left.active && !state.right_margin.active && !state.row_top.active && !state.row_bottom.active) return;
     float margin[4];
     if (!read_text_margin(target, margin)) return;
     bool changed = false;
+    if (state.row_left.restore(margin[0])) { margin[0] = state.row_left.original; changed = true; }
     if (state.right_margin.restore(margin[2])) { margin[2] = state.right_margin.original; changed = true; }
     if (state.row_top.restore(margin[1])) { margin[1] = state.row_top.original; changed = true; }
     if (state.row_bottom.restore(margin[3])) { margin[3] = state.row_bottom.original; changed = true; }
@@ -3432,6 +3438,7 @@ void save_tmp_layout_state(void *instance, const TmpComponentState &state) {
         saved->line_adjustment = state.line_adjustment;
         saved->label_size = state.label_size;
         saved->right_margin = state.right_margin;
+        saved->row_left = state.row_left;
         saved->row_alignment = state.row_alignment;
         saved->row_top = state.row_top; saved->row_bottom = state.row_bottom;
     }
@@ -3582,7 +3589,84 @@ bool fixed_label_dimensions(void *instance) {
             horizontal == 0 && vertical == 0;
 }
 
+// Measure only the referenced graphic's own rectangle. RelativeRectTransformBounds
+// includes descendants (including this caption), which would feed our last layout
+// back into the next measurement and grow the region repeatedly.
+bool text_own_rect_in(void *reference, void *component, float (&bounds)[4]) {
+    if (!reference || !component || !g_text_transform_point || !g_text_inverse_point ||
+        !g_rect_transform_get_rect_info || !g_runtime_invoke || !g_object_unbox) return false;
+    void *transform = invoke_object_getter(g_component_get_transform_info, component);
+    if (!transform) return false;
+    void *error = nullptr;
+    void *boxed = g_runtime_invoke(g_rect_transform_get_rect_info, transform, nullptr, &error);
+    const auto *value = !error && boxed ? static_cast<float *>(g_object_unbox(boxed)) : nullptr;
+    float rect[4];
+    if (!value) return false;
+    std::copy(value, value + 4, rect);
+    if (!std::all_of(rect, rect + 4, [](float x) { return std::isfinite(x); }) || rect[2] <= 0 || rect[3] <= 0) return false;
+    for (int corner = 0; corner < 4; ++corner) {
+        float point[3] = {rect[0] + (corner & 1 ? rect[2] : 0), rect[1] + (corner & 2 ? rect[3] : 0), 0};
+        void *args[] = {point}; error = nullptr;
+        boxed = g_runtime_invoke(g_text_transform_point, transform, args, &error);
+        value = !error && boxed ? static_cast<float *>(g_object_unbox(boxed)) : nullptr;
+        if (!value) return false;
+        std::copy(value, value + 3, point); error = nullptr;
+        boxed = g_runtime_invoke(g_text_inverse_point, reference, args, &error);
+        value = !error && boxed ? static_cast<float *>(g_object_unbox(boxed)) : nullptr;
+        if (!value || !std::isfinite(value[0]) || !std::isfinite(value[1])) return false;
+        if (!corner) { bounds[0] = bounds[2] = value[0]; bounds[1] = bounds[3] = value[1]; }
+        else {
+            bounds[0] = std::min(bounds[0], value[0]); bounds[2] = std::max(bounds[2], value[0]);
+            bounds[1] = std::min(bounds[1], value[1]); bounds[3] = std::max(bounds[3], value[1]);
+        }
+    }
+    return true;
+}
+
+bool layout_announcer_detail(void *instance, TmpComponentState &state) {
+    void *owner = text_layout_owner(instance, g_announcer_name_owners[0]);
+    if (!owner || !g_announcer_detail_frame || !g_announcer_detail_body) return false;
+    void *frame = nullptr, *body = nullptr;
+    g_field_get_value(owner, g_announcer_detail_frame, &frame);
+    g_field_get_value(owner, g_announcer_detail_body, &body);
+    void *rect = invoke_object_getter(g_tmp_get_rect_transform_info, instance);
+    float frame_bounds[4], body_bounds[4], own[4], margin[4];
+    if (!rect || !text_own_rect_in(rect, frame, frame_bounds) || !text_own_rect_in(rect, body, body_bounds) ||
+        !text_own_rect_in(rect, instance, own) || !read_text_margin(instance, margin)) return false;
+    const float live_size = read_tmp_layout_size(instance);
+    const float size = state.label_size.restore(live_size) ? state.label_size.original : live_size;
+    const float gap = size * .2f;
+    const float left = frame_bounds[0] + gap, right = frame_bounds[2] - gap;
+    const float top = frame_bounds[1] - gap, bottom = body_bounds[3] + gap;
+    static void *observed_detail = nullptr;
+    if (observed_detail != instance && font_observation_requested()) {
+        observed_detail = instance;
+        char row[256];
+        snprintf(row, sizeof(row), "announcer_detail_bounds size=%.1f own=%.1f,%.1f,%.1f,%.1f frame=%.1f,%.1f,%.1f,%.1f body=%.1f,%.1f,%.1f,%.1f",
+            size,own[0],own[1],own[2],own[3],frame_bounds[0],frame_bounds[1],frame_bounds[2],frame_bounds[3],
+            body_bounds[0],body_bounds[1],body_bounds[2],body_bounds[3]);
+        append_native_metadata("font-observe.log", row);
+    }
+    if (size <= 0 || right - left < size * 6 || right - left > size * 40 ||
+        top - bottom < size * 1.8f || top - bottom > size * 12) return false;
+    limbus_text_provenance::LayoutOverride<float> *overrides[] = {&state.row_left, &state.row_top, &state.right_margin, &state.row_bottom};
+    float desired[4] = {left - own[0], own[3] - top, own[2] - right, bottom - own[1]};
+    bool changed = false;
+    for (int i = 0; i < 4; ++i) { overrides[i]->observe(margin[i]); changed |= margin[i] != desired[i]; }
+    if (changed && !write_text_margin(instance, desired)) return false;
+    for (int i = 0; i < 4; ++i) overrides[i]->record(desired[i]);
+    if (changed && font_observation_requested()) {
+        char row[384];
+        snprintf(row, sizeof(row), "announcer_detail_region width=%.1f height=%.1f margin=%.1f,%.1f,%.1f,%.1f frame=%.1f,%.1f,%.1f,%.1f body=%.1f,%.1f,%.1f,%.1f",
+            right-left, top-bottom, desired[0], desired[1], desired[2], desired[3],
+            frame_bounds[0],frame_bounds[1],frame_bounds[2],frame_bounds[3],body_bounds[0],body_bounds[1],body_bounds[2],body_bounds[3]);
+        append_native_metadata("font-observe.log", row);
+    }
+    return true;
+}
+
 bool reserve_material_counter(void *instance, TmpComponentState &state) {
+    if (is_announcer_name(instance)) return false;
     void *owner = text_layout_owner(instance, g_material_label_owner);
     if (!owner && !state.right_margin.active && !state.row_alignment.active &&
             !state.row_top.active && !state.row_bottom.active) return false;
@@ -3711,7 +3795,7 @@ void fit_fixed_tmp_label(void *instance, void *managed_text, const std::string &
     const bool plain_label = single && text.find_first_of("<\r\n") == std::string::npos;
     const bool eligible = (material_name || card_title || announcer_name || is_exp_counter_caption(instance)) &&
             (plain_label || card_title || announcer_name) && han && count_visible_codepoints(text) <= (card_title || material_name || announcer_name ? 128 : 12) &&
-            rect.height > 0 && (card_title || rect.height <= baseline * 1.8f) && rect.width >= baseline &&
+            rect.height > 0 && (card_title || announcer_name || rect.height <= baseline * 1.8f) && rect.width >= baseline &&
             std::isfinite(rect.width) && fixed_label_dimensions(instance);
     if (eligible && g_fixed_label_preferred_info && g_fixed_label_margin_info &&
             g_fixed_label_size_info && g_runtime_invoke && g_object_unbox) {
@@ -3720,18 +3804,28 @@ void fit_fixed_tmp_label(void *instance, void *managed_text, const std::string &
         void *error = nullptr;
         void *boxed = g_runtime_invoke(g_fixed_label_margin_info, instance, nullptr, &error);
         const auto *m = !error && boxed ? static_cast<float *>(g_object_unbox(boxed)) : nullptr;
-        if (m && std::isfinite(m[0]) && std::isfinite(m[2]) && m[0] >= 0 && m[2] >= 0) {
-            const float margins = m[0] + m[2];
+        if (m && std::isfinite(m[0]) && std::isfinite(m[2]) && (announcer_name || (m[0] >= 0 && m[2] >= 0))) {
+            const float available = rect.width - m[0] - m[2];
+            const float available_height = rect.height - m[1] - m[3];
+            const float vertical_margins = std::max(0.f, m[1]) + std::max(0.f, m[3]);
+            const float margins = std::max(0.f, m[0]) + std::max(0.f, m[2]);
             void *args[] = {managed_text}; error = nullptr;
             boxed = g_runtime_invoke(g_fixed_label_preferred_info, instance, args, &error);
             const auto *preferred = !error && boxed ? static_cast<float *>(g_object_unbox(boxed)) : nullptr;
             // TMP includes positive margins in preferred width. Do not scale
             // them with glyphs, or infer widths from byte/character counts.
-            if (preferred && std::isfinite(preferred[0]) && preferred[0] > margins && rect.width > margins) {
-                const float fitted = current * (rect.width - margins) / (preferred[0] - margins);
+            if (preferred && std::isfinite(preferred[0]) && preferred[0] > margins && available > 0) {
+                float fitted = current * available / (preferred[0] - margins);
+                if (announcer_name && text.find('\n') != std::string::npos &&
+                    std::isfinite(preferred[1]) && preferred[1] > 0 &&
+                    std::isfinite(available_height) && available_height > 0 && preferred[1] > vertical_margins)
+                    fitted = std::min(fitted, current * available_height / (preferred[1] - vertical_margins));
                 // Small labels may shrink modestly, never enlarge or become
                 // unreadably tiny. Rich text and paragraphs are excluded above.
-                if (std::isfinite(fitted) && fitted >= baseline * (announcer_name ? 0.25f : 0.5f)) desired = std::min(baseline, fitted);
+                if (std::isfinite(fitted) && fitted > 0) {
+                    if (announcer_name) desired = std::max(baseline * 0.75f, std::min(baseline, fitted));
+                    else if (fitted >= baseline * 0.5f) desired = std::min(baseline, fitted);
+                }
                 if (std::fabs(desired - current) < 0.05f) desired = current;
             }
         }
@@ -3759,7 +3853,7 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
         restore_fixed_label_size(instance, state);
         restore_text_row_margin(instance, state);
         state.label_size.active = state.right_margin.active = state.row_alignment.active = false;
-        state.row_top.active = state.row_bottom.active = false;
+        state.row_left.active = state.row_top.active = state.row_bottom.active = false;
         save_tmp_layout_state(instance, state);
         return;
     }
@@ -3770,7 +3864,7 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
         restore_fixed_label_size(instance, state);
         restore_text_row_margin(instance, state);
         state.label_size.active = state.right_margin.active = state.row_alignment.active = false;
-        state.row_top.active = state.row_bottom.active = false;
+        state.row_left.active = state.row_top.active = state.row_bottom.active = false;
         int32_t mode = 0;
         if (read_tmp_wrapping(instance, &mode) && state.wrapping.restore(mode))
             write_tmp_wrapping(instance, state.wrapping.original);
@@ -3782,6 +3876,7 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
     }
     const bool material_name = reserve_material_counter(instance, state);
     const bool announcer_name = is_announcer_name(instance);
+    if (announcer_name) layout_announcer_detail(instance, state);
     const float live_size = read_tmp_layout_size(instance);
     bool automatic = true;
     invoke_bool_getter(g_tmp_get_auto_sizing_info, instance, &automatic);
@@ -3817,7 +3912,7 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
         state.wrapping.record(desired);
     }
     if (has_overflow) {
-        const int32_t desired = (!title && !single && body &&
+        const int32_t desired = announcer_name ? original_overflow : (!title && !single && body &&
                 (original_overflow == 1 || original_overflow == 3)) ? 0 : original_overflow;
         if (current_overflow != desired) invoke_int_setter(g_tmp_set_overflow_mode_info, instance, desired);
         state.overflow.record(desired);
@@ -3852,10 +3947,12 @@ void *apply_tmp_component_layout_markup(void *instance, void *managed_text) {
     }
     auto markup = text;
     for (char &c : markup) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-    // The translation package can include desktop-only line breaks in names.
-    // Match the actual name field, never the announcer's scrolling dialogue.
+    // Full qualifiers belong in the detail heading. The portrait name strip
+    // retains a readable name instead of shrinking every glyph to one quarter.
+    // Match the exact owned name field; the scrolling dialogue is untouched.
     if (is_announcer_name(instance)) {
-        auto formatted = limbus_text_provenance::inline_caption(text);
+        auto formatted = limbus_text_provenance::announcer_caption(text,
+            text_layout_owner(instance, g_announcer_name_owners[0]) != nullptr);
         if (formatted == text) return managed_text;
         void *replacement = new_managed_string(formatted);
         if (!replacement) return managed_text;
@@ -6258,20 +6355,26 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
         g_tmp_measuring_field = choice_field(tmp_text_class, "m_isCalculatingPreferredValues", "System.Boolean");
         g_text_owner_info = diagnostic_method(component_class, "GetComponentInParent", "System.Type,System.Boolean", "UnityEngine.Component", false);
         g_text_margin_set_info = diagnostic_method(tmp_text_class, "set_margin", "UnityEngine.Vector4", "System.Void", false);
+        g_text_transform_point = diagnostic_method(transform_class, "TransformPoint", "UnityEngine.Vector3", "UnityEngine.Vector3", false);
+        g_text_inverse_point = diagnostic_method(transform_class, "InverseTransformPoint", "UnityEngine.Vector3", "UnityEngine.Vector3", false);
         g_text_relative_bounds_info = diagnostic_method(rect_utility_class, "CalculateRelativeRectTransformBounds",
                 "UnityEngine.Transform,UnityEngine.Transform", "UnityEngine.Bounds", false, true);
         g_text_vertical_get_info = diagnostic_method(tmp_text_class, "get_verticalAlignment", "", "TMPro.VerticalAlignmentOptions", false);
         g_text_vertical_set_info = diagnostic_method(tmp_text_class, "set_verticalAlignment", "TMPro.VerticalAlignmentOptions", "System.Void", false);
         if (class_get_type && type_get_object && g_text_owner_info) {
-            const char *announcer_namespaces[] = {"MainUI", "BattleUI.Announcer", "", ""};
-            const char *announcer_classes[] = {"AnnouncerPreviewUIPopup", "BattleAnnouncerUI", "AnnouncerSlotCoordinator", "FormationBattleAnnouncerUI"};
-            for (size_t i = 0; i < 4; ++i) {
+            const char *announcer_namespaces[] = {"MainUI", "BattleUI.Announcer", "", "", ""};
+            const char *announcer_classes[] = {"AnnouncerPreviewUIPopup", "BattleAnnouncerUI", "AnnouncerSlotCoordinator", "FormationBattleAnnouncerUI", "FormationBattleAnnouncerSelectionScrollViewItem"};
+            for (size_t i = 0; i < 5; ++i) {
                 void *owner_class = nullptr;
                 for (size_t a = 0; a < assembly_count && !owner_class; ++a)
                     owner_class = class_from_name(assembly_get_image(assemblies[a]), announcer_namespaces[i], announcer_classes[i]);
                 auto &binding = g_announcer_name_owners[i];
                 binding.target = choice_field(owner_class, i == 0 ? "tmp_itemName" : "tmp_name", "TMPro.TextMeshProUGUI");
                 if (binding.target) binding.type = type_get_object(class_get_type(owner_class));
+                if (i == 0) {
+                    g_announcer_detail_frame = choice_field(owner_class, "img_frame", "UnityEngine.UI.Image");
+                    g_announcer_detail_body = choice_field(owner_class, "tmp_serif", "TMPro.TextMeshProUGUI");
+                }
             }
             g_tutorial_label_owner.target = choice_field(g_start_tutorial.owner_class, "tmp_description", "TMPro.TextMeshProUGUI");
             if (g_tutorial_label_owner.target) g_tutorial_label_owner.type = type_get_object(class_get_type(g_start_tutorial.owner_class));

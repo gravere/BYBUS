@@ -635,6 +635,7 @@ public class NativeEngine {
     public static native String nativeReadLimbusAutomation(int leaseMillis, int targetId);
     public static native void nativeLimbusBackgroundAudio(boolean muted);
     public static native long nativeLimbusAutomationInputFrame(int leaseMillis);
+    public static native void nativeLimbusBattleFeatures(int flags,int[] selected);
 
     private static native void nativeMark();
 

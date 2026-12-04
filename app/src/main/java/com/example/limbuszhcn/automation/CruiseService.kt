@@ -157,7 +157,7 @@ class CruiseService : Service() {
                         .put("at",result.optLong("at",now)).put("pid",frame.pid)
                         .put("epoch",state.optLong("inputEpochStartedAt",state.optLong("startedElapsed"))))
                     val checkBattle=CruiseBattleReceipt.begin(state,frame,result,now)
-                    val retryNavigation=checkBattle||CruisePopups.deferInterruptedInput(state,frame,result,now)||CruisePopups.retry(state,frame,result,now)||CruiseResume.retry(state,result,now)||CruiseReceipts.retryHandoff(state,frame,result,now)||
+                    val retryNavigation=checkBattle||CruiseEgo.receipt(state,result)||CruisePopups.deferInterruptedInput(state,frame,result,now)||CruisePopups.retry(state,frame,result,now)||CruiseResume.retry(state,result,now)||CruiseReceipts.retryHandoff(state,frame,result,now)||
                         CruiseReceipts.retryNavigation(state,frame,result,now)||CruiseReceipts.retryBattle(state,frame,result,now)
                     CruiseReceipts.settle(state, result)
                     if (!result.optBoolean("delivered")) {
@@ -217,7 +217,7 @@ class CruiseService : Service() {
                             }
                             null
                         } else if(CruisePlanRunner.hasPlan(state))CruisePlanRunner.next(state,frame,now)
-                        else CruiseBattle.next(state, frame, now))?.let { send(state, frame, it.control, it.purpose,it.dragY,it.dragX) }
+                        else CruiseBattle.next(state, frame, now))?.let { send(state, frame, it.control, it.purpose,it.dragY,it.dragX,it.holdMs) }
                 }
             }
         }
@@ -299,21 +299,22 @@ class CruiseService : Service() {
         if (!CruisePlanRunner.hasPlan(state) && CruiseBattle.finishedAtMap(state, frame)) return
         val routes = data.read("routes.json")?.optJSONArray("edges") ?: JSONArray()
         CruiseResume.next(state, frame, SystemClock.elapsedRealtime(), routes)?.let {
-            send(state, frame, it.control, it.purpose, it.dragY, it.dragX)
+            send(state, frame, it.control, it.purpose, it.dragY, it.dragX,it.holdMs)
         }
     }
 
-    private fun send(state: JSONObject, frame: CruiseFrame, control: CruiseControl, purpose: String, dragY:Double=0.0,dragX:Double=0.0) {
+    private fun send(state: JSONObject, frame: CruiseFrame, control: CruiseControl, purpose: String, dragY:Double=0.0,dragX:Double=0.0,holdMs:Int=0) {
         val now = SystemClock.elapsedRealtime()
         val request = JSONObject().put("schema", 1).put("id", UUID.randomUUID().toString())
             .put("task", state.getString("id")).put("pid", frame.pid).put("generation", frame.generation)
             .put("width", frame.width).put("height", frame.height).put("control", control.id).put("path", control.path)
             .put("displayEpoch",frame.raw.optLong("displayEpoch"))
             .put("createdAt", now).put("expires", now + com.lody.virtual.client.automation.LimbusGestureFrames.START_WINDOW_MS).put("purpose", purpose)
-        if (purpose in setOf("select", "start")) frame.raw.optJSONObject("battle")?.let {
+        if (purpose in setOf("select", "start")||purpose.startsWith("battle_ego_")) frame.raw.optJSONObject("battle")?.let {
             request.put("battleController", it.optInt("controllerId"))
             if (it.optBoolean("turnKnown")) request.put("battleRound", it.optInt("round"))
         }
+        if(holdMs>0){require(holdMs in 200..1100&&dragX==0.0&&dragY==0.0&&purpose in setOf("battle_ego_open","battle_ego_select","battle_ego_speed"));request.put("holdMs",holdMs)}
         if(dragY!=0.0) {
             val limit=if(purpose=="plan_theme"&&control.role=="mirror_theme") .70 else .35
             require(dragY.isFinite()&&kotlin.math.abs(dragY)<=limit&&purpose in setOf("plan_theme","plan_scroll_missions","plan_scroll_name","plan_scroll_formation","plan_scroll_fusion","plan_scroll_observation","plan_scroll_shop"))

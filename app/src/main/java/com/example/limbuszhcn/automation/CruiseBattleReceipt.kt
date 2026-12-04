@@ -33,7 +33,7 @@ internal object CruiseBattleReceipt {
                     it.path.contains("[UIPanel]BattleResultUIPanel")
             }
             val animating=sameBattle&&b!!.optInt("round")==p.optInt("battleRound")&&
-                f.controls.none{it.role.startsWith("battle_")}&&f.controls.none{it.path.contains("Popup(Clone)")}
+                f.controls.none{it.role in setOf("battle_start","battle_winrate","battle_damage")}&&f.controls.none{it.path.contains("Popup(Clone)")}
             if(!animating){p.remove("transitionGeneration");p.remove("transitionAt")}
             else if(!p.has("transitionGeneration"))p.put("transitionGeneration",f.generation).put("transitionAt",now)
             val confirmedAnimation=animating&&f.generation>p.optLong("transitionGeneration")&&now-p.optLong("transitionAt")>=500
@@ -44,6 +44,7 @@ internal object CruiseBattleReceipt {
                 s.put("turns",s.optInt("turns")+1).put("selected",false).put("battlePhase","ready")
                     .put("phaseSince",now).put("label","回合状态已确认")
                 CruiseDefense.transitioned(s)
+                CruiseEgo.transitioned(s)
                 s.remove(KEY)
                 return
             }

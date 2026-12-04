@@ -14,6 +14,20 @@ class CruiseProbeReceiver : BroadcastReceiver() {
             try {
                 val result = JSONObject()
                 when (intent.getStringExtra("operation")) {
+                    "resolution" -> {
+                        val store=com.example.limbuszhcn.container.GameResolutionStore(context.filesDir.toPath())
+                        if(intent.hasExtra("percent"))store.write(com.example.limbuszhcn.container.GameResolution(
+                            intent.getIntExtra("percent",100),intent.getIntExtra("background",0)))
+                    }
+                    "fonts" -> {
+                        val root=File(context.filesDir,"translation-cache/translation-index")
+                        if(root.isDirectory) {
+                            File(root,"font-observe.until").writeText((android.os.SystemClock.elapsedRealtime()+180_000).toString())
+                            val log=File(root,"font-observe.log")
+                            if(log.isFile&&log.length()<=2*1024*1024)
+                                log.copyTo(File(context.getExternalFilesDir("automation"),"font-observe.log"),overwrite=true)
+                        }
+                    }
                     "observe" -> if (CruiseSettings(context).enabled) {
                         AutomationStore(File(context.filesDir,"automation-runtime")).write("observe.json",
                             JSONObject().put("schema",1).put("untilElapsed",android.os.SystemClock.elapsedRealtime()+15*60_000))
@@ -37,6 +51,8 @@ class CruiseProbeReceiver : BroadcastReceiver() {
                     .put("frame", storage.read("snapshot.json"))
                     .put("receipt", storage.read("input-result.json"))
                     .put("routes", storage.read("routes.json"))
+                val display=File(context.filesDir,"game-display/status.json")
+                if(display.isFile)runCatching{result.put("resolution",JSONObject(display.readText()))}
                 File(context.getExternalFilesDir("automation"), "cruise-probe.json").writeText(result.toString())
             } finally { work.finish() }
         }.start()

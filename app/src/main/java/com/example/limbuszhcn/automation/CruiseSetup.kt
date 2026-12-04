@@ -99,6 +99,7 @@ internal fun quickCruisePlan(mode:String)=when(mode) {
 
 @Composable internal fun CruiseDefenseOptions(value:CruiseBattleOptions,editable:Boolean,onChange:(CruiseBattleOptions)->Unit) {
     Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        ToggleOption("长按加速 E.G.O 动画",value.accelerateEgo,editable){onChange(value.copy(accelerateEgo=it))}
         ToggleOption("每场首回合防御",value.firstRoundDefense,editable){onChange(value.copy(firstRoundDefense=it))}
         ToggleOption("单通开局连续防御",value.soloDefenseTurns>0,editable){onChange(value.copy(soloDefenseTurns=if(it)5 else 0))}
         if(value.soloDefenseTurns>0) {

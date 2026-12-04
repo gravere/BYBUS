@@ -199,7 +199,7 @@ Method find_objects=nullptr, find_objects_unsorted=nullptr, array_length=nullptr
     active=nullptr, get_component=nullptr, get_children=nullptr, interactable=nullptr,
     tmp_text=nullptr, screen_width=nullptr, screen_height=nullptr, time_frame_count=nullptr, transform_position=nullptr,
     world_to_screen=nullptr, get_canvas=nullptr, canvas_camera=nullptr,
-    get_canvas_with_inactive=nullptr, canvas_mode=nullptr, camera_project=nullptr,
+    get_canvas_with_inactive=nullptr, canvas_mode=nullptr, camera_project=nullptr, camera_main=nullptr,
     rect_value=nullptr, transform_point=nullptr;
 Method event_current=nullptr, pointer_ctor=nullptr, pointer_position=nullptr, raycast_all=nullptr,
     hit_list_ctor=nullptr, hit_list_count=nullptr, hit_list_item=nullptr, hit_game_object=nullptr,
@@ -211,6 +211,8 @@ Method operation_auto=nullptr, operation_end=nullptr, operation_selected=nullptr
 const void *win_toggle_field=nullptr, *damage_toggle_field=nullptr;
 bool overlay_mode_known=false;
 int32_t overlay_mode=0;
+bool world_mode_known=false;
+int32_t world_mode=0;
 bool unsorted_known=false;
 int32_t exclude_inactive=0,sort_none=0;
 
@@ -400,7 +402,11 @@ bool position(void *component,Vector2 &out,bool &centered,float rx=.5f,float ry=
     if(!canvas)return false;
     void *camera=api.call(canvas_camera,canvas);
     int32_t mode=-1;
-    const bool overlay=overlay_mode_known&&api.value(canvas_mode,canvas,mode)&&mode==overlay_mode;
+    const bool mode_known=api.value(canvas_mode,canvas,mode);
+    const bool overlay=overlay_mode_known&&mode_known&&mode==overlay_mode;
+    // Match GraphicRaycaster.eventCamera: world-space canvases without an
+    // assigned camera use Camera.main. Screen-space canvases must not use it.
+    if(!camera&&mode_known&&world_mode_known&&mode==world_mode)camera=api.call(camera_main);
     bool projected=false;
     if(overlay) {out={pos.x,pos.y};projected=true;}
     else if(camera&&world_to_screen) {void *args[]={camera,&pos};projected=api.value(world_to_screen,nullptr,out,args);}
@@ -425,7 +431,54 @@ std::string geometry_capabilities() {
     return value+'}';
 }
 
-bool hit_test(void *button, const Vector2 &point, std::string &hit_path) {
+bool ego_render_layer_path(const std::string &value) {
+    return value=="[\"[Transform]CameraManager\",\"[Camera]Blur Canvas\",\"[Script]VNT\"]"||
+        value=="[\"[Script]BattleUIRoot\",\"[Script]BattleSkillViewUIController\",\"[Canvas]Canvas\",\"[Script]SkillViewCanvas\",\"Fade\"]";
+}
+bool ego_render_handler_allowed(const std::string &type,int depth,const char *event) {
+    // The game's own VNT image has this click-only background listener. It is
+    // not a modal button; accept it only on the already verified first hit.
+    return depth==0&&type=="BattleBackGroundInteractor"&&std::strcmp(event,"IPointerClickHandler")==0;
+}
+bool passive_ego_render_hit(void *hit_transform,const std::string &hit_path) {
+    // Native E.G.O acceleration reads a held pointer, not a button click. These
+    // observed cinematic graphics sit above the world-space skill view. Accept
+    // only their exact first hit. Reject every interactive component except the
+    // observed click-only game background listener, including extra handlers
+    // on the same object and all handlers on ancestors.
+    if(!ego_render_layer_path(hit_path)||!get_component||!get_game_object||!api.assignable)return false;
+    void *graphic=api.klass("UnityEngine.UI.Graphic");if(!graphic)return false;
+    void *graphic_type=api.type_object(api.class_type(graphic));void *graphic_args[]={graphic_type};
+    if(!api.call(get_component,hit_transform,graphic_args))return false;
+    const char *interfaces[]={"IPointerDownHandler","IPointerUpHandler","IPointerClickHandler",
+        "IBeginDragHandler","IDragHandler","IEndDragHandler","IInitializePotentialDragHandler","IScrollHandler","IDropHandler"};
+    Method components=api.method(api.klass("UnityEngine.GameObject"),"GetComponents","System.Type","UnityEngine.Component[]",false,true);
+    void *component_class=api.klass("UnityEngine.Component");
+    if(!components||!component_class)return false;
+    void *component_type=api.type_object(api.class_type(component_class));if(!component_type)return false;
+    std::vector<void *> types;
+    for(const auto *name:interfaces) {
+        void *klass=api.klass((std::string("UnityEngine.EventSystems.")+name).c_str());
+        if(!klass)return false;types.push_back(klass);
+    }
+    void *current=hit_transform;
+    for(int depth=0;current&&depth<20;++depth) {
+        void *object=api.call(get_game_object,current);Root object_root(object);
+        void *args[]={component_type};
+        void *values=object_root.valid()?api.call(components,object,args):nullptr;Root values_root(values);
+        const int count=values_root.valid()?length(values):-1;if(count<1||count>32)return false;
+        for(int i=0;i<count;++i) {
+            void *component=element(values,i);if(!component)continue;
+            void *klass=api.object_class(component);if(!klass)return false;
+            for(size_t event=0;event<types.size();++event)
+                if(api.assignable(types[event],klass)&&
+                   !ego_render_handler_allowed(api.type(api.class_type(klass)),depth,interfaces[event]))return false;
+        }
+        current=api.call(transform_parent,current);
+    }
+    return current==nullptr;
+}
+bool hit_test(void *button, const Vector2 &point, std::string &hit_path, bool allow_empty=false, std::string *hit_types=nullptr) {
     if(!event_current||!pointer_ctor||!pointer_position||!raycast_all||!hit_list_ctor||
        !hit_list_count||!hit_list_item||!hit_game_object||!game_object_transform||!pointer_class||!hit_list_class)return false;
     void *system=api.call(event_current);Root hold_system(system);
@@ -439,7 +492,8 @@ bool hit_test(void *button, const Vector2 &point, std::string &hit_path) {
     void *raycast_args[]={pointer,list};
     if(!api.perform(raycast_all,system,raycast_args))return false;
     int32_t count=0;
-    if(!api.value(hit_list_count,list,count)||count<=0||count>8192)return false;
+    if(!api.value(hit_list_count,list,count)||count<0||count>8192)return false;
+    if(count==0)return allow_empty;
     int32_t first=0;void *item_args[]={&first};
     void *hit=api.call(hit_list_item,list,item_args);Root hold_hit(hit);
     if(!hold_hit.valid()||api.type(api.class_type(api.object_class(hit)))!="UnityEngine.EventSystems.RaycastResult")return false;
@@ -449,13 +503,31 @@ bool hit_test(void *button, const Vector2 &point, std::string &hit_path) {
     if(!target||!api.value(instance_id,target,target_id))return false;
     void *current=api.call(game_object_transform,object);
     if(current)hit_path=path(current);
+    if(current&&hit_types) {
+        Method components=api.method(api.klass("UnityEngine.GameObject"),"GetComponents","System.Type","UnityEngine.Component[]",false,true);
+        void *kind=api.klass("UnityEngine.Component");
+        if(components&&kind) {
+            void *type=api.type_object(api.class_type(kind));void *args[]={type};
+            void *values=api.call(components,object,args);Root values_root(values);
+            if(values_root.valid()&&length(values)<=32) {
+                *hit_types="[";
+                for(int i=0;i<length(values);++i) {
+                    void *component=element(values,i);if(!component)continue;
+                    if(hit_types->size()>1)*hit_types+=',';
+                    *hit_types+=quote(api.type(api.class_type(api.object_class(component))));
+                }
+                *hit_types+=']';
+            }
+        }
+    }
+    void *hit_transform=current;
     for(int depth=0;current&&depth<20;++depth) {
         int32_t id=0;
         if(!api.value(instance_id,current,id))return false;
         if(id==target_id)return true;
         current=api.call(transform_parent,current);
     }
-    return false;
+    return allow_empty&&passive_ego_render_hit(hit_transform,hit_path);
 }
 bool owned_by(void *component,void *owner) {
     void *target=api.call(get_transform,owner);int32_t target_id=0;
@@ -473,6 +545,7 @@ void publish(const std::string &text) {std::lock_guard<std::mutex> guard(result_
 
 #include "LimbusAutomationModels.inc"
 #include "LimbusAutomationDefense.inc"
+#include "LimbusAutomationEgo.inc"
 
 void capture() {
     const int64_t started=millis();
@@ -493,7 +566,8 @@ void capture() {
     const int count=length(buttons);
     const bool battle_capable=operation_auto&&operation_end&&operation_selected&&operation_end_enabled&&
         operation_slots&&selectable_enabled&&behaviour_enabled&&win_toggle_field&&damage_toggle_field;
-    auto operations=battle_capable?objects(api.klass("BattleUI.Operation.NewOperationController")):nullptr;
+    void *ego_action=battle_capable?ego_window_action():nullptr;Root ego_action_root(ego_action);
+    auto operations=battle_capable?objects(api.klass("BattleUI.Operation.NewOperationController"),ego_action!=nullptr):nullptr;
     Root hold_operations(operations);
     if(diagnostic)__android_log_print(ANDROID_LOG_INFO,"LimbusAutomation","first capture controls=%d",count);
     std::ostringstream json;
@@ -515,28 +589,33 @@ void capture() {
         if(!button||!visible(button))return;
         int32_t id=0;if(!api.value(instance_id,button,id))return;
         Vector2 point{};bool centered=false;
-        bool located=position(geometry?geometry:button,point,centered,.5f,std::string(role)=="mirror_theme"?.85f:.5f);
+        const bool ego_hold=std::string(role)=="battle_ego_hold";
+        bool located=ego_hold;
+        if(ego_hold){point={width*.5f,height*.5f};centered=true;}
+        else located=position(geometry?geometry:button,point,centered,.5f,std::string(role)=="mirror_theme"?.85f:.5f);
         located=located&&point.x>=0&&point.x<width&&point.y>=0&&point.y<height;
         if(emitted++)json<<',';
         const auto control_path=path(button);visible_paths+=control_path;
         json<<"{\"id\":"<<id<<",\"enabled\":"<<(enabled?"true":"false")
-            <<",\"role\":"<<quote(role)<<",\"path\":"<<control_path<<",\"labels\":"<<labels(geometry?geometry:button)
+            <<",\"role\":"<<quote(role)<<",\"path\":"<<control_path<<",\"labels\":"<<(ego_hold?"[]":labels(geometry?geometry:button))
             <<",\"located\":"<<(located?"true":"false")<<",\"centered\":"<<(centered?"true":"false");
+        if(ego_hold)json<<",\"inputOwnerType\":"<<quote(input_owner?api.type(api.class_type(api.object_class(input_owner))):"");
         if(id==hit_target) {
             const auto hit_started=millis();
-            std::string hit_path="[]",centre_hit_path="[]";int samples=0;
+            std::string hit_path="[]",centre_hit_path="[]",hit_types="[]";int samples=0;
             const bool hittable=located&&centered&&enabled&&
-                find_button_hit(point,width,height,!*role&&!geometry,samples,
+                find_button_hit(point,width,height,(!*role&&!geometry)||std::string(role)=="battle_ego_slot",samples,
                     [&](Vector2 fraction,Vector2 &candidate) {
                         bool interior=false;
                         return position(button,candidate,interior,fraction.x,fraction.y)&&interior;
                     },[&](Vector2 candidate) {
-                        const bool hit=hit_test(button,candidate,hit_path)||(input_owner&&hit_test(input_owner,candidate,hit_path));
+                        const bool hit=hit_test(button,candidate,hit_path,ego_hold,ego_hold?&hit_types:nullptr)||(input_owner&&hit_test(input_owner,candidate,hit_path));
                         if(samples==1)centre_hit_path=hit_path;
                         return hit;
                     });
             json<<",\"hittable\":"<<(hittable?"true":"false")<<",\"hitPath\":"<<hit_path
                 <<",\"hitSamples\":"<<samples<<",\"centreHitPath\":"<<centre_hit_path;
+            if(ego_hold)json<<",\"hitComponents\":"<<hit_types;
             hit_test_ms+=millis()-hit_started;
         }
         if(located)json<<",\"x\":"<<point.x<<",\"y\":"<<(height-point.y);
@@ -550,13 +629,20 @@ void capture() {
         const int n=length(operations);
         if(n<=4)for(int i=0;i<n;++i) {
             void *candidate=element(operations,i);bool enabled=false;
-            if(candidate&&visible(candidate)&&api.value(behaviour_enabled,candidate,enabled)&&enabled) {
+            if(candidate&&(ego_action?ego_controller_owns(candidate,ego_action):
+                visible(candidate)&&api.value(behaviour_enabled,candidate,enabled)&&enabled)) {
                 if(controller){controller=nullptr;break;} // Ambiguous scenes never acquire battle roles.
                 controller=candidate;
             }
         }
     }
-    if(controller&&api.value(operation_selected,controller,selected_all)&&
+    if(controller&&ego_action&&ego_controller_owns(controller,ego_action)) {
+        battle_found=api.value(instance_id,controller,controller_id)&&controller_id!=0;
+        get_int(list_field(controller,"_sinActionSlotList","BattleUI.Operation.NewOperationSinActionSlot"),"get_Count",active_slots);
+        api.value(operation_selected,controller,selected_all);
+        api.value(operation_end_enabled,controller,end_enabled);
+    }
+    if(!ego_action&&controller&&api.value(operation_selected,controller,selected_all)&&
        api.value(operation_end_enabled,controller,end_enabled)&&api.value(operation_slots,controller,active_slots)&&
        active_slots>0&&active_slots<=64) {
         void *manager=api.call(operation_auto,controller);
@@ -580,6 +666,7 @@ void capture() {
     }
     if(battle_found) {
         defense_json=capture_defense(controller,emit);
+        defense_json+=capture_ego(controller,emit,ego_action);
         auto announcers=objects(api.klass("BattleUI.Announcer.AnnouncerUIController"));Root hold_announcers(announcers);
         if(hold_announcers.valid()&&length(announcers)<=2)for(int i=0;i<length(announcers);++i) {
             void *owner=element(announcers,i);if(!owner||!visible(owner))continue;
@@ -591,6 +678,7 @@ void capture() {
                 emit(omen,true,"battle_description");
         }
     }
+    defense_json+=capture_ego_animation(emit);
     // Battle/defense queries and Unity's indivisible raycast must not consume the
     // bounded generic-control walk before it starts. A requested hit test used to
     // turn an otherwise complete battle frame into a truncated, unusable frame.
@@ -865,6 +953,7 @@ void render(Method method) {
     }
     if(!available.load()||lease_until.load()==0)return;
     if(now>lease_until.load())return;
+    if(ego_animation_id.load())refresh_ego_hold();
     if(now<input_until.load()) {
         // Read Unity's frame number only on its render thread, and only during
         // an authorized touch. Multiple Canvas callbacks are not multiple frames.
@@ -892,9 +981,14 @@ void configure(bool enabled) {
     else publish("{\"schema\":1,\"status\":\"engine_symbols_pending\"}");
 }
 void background_audio(bool muted) {background_muted.store(muted&&available.load());}
+void battle_feature_flags(int flags,const std::vector<int32_t> &rules) {
+    {std::lock_guard<std::mutex> lock(ego_rules_lock);ego_requested_rules=rules.size()<=48?rules:std::vector<int32_t>{};}
+    battle_features.store(available.load()?(flags&3):0);if(!(flags&2))ego_animation_id=0;
+}
 int64_t input_frame(int lease) {
     if(lease==0)input_until=0;
     if(!available.load()||!input_frame_ready.load()||millis()>lease_until.load())return -1;
+    if(lease==-2)return battle_features.load()&2?ego_animation_id.load():0;
     if(lease>0)input_until=millis()+std::min(lease,2000);
     return input_frames.load();
 }
@@ -1018,6 +1112,7 @@ void initialize(const limbus_runtime::Symbols &symbols) {
     canvas_camera=method("UnityEngine.Canvas","get_worldCamera","","UnityEngine.Camera");
     canvas_mode=method("UnityEngine.Canvas","get_renderMode","","UnityEngine.RenderMode");
     camera_project=method("UnityEngine.Camera","WorldToScreenPoint","UnityEngine.Vector3","UnityEngine.Vector3");
+    camera_main=method("UnityEngine.Camera","get_main","","UnityEngine.Camera",true);
     rect_value=method("UnityEngine.RectTransform","get_rect","","UnityEngine.Rect");
     transform_point=method("UnityEngine.Transform","TransformPoint","UnityEngine.Vector3","UnityEngine.Vector3");
     event_current=method("UnityEngine.EventSystems.EventSystem","get_current","","UnityEngine.EventSystems.EventSystem",true);
@@ -1038,6 +1133,11 @@ void initialize(const limbus_runtime::Symbols &symbols) {
     }
     void *mode_class=api.klass("UnityEngine.RenderMode");
     if(mode_class) {
+        const void *world_literal=api.field(mode_class,"WorldSpace");uint32_t world_alignment=0;
+        if(world_literal&&(api.field_flags(world_literal)&0x0050u)==0x0050u&&
+            api.type(api.field_type(world_literal))=="UnityEngine.RenderMode"&&api.value_size(mode_class,&world_alignment)==sizeof(int32_t)) {
+            api.static_value(world_literal,&world_mode);world_mode_known=true;
+        }
         const void *literal=api.field(mode_class,"ScreenSpaceOverlay");uint32_t alignment=0;
         if(literal&&(api.field_flags(literal)&0x0050u)==0x0050u&&
             api.type(api.field_type(literal))=="UnityEngine.RenderMode"&&api.value_size(mode_class,&alignment)==sizeof(int32_t)) {

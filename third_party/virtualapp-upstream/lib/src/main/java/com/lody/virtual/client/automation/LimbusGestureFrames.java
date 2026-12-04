@@ -8,14 +8,20 @@ public final class LimbusGestureFrames {
     public static final int RECEIPT_GRACE_MS = 1000;
     private final long started;
     private final boolean dragging;
+    private final int holdMillis;
     private long at, frame;
     private int step;
     private boolean finished;
 
     public LimbusGestureFrames(long now, long frame, boolean dragging) {
+        this(now,frame,dragging,0);
+    }
+    public LimbusGestureFrames(long now, long frame, boolean dragging,int holdMillis) {
+        if(holdMillis<0||holdMillis>1100||dragging&&holdMillis!=0)throw new IllegalArgumentException("Invalid hold");
         this.started = this.at = now;
         this.frame = frame;
         this.dragging = dragging;
+        this.holdMillis=holdMillis;
     }
 
     /** The request deadline admits DOWN; a started gesture has its own bounded clock. */
@@ -34,7 +40,7 @@ public final class LimbusGestureFrames {
         }
         // The first callback can belong to the frame already in flight at DOWN.
         // Two distinct game frames ensure a pressed frame precedes MOVE / UP.
-        if (now - at < (dragging ? 28 : 45) || currentFrame - frame < (step == 0 ? 2 : 1)) return WAIT;
+        if (now - at < (dragging ? 28 : Math.max(45,holdMillis)) || currentFrame - frame < (step == 0 ? 2 : 1)) return WAIT;
         frame = currentFrame;
         at = now;
         if (dragging && ++step < 12) return MOVE;

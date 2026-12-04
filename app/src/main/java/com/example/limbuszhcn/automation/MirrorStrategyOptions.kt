@@ -62,12 +62,15 @@ import com.example.limbuszhcn.DetailDisclosure
         }
     }
     DetailDisclosure("饰品合成") {
-        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        var goalPicker by remember{mutableStateOf(false)}
+        OutlinedButton({goalPicker=true},Modifier.fillMaxWidth(),enabled=editable){Text("目标合成",Modifier.weight(1f));Text(if(value.fusionGoals.isEmpty())"未设置" else "${value.fusionGoals.size} 件")}
+        if(goalPicker)CruiseFusionGoalPicker(value.fusionGoals,{goalPicker=false}){onChange(value.copy(fusionGoals=it))}
+        if(value.fusionGoals.isEmpty())FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             FusionPolicy.entries.forEach { policy->FilterChip(value.fusion==policy,{onChange(value.copy(fusion=policy))},
                 enabled=editable,label={Text(policy.title)}) }
         }
-        if(value.fusion!=FusionPolicy.Off) {
-            CountOption("每家最多合成",value.maxFusions,0..20,editable){onChange(value.copy(maxFusions=it))}
+        if(value.fusion!=FusionPolicy.Off||value.fusionGoals.isNotEmpty()) {
+            if(value.fusionGoals.isEmpty())CountOption("每家最多合成",value.maxFusions,0..20,editable){onChange(value.copy(maxFusions=it))}
             ToggleOption("保留强化过的饰品",value.protectUpgraded,editable){onChange(value.copy(protectUpgraded=it))}
         }
     }

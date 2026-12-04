@@ -82,8 +82,17 @@ internal object CruiseShop {
             s.put("shopProgress",it)
         }
         val tx=s.optJSONObject("shopTransaction")
+        val excluded=progress.optJSONArray("unavailableGoals")?.let{a->(0 until a.length()).map{a.optInt(it)}.toSet()}.orEmpty()
+        val target=if(fusion!=null&&tx==null)CruiseTargetFusion.nextGoal(s,owned(f),strategy,excluded)else null
+        val keyword=tx?.optString("targetKeyword")?.takeIf{it.isNotEmpty()}?:target?.let{CruiseTargetFusion.keyword(it)}?:CruiseFusionKeyword.expected(strategy)
+        if(fusion!=null&&tx==null&&strategy.fusionGoals.isNotEmpty()&&target==null)return closeFusion(s,f,fusion,progress,now)
         if(fusion!=null&&confirm==null&&tx?.optString("phase")!="sent")
-            CruiseFusionKeyword.next(s,f,fusion,strategy,now)?.let{return it.action}
+            CruiseFusionKeyword.next(s,f,fusion,strategy,now,keyword)?.let{return it.action}
+        val goal=if(fusion!=null&&tx==null&&target!=null)CruiseTargetFusion.choose(s,fusion,owned(f),strategy,target)else null
+        if(fusion!=null&&tx==null&&target!=null&&goal==null) {
+            progress.put("unavailableGoals",JSONArray((excluded+target.gift).toList()));s.remove("planNavigation")
+            s.put("label","当前材料不足，保留目标至下一家商店");return null
+        }
         if(tx!=null) {
             if(tx.optString("kind")=="heal")return CruiseTreatment.pending(s,f,strategy,progress,shop,tx,now)
             if(CruiseShopServices.handles(tx))return CruiseShopServices.pending(s,f,strategy,progress,shop,tx,now).action
@@ -113,19 +122,23 @@ internal object CruiseShop {
         }
         if(fusion!=null||confirm!=null) {
             if(fusion==null)return CruisePlanRunner.stop(s,"存在未由巡航发起的合成确认，请先处理")
-            if(progress.optInt("fused")>=strategy.maxFusions||strategy.fusion==FusionPolicy.Off)
+            if(strategy.fusionGoals.isNotEmpty()&&goal==null||strategy.fusionGoals.isEmpty()&&
+                (progress.optInt("fused")>=strategy.maxFusions||strategy.fusion==FusionPolicy.Off))
                 return closeFusion(s,f,fusion,progress,now)
             val owned=owned(f)
             if(owned.any{it.optBoolean("selected")}||fusion.optInt("selectedCount")!=0)
                 return CruisePlanRunner.stop(s,"合成台已有材料，请清空后继续，未改变你的选择")
-            val chosen=ingredients(owned,fusion.optJSONArray("recipes"),strategy,fusion.optInt("maximum"))
+            val chosen=goal?.items?:ingredients(owned,fusion.optJSONArray("recipes"),strategy,fusion.optInt("maximum"))
             if(chosen.isEmpty())return closeFusion(s,f,fusion,progress,now)
             val created=JSONObject().put("kind","fusion").put("phase","select").put("at",now)
                 .put("slots",JSONArray(chosen.map{it.getInt("instance")})).put("gifts",JSONArray(chosen.map{it.getInt("gift")}))
                 .put("beforeCount",owned.count{!it.optBoolean("empty")}).put("beforeCost",shop?.optInt("cost",-1)?:-1)
             if(!CruiseFusionReceipt.capture(created,shop,chosen))
                 return CruisePlanRunner.waitOrPause(s,now,"正在核对合成库存")
-            if(strategy.fusion in setOf(FusionPolicy.System,FusionPolicy.Fixed)) {
+            if(goal!=null) {
+                created.put("fusionGoal",goal.goal.gift).put("targetTier",goal.goal.tier).put("targetKeyword",CruiseTargetFusion.keyword(goal.goal))
+                if(goal.fixed)created.put("expectedResult",goal.goal.gift)
+            } else if(strategy.fusion in setOf(FusionPolicy.System,FusionPolicy.Fixed)) {
                 val recipes=fusion.optJSONArray("recipes")?:JSONArray()
                 val chosenIds=chosen.map{it.getInt("gift")}.sorted()
                 val recipe=(0 until recipes.length()).mapNotNull(recipes::optJSONObject).firstOrNull {r->
@@ -159,7 +172,7 @@ internal object CruiseShop {
         // Pending purchases/refreshes above must have their actual receipts before we
         // can reach here. Re-enter buying after each refresh; visit the workbench once.
         CruiseShopServices.begin(s,f,strategy,progress,shop,items,now,CruiseShopServices.Stage.Restock)?.let{return it.action}
-        if(strategy.fusion!=FusionPolicy.Off&&!progress.optBoolean("fusionDone")) {
+        if((strategy.fusion!=FusionPolicy.Off||strategy.fusionGoals.isNotEmpty())&&!progress.optBoolean("fusionDone")) {
             val entry=items.singleOrNull{it.optString("kind")=="fusion"&&it.optBoolean("clickable")}
             if(entry!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,entry,"select"),"整理合成材料",now)
             // An unsupported entry is not treated as a successful synthesis.
@@ -236,6 +249,7 @@ internal object CruiseShop {
         val ids=tx.getJSONArray("gifts").let{a->(0 until a.length()).map{a.getInt(it)}}
         if(tx.optString("phase")=="sent") {
             if(CruiseFusionReceipt.received(tx,shop,owned,panel,confirmation,f.generation)) {
+                CruiseTargetFusion.credited(s,tx,shop)
                 p.put("fused",p.optInt("fused")+1);s.remove("shopTransaction");s.remove("planNavigation");s.put("label","合成结果已收到");return null
             }
             if(tx.optBoolean("inspectAfterRestart")&&panel==null&&confirmation==null&&CruiseFusionReceipt.inspectable(tx,shop)) {
@@ -247,7 +261,7 @@ internal object CruiseShop {
         if(panel==null)return wait(s,tx,now,"等待合成面板")
         if(!CruiseFusionReceipt.unchanged(tx,shop))
             return CruisePlanRunner.stop(s,"合成库存已变化，未继续消耗材料")
-        if(!CruiseFusionKeyword.matches(panel,strategy))
+        if(!CruiseFusionKeyword.matches(panel,strategy,tx.optString("targetKeyword",CruiseFusionKeyword.expected(strategy))))
             return CruisePlanRunner.stop(s,"合成关键词与所选体系不符，材料已保留")
         val selected=owned.filter{it.optBoolean("selected")}
         if(selected.any{it.optInt("instance") !in slots})return CruisePlanRunner.stop(s,"合成材料发生变化，未确认")
@@ -257,7 +271,9 @@ internal object CruiseShop {
                 return CruisePlanRunner.stop(s,"合成材料或额外消耗未能核对，未确认")
             if(tx.has("expectedResult")&&panel.optInt("resultId")!=tx.getInt("expectedResult"))
                 return CruisePlanRunner.stop(s,"当前游戏未确认这份固定配方，未消耗材料")
-            if(tx.has("expectedResult")&&strategy.selectedSystems.isNotEmpty()&&panel.optString("resultKeyword") !in strategy.keywords)
+            if(!CruiseTargetFusion.previewMatches(tx,panel)||tx.has("targetTier")&&confirmation.optInt("resultTier")!=tx.getInt("targetTier"))
+                return CruisePlanRunner.stop(s,"合成预览与目标不符，材料未消耗")
+            if(!tx.has("fusionGoal")&&tx.has("expectedResult")&&strategy.selectedSystems.isNotEmpty()&&panel.optString("resultKeyword") !in strategy.keywords)
                 return CruisePlanRunner.stop(s,"固定配方结果与所选体系不符，材料已保留")
             val button=CruisePlanRunner.button(f,confirmation,"confirm")?:return wait(s,tx,now,"等待合成确认")
             tx.put("phase","sent").put("generation",f.generation).put("at",now);s.remove("planNavigation")
@@ -276,7 +292,8 @@ internal object CruiseShop {
         if(!panel.has("starlight")||panel.optBoolean("starlight"))return CruisePlanRunner.stop(s,"合成存在额外消耗或无法核对，未提交")
         if(tx.has("expectedResult")&&panel.optInt("resultId")!=tx.getInt("expectedResult"))
             return CruisePlanRunner.stop(s,"当前游戏未确认这份固定配方，未消耗材料")
-        if(tx.has("expectedResult")&&strategy.selectedSystems.isNotEmpty()&&panel.optString("resultKeyword") !in strategy.keywords)
+        if(!CruiseTargetFusion.previewMatches(tx,panel))return CruisePlanRunner.stop(s,"合成预览与目标不符，材料未消耗")
+        if(!tx.has("fusionGoal")&&tx.has("expectedResult")&&strategy.selectedSystems.isNotEmpty()&&panel.optString("resultKeyword") !in strategy.keywords)
             return CruisePlanRunner.stop(s,"固定配方结果与所选体系不符，材料已保留")
         return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,panel,"combine"),"查看合成确认",now)
     }

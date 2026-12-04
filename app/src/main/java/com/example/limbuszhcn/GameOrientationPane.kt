@@ -11,6 +11,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.example.limbuszhcn.container.GameOrientationStore
 import com.example.limbuszhcn.container.GameScreenOrientation
+import com.example.limbuszhcn.container.GameResolutionStore
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 @Composable
@@ -19,8 +20,35 @@ internal fun GameOrientationPane() {
     val store = remember(context) { GameOrientationStore(context.filesDir.toPath()) }
     var selected by remember { mutableStateOf(store.read()) }
     var error by remember { mutableStateOf(false) }
+    val resolutionStore=remember(context){GameResolutionStore(context.filesDir.toPath())}
+    var resolution by remember {mutableStateOf(resolutionStore.read())}
+    var resolutionError by remember {mutableStateOf(false)}
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        DetailActionSection("游戏画面") {
+        DetailActionSection("游戏分辨率 · 随时调节") {
+            listOf(100 to "原始",75 to "均衡",50 to "低分辨率").forEachIndexed {index,(percent,label)->
+                if(index>0)DetailActionDivider()
+                Row(Modifier.fillMaxWidth().selectable(resolution.percent==percent,role=Role.RadioButton){
+                    val next=resolution.copy(percent=percent)
+                    resolutionError=runCatching{resolutionStore.write(next);resolution=next}.isFailure
+                }.heightIn(min=56.dp).padding(horizontal=16.dp,vertical=8.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Text(label,Modifier.weight(1f),color=C.Ink,style=MaterialTheme.typography.titleSmall)
+                    Text("$percent%",color=C.Muted,style=MaterialTheme.typography.labelLarge)
+                    RadioButton(resolution.percent==percent,onClick=null)
+                }
+            }
+            DetailActionDivider()
+            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
+                Text("后台巡航自动降至 50%",Modifier.weight(1f),color=C.Ink,style=MaterialTheme.typography.titleSmall)
+                Switch(resolution.backgroundPercent==50,onCheckedChange={checked->
+                    val next=resolution.copy(backgroundPercent=if(checked)50 else 0)
+                    resolutionError=runCatching{resolutionStore.write(next);resolution=next}.isFailure
+                })
+            }
+        }
+        Text(if(resolutionError)"保存失败，请重试" else "降低渲染分辨率；返回游戏时恢复所选档位。",color=if(resolutionError)C.Error else C.Muted,
+            style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(horizontal=16.dp))
+        DetailActionSection("游戏方向") {
             GameScreenOrientation.entries.forEachIndexed { index, value ->
                 if (index > 0) DetailActionDivider()
                 Row(Modifier.fillMaxWidth().selectable(selected == value, role = Role.RadioButton) {

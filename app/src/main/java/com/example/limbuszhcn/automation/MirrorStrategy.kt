@@ -25,7 +25,8 @@ internal data class MirrorStrategy(
     val observedGifts:List<Int> = emptyList(), val observationBudget:Int=0,
     val convertRemainingPoints:Boolean=false, val manualStartBuffs:Boolean=false,
     val purchasePriority:List<Int> = emptyList(),
-    val systems:Set<MirrorSystem> = emptySet()
+    val systems:Set<MirrorSystem> = emptySet(),
+    val fusionGoals:List<CruiseFusionGoal> = emptyList()
 ) {
     val selectedSystems:Set<MirrorSystem> get()=systems.ifEmpty{setOf(system)}.filterTo(linkedSetOf()){it!=MirrorSystem.Any}
     val keywords:Set<String> get()=selectedSystems.mapTo(linkedSetOf()){it.keyword}
@@ -41,6 +42,7 @@ internal data class MirrorStrategy(
         require(observedGifts.size<=16&&observedGifts.distinct()==observedGifts&&observedGifts.all{it>0})
         require(observationBudget in 0..100000)
         require(purchasePriority.size<=200&&purchasePriority.distinct()==purchasePriority&&purchasePriority.all{it>0})
+        require(fusionGoals.size<=20&&fusionGoals.map{it.gift}.distinct().size==fusionGoals.size)
         CruiseFloorThemes.validate(floorThemes) }
     fun json()=JSONObject().put("system",system.name).put("route",route.name).put("buy",buy)
         .put("reserve",reserve).put("spendLimit",spendLimit).put("maxPurchases",maxPurchases)
@@ -55,6 +57,7 @@ internal data class MirrorStrategy(
         .put("observedGifts",JSONArray(observedGifts)).put("observationBudget",observationBudget)
         .put("convertRemainingPoints",convertRemainingPoints).put("manualStartBuffs",manualStartBuffs)
         .put("purchasePriority",JSONArray(purchasePriority)).put("systems",JSONArray(systems.map{it.name}))
+        .put("fusionGoals",JSONArray(fusionGoals.map{it.json()}))
     fun themeScore(id:Int,labels:List<String>,hard:Boolean)=themeWeights[id]?:CruiseThemeRules.score(themeRules,labels,hard)
     companion object {
         fun fromAalc(team:JSONObject):MirrorStrategy = MirrorStrategy(
@@ -84,7 +87,8 @@ internal data class MirrorStrategy(
                 o.optJSONArray("observedGifts")?.let{a->require(a.length()<=16);(0 until a.length()).map(a::getInt)}.orEmpty(),
                 o.optInt("observationBudget"),o.optBoolean("convertRemainingPoints"),o.optBoolean("manualStartBuffs"),
                 o.optJSONArray("purchasePriority")?.let{a->require(a.length()<=200);(0 until a.length()).map(a::getInt)}.orEmpty(),
-                o.optJSONArray("systems")?.let{a->require(a.length()<=10);(0 until a.length()).map{MirrorSystem.valueOf(a.getString(it))}.toSet()}.orEmpty())
+                o.optJSONArray("systems")?.let{a->require(a.length()<=10);(0 until a.length()).map{MirrorSystem.valueOf(a.getString(it))}.toSet()}.orEmpty(),
+                o.optJSONArray("fusionGoals")?.let{a->require(a.length()<=20);(0 until a.length()).map{CruiseFusionGoal.parse(a.getJSONObject(it))}}.orEmpty())
         }
     }
 }

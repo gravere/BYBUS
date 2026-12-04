@@ -7,6 +7,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CruiseGestureFramesTest {
+    @Test fun longHoldWaitsForBothDurationAndFramesAndCancelsWhenGameStalls() {
+        val hold=LimbusGestureFrames(1000,20,false,900)
+        assertEquals(LimbusGestureFrames.WAIT,hold.next(1899,55))
+        assertEquals(LimbusGestureFrames.UP,hold.next(1900,56))
+        val stalled=LimbusGestureFrames(1000,20,false,900)
+        assertEquals(LimbusGestureFrames.WAIT,stalled.next(1900,21))
+        assertEquals(LimbusGestureFrames.CANCEL,stalled.next(2600,21))
+    }
     @Test fun slowQueueDoesNotTakeTimeAwayFromAnAdmittedPress() {
         assertTrue(LimbusGestureFrames.canBegin(1000,3500,3245))
         val tap=LimbusGestureFrames(3245,50,false)

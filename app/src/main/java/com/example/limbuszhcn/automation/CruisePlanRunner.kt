@@ -87,6 +87,9 @@ internal object CruisePlanRunner {
             (data(f,"Dungeon.Mirror.MirrorDungeonUIManager").isNotEmpty()||
                 data(f,"MainUI.BattleResultUIPanel").singleOrNull()?.optBoolean("victory")==true)) {
             s.remove("battleRetry");s.remove("battleRetries")
+            // Unity can reuse the same controller, including after a one-turn fight.
+            // Only an observed result/map resets per-battle E.G.O limits, never an animation.
+            s.remove("egoLedger");s.remove("egoIntent")
         }
         if(CruiseMirrorScenes.giftNoticePresent(f))return CruiseMirrorScenes.giftNotice(s,f,now)
         s.remove("giftNoticeState")
@@ -94,7 +97,7 @@ internal object CruisePlanRunner {
         // Their underlying controls stay alive; never try to click through them.
         informationalClose(f)?.let { return action(s,f,it,"关闭游戏说明",now,"plan_notice") }
         // Pause/resume leaves the immutable plan and outstanding transaction intact.
-        val battle=f.raw.optJSONObject("battle")?.optBoolean("active")==true
+        val battle=f.raw.optJSONObject("battle")?.let{it.optBoolean("active")||it.optInt("egoAnimation")!=0}==true
         if(CruiseMirrorScenes.eventPresent(f) && step.job in setOf(AutomationJob.Experience,AutomationJob.Thread,AutomationJob.Mirror,AutomationJob.Battle))
             return CruiseMirrorScenes.event(s,f,now)
         for(k in listOf("eventState","eventSince","eventGeneration"))s.remove(k)

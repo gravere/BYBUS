@@ -7,21 +7,20 @@ internal object CruiseFusionKeyword {
     private const val TYPE="EGOGift.EgoGiftCombineKeywordSelectUI"
     data class Step(val action:CruiseBattle.Action?)
     fun expected(strategy:MirrorStrategy)=if(strategy.system==MirrorSystem.Any)"Random" else strategy.system.keyword
-    fun matches(panel:JSONObject,strategy:MirrorStrategy)=!panel.optBoolean("keywordRequired")||
-        panel.optString("keyword")==expected(strategy)
+    fun matches(panel:JSONObject,strategy:MirrorStrategy,wanted:String=expected(strategy))=!panel.optBoolean("keywordRequired")||
+        panel.optString("keyword")==wanted
 
-    fun next(s:JSONObject,f:CruiseFrame,panel:JSONObject,strategy:MirrorStrategy,now:Long):Step? {
+    fun next(s:JSONObject,f:CruiseFrame,panel:JSONObject,strategy:MirrorStrategy,now:Long,wanted:String=expected(strategy)):Step? {
         val dialogs=CruisePlanRunner.data(f,TYPE)
         if(!panel.optBoolean("keywordRequired")&&dialogs.isEmpty())return null
         if(dialogs.size>1)return Step(CruisePlanRunner.stop(s,"合成关键词页面尚未稳定"))
         val dialog=dialogs.singleOrNull()
-        if(dialog==null&&matches(panel,strategy)) {
+        if(dialog==null&&matches(panel,strategy,wanted)) {
             if(s.has("fusionKeywordState")){s.remove("fusionKeywordState");s.remove("planNavigation")}
             return null
         }
         if(panel.optInt("selectedCount",-1)!=0)
             return Step(CruisePlanRunner.stop(s,"合成关键词已变化，材料未提交"))
-        val wanted=expected(strategy)
         val signature="${panel.optInt("instance")}:${panel.optString("keyword")}:${dialog?.optInt("instance")}:${dialog?.optString("keyword")}:$wanted"
         if(s.optString("fusionKeywordState")!=signature) {
             s.put("fusionKeywordState",signature);s.remove("planNavigation")
@@ -39,6 +38,6 @@ internal object CruiseFusionKeyword {
             .mapNotNull{CruisePlanRunner.button(f,it,"select")}
             .singleOrNull{root.isNotBlank()&&it.path.startsWith("$root/")}
             ?:return Step(CruisePlanRunner.stop(s,"当前合成没有所选体系，材料已保留"))
-        return Step(CruisePlanRunner.send(s,f,candidate,"选择${strategy.system.title}合成",now))
+        return Step(CruisePlanRunner.send(s,f,candidate,"选择合成关键词",now))
     }
 }

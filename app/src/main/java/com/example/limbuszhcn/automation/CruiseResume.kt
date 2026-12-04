@@ -70,6 +70,7 @@ internal object CruiseResume {
             it.put("at",now);it.remove("unlocatedSince");it.remove("scrollWaitAt")
         }
         CruiseDefense.resumed(s, now, f.generation)
+        CruiseEgo.resumed(s, now, f.generation)
         for (key in listOf("planTransaction", "shopTransaction", "themeRefreshTx","observationTx","startBuffConfirm","mirrorRewardTx","supplyTransaction")) s.optJSONObject(key)?.put("at", now)
         if (CruiseLogin.present(f)) s.remove("loginSentAt")
         return true

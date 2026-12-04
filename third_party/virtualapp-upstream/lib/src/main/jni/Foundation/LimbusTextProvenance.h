@@ -32,6 +32,33 @@ inline std::string inline_caption(const std::string &text) {
     }
     return result;
 }
+// A compact portrait caption and a detail heading have different jobs. Never
+// squeeze a full desktop qualifier into the portrait's one-line name strip.
+// Only a trailing parenthetical qualifier is separated; arbitrary rich text
+// and names without that structure remain intact.
+inline std::string announcer_caption(const std::string &text, bool detail) {
+    auto source = inline_caption(text);
+    std::string plain;
+    for (size_t i = 0; i < source.size();) {
+        const auto tag = limbus_rich_text::tag_at(source, i);
+        if (tag.end) {
+            if (!limbus_rich_text::equal_ascii(tag.name, "size") &&
+                !limbus_rich_text::equal_ascii(tag.name, "nobr")) return source;
+            i = tag.end;
+        } else plain += source[i++];
+    }
+    while (!plain.empty() && plain.back() == ' ') plain.pop_back();
+    size_t split = plain.find("（");
+    const char *closing = "）";
+    if (split == std::string::npos) { split = plain.find('('); closing = ")"; }
+    if (split == std::string::npos || split == 0 ||
+        plain.size() < strlen(closing) || plain.compare(plain.size()-strlen(closing), strlen(closing), closing)) return source;
+    auto name = plain.substr(0, split);
+    while (!name.empty() && name.back() == ' ') name.pop_back();
+    if (name.empty()) return source;
+    if (!detail) return name;
+    return name + "\n<size=80%>" + plain.substr(split) + "</size>";
+}
 // Own only values we actually change. A later game write becomes the new
 // baseline; neither recycled controls nor translated refreshes replay old state.
 template<class T> struct LayoutOverride {

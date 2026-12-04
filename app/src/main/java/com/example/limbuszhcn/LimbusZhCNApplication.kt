@@ -96,6 +96,9 @@ class LimbusZhCNApplication : Application() {
 
         override fun getLimbusGameOrientation(): Int = gameOrientation
 
+        override fun getLimbusGameDisplayDirectory(): String =
+            com.example.limbuszhcn.container.GameResolutionStore(VirtualCore.get().context.filesDir.toPath()).directory.toString()
+
         override fun getLimbusAutomationDirectory(): String? =
             com.example.limbuszhcn.automation.CruiseRuntimeGate.directory(VirtualCore.get().context)
 

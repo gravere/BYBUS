@@ -258,6 +258,51 @@ void button_hit_tests() {
     std::puts("Button hit testing: partial occlusion, full obstruction, fixed targets and bounds passed");
 }
 
+void world_canvas_position_tests() {
+    using namespace limbus_automation;
+    const auto saved=api;
+    static FakeMethod calls[9]{};
+    static int transform=0,canvas=0,rect_type=0,vec_type=0,point_type=0,int_type=0,canvas_type=0,camera=0;
+    static Rect rect{-50,-25,100,50};static Vector3 world{100,200,3};static Vector2 screen{400,300};
+    static int32_t mode=2;static bool assigned=false,has_main=true;static int main_calls=0;
+    const Method prior[]={get_transform,transform_position,get_canvas,canvas_camera,canvas_mode,camera_main,rect_value,transform_point,world_to_screen};
+    const bool prior_overlay_known=overlay_mode_known,prior_world_known=world_mode_known;
+    const int prior_overlay=overlay_mode,prior_world=world_mode;
+    get_transform=&calls[0];transform_position=&calls[1];get_canvas=&calls[2];canvas_camera=&calls[3];
+    canvas_mode=&calls[4];camera_main=&calls[5];rect_value=&calls[6];transform_point=&calls[7];world_to_screen=&calls[8];
+    overlay_mode_known=world_mode_known=true;overlay_mode=0;world_mode=2;
+    api.classes["UnityEngine.RectTransform"]=&rect_type;api.classes["UnityEngine.Canvas"]=&canvas_type;
+    api.is_value_type=[](void *){return false;};api.flags=[](Method,uint32_t *)->uint32_t{return 0;};
+    api.class_type=[](void *p)->const void *{return p;};api.type_object=[](const void *p)->void *{return const_cast<void *>(p);};
+    api.assignable=[](void *a,void *b){return a==b;};
+    api.object_class=[](void *p)->void *{
+        if(p==&world)return &vec_type;if(p==&screen)return &point_type;if(p==&mode)return &int_type;return &rect_type;
+    };
+    api.value_size=[](void *p,uint32_t *)->int32_t{
+        if(p==&vec_type)return sizeof(Vector3);if(p==&point_type)return sizeof(Vector2);if(p==&int_type)return sizeof(int32_t);return sizeof(Rect);
+    };
+    api.unbox=[](void *p){return p;};
+    api.invoke=[](Method m,void *,void **args,void **error)->void *{
+        *error=nullptr;
+        if(m==&calls[0])return &transform;if(m==&calls[1]||m==&calls[7])return &world;
+        if(m==&calls[2])return &canvas;if(m==&calls[3])return assigned?&camera:nullptr;
+        if(m==&calls[4])return &mode;if(m==&calls[5]){++main_calls;return has_main?&camera:nullptr;}
+        if(m==&calls[6])return &rect;
+        if(m==&calls[8]){assert(args[0]==&camera);return &screen;}
+        assert(false);return nullptr;
+    };
+    Vector2 point{};bool centered=false;
+    assert(position(&transform,point,centered)&&centered&&point.x==400&&point.y==300&&main_calls==1);
+    mode=0;assert(position(&transform,point,centered)&&point.x==100&&main_calls==1);
+    mode=1;assert(!position(&transform,point,centered)&&main_calls==1);
+    mode=2;assigned=true;assert(position(&transform,point,centered)&&main_calls==1);
+    assigned=false;has_main=false;assert(!position(&transform,point,centered)&&main_calls==2);
+    get_transform=prior[0];transform_position=prior[1];get_canvas=prior[2];canvas_camera=prior[3];canvas_mode=prior[4];
+    camera_main=prior[5];rect_value=prior[6];transform_point=prior[7];world_to_screen=prior[8];
+    overlay_mode_known=prior_overlay_known;world_mode_known=prior_world_known;overlay_mode=prior_overlay;world_mode=prior_world;api=saved;
+    std::puts("World-space target projection: main camera fallback, explicit camera, overlay and unknown camera passed");
+}
+
 int main() {
     using namespace limbus_automation;
     static_assert(sizeof(void *) == 8, "Run the ARM64/64-bit handle regression on a 64-bit target");
@@ -320,4 +365,20 @@ int main() {
     mirror_difficulty_tests();
     mirror_theme_difficulty_tests();
     button_hit_tests();
+    world_canvas_position_tests();
+    {
+        const std::string vignette="[\"[Transform]CameraManager\",\"[Camera]Blur Canvas\",\"[Script]VNT\"]";
+        const std::string fade="[\"[Script]BattleUIRoot\",\"[Script]BattleSkillViewUIController\",\"[Canvas]Canvas\",\"[Script]SkillViewCanvas\",\"Fade\"]";
+        assert(ego_render_layer_path(vignette)&&ego_render_layer_path(fade));
+        assert(!ego_render_layer_path("[\"NetworkPopup\",\"Fade\"]"));
+        assert(!ego_render_layer_path(vignette.substr(0,vignette.size()-1)+",\"Confirm\"]"));
+        assert(!ego_render_layer_path("[\"Modal\",\"[Transform]CameraManager\",\"[Camera]Blur Canvas\",\"[Script]VNT\"]"));
+        assert(!passive_ego_render_hit(nullptr,"[]"));
+        assert(ego_render_handler_allowed("BattleBackGroundInteractor",0,"IPointerClickHandler"));
+        assert(!ego_render_handler_allowed("BattleBackGroundInteractor",1,"IPointerClickHandler"));
+        assert(!ego_render_handler_allowed("BattleBackGroundInteractor",0,"IPointerDownHandler"));
+        assert(!ego_render_handler_allowed("UnityEngine.UI.Button",0,"IPointerClickHandler"));
+        assert(!ego_render_handler_allowed("UnityEngine.EventSystems.EventTrigger",0,"IPointerClickHandler"));
+        std::puts("E.G.O hold: exact cinematic layers only; dialog, child button and unknown surfaces excluded");
+    }
 }

@@ -536,6 +536,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         applyLimbusThreadContextClassLoader(mirror.android.app.Activity.mActivityInfo.get(activity), "callActivityOnResume");
         com.lody.virtual.helper.compat.GoogleAuthDiagnostics.activity(activity, "RESUME");
         super.callActivityOnResume(activity);
+        com.lody.virtual.client.automation.LimbusGameResolution.resumed(activity);
         // Do not depend only on callbacks registered on the original guest
         // Application: Instrumentation also covers a replaced Application.
         // resumed() is idempotent when that callback already attached.
@@ -589,6 +590,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
     @Override
     public void callActivityOnDestroy(Activity activity) {
         try {
+            com.lody.virtual.client.automation.LimbusGameResolution.destroyed(activity);
             if (NativeEngine.isLimbusAutomationEnabled())
                 com.lody.virtual.client.automation.LimbusAutomationGuest.destroyed(activity);
             com.lody.virtual.helper.compat.GoogleAuthDiagnostics.activity(activity,

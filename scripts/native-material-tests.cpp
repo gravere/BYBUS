@@ -15,6 +15,8 @@
 struct TmpComponentState {
     limbus_text_provenance::LayoutOverride<int32_t> wrapping, overflow;
     limbus_text_provenance::LayoutOverride<float> spacing, line_adjustment, label_size, right_margin;
+    limbus_text_provenance::LayoutOverride<float> row_left, row_top, row_bottom;
+    limbus_text_provenance::LayoutOverride<int32_t> row_alignment;
     void *font = nullptr;
     limbus_managed::Ref font_root;
     void *shared_material = nullptr;
@@ -275,9 +277,16 @@ int main() {
         Component label{999,&japanese_font};label.material=&source_font_material;
         TmpComponentState state;assert(capture_tmp_component_state(&label,label.font,&state));
         state.label_size.observe(50);state.label_size.record(33);
+        state.row_left.observe(0);state.row_left.record(-190);
+        state.row_top.observe(0);state.row_top.record(9);
+        state.row_bottom.observe(0);state.row_bottom.record(-100);
+        state.row_alignment.observe(256);state.row_alignment.record(512);
         assert(g_original_tmp_states.put(&label,label.id,state));
         assert(capture_tmp_component_state(&label,label.font,&state));
         assert(state.label_size.active && state.label_size.original==50 && state.label_size.applied==33);
+        assert(state.row_left.original==0 && state.row_left.applied==-190 && state.row_left.active);
+        assert(state.row_top.applied==9 && state.row_bottom.applied==-100);
+        assert(state.row_alignment.original==256 && state.row_alignment.applied==512);
         assert(g_original_tmp_states.take(&label,label.id,&state));
     }
     for (const auto label : {"经验", "纺锤采光 ({0})", "暴食", "是否跳过战斗？"}) fonts.add(label);

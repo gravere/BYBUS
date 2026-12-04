@@ -1,0 +1,35 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal enum class CruiseEgoEncounter(val title:String) { Any("所有战斗"), Normal("普通战斗"), Focused("集中战斗") }
+internal enum class CruiseEgoMode(val title:String) { Awakening("觉醒"), StableOverclock("稳定超频") }
+
+/** IDs bind rules to the requested personality and equipped E.G.O, not a translated label. */
+internal data class CruiseEgoRule(
+    val identity:Int, val ego:Int,
+    val themes:Set<Int> = emptySet(), val encounter:CruiseEgoEncounter=CruiseEgoEncounter.Any,
+    val fromTurn:Int=1, val toTurn:Int=1, val maxUses:Int=1,
+    val minSanityAfter:Int=0, val mode:CruiseEgoMode=CruiseEgoMode.Awakening,
+    val allowFriendlyFire:Boolean=false
+) {
+    init {
+        require(CruiseSinners.index(identity)!=null&&identity%100 in 1..99)
+        require(ego in 20000..29999&&ego/100%100==identity/100%100){"E.G.O 与人格不属于同一罪人"}
+        require(themes.size<=200&&themes.all{it>0})
+        require(fromTurn in 1..99&&toTurn in fromTurn..99&&maxUses in 1..30&&minSanityAfter in -45..45)
+    }
+    fun json()=JSONObject().put("identity",identity).put("ego",ego).put("themes",JSONArray(themes.sorted()))
+        .put("encounter",encounter.name).put("fromTurn",fromTurn).put("toTurn",toTurn).put("maxUses",maxUses)
+        .put("minSanityAfter",minSanityAfter).put("mode",mode.name).put("allowFriendlyFire",allowFriendlyFire)
+    fun matches(round:Int,theme:Int?,focused:Boolean?)=round in fromTurn..toTurn&&
+        (themes.isEmpty()||theme in themes)&&when(encounter){
+            CruiseEgoEncounter.Any->true;CruiseEgoEncounter.Normal->focused==false;CruiseEgoEncounter.Focused->focused==true}
+    companion object {
+        fun parse(o:JSONObject)=CruiseEgoRule(o.getInt("identity"),o.getInt("ego"),
+            o.optJSONArray("themes")?.let{a->require(a.length()<=200);(0 until a.length()).map(a::getInt).toSet()}.orEmpty(),
+            CruiseEgoEncounter.valueOf(o.optString("encounter","Any")),o.optInt("fromTurn",1),o.optInt("toTurn",1),
+            o.optInt("maxUses",1),o.optInt("minSanityAfter"),CruiseEgoMode.valueOf(o.optString("mode","Awakening")),o.optBoolean("allowFriendlyFire"))
+    }
+}

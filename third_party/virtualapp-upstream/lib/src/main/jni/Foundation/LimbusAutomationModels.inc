@@ -224,6 +224,33 @@ void add_fusion_keyword(std::ostringstream &out,void *owner,const char *key) {
 }
 void add_recipes(std::ostringstream &out,void *owner) {
     void *handler=model_field(owner,"_handler","Dungeon.Logics.EgoGiftCombine.EgoGiftCombine_MirrorDungeon5");
+    Root handler_hold(handler);
+    if(!handler_hold.valid())return;
+    out<<",\"poolIds\":"<<int_list(list_field(handler,"_combinePoolList","System.Int32"),3000);
+    void *tiers=model_field(handler,"_egoGiftCombineTierTable","EGOGift.StaticData.EgoGiftCombineTierTable");Root tiers_hold(tiers);
+    auto tier_rows=[&](const char *field,const char *type,const char *key,const std::vector<std::pair<const char*,const char*>> &columns) {
+        void *list=list_field(tiers,field,type);Root list_hold(list);int32_t count=0;
+        if(!list_hold.valid()||!get_int(list,"get_Count",count)||count<1||count>30)return;
+        const void *get=api.method(api.object_class(list),"get_Item","System.Int32",type);
+        if(!get)return;
+        out<<','<<quote(key)<<":[";
+        for(int32_t i=0;i<count;++i){void *args[]={&i};void *entry=api.call(get,list,args);Root entry_hold(entry);
+            if(i)out<<',';out<<"{\"index\":"<<i;
+            if(entry_hold.valid())for(const auto &column:columns)add_get_int(out,entry,column.first,column.second);
+            out<<'}';}
+        out<<']';
+    };
+    if(tiers_hold.valid()) {
+        tier_rows("combineScoreByEgoGiftTier","EGOGift.StaticData.EgoGiftCombineScoreByEgoGiftTier","fusionScores",
+            {{"get_EgoGiftTier","tier"},{"get_CombineScore","points"}});
+        int32_t category=0;
+        if(api.value(api.method(api.object_class(handler),"GetEgoGiftCombineCategory","","EGOGift.COMBINE_CATEGORY"),handler,category)) {
+            const bool normal=enum_is(category,"EGOGift.COMBINE_CATEGORY","NORMAL"),enhanced=enum_is(category,"EGOGift.COMBINE_CATEGORY","UPGRADE_5");
+            if(normal||enhanced)tier_rows(enhanced?"enhancedCombineTierResultByCombineScore":"combineTierResultByCombineScore",
+                "EGOGift.StaticData.EgoGiftCombineTierResultByCombineScore","fusionTiers",
+                {{"get_CombineScoreRangeMin","min"},{"get_CombineScoreRangeMax","max"},{"get_TierResult","tier"}});
+        }
+    }
     void *table=model_field(handler,"_egoGiftCombineFixedTable","EGOGift.StaticData.EgoGiftCombineFixedTable");
     void *list=list_field(table,"combineFixed","EGOGift.StaticData.EgoGiftCombine_Fixed");
     int32_t count=0;if(!get_int(list,"get_Count",count)||count<0||count>300)return;
@@ -939,6 +966,7 @@ std::string capture_models(const std::string &paths) {
             // the fixed-recipe graph's EgoGiftCombineResult. Do not call Predict/Combine handlers.
             void *result=model_field(o,"_resultData","EGOGift.CombineResultData");Root result_hold(result);
             if(result_hold.valid()) {
+                add_get_int(s,result,"get_expectedTier","resultTier");
                 bool fixed=false;
                 if(bool_field(result,"_isFixedCombineGift",fixed)) {
                     s<<",\"fixedResult\":"<<(fixed?"true":"false");
