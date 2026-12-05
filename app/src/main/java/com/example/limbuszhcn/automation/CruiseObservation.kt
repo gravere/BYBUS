@@ -13,12 +13,20 @@ internal object CruiseObservation {
     private fun ids(o:JSONObject,key:String)=rows(o,key)?.map{it.optInt("gift")}
         ?.takeIf{it.all{n->n>0}&&it.size==it.distinct().size}?.toSet()
     // Some game layouts embed the currency sprite in the owned-label. The quote's
-    // numeric cost + remaining is independently checked against the live inventory.
+    // numeric cost + remaining is independently checked against the live dungeon ledger.
     private fun quotedBalance(p:JSONObject):Int? {
         if(p.has("starlight"))return p.optInt("starlight",-1).takeIf{it>=0}
         if(!p.has("cost")||!p.has("remaining"))return null
         val cost=p.optLong("cost",-1);val remaining=p.optLong("remaining",-1)
         return if(cost>=0&&remaining>=0&&cost+remaining<=Int.MAX_VALUE)(cost+remaining).toInt() else null
+    }
+    private fun available(f:CruiseFrame):Int? {
+        val ledger=CruisePlanRunner.data(f,"Cruise.MirrorSave").singleOrNull()
+        // The dungeon includes provisional gains/debits that are settled to the
+        // account only after exploration. Never invent a fixed offset from inventory.
+        if(ledger?.optBoolean("running")==true&&ledger.has("totalStarlight"))
+            return ledger.optInt("totalStarlight",-1).takeIf{it>=0}
+        return CruiseStarlight.balance(f.raw.optJSONObject("inventory"))
     }
     private fun ledgerReceipt(f:CruiseFrame,tx:JSONObject):Boolean {
         val m=CruisePlanRunner.data(f,"Cruise.MirrorSave").singleOrNull()?:return false
@@ -47,7 +55,8 @@ internal object CruiseObservation {
                 val confirm=CruisePlanRunner.button(f,p,"purchaseConfirm")
                 if(confirm!=null) {
                     if(ids(p,"selected")!=tx.getJSONArray("ids").let{a->(0 until a.length()).map{a.getInt(it)}.toSet()}||
-                        quotedBalance(p)!=tx.getInt("before")||p.optInt("cost",-1)!=tx.getInt("cost")||
+                        quotedBalance(p)!=tx.getInt("before")||available(f)!=tx.getInt("before")||
+                        !CruiseStarlight.fresh(f)||p.optInt("cost",-1)!=tx.getInt("cost")||
                         p.optInt("remaining",-1)!=tx.getInt("before")-tx.getInt("cost")||!p.optBoolean("canObserve"))
                         return CruisePlanRunner.stop(s,"观测报价或选择发生变化，未确认扣费")
                     return CruisePlanRunner.send(s,f,confirm,"确认饰品观测",now,"plan_observation_confirm")?.also{tx.put("phase","sent")}
@@ -61,6 +70,7 @@ internal object CruiseObservation {
             .put("wantedCount",strategy.observedGifts.size).put("maximum",p.optInt("maximum",-1))
             .put("cost",p.optInt("cost",-1)).put("remaining",p.optInt("remaining",Int.MIN_VALUE))
             .put("quotedBalance",quotedBalance(p)?:-1).put("inventoryBalance",CruiseStarlight.balance(inv)?:-1)
+            .put("availableBalance",available(f)?:-1)
             .put("tableCost",CruiseStarlight.cost(inv,strategy.observedGifts.size)?:-1)
             .put("fresh",CruiseStarlight.fresh(f)).put("canObserve",p.optBoolean("canObserve"))
             .put("starlightReadable",p.has("starlight")).put("costReadable",p.has("cost"))
@@ -71,7 +81,10 @@ internal object CruiseObservation {
         val maximum=p.optInt("maximum",-1)
         if(maximum !in 1..16)return CruisePlanRunner.waitOrPause(s,now,"读取观测数量上限")
         if(strategy.observedGifts.size>maximum)return CruisePlanRunner.stop(s,"观测最多 $maximum 件，请重新配置任务")
-        if(!CruiseStarlight.beforeRound(s,f,strategy,now))return null
+        if(!CruiseStarlight.fresh(f))return CruisePlanRunner.waitOrPause(s,now,"刷新星芒余额")
+        CruiseStarlight.issue(inv,strategy,maximum,available=available(f))?.let { error ->
+            return if(error.startsWith("等待"))CruisePlanRunner.waitOrPause(s,now,error)else CruisePlanRunner.stop(s,error)
+        }
         val selected=ids(p,"selected")?:return CruisePlanRunner.waitOrPause(s,now,"核对已选观测饰品")
         val wanted=strategy.observedGifts.toSet()
         val signature=selected.sorted().joinToString(",")
@@ -112,7 +125,7 @@ internal object CruiseObservation {
         val balance=quotedBalance(p)?:return CruisePlanRunner.waitOrPause(s,now,"读取观测星芒报价")
         val cost=p.getInt("cost")
         if(cost<0||cost!=CruiseStarlight.cost(f.raw.optJSONObject("inventory"),wanted.size)||
-            balance!=CruiseStarlight.balance(f.raw.optJSONObject("inventory")))
+            balance!=available(f))
             return CruisePlanRunner.waitOrPause(s,now,"核对观测星芒报价")
         if(cost>balance||p.getInt("remaining")<0)return CruisePlanRunner.stop(s,"星芒不足，请重新配置任务")
         if(cost>strategy.observationBudget)return CruisePlanRunner.stop(s,"观测超出星芒预算，请重新配置任务")

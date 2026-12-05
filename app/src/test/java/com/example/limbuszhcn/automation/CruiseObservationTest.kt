@@ -187,6 +187,45 @@ class CruiseObservationTest {
             assertTrue(problem,s.has("observationTx"));assertFalse(s.has("observationSpent"))
         }
     }
+    @Test fun issue115UsesDungeonQuoteIncludingProvisionalStarlightWithoutInventingOffset() {
+        for(extra in listOf(30,75,-50)) {
+            val inv=inventory().put("starlight",3539)
+            inv.getJSONArray("observationPrices").getJSONObject(1).put("cost",270)
+            val total=3539+extra
+            val p=panel().put("cost",270).put("remaining",total-270).apply{remove("starlight")}
+            val ledger=JSONObject().put("type","Cruise.MirrorSave").put("running",true)
+                .put("totalStarlight",total).put("observationConsumed",0)
+            val plan=strategy.copy(observationBudget=270);val s=state()
+            assertEquals("plan_observation_review",CruiseObservation.next(s,frame(inv,p,ledger),plan,3000)?.purpose)
+            assertEquals(total,s.getJSONObject("observationTx").getInt("before"))
+            p.put("purchaseConfirm",2)
+            assertEquals("plan_observation_confirm",CruiseObservation.next(s,frame(inv,p,ledger),plan,4000)?.purpose)
+            assertNull(CruiseObservation.next(s,frame(inv,p,ledger),plan,5000))
+            s.getJSONObject("observationTx").put("acquired",true)
+            ledger.put("observationConsumed",270).put("totalStarlight",total-270)
+                .put("inventory",p.getJSONArray("selected"))
+            assertNull(CruiseObservation.next(s,frame(inv,ledger),plan,6000))
+            assertEquals(270,s.getInt("observationSpent"));assertFalse(s.has("observationTx"))
+        }
+    }
+    @Test fun observationUsesCurrentLedgerForAffordabilityAndStillRejectsMismatch() {
+        val inv=inventory().put("starlight",100)
+        val ledger=JSONObject().put("type","Cruise.MirrorSave").put("running",true).put("totalStarlight",180)
+        assertNotNull(CruiseObservation.next(state(),frame(inv,panel(),ledger),strategy,3000))
+        ledger.put("totalStarlight",179)
+        val s=state()
+        assertNull(CruiseObservation.next(s,frame(inv,panel(),ledger),strategy,3000));assertFalse(s.has("observationTx"))
+        ledger.put("totalStarlight",149)
+        assertNull(CruiseObservation.next(s,frame(inv,panel(),ledger),strategy,4000));assertEquals("paused",s.getString("status"))
+    }
+    @Test fun ledgerChangingBetweenReviewAndConfirmationBlocksPayment() {
+        val ledger=JSONObject().put("type","Cruise.MirrorSave").put("running",true).put("totalStarlight",180)
+        val p=panel();val s=state()
+        assertNotNull(CruiseObservation.next(s,frame(inventory(),p,ledger),strategy,3000))
+        ledger.put("totalStarlight",179);p.put("purchaseConfirm",2)
+        assertNull(CruiseObservation.next(s,frame(inventory(),p,ledger),strategy,4000))
+        assertEquals("paused",s.getString("status"));assertEquals("review",s.getJSONObject("observationTx").getString("phase"))
+    }
     @Test fun unchangedScrollRetriesOnlyAfterDeliveredReceiptAndStopsAfterTwoRetries() {
         val p=panel().put("selected",JSONArray().put(JSONObject().put("gift",901)))
             .put("scroll",4).put("scrollLeft",0).put("scrollRight",1000).put("scrollTop",100).put("scrollBottom",700).put("scrollPosition",1)

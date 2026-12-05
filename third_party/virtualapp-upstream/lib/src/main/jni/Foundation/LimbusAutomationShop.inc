@@ -261,6 +261,7 @@ void capture_shop_services(std::ostringstream &out) {
     });
     visible_models(out,"Dungeon.Shop.MirrorDungeonShopSkillChangePopupUI",[](std::ostringstream &s,void *o){
         add_button(s,o,"btn_cancel","close");add_button(s,o,"btn_confirm","confirm");add_int(s,o,"_currentSelectedIdx","selected");
+        add_button(s,o,"_produceTypeButton","currencyToggle");
         void *purchase=model_field(o,"cg_purchase","UnityEngine.CanvasGroup");float alpha=0;
         if(purchase&&api.value(api.method(api.object_class(purchase),"get_alpha","","System.Single"),purchase,alpha))
             s<<",\"confirming\":"<<((visible(purchase)&&alpha>=0.99f)?"true":"false");
@@ -287,6 +288,12 @@ void capture_shop_services(std::ostringstream &out) {
     });
     visible_models(out,"MainUI.DungeonShopPersonalityChoiceButtonUI",[](std::ostringstream &s,void *o){
         void *unit=get_ref(o,"get_UnitModel","CombatUnitModel");
-        add_get_int(s,unit,"GetUnitID","personality");add_get_bool(s,o,"IsSelected","selected");s<<",\"select\":"<<id_of(o);
+        auto unitClass=api.klass("Dungeon.DungeonUnitModel");
+        if(unit&&unitClass&&api.assignable(unitClass,api.object_class(unit)))
+            add_get_int(s,unit,"GetPersonalityId","personality");
+        add_get_bool(s,o,"IsSelected","selected");add_get_bool(s,o,"CantSelectButton","blocked");
+        // The control collector exposes the EventTrigger, not this portrait component.
+        void *trigger=model_field(o,"_trigger","UnityEngine.EventSystems.EventTrigger");
+        if(trigger&&visible(trigger)&&owned_by(trigger,o))s<<",\"select\":"<<id_of(trigger);
     });
 }

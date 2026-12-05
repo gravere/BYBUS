@@ -106,6 +106,33 @@ class CruiseShopServicesTest {
         assertEquals(5,CruiseShopServices.pending(s,frame(panel,generation=6),strategy,p,shop(900),tx,5000).action?.control?.id)
         assertEquals(1,p.getInt("exchanged"));assertEquals(100,p.getInt("spent"));assertTrue(p.getBoolean("skillDone_7"))
     }
+    @Test fun skillSearchSelectsBoundEventTriggerOfRequestedPersonality() {
+        val strategy=MirrorStrategy(shop=CruiseShopOptions(skillExchange=SkillExchange.OneToThree,skillPersonalities=listOf(10103)))
+        val tx=JSONObject().put("kind","skillSearch").put("phase","enter").put("at",1000)
+        val s=JSONObject().put("shopTransaction",tx)
+        val requested=model("MainUI.DungeonShopPersonalityChoiceButtonUI").put("instance",99)
+            .put("personality",10103).put("select",2).put("blocked",false)
+        val other=JSONObject(requested.toString()).put("personality",10101).put("select",3)
+        assertEquals(2,CruiseShopServices.pending(s,frame(requested,other),strategy,JSONObject(),shop(1000),tx,2000).action?.control?.id)
+        assertEquals(10103,tx.getInt("personality"))
+        requested.put("blocked",true)
+        assertNull(CruiseShopServices.pending(JSONObject(),frame(requested,other),strategy,JSONObject(),shop(1000),tx,3000).action)
+    }
+    @Test fun skillCurrencySwitchRequiresReadbackAndNeverSpendsStarlight() {
+        val strategy=MirrorStrategy(shop=CruiseShopOptions(skillExchange=SkillExchange.OneToThree,skillPersonalities=listOf(10103)))
+        val tx=JSONObject().put("kind","skillSearch").put("phase","enter").put("at",1000)
+        val s=JSONObject().put("shopTransaction",tx);val progress=JSONObject()
+        val panel=model(CruiseShopServices.SKILL).put("personality",10103).put("usesCost",false)
+            .put("selected",0).put("currencyToggle",4).put("confirm",3).put("close",5).put("confirming",false)
+            .put("skillPool",JSONArray(listOf(3,2,1)))
+            .put("choices",JSONArray().put(JSONObject().put("index",0).put("allowed",true).put("from",1).put("to",3).put("price",100)))
+        assertEquals(4,CruiseShopServices.pending(s,frame(panel),strategy,progress,shop(1000),tx,2000).action?.control?.id)
+        assertNull(CruiseShopServices.pending(s,frame(panel,generation=4),strategy,progress,shop(1000),tx,3000).action)
+        assertFalse(tx.has("price"));assertEquals("enter",tx.getString("phase"))
+        panel.put("usesCost",true)
+        assertEquals(3,CruiseShopServices.pending(s,frame(panel,generation=5),strategy,progress,shop(1000),tx,4000).action?.control?.id)
+        assertEquals("review",tx.getString("phase"));assertFalse(tx.has("currencySwitchAt"))
+    }
     @Test fun explicitlyRejectedShopNavigationDoesNotLeaveAnUnrecoverableTransaction() {
         val s=JSONObject().put("shopTransaction",JSONObject().put("kind","enhance").put("phase","enter"))
             .put("pending",JSONObject().put("id","touch").put("purpose","plan_navigate"))

@@ -31,12 +31,13 @@ internal object CruiseStarlight {
         return i.optBoolean("ready")&&i.optString("session").startsWith("${f.pid}-")&&
             f.raw.optLong("capturedMs",-10001)-i.optLong("sampledAt",-1) in -1000..10_000&&i.optLong("sampledAt")>0
     }
-    fun issue(inventory:JSONObject?,strategy:MirrorStrategy,maximum:Int?=maximum(inventory),requireMaximum:Boolean=true):String? {
+    fun issue(inventory:JSONObject?,strategy:MirrorStrategy,maximum:Int?=maximum(inventory),requireMaximum:Boolean=true,
+        available:Int?=balance(inventory)):String? {
         if(strategy.skipGiftObservation||strategy.observedGifts.isEmpty())return null
         if(maximum==null&&requireMaximum)return "等待观测数量上限"
         if(maximum!=null&&strategy.observedGifts.size>maximum)return "饰品观测超出 $maximum 件上限，请重新配置任务"
         val cost=cost(inventory,strategy.observedGifts.size)?:return "等待观测价格读取"
-        val balance=balance(inventory)?:return "等待星芒余额读取"
+        val balance=available?.takeIf{it>=0}?:return "等待星芒余额读取"
         if(cost>balance)return "星芒不足：需要 $cost，剩余 $balance；请重新配置任务"
         if(cost>strategy.observationBudget)return "观测需要 $cost 星芒，超出本轮预算；请重新配置任务"
         return null

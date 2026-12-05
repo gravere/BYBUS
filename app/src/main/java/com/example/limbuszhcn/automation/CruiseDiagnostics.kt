@@ -52,7 +52,7 @@ internal object CruiseDiagnostics {
         out.put("lastInput",select(task?.optJSONObject("lastInput"),"pid at generation",
             "attempted delivered","purpose reason"))
         out.put("observation",select(task?.optJSONObject("observationCheck"),
-            "selectedCount wantedCount maximum cost remaining quotedBalance inventoryBalance tableCost",
+            "selectedCount wantedCount maximum cost remaining quotedBalance inventoryBalance availableBalance tableCost",
             "fresh canObserve starlightReadable costReadable remainingReadable"))
         out.put("observationTransaction",select(task?.optJSONObject("observationTx"),"pid at cost before ledgerBefore","acquired","phase"))
         out.put("formation",select(task?.optJSONObject("formationCheck"),"maximum activeMaximum selected dataSelected displaySelected","","dailyKind"))
@@ -62,6 +62,22 @@ internal object CruiseDiagnostics {
         out.put("recovery",select(task,"recoverySteps resumeStartedAt popupAckAttempts","takeoverRequested","status"))
         val models=frame?.optJSONArray("models")
         val rows=(0 until minOf(models?.length()?:0,512)).mapNotNull{models?.optJSONObject(it)}
+        out.put("dungeonStarlight",select(rows.singleOrNull{it.optString("type")=="Cruise.MirrorSave"},
+            "totalStarlight ownedStarlight reservedStarlight observationConsumed","running"))
+        out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation price before from to currencySwitchAt",
+            "","kind phase"))
+        rows.singleOrNull{it.optString("type")==CruiseShopServices.SKILL}?.let { panel ->
+            out.put("skillExchange",select(panel,"selected cost","usesCost confirming purchased")
+                .put("choiceCount",panel.optJSONArray("choices")?.length()?:0)
+                .put("poolSize",panel.optJSONArray("skillPool")?.length()?:0)
+                .put("targetMatches",task?.optJSONObject("shopTransaction")?.optInt("personality",-1)==panel.optInt("personality",-2)))
+        }
+        val portraits=rows.filter{it.optString("type")=="MainUI.DungeonShopPersonalityChoiceButtonUI"}
+        if(portraits.isNotEmpty())out.put("shopPersonalities",JSONObject().put("count",portraits.size)
+            .put("identified",portraits.count{it.optInt("personality")>0})
+            .put("blocked",portraits.count{it.optBoolean("blocked")})
+            .put("controlMatches",portraits.count{p->(0 until minOf(controls?.length()?:0,512)).any{
+                controls?.optJSONObject(it)?.optInt("id",0)==p.optInt("select",-1)}}))
         out.put("localization",select(rows.singleOrNull{it.optString("type")=="Cruise.Localization"},
             "_loginUIList _errorCodeMsgList _uiList _gachaTitle _gachaNotice","remoteReady"))
         val formations=frame?.optJSONArray("formations")

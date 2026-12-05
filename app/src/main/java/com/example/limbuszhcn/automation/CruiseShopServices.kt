@@ -193,7 +193,7 @@ internal object CruiseShopServices {
         if(panel==null) {
             if(tx.optString("kind")=="skillSearch") {
                 val used=p.optJSONArray("searchUsed")?:JSONArray()
-                val choice=CruisePlanRunner.data(f,PERSON).filter{m->targets.accepts(m.optInt("personality"))&&
+                val choice=CruisePlanRunner.data(f,PERSON).filter{m->!m.optBoolean("blocked")&&targets.accepts(m.optInt("personality"))&&
                     (0 until used.length()).none{used.optInt(it)==m.optInt("personality")}&&CruisePlanRunner.button(f,m,"select")!=null}
                     .minByOrNull{targets.rank(it.optInt("personality"))}
                 if(choice!=null) {
@@ -205,7 +205,19 @@ internal object CruiseShopServices {
         }
         if(tx.has("personality")&&panel.optInt("personality")!=tx.getInt("personality"))
             return Step(CruisePlanRunner.stop(s,"技能替换人格已变化，未确认"))
-        if(!targets.accepts(panel.optInt("personality"))||!panel.optBoolean("usesCost"))return finish(s,f,p,tx,panel,now)
+        if(!targets.accepts(panel.optInt("personality")))return finish(s,f,p,tx,panel,now)
+        if(!panel.has("usesCost"))return wait(s,tx,now,"核对技能替换币种")
+        if(!panel.optBoolean("usesCost")) {
+            // Only Cost is authorized by the shop budget. Switch once, then read
+            // back the currency and fresh quote before selecting or confirming.
+            if(tx.has("currencySwitchAt"))return wait(s,tx,now,"等待切换为经费替换")
+            val toggle=CruisePlanRunner.button(f,panel,"currencyToggle")
+            if(toggle==null||panel.optBoolean("confirming"))return finish(s,f,p,tx,panel,now)
+            return Step(CruisePlanRunner.send(s,f,toggle,"切换为经费替换",now)?.also {
+                tx.put("currencySwitchAt",now)
+            })
+        }
+        if(tx.has("currencySwitchAt")){tx.remove("currencySwitchAt");s.remove("planNavigation")}
         val choice=skillChoice(array(panel.optJSONArray("choices")),strategy.shop)?:return finish(s,f,p,tx,panel,now)
         if(!affordable(strategy,choice.getInt("price"),shop.getInt("cost"),p.optInt("spent")))return finish(s,f,p,tx,panel,now)
         if(panel.optInt("selected",-1)!=choice.optInt("index")) {

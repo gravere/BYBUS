@@ -339,6 +339,9 @@ std::string capture_models(const std::string &paths) {
             // settled later. Read the accepted gift set and its dedicated debit.
             if(paths.find("ObservationEgoGift")!=std::string::npos||paths.find("SelectTheme")!=std::string::npos) {
                 void *current=ref_field(mirror,"currentInfo","MirrorDungeonCurrentInfo");
+                add_get_int(out,current,"GetTotalStarlight","totalStarlight");
+                add_get_int(out,current,"GetOwnedStarlightPoint","ownedStarlight");
+                add_get_int(out,current,"GetReservedStarlightPoint","reservedStarlight");
                 add_get_int(out,current,"GetConsumedStarlightToDetectEgogift","observationConsumed");
                 add_shop_inventory(out,current);
             }
