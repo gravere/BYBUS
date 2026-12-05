@@ -234,6 +234,6 @@ internal class AutomationStore(private val directory: File) {
     companion object {
         private val lock = Any()
         private val ALLOWED = setOf("profiles.json", "presets.json", "task.json", "observe.json", "plan.json", "snapshot.json",
-            "cruise.json", "task-history.json", "input.json", "input-result.json", "routes.json", "enabled.json", "display-command.json", "window.json", "formations.json", "formation-names.json", "daily-catalog.json", "inventory.json", "observation-catalog.json")
+            "cruise.json", "task-history.json", "input.json", "input-result.json", "routes.json", "enabled.json", "display-command.json", "window.json", "formations.json", "formation-names.json", "daily-catalog.json", "inventory.json", "observation-catalog.json", "process-binding.json")
     }
 }

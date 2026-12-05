@@ -20,7 +20,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.outputStream
 import kotlin.io.path.writeText
 
-internal const val TRANSLATION_COMPILER_REVISION = "full-locales-22"
+internal const val TRANSLATION_COMPILER_REVISION = "full-locales-23"
 internal val SOURCE_TEXT_LOCALES = listOf("jp", "en", "kr")
 
 /**
@@ -123,7 +123,8 @@ internal class TranslationIndexCompiler {
         candidateSourceFileCount: Int = 0,
         availableSourceFileCount: Int = 0
     ): CompiledTranslationIndex {
-        val sorted = records.toMutableList().apply {
+        val legacyKeywords=LegacyKeywordMarkup(records)
+        val sorted = records.map(legacyKeywords::restore).toMutableList().apply {
             sortWith(compareBy(
                 TranslationIndexRecord::source,
                 TranslationIndexRecord::translation,

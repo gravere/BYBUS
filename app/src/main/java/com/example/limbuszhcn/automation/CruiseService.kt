@@ -29,6 +29,7 @@ class CruiseService : Service() {
     private val observations by lazy {CruiseObservationReader(File(filesDir,"automation-runtime/snapshot.json").toPath())}
     private val main=Handler(Looper.getMainLooper())
     private val overlay by lazy {CruiseOverlay(this)}
+    private val gameBinding by lazy {CruiseProcessBinding(this){data.write("process-binding.json",it)}}
     private var awake:PowerManager.WakeLock?=null
     private var wakeRenewed=0L
     @Volatile private var overlayUpdate:Pair<JSONObject,Boolean>?=null
@@ -70,6 +71,7 @@ class CruiseService : Service() {
         }
         var now = SystemClock.elapsedRealtime()
         if (!CruiseRecovery.unfinished(state)) {
+            gameBinding.close()
             if (state.optString("status") == "done" && completedId!=state.optString("id")) finishTask(state)
             keepAwake(false,now)
             tickInterval=1000
@@ -91,6 +93,7 @@ class CruiseService : Service() {
             else CruiseFrame.read(raw, now)
         val status = state.optString("status")
         keepAwake(status in setOf("waiting","running","recovering"),now)
+        gameBinding.update(status in setOf("waiting","running","recovering"),raw,now)
         val lastTouch = raw?.optJSONObject("lastUserInput")
         val touchAt = lastTouch?.optLong("at", 0) ?: 0
         if (touchAt > userInputAt) {
@@ -290,6 +293,7 @@ class CruiseService : Service() {
     }
 
     private fun finishObservation() {
+        gameBinding.close()
         invalidate(this)
         data.write("observe.json", JSONObject().put("schema", 1).put("untilElapsed", 0))
         keepAwake(false,SystemClock.elapsedRealtime())
@@ -339,6 +343,7 @@ class CruiseService : Service() {
     }
 
     override fun onDestroy() {
+        gameBinding.close()
         main.removeCallbacks(renderOverlay);overlayUpdate=null
         keepAwake(false,SystemClock.elapsedRealtime())
         overlay.close()

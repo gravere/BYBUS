@@ -594,6 +594,12 @@ std::string capture_models(const std::string &paths) {
     if(paths.find("SelectEgoGift")!=std::string::npos) {
         visible_models(out,"MainUI.SelectEgoGiftCategorySetUIPanel",[](std::ostringstream &s,void *o){
             add_button(s,o,"btn_select","confirm");add_int(s,o,"_selectedableCount","maximum");
+            void *counter=model_field(o,"tmp_currentSelected","TMPro.TMP_Text");
+            void *countText=counter&&visible(counter)?api.call(tmp_text,counter):nullptr;
+            int32_t selectedCount=0,displayMaximum=0;
+            if(countText&&limbus_observation_number::selection(api.string_chars(countText),api.string_length(countText),selectedCount,displayMaximum))
+                s<<",\"selectedCount\":"<<selectedCount<<",\"displayMaximum\":"<<displayMaximum;
+            s<<",\"dismissDescription\":"<<id_of(o);
             void *observation=model_field(o,"_observationEgoGIftEnableToggle","ObservationEgoGiftEnableToggle");
             if(observation&&visible(observation)&&owned_by(observation,o)) {
                 add_bool(s,observation,"_isEnableEgoGiftDetectToggle","observationEnabled");
@@ -611,6 +617,7 @@ std::string capture_models(const std::string &paths) {
                 if(item){s<<",\"gifts\":[";
                     for(int32_t i=0;i<count;++i){void *args[]={&i};void *gift=api.call(item,list,args);if(i)s<<',';
                         s<<"{\"index\":"<<i;add_get_bool(s,gift,"get_IsOn","selected");add_button(s,gift,"btn_main","select");
+                        add_active_object(s,gift,"_descObject","descriptionVisible");
                         int32_t giftId=0;
                         if(poolCount==count&&poolItem&&api.value(poolItem,poolIds,giftId,args)&&giftId>0)
                             s<<",\"gift\":"<<giftId;

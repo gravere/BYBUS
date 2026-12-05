@@ -75,8 +75,8 @@ class Cruise244Test {
         assertEquals("sent",tx.getString("phase"));assertEquals(9001,tx.getInt("gift"))
         assertFalse(s.has("planWait"))
         val details=state()
-        assertNull(CruiseMirrorScenes.giftNotice(details,frame(70000,popup.put("acquired",false)),70000))
-        assertEquals("paused",details.getString("status"))
+        assertEquals(7,CruiseMirrorScenes.giftNotice(details,frame(70000,popup.put("acquired",false)),70000)?.control?.id)
+        assertEquals("running",details.getString("status"))
     }
     @Test fun incompleteGiftDataWaitsButNeverClosesAnUnknownPopupForever() {
         val popup=model("MainUI.EgoGiftPopup").put("close",7)

@@ -1,4 +1,5 @@
 #include "LimbusAutomationRuntime.h"
+#include "LimbusObservationNumber.h"
 #include "LimbusCodeIntegrityCompat.h"
 #include "LimbusManagedState.h"
 #include "LimbusCaptureBudget.h"
@@ -440,13 +441,13 @@ bool ego_render_handler_allowed(const std::string &type,int depth,const char *ev
     // not a modal button; accept it only on the already verified first hit.
     return depth==0&&type=="BattleBackGroundInteractor"&&std::strcmp(event,"IPointerClickHandler")==0;
 }
-bool passive_ego_render_hit(void *hit_transform,const std::string &hit_path) {
+bool passive_ego_render_hit(void *hit_transform,const std::string &hit_path,bool strictly_passive=false) {
     // Native E.G.O acceleration reads a held pointer, not a button click. These
     // observed cinematic graphics sit above the world-space skill view. Accept
     // only their exact first hit. Reject every interactive component except the
     // observed click-only game background listener, including extra handlers
     // on the same object and all handlers on ancestors.
-    if(!ego_render_layer_path(hit_path)||!get_component||!get_game_object||!api.assignable)return false;
+    if((!strictly_passive&&!ego_render_layer_path(hit_path))||!get_component||!get_game_object||!api.assignable)return false;
     void *graphic=api.klass("UnityEngine.UI.Graphic");if(!graphic)return false;
     void *graphic_type=api.type_object(api.class_type(graphic));void *graphic_args[]={graphic_type};
     if(!api.call(get_component,hit_transform,graphic_args))return false;
@@ -472,13 +473,13 @@ bool passive_ego_render_hit(void *hit_transform,const std::string &hit_path) {
             void *klass=api.object_class(component);if(!klass)return false;
             for(size_t event=0;event<types.size();++event)
                 if(api.assignable(types[event],klass)&&
-                   !ego_render_handler_allowed(api.type(api.class_type(klass)),depth,interfaces[event]))return false;
+                   (strictly_passive||!ego_render_handler_allowed(api.type(api.class_type(klass)),depth,interfaces[event])))return false;
         }
         current=api.call(transform_parent,current);
     }
     return current==nullptr;
 }
-bool hit_test(void *button, const Vector2 &point, std::string &hit_path, bool allow_empty=false, std::string *hit_types=nullptr) {
+bool hit_test(void *button, const Vector2 &point, std::string &hit_path, bool allow_empty=false, std::string *hit_types=nullptr,bool strictly_passive=false) {
     if(!event_current||!pointer_ctor||!pointer_position||!raycast_all||!hit_list_ctor||
        !hit_list_count||!hit_list_item||!hit_game_object||!game_object_transform||!pointer_class||!hit_list_class)return false;
     void *system=api.call(event_current);Root hold_system(system);
@@ -524,10 +525,10 @@ bool hit_test(void *button, const Vector2 &point, std::string &hit_path, bool al
     for(int depth=0;current&&depth<20;++depth) {
         int32_t id=0;
         if(!api.value(instance_id,current,id))return false;
-        if(id==target_id)return true;
+        if(id==target_id)return !strictly_passive||passive_ego_render_hit(hit_transform,hit_path,true);
         current=api.call(transform_parent,current);
     }
-    return allow_empty&&passive_ego_render_hit(hit_transform,hit_path);
+    return !strictly_passive&&allow_empty&&passive_ego_render_hit(hit_transform,hit_path);
 }
 bool owned_by(void *component,void *owner) {
     void *target=api.call(get_transform,owner);int32_t target_id=0;
@@ -590,9 +591,10 @@ void capture() {
         int32_t id=0;if(!api.value(instance_id,button,id))return;
         Vector2 point{};bool centered=false;
         const bool ego_hold=std::string(role)=="battle_ego_hold";
+        const bool opening_dismiss=std::string(role)=="opening_dismiss";
         bool located=ego_hold;
         if(ego_hold){point={width*.5f,height*.5f};centered=true;}
-        else located=position(geometry?geometry:button,point,centered,.5f,std::string(role)=="mirror_theme"?.85f:.5f);
+        else located=position(geometry?geometry:button,point,centered,.5f,opening_dismiss?.94f:std::string(role)=="mirror_theme"?.85f:.5f);
         located=located&&point.x>=0&&point.x<width&&point.y>=0&&point.y<height;
         if(emitted++)json<<',';
         const auto control_path=path(button);visible_paths+=control_path;
@@ -604,12 +606,12 @@ void capture() {
             const auto hit_started=millis();
             std::string hit_path="[]",centre_hit_path="[]",hit_types="[]";int samples=0;
             const bool hittable=located&&centered&&enabled&&
-                find_button_hit(point,width,height,(!*role&&!geometry)||std::string(role)=="battle_ego_slot",samples,
+                find_button_hit(point,width,height,opening_dismiss||(!*role&&!geometry)||std::string(role)=="battle_ego_slot",samples,
                     [&](Vector2 fraction,Vector2 &candidate) {
                         bool interior=false;
                         return position(button,candidate,interior,fraction.x,fraction.y)&&interior;
                     },[&](Vector2 candidate) {
-                        const bool hit=hit_test(button,candidate,hit_path,ego_hold,ego_hold?&hit_types:nullptr)||(input_owner&&hit_test(input_owner,candidate,hit_path));
+                        const bool hit=hit_test(button,candidate,hit_path,ego_hold||opening_dismiss,ego_hold?&hit_types:nullptr,opening_dismiss)||(input_owner&&hit_test(input_owner,candidate,hit_path));
                         if(samples==1)centre_hit_path=hit_path;
                         return hit;
                     });
@@ -780,6 +782,18 @@ void capture() {
             void *trigger=model_field(portrait,"_trigger","UnityEngine.EventSystems.EventTrigger");
             if(trigger&&owned_by(trigger,portrait)&&api.value(behaviour_enabled,trigger,enabled))
                 emit(trigger,enabled,"shop_personality",portrait,trigger);
+        }
+    }
+    if(visible_paths.find("SelectEgoGift")!=std::string::npos) {
+        auto panels=objects(api.klass("MainUI.SelectEgoGiftCategorySetUIPanel"));Root hold(panels);
+        if(hold.valid()&&length(panels)<=4)for(int i=0;i<length(panels);++i) {
+            void *panel=element(panels,i);if(!panel||!visible(panel))continue;
+            void *items=list_field(panel,"_egoGiftDescriptionItems","EgoGiftUIWithDescriptionObject");int32_t count=0;
+            if(get_int(items,"get_Count",count)&&count>0&&count<=12)for(int32_t j=0;j<count;++j) {
+                void *gift=formation_item(items,j,"EgoGiftUIWithDescriptionObject");
+                void *desc=ref_field(gift,"_descObject","UnityEngine.GameObject");bool shown=false;
+                if(desc&&api.value(active,desc,shown)&&shown){emit(panel,true,"opening_dismiss");break;}
+            }
         }
     }
     if(visible_paths.find("ObservationEgoGift")!=std::string::npos) {

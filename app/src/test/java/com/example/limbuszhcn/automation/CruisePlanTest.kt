@@ -233,7 +233,7 @@ class CruisePlanTest {
         assertEquals(31,CruiseMirrorScenes.giftNotice(s,f.copy(generation=f.generation+6),10_500)?.control?.id)
         popup.put("acquired",false)
         assertNull(CruiseMirrorScenes.giftNotice(s,f.copy(generation=f.generation+7),12_000))
-        assertEquals("paused",s.optString("status"))
+        assertEquals("running",s.optString("status"))
     }
     @Test fun vanishedEntranceCanAdvanceOnlyToTheMatchingExplorationWithoutManualInput() {
         val s=JSONObject().put("status","running").put("plan",CruisePlanSettings(mirror=true).plan().json())

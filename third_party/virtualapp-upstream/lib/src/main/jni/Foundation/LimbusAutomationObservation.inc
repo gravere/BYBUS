@@ -1,4 +1,11 @@
 // Opening observation is a separate, quoted starlight transaction. Read only its own UI.
+void add_observation_number(std::ostringstream &s,void *owner,const char *field,const char *key,bool debit=false) {
+    void *label=model_field(owner,field,"TMPro.TMP_Text");int32_t value=0;
+    void *text=label&&visible(label)?api.call(tmp_text,label):nullptr;
+    const bool valid=text&&limbus_observation_number::parse(api.string_chars(text),api.string_length(text),debit,value);
+    s<<','<<quote(std::string(key)+"Readable")<<':'<<(valid?"true":"false");
+    if(valid)s<<','<<quote(key)<<':'<<value;
+}
 void *observation_scroll(void *panel) {
     void *list=model_field(panel,"_egogiftList","ObservationEgoGiftList");
     void *arrow=model_field(list,"_arrowScrollView","ArrowScrollView");
@@ -49,8 +56,8 @@ void add_observation_panel(std::ostringstream &s,void *o) {
         if(api.field_flags(limit)&0x10u)api.static_value(limit,&maximum);else api.field_value(o,limit,&maximum);
         if(maximum>0&&maximum<=16)s<<",\"maximum\":"<<maximum;
     }
-    add_shop_number(s,o,"_currentStarlightText","starlight");add_shop_number(s,o,"_expectedStarlightText","remaining");
-    add_shop_number(s,o,"_currentStarlightCostText","cost");
+    add_observation_number(s,o,"_currentStarlightText","starlight");add_observation_number(s,o,"_expectedStarlightText","remaining");
+    add_observation_number(s,o,"_currentStarlightCostText","cost",true);
     void *popup=model_field(o,"_askOkUIPopup","MainUI.TextOkUIPopup");
     if(!popup) {
         auto popups=objects(api.klass("MainUI.TextOkUIPopup"));Root hold(popups);

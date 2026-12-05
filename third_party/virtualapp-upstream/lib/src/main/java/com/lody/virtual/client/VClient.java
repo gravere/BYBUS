@@ -694,6 +694,7 @@ public final class VClient extends IVClient.Stub {
         try {
             if (limbusAppSealing) {
                 logLimbusAppSealingEnvironment(context, data.appInfo, loadedApkInfo);
+                if(packageName.equals(processName))com.lody.virtual.client.fixer.LimbusStorageDiagnostics.start();
                 if (isLimbusAppSealingNativeLibMissing(data.appInfo)) {
                     throw new IllegalStateException("Declared game startup library is missing");
                 } else {

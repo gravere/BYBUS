@@ -27,7 +27,7 @@ internal object CruiseDiagnostics {
     }
 
     fun snapshot(task:JSONObject?,frame:JSONObject?,window:JSONObject?,receipt:JSONObject?,now:Long):JSONObject {
-        val out=JSONObject().put("schema",1).put("collectedElapsed",now)
+        val out=JSONObject().put("schema",2).put("collectedElapsed",now)
             .put("task",select(task,"startedAt updatedAt planStep completedInStep mirrorFloor mirrorFloors turns",
                 "takeoverRequested","status"))
         val capture=select(frame,"pid generation receivedElapsed capturedMs width height totalControls visited queryMs walkBudgetMs walkMs hitTestMs captureMs controlsMs inventoryMs formationsMs modelsMs objectQueries objectQueryHits displayEpoch displayFrames displayLastFrameElapsed",
@@ -51,6 +51,20 @@ internal object CruiseDiagnostics {
         out.put("input",select(receipt,"pid at generation frames","attempted delivered","reason"))
         out.put("lastInput",select(task?.optJSONObject("lastInput"),"pid at generation",
             "attempted delivered","purpose reason"))
+        out.put("observation",select(task?.optJSONObject("observationCheck"),
+            "selectedCount wantedCount maximum cost remaining quotedBalance inventoryBalance tableCost",
+            "fresh canObserve starlightReadable costReadable remainingReadable"))
+        out.put("observationTransaction",select(task?.optJSONObject("observationTx"),"pid at cost before ledgerBefore","acquired","phase"))
+        val models=frame?.optJSONArray("models")
+        val opening=(0 until minOf(models?.length()?:0,512)).mapNotNull{models?.optJSONObject(it)}
+            .singleOrNull{it.optString("type")=="MainUI.SelectEgoGiftCategorySetUIPanel"}
+        opening?.let { panel ->
+            val gifts=panel.optJSONArray("gifts")
+            val rows=(0 until minOf(gifts?.length()?:0,12)).mapNotNull{gifts?.optJSONObject(it)}
+            out.put("opening",select(panel,"instance maximum displayMaximum selectedCount dismissDescription","observationEnabled")
+                .put("selected",rows.count{it.optBoolean("selected")})
+                .put("descriptions",rows.count{it.optBoolean("descriptionVisible")}))
+        }
         return out
     }
 
@@ -72,6 +86,7 @@ internal object CruiseDiagnostics {
         return snapshot(read("cruise.json"),read("snapshot.json"),read("window.json"),read("input-result.json"),now)
             .put("gate",select(read("enabled.json"),"","enabled"))
             .put("observer",select(read("observer.json"),"pid at","nativeEnabled gatePresent gateEnabled gamePackage","event activity"))
+            .put("processBinding",select(read("process-binding.json"),"pid hostPid at boundAt importance","","state errorClass"))
             .toString(2)
     }
 

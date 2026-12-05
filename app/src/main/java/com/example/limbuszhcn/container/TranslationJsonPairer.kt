@@ -25,15 +25,15 @@ internal object TranslationJsonPairer {
     }
 
     /** Merge only the display leaves accepted by the exact same identity policy as the index. */
-    fun merge(path: String, originalJson: String, translationJson: String): String? {
+    fun merge(path: String, originalJson: String, translationJson: String, keywords: LegacyKeywordMarkup? = null): String? {
         val original = parse(originalJson)
         val decoded = TranslationSnapshot.decode(parse(translationJson))
         val translation = decoded.document
         val records = mutableListOf<TranslationIndexRecord>()
-        val edits = mutableListOf<() -> Unit>()
+        val edits = mutableListOf<(LegacyKeywordMarkup?) -> Unit>()
         collect(original, translation, path, "$", records, 0, edits = edits,
             snapshots = TranslationSnapshot.bind(originalJson, original, decoded))
-        edits.forEach { it() }
+        edits.forEach { it(keywords) }
         return if (records.any { it.source != it.translation }) original.toString() else null
     }
 
@@ -45,12 +45,12 @@ internal object TranslationJsonPairer {
     fun mergeWithCoverage(path: String, originalJson: String, translationJson: String): CoveredMerge {
         val original = parse(originalJson)
         val matched = java.util.IdentityHashMap<Any, MutableSet<String>>()
-        val edits = mutableListOf<() -> Unit>()
+        val edits = mutableListOf<(LegacyKeywordMarkup?) -> Unit>()
         val decoded = TranslationSnapshot.decode(parse(translationJson))
         collect(original, decoded.document, path, "$", mutableListOf(), 0, edits = edits,
             onMatched = { parent, field -> matched.getOrPut(parent) { mutableSetOf() }.add(field) },
             snapshots = TranslationSnapshot.bind(originalJson, original, decoded))
-        edits.forEach { it() }
+        edits.forEach { it(null) }
         return CoveredMerge(original, matched)
     }
 
@@ -121,7 +121,7 @@ internal object TranslationJsonPairer {
                         records: MutableList<TranslationIndexRecord>, depth: Int,
                         displayArray: String? = null, arrayOwnerId: String? = null,
                         skillContext: String? = null, skillRelation: String? = null,
-                        objectScope: String? = null, edits: MutableList<() -> Unit>? = null,
+                        objectScope: String? = null, edits: MutableList<(LegacyKeywordMarkup?) -> Unit>? = null,
                         onMatched: ((Any, String) -> Unit)? = null,
                         snapshots: IdentityHashMap<Any, Any>? = null) {
         require(depth <= 64) { "Resource nesting exceeds limit" }
@@ -177,8 +177,9 @@ internal object TranslationJsonPairer {
                     if (source is String && target is String && source.isNotBlank() && target.isNotBlank() &&
                         TranslationTextPolicy.isDisplayField(field) &&
                         TranslationTextPolicy.isUsableDisplayText(source) && TranslationTextPolicy.isUsableDisplayText(target)) {
-                        records += TranslationIndexRecord(path, objectContext, field, source, target, stableId)
-                        edits?.add { original.put(field, target) }
+                        val record = TranslationIndexRecord(path, objectContext, field, source, target, stableId)
+                        records += record
+                        edits?.add { keywords -> original.put(field, keywords?.restore(record)?.translation ?: target) }
                         onMatched?.invoke(original, field)
                     } else if (source is JSONObject || source is JSONArray) {
                         collect(source, target, path, "$objectContext.$field", records, depth + 1,
@@ -200,7 +201,7 @@ internal object TranslationJsonPairer {
                             TranslationTextPolicy.isUsableDisplayText(target)) {
                             records += TranslationIndexRecord(path, "$context[$index]", displayArray,
                                 source, target, arrayOwnerId)
-                            edits?.add { original.put(index, target) }
+                            edits?.add { _ -> original.put(index, target) }
                             onMatched?.invoke(original, index.toString())
                         }
                     }
@@ -248,7 +249,7 @@ internal object TranslationJsonPairer {
 
     private fun collectGiftAbilities(original: JSONArray, translated: JSONArray, path: String,
                                      context: String, records: MutableList<TranslationIndexRecord>,
-                                     depth: Int, parent: String, edits: MutableList<() -> Unit>?,
+                                     depth: Int, parent: String, edits: MutableList<(LegacyKeywordMarkup?) -> Unit>?,
                                      onMatched: ((Any, String) -> Unit)?, snapshots: IdentityHashMap<Any, Any>?) {
         fun groups(array: JSONArray) = (0 until array.length()).mapNotNull { index ->
             array.optJSONObject(index)?.let { row ->
@@ -313,7 +314,7 @@ internal object TranslationJsonPairer {
 
     private fun collectTableChildren(original: JSONArray, translated: JSONArray, path: String,
                                      context: String, records: MutableList<TranslationIndexRecord>,
-                                     depth: Int, parent: String, identityField: String?, edits: MutableList<() -> Unit>?,
+                                     depth: Int, parent: String, identityField: String?, edits: MutableList<(LegacyKeywordMarkup?) -> Unit>?,
                                      onMatched: ((Any, String) -> Unit)?, snapshots: IdentityHashMap<Any, Any>?) {
         if (identityField == null && original.length() != translated.length()) return
         fun identities(array: JSONArray) = (0 until array.length()).mapNotNull { index ->

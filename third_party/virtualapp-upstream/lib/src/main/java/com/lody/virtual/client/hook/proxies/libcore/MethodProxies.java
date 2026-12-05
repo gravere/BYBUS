@@ -17,6 +17,24 @@ import mirror.libcore.io.Os;
 
 class MethodProxies {
 
+    private static void redirectGamePath(Object[] args) {
+        if(!shouldKeepRealUidForLimbus()||args==null||args.length==0||!(args[0] instanceof String))return;
+        String path=(String)args[0];
+        if(!com.lody.virtual.helper.compat.LimbusStoragePaths.isGamePath(path))return;
+        String mapped=NativeEngine.getRedirectedPath(path);
+        if(mapped!=null&&!mapped.equals(path))args[0]=mapped;
+    }
+    // Java's Os entry points may use direct syscalls on newer ROMs. Give them
+    // the same existing map as native I/O instead of depending on a libc jump.
+    static class GamePath extends MethodProxy {
+        @Override public String getMethodName(){return "statvfs";}
+        @Override public boolean beforeCall(Object who,Method method,Object... args){redirectGamePath(args);return true;}
+    }
+    static class Access extends GamePath {@Override public String getMethodName(){return "access";}}
+    static class Open extends GamePath {@Override public String getMethodName(){return "open";}}
+    static class Mkdir extends GamePath {@Override public String getMethodName(){return "mkdir";}}
+    static class Unlink extends GamePath {@Override public String getMethodName(){return "unlink";}}
+
     private static boolean shouldKeepRealUidForLimbus() {
         return "com.ProjectMoon.LimbusCompany".equals(VClient.get().getCurrentPackage());
     }
@@ -152,6 +170,8 @@ class MethodProxies {
     }
 
     static class Stat extends MethodProxy {
+
+        @Override public boolean beforeCall(Object who,Method method,Object... args){redirectGamePath(args);return true;}
 
         private static Field st_uid;
 

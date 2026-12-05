@@ -11,7 +11,7 @@ internal object CruiseMirrorScenes {
         if(!popup.has("acquired")||!popup.has("index"))
             return CruisePlanRunner.waitOrPause(s,now,"等待饰品提示就绪")
         if(!popup.getBoolean("acquired"))
-            return CruisePlanRunner.stop(s,"当前是饰品详情，请关闭后继续")
+            return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,popup,"close"),"关闭饰品详情",now,"plan_notice")
         s.remove("planWait")
         s.optJSONObject("observationTx")?.let{if(it.optInt("pid")==f.pid)it.put("acquired",true)}
         val signature="${popup.optInt("instance")}:${popup.getInt("index")}:${popup.optString("name")}"

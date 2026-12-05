@@ -1,0 +1,92 @@
+package com.example.limbuszhcn.automation
+
+import android.app.ActivityManager
+import android.content.*
+import android.net.Uri
+import android.os.*
+import com.lody.virtual.client.stub.CruiseServiceLease
+import com.lody.virtual.client.stub.StubManifest
+import org.json.JSONObject
+
+/** A foreground notification protects its owner, not a separate cached game process. */
+internal class CruiseProcessBinding(private val context:Context,private val write:(JSONObject)->Unit) {
+    private var connection:ServiceConnection?=null
+    private var binder:IBinder?=null
+    private var pid=0
+    private var nextCheck=0L
+    private var state="idle"
+    private var importance=-1
+    private var boundAt=0L
+    private var errorClass=""
+
+    @Synchronized fun update(active:Boolean,frame:JSONObject?,now:Long) {
+        if(!active){close();return}
+        if(now<nextCheck)return
+        nextCheck=now+5000
+        val processes=context.getSystemService(ActivityManager::class.java).runningAppProcesses.orEmpty()
+        val candidate=frame?.optInt("pid",0)?:0
+        val existing=processes.singleOrNull{it.pid==pid&&it.uid==Process.myUid()}
+        val fresh=frame!=null&&now-frame.optLong("receivedElapsed",-30_000) in 0..15_000
+        val target=processes.singleOrNull{it.pid==(if(fresh)candidate else pid)&&it.uid==Process.myUid()}
+        val slot=target?.processName?.let{CruiseProcessTarget.slot(context.packageName,it)}
+        if(target==null||slot==null){release();state="game_missing";publish(now);return}
+        if(pid!=target.pid||existing==null)release()
+        if(connection!=null&&binder==null&&now-boundAt>15_000)release()
+        pid=target.pid;importance=target.importance
+        if(connection==null) {
+            val expected=pid
+            val callback=object:ServiceConnection {
+                override fun onServiceConnected(name:ComponentName,service:IBinder)=synchronized(this@CruiseProcessBinding) {
+                    if(connection!==this)return@synchronized
+                    binder=service
+                    if(!probe(expected)){release();state="identity_rejected"}else state="bound"
+                    publish(SystemClock.elapsedRealtime())
+                }
+                override fun onServiceDisconnected(name:ComponentName)=lost("disconnected")
+                override fun onNullBinding(name:ComponentName)=lost("identity_rejected")
+                override fun onBindingDied(name:ComponentName)=lost("binding_died")
+                private fun lost(reason:String)=synchronized(this@CruiseProcessBinding) {
+                    if(connection===this){release();state=reason;publish(SystemClock.elapsedRealtime())}
+                }
+            }
+            val intent=Intent(CruiseServiceLease.ACTION).setComponent(ComponentName(context.packageName,StubManifest.getStubServiceName(slot)))
+                .setData(Uri.parse("bybus-cruise://process/$pid")).putExtra(CruiseServiceLease.PID,pid)
+            connection=callback;boundAt=now;state="binding";errorClass=""
+            try {
+                if(!context.bindService(intent,callback,Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)) {
+                    connection=null;state="bind_rejected"
+                }
+            } catch(error:RuntimeException){release();state="bind_failed";errorClass=error.javaClass.simpleName}
+        } else if(binder!=null&&!probe(pid)) {release();state="probe_failed"}
+        publish(now)
+    }
+    private fun probe(expected:Int):Boolean {
+        val input=Parcel.obtain();val output=Parcel.obtain()
+        return try {
+            input.writeInterfaceToken(CruiseServiceLease.DESCRIPTOR)
+            if(binder?.transact(IBinder.FIRST_CALL_TRANSACTION,input,output,0)!=true)false else {
+                output.readException();val actual=output.readInt();importance=output.readInt();actual==expected
+            }
+        } catch(_:Exception){false} finally {input.recycle();output.recycle()}
+    }
+    private fun publish(now:Long) {
+        write(JSONObject().put("schema",1).put("pid",pid).put("hostPid",Process.myPid())
+            .put("at",now).put("boundAt",boundAt).put("state",state).put("importance",importance).put("errorClass",errorClass))
+    }
+    private fun release() {
+        val previous=connection;connection=null;binder=null;pid=0;importance=-1
+        if(previous!=null)runCatching{context.unbindService(previous)}
+    }
+    @Synchronized fun close() {
+        if(state=="idle"&&connection==null)return
+        release();state="idle";nextCheck=0;publish(SystemClock.elapsedRealtime())
+    }
+}
+
+internal object CruiseProcessTarget {
+    fun slot(host:String,process:String):Int? {
+        val suffix=process.removePrefix("$host:p")
+        if(suffix==process||!suffix.matches(Regex("0|[1-9][0-9]?")))return null
+        return suffix.toInt().takeIf{it in 0 until 100}
+    }
+}

@@ -7,8 +7,23 @@ import java.util.function.BiConsumer;
 public final class LimbusStoragePaths {
     public static final String GAME = "com.ProjectMoon.LimbusCompany";
     private static final String[] AREAS = {"data", "obb", "media"};
+    private static final String[] GAME_ROOTS = {
+        "/data/user/0/" + GAME, "/data/data/" + GAME,
+        "/storage/emulated/0/Android/data/" + GAME,
+        "/storage/emulated/0/Android/obb/" + GAME,
+        "/sdcard/Android/data/" + GAME, "/sdcard/Android/obb/" + GAME
+    };
 
     private LimbusStoragePaths() {}
+
+    public static boolean isGamePath(String path) {
+        if (path == null) return false;
+        for (String root : GAME_ROOTS) {
+            if (path.equals(root) || (path.startsWith(root) && path.length() > root.length()
+                    && path.charAt(root.length()) == '/')) return true;
+        }
+        return false;
+    }
 
     public static String relativePackageDirectory(String area) {
         if (!"data".equals(area) && !"obb".equals(area) && !"media".equals(area))

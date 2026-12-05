@@ -14,6 +14,19 @@ class CruiseProbeReceiver : BroadcastReceiver() {
             try {
                 val result = JSONObject()
                 when (intent.getStringExtra("operation")) {
+                    "binding-check" -> {
+                        // Bounded, read-only process test. Does not start a task or send game input.
+                        val store=AutomationStore(File(context.filesDir,"automation-runtime"))
+                        val samples=org.json.JSONArray()
+                        val binding=CruiseProcessBinding(context.applicationContext){value->synchronized(samples){samples.put(value)}}
+                        try {
+                            binding.update(true,store.read("snapshot.json"),android.os.SystemClock.elapsedRealtime())
+                            android.os.SystemClock.sleep(6000)
+                            binding.update(true,store.read("snapshot.json"),android.os.SystemClock.elapsedRealtime())
+                            android.os.SystemClock.sleep(500)
+                        } finally { binding.close() }
+                        result.put("bindingCheck",samples)
+                    }
                     "resolution" -> {
                         val store=com.example.limbuszhcn.container.GameResolutionStore(context.filesDir.toPath())
                         if(intent.hasExtra("percent"))store.write(com.example.limbuszhcn.container.GameResolution(
@@ -51,9 +64,17 @@ class CruiseProbeReceiver : BroadcastReceiver() {
                     .put("frame", storage.read("snapshot.json"))
                     .put("receipt", storage.read("input-result.json"))
                     .put("routes", storage.read("routes.json"))
+                    .put("processBinding", storage.read("process-binding.json"))
+                for (name in listOf("storage-state", "input-state")) {
+                    val file = File(context.filesDir, "game-display/$name.json")
+                    if (file.isFile && file.length() <= 16384)
+                        runCatching { result.put(name, JSONObject(file.readText())) }
+                }
                 val display=File(context.filesDir,"game-display/status.json")
                 if(display.isFile)runCatching{result.put("resolution",JSONObject(display.readText()))}
                 File(context.getExternalFilesDir("automation"), "cruise-probe.json").writeText(result.toString())
+            } catch (error: Exception) {
+                android.util.Log.e("BybusProbe", "Readback failed: " + error.javaClass.simpleName)
             } finally { work.finish() }
         }.start()
     }

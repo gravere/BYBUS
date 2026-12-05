@@ -16,6 +16,7 @@ import com.lody.virtual.helper.utils.VLog;
  */
 public abstract class ShadowService extends Service {
     private static final ServiceManager sServiceManager = ServiceManager.get();
+    private boolean virtualServicesUsed;
 
     private boolean checkProcessStatus() {
         if (VClient.get().getClientConfig() == null) {
@@ -33,6 +34,8 @@ public abstract class ShadowService extends Service {
         if(!checkProcessStatus()){
             return null;
         }
+        if (CruiseServiceLease.matches(intent)) return CruiseServiceLease.bind(intent);
+        virtualServicesUsed = true;
         return sServiceManager.onBind(intent);
     }
 
@@ -42,6 +45,7 @@ public abstract class ShadowService extends Service {
             return START_NOT_STICKY;
         }
         try {
+            virtualServicesUsed = true;
             sServiceManager.onStartCommand(intent, flags);
         } catch (Exception e) {
             e.printStackTrace();
@@ -51,6 +55,7 @@ public abstract class ShadowService extends Service {
 
     @Override
     public boolean onUnbind(Intent intent) {
+        if (CruiseServiceLease.matches(intent)) return false;
         if(!checkProcessStatus()){
             return false;
         }
@@ -76,7 +81,7 @@ public abstract class ShadowService extends Service {
 
     @Override
     public void onDestroy() {
-        sServiceManager.onDestroy();
+        if (virtualServicesUsed) sServiceManager.onDestroy();
     }
 
     public static class P0 extends ShadowService {

@@ -3,6 +3,7 @@
 #include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusFontProof.h"
 #include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusTextProvenance.h"
 #include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusMappedIndex.h"
+#include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusLegacyKeywords.h"
 #include <atomic>
 #include <cassert>
 #include <codecvt>
@@ -311,6 +312,15 @@ int main() {
     assert(text(translate_story_asset_display(new_managed_string("Faust"), story_key, "name")) == "Faust");
     font_ready = true;
     assert(text(translate_managed_string(new_managed_string("Faust"))) == "Faust");
+    // Identical visible source text has different names in different typed tables.
+    g_model_fields["@buf:Charge\x1f" "name"]="充能";
+    g_model_fields["@skill:1010601:4\x1f" "desc"]="获得2层充能 ";
+    auto legacy_input=new_managed_string("Gain 2 [Charge] Count");
+    assert(text(translate_managed_string(legacy_input,"@skill:1010601:4","desc"))=="获得2层[Charge] ");
+    auto merged_input=new_managed_string("获得2层[Charge] ");
+    assert(!g_translated_objects.find(merged_input));
+    assert(translate_managed_string(merged_input,"@skill:1010601:4","desc")==merged_input);
+    assert(g_translated_objects.find(merged_input));
     // Identical visible source text has different names in different typed tables.
     // Stable release identity must win even after a previous pass or cache eviction.
     g_model_fields["@skill-tag:X\x1f" "name"] = "技能特性";

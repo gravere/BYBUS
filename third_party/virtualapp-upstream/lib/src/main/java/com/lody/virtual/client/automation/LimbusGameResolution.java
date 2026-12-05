@@ -41,6 +41,11 @@ public final class LimbusGameResolution {
     private static volatile long epoch,settleUntil;
     private static Window.Callback inputWrapper,inputOriginal;
     private static final ThreadLocal<MotionEvent> physicalInput=new ThreadLocal<>();
+    private static Matrix gestureMap;
+    private static long gestureAt,lastGestureReport;
+    private static int gestureMoves;
+    private static boolean gestureMapped,gestureHandled;
+    private static final java.util.ArrayDeque<JSONObject> recentInputs=new java.util.ArrayDeque<>();
     private static final Runnable APPLY=()->apply();
     private static final Runnable BIND=()->{Activity a=owner.get();if(a!=null)bind(a,40);};
     private static final android.view.ViewTreeObserver.OnGlobalLayoutListener DISCOVER=()->{
@@ -140,8 +145,17 @@ public final class LimbusGameResolution {
         MotionEvent original=physicalInput.get();return original==null?event:original;
     }
     static MotionEvent mapInput(MotionEvent event) {
+        if(physicalInput.get()!=null)return null;
+        final int action=event.getActionMasked();
+        if(action==MotionEvent.ACTION_DOWN)gestureMap=null;
+        else {
+            Matrix mapping=gestureMap;
+            if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)gestureMap=null;
+            if(mapping==null)return null;
+            MotionEvent copy=MotionEvent.obtain(event);copy.transform(mapping);return copy;
+        }
         SurfaceView v=surface.get();Activity a=owner.get();
-        if(physicalInput.get()!=null||!baselineKnown||v==null||a==null||!v.isShown())return null;
+        if(!baselineKnown||v==null||a==null||!v.isShown())return null;
         View focus=a.getWindow().getDecorView().findFocus();
         if(focus instanceof android.widget.EditText)return null;
         int[] location=new int[2];v.getLocationInWindow(location);
@@ -151,7 +165,33 @@ public final class LimbusGameResolution {
         float sx=LimbusResolutionPolicy.inputScale(frame.width(),baseW),sy=LimbusResolutionPolicy.inputScale(frame.height(),baseH);
         if(sx==1f&&sy==1f)return null;
         Matrix matrix=new Matrix();matrix.setScale(sx,sy,location[0],location[1]);
+        gestureMap=matrix;
         MotionEvent copy=MotionEvent.obtain(event);copy.transform(matrix);return copy;
+    }
+    private static void recordInput(MotionEvent event,boolean mapped,boolean handled) {
+        if(event==null)return;
+        int action=event.getActionMasked();long now=SystemClock.elapsedRealtime();
+        if(action==MotionEvent.ACTION_DOWN){gestureAt=now;gestureMoves=0;gestureMapped=false;gestureHandled=false;}
+        if(action==MotionEvent.ACTION_MOVE)gestureMoves++;
+        gestureMapped|=mapped;gestureHandled|=handled;
+        if(action!=MotionEvent.ACTION_UP&&action!=MotionEvent.ACTION_CANCEL||now-lastGestureReport<500)return;
+        lastGestureReport=now;
+        final File dir=directory;final Activity a=owner.get();final SurfaceView v=surface.get();if(dir==null||a==null)return;
+        try {
+            Rect bounds=v==null?new Rect():v.getHolder().getSurfaceFrame();
+            final JSONObject row=new JSONObject().put("at",now).put("durationMs",now-gestureAt).put("moves",gestureMoves)
+                .put("cancelled",action==MotionEvent.ACTION_CANCEL).put("mapped",gestureMapped)
+                .put("handled",gestureHandled).put("focused",a.hasWindowFocus()).put("pointers",event.getPointerCount())
+                .put("viewWidth",v==null?0:v.getWidth()).put("viewHeight",v==null?0:v.getHeight())
+                .put("bufferWidth",bounds.width()).put("bufferHeight",bounds.height()).put("percent",appliedPercent);
+            IO.execute(()->{try {
+                recentInputs.addLast(row);while(recentInputs.size()>12)recentInputs.removeFirst();
+                JSONObject state=new JSONObject().put("schema",1).put("pid",android.os.Process.myPid())
+                    .put("events",new org.json.JSONArray(recentInputs));
+                File temp=new File(dir,"input-state.tmp");Files.write(temp.toPath(),state.toString().getBytes(StandardCharsets.UTF_8));
+                Files.move(temp.toPath(),new File(dir,"input-state.json").toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+            }catch(Exception ignored){}});
+        }catch(Exception ignored) { }
     }
     private static void installInput(Activity activity) {
         if(inputWrapper!=null)return;
@@ -163,7 +203,11 @@ public final class LimbusGameResolution {
                 physical=(MotionEvent)args[0];mapped=mapInput(physical);
                 if(mapped!=null){args=args.clone();args[0]=mapped;physicalInput.set(physical);}
             }
-            try{return method.invoke(original,args);}
+            try{
+                Object result=method.invoke(original,args);
+                recordInput(physical,mapped!=null,Boolean.TRUE.equals(result));
+                return result;
+            }
             catch(java.lang.reflect.InvocationTargetException e){throw e.getCause();}
             finally{if(mapped!=null){physicalInput.remove();mapped.recycle();}}
         });
@@ -214,6 +258,7 @@ public final class LimbusGameResolution {
     private static void detach() {
         Activity a=owner.get();if(a!=null&&a.getWindow().getCallback()==inputWrapper)a.getWindow().setCallback(inputOriginal);
         inputWrapper=null;inputOriginal=null;
+        gestureMap=null;
         stopDiscovery();
         MAIN.removeCallbacks(APPLY);SurfaceView v=surface.get();if(v!=null){v.removeOnLayoutChangeListener(LAYOUT);v.getHolder().removeCallback(CALLBACK);}
         surface.clear();overridden=false;baselineKnown=false;background=false;originalW=originalH=originalViewW=originalViewH=0;epoch++;

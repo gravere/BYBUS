@@ -75,6 +75,11 @@ internal class DebugLogExporter(private val context: Context) {
                 File(context.filesDir,"automation-runtime"),android.os.SystemClock.elapsedRealtime()))
             val displayState=File(context.filesDir,"game-display/status.json")
             if(displayState.isFile)zip.writeText("game-display.json",diagnosticTail(displayState,4096).redactedAndBounded(4096))
+            for(name in listOf("input-state.json","storage-state.json")) {
+                val file=File(context.filesDir,"game-display/$name")
+                if(java.nio.file.Files.isRegularFile(file.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    zip.writeText("game-$name",diagnosticTail(file,16*1024).redactedAndBounded(16*1024))
+            }
             // Recover only old host/server crash records omitted by earlier diagnostic exports.
             val legacyNames = Regex("(?:null|${Regex.escape(context.packageName.replace(':', '_') + "_x")})_\\d{4}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-\\d{2}\\.log")
             val legacyDirectory = File(context.filesDir, "saftySandBoxExceptionLog")

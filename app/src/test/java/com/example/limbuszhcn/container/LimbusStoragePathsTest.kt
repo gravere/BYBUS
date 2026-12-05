@@ -6,6 +6,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LimbusStoragePathsTest {
+    @Test fun javaIoMappingIsLimitedToTheExactVirtualGamePackage() {
+        assertTrue(LimbusStoragePaths.isGamePath("/data/user/0/com.ProjectMoon.LimbusCompany"))
+        assertTrue(LimbusStoragePaths.isGamePath("/storage/emulated/0/Android/data/com.ProjectMoon.LimbusCompany/files/a"))
+        for(path in listOf("/data/user/0/com.ProjectMoon.LimbusCompany.fake/files","/data/user/0/io.github.gravere.bybus/files",
+            "/data/user/0/com.google.android.gms","/storage/emulated/0/Download/a"))
+            assertFalse(LimbusStoragePaths.isGamePath(path))
+    }
     @Test fun secondaryAndroidUserKeepsTheSameGuestDirectoryAsTheCoverageReader() {
         for (hostUser in listOf(0, 10, 11, 999)) {
             val storage = File("/data/user/$hostUser/io.github.gravere.bybus/virtual/storage/emulated/0")

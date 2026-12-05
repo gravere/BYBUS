@@ -12,7 +12,8 @@ public final class FrameworkCallFault {
 
     public static void record(Method method, Throwable error) {
         if (!com.lody.virtual.client.core.VirtualCore.get().isVAppProcess()) return;
-        if (!"com.google.android.gms".equals(VClient.get().getCurrentPackage())) return;
+        String guest=VClient.get().getCurrentPackage();
+        if (!"com.google.android.gms".equals(guest)&&!"com.ProjectMoon.LimbusCompany".equals(guest)) return;
         if (COUNT.getAndIncrement() >= 32) return;
         Log.w("LimbusVA", describe(method, error));
     }
@@ -21,6 +22,7 @@ public final class FrameworkCallFault {
         StringBuilder out = new StringBuilder("framework_call_failed method=");
         out.append(safeClass(method.getDeclaringClass().getName())).append('.').append(safeMethod(method.getName()));
         out.append(" type=").append(safeClass(error.getClass().getName()));
+        if(error instanceof android.system.ErrnoException)out.append(" errno=").append(((android.system.ErrnoException)error).errno);
         int frames = 0;
         for (StackTraceElement frame : error.getStackTrace()) {
             String owner = safeClass(frame.getClassName());

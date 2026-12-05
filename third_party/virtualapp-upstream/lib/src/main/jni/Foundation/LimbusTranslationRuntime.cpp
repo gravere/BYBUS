@@ -9,6 +9,7 @@
 #include "LimbusFontProof.h"
 #include "LimbusTermTrie.h"
 #include "LimbusMappedIndex.h"
+#include "LimbusLegacyKeywords.h"
 #include "LimbusTerminationTrace.h"
 #include "LimbusNetworkTrace.h"
 #include "LimbusFlowTextProof.h"
@@ -894,8 +895,18 @@ void *translate_managed_string(void *managed_text, const std::string &stable_id 
             return managed_text;
         }
     }
+    translated = limbus_legacy_keywords::restore(source, translated, context_field, g_model_fields);
     if (!is_usable_display_text(translated)) return managed_text;
-    if (translated == source) return managed_text;
+    if (translated == source) {
+        // Live JSON merging may already have restored these exact tokens. Keep
+        // font provenance for this proved field when its formatter runs next.
+        if(model!=g_model_fields.end()&&translated!=std::string(model->second)&&ensure_tmp_font()) {
+            pthread_mutex_lock(&g_font_state_lock);
+            remember_translated_text(managed_text,translated);
+            pthread_mutex_unlock(&g_font_state_lock);
+        }
+        return managed_text;
+    }
     if (!ensure_tmp_font()) return managed_text;
     void *replacement = new_managed_string(translated);
     if (replacement != nullptr) {

@@ -153,6 +153,17 @@ internal class LiveResourceTranslator(private val cache: Path, snapshot: LiveTra
     private data class Cached(val sourceHash: String, val merged: String?, val bytes: Int)
     private val results = LinkedHashMap<String, Cached>(16, .75f, true)
     private var bytes = 0
+    private val keywords by lazy {
+        LegacyKeywordMarkup(entries.values.filter {
+            it.key.substringAfterLast('/') in setOf("JP_BattleKeywords.json", "JP_Bufs.json")
+        }.flatMap { entry ->
+            val file=cache.resolve(entry.path).toRealPath()
+            require(file.startsWith(cache.resolve("patch-cache").toRealPath()) && Files.size(file)==entry.size)
+            val data=Files.readAllBytes(file)
+            require(digest(data)==entry.hash)
+            TranslationJsonPairer.releasedModelRecords("Localize/${entry.key}",data.toString(Charsets.UTF_8))
+        })
+    }
 
     @Synchronized
     fun translate(resource: String, original: String): String? {
@@ -166,7 +177,7 @@ internal class LiveResourceTranslator(private val cache: Path, snapshot: LiveTra
         require(file.startsWith(cache.resolve("patch-cache").toRealPath()) && Files.size(file) == entry.size)
         val data = Files.readAllBytes(file)
         require(digest(data) == entry.hash) { "运行时汉化文件校验失败" }
-        val merged = TranslationJsonPairer.merge("Localize/${entry.key}", original, data.toString(Charsets.UTF_8))
+        val merged = TranslationJsonPairer.merge("Localize/${entry.key}", original, data.toString(Charsets.UTF_8), keywords)
         val cost = (merged?.length ?: 0) * 2 + 256
         results.remove(entry.key)?.let { bytes -= it.bytes }
         if (cost <= CACHE_BYTES) {

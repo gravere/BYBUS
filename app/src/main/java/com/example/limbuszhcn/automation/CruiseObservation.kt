@@ -56,6 +56,15 @@ internal object CruiseObservation {
             s.put("label","等待饰品观测结果");return null
         }
         if(p==null)return CruisePlanRunner.waitOrPause(s,now,"等待饰品观测页面")
+        val inv=f.raw.optJSONObject("inventory")
+        s.put("observationCheck",JSONObject().put("selectedCount",p.optJSONArray("selected")?.length()?:-1)
+            .put("wantedCount",strategy.observedGifts.size).put("maximum",p.optInt("maximum",-1))
+            .put("cost",p.optInt("cost",-1)).put("remaining",p.optInt("remaining",Int.MIN_VALUE))
+            .put("quotedBalance",quotedBalance(p)?:-1).put("inventoryBalance",CruiseStarlight.balance(inv)?:-1)
+            .put("tableCost",CruiseStarlight.cost(inv,strategy.observedGifts.size)?:-1)
+            .put("fresh",CruiseStarlight.fresh(f)).put("canObserve",p.optBoolean("canObserve"))
+            .put("starlightReadable",p.has("starlight")).put("costReadable",p.has("cost"))
+            .put("remainingReadable",p.has("remaining")))
         if(strategy.skipGiftObservation)return CruisePlanRunner.send(s,f,
             CruisePlanRunner.button(f,p,"cancelConfirm")?:CruisePlanRunner.button(f,p,"cancel"),"跳过饰品观测",now)
         if(strategy.observedGifts.isEmpty())return CruisePlanRunner.stop(s,"请配置饰品观测")

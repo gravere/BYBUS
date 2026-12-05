@@ -43,18 +43,27 @@ internal object CruiseTeamChoices {
         }
         if(!panel.has("keyword"))return CruisePlanRunner.stop(s,"请先选择开局饰品体系")
         val items=panel.optJSONArray("gifts")?.let{a->(0 until a.length()).mapNotNull(a::optJSONObject)}.orEmpty()
-        val maximum=panel.optInt("maximum",-1)
+        val modelMaximum=panel.optInt("maximum",-1)
+        val displayMaximum=panel.optInt("displayMaximum",-1).takeIf{it in 1..12}
+        val maximum=if(modelMaximum in 1..12)minOf(modelMaximum,displayMaximum?:modelMaximum) else displayMaximum?:-1
         if(maximum !in 1..12 || items.size<maximum || items.any{!it.has("selected")})return CruisePlanRunner.waitOrPause(s,now,"等待开局饰品就绪")
+        if(panel.has("selectedCount")&&panel.optInt("selectedCount",-1)!=items.count{it.optBoolean("selected")})
+            return CruisePlanRunner.waitOrPause(s,now,"等待开局饰品选择同步")
         if(!team.optBoolean("opening_items")&&strategy.preferredGifts.isNotEmpty()&&items.any{it.optInt("gift",-1)<=0})
             return CruisePlanRunner.waitOrPause(s,now,"等待开局饰品编号核对")
         val candidates=openingCandidates(team,items)
         val ordered=if(team.optBoolean("opening_items"))candidates else
             candidates.sortedByDescending{it.optInt("gift") in strategy.preferredGifts}
         val wantedItems=ordered.take(maximum).map{it.optInt("index")}.toSet()
-        val signature=panel.optString("keyword")+items.joinToString{it.optBoolean("selected").toString()}
+        val signature="${panel.optInt("instance")}:${panel.optString("keyword")}:$maximum:$wantedItems:"+
+            items.joinToString{"${it.optInt("index")}:${it.optBoolean("selected")}"}
         if(s.optString("openingSelection")!=signature){s.put("openingSelection",signature);s.remove("planNavigation")}
         val change=items.firstOrNull{it.optBoolean("selected")&&it.optInt("index") !in wantedItems}
-            ?:items.firstOrNull{!it.optBoolean("selected")&&it.optInt("index") in wantedItems}
+            ?:ordered.firstOrNull{!it.optBoolean("selected")&&it.optInt("index") in wantedItems}
+        if(items.any{it.optBoolean("descriptionVisible")})return CruisePlanRunner.send(s,f,
+            CruisePlanRunner.button(f,panel,"dismissDescription")?.takeIf{it.role=="opening_dismiss"},
+            "收起饰品说明",now,"plan_opening_dismiss")
+        if(s.optJSONObject("planNavigation")?.optInt("id")==panel.optInt("dismissDescription",0))s.remove("planNavigation")
         if(change!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,change,"select"),"选择开局饰品",now)
         return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,panel,"confirm"),"确认开局饰品",now)
     }
