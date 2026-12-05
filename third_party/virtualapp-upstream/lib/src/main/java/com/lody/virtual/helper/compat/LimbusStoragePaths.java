@@ -16,6 +16,12 @@ public final class LimbusStoragePaths {
 
     private LimbusStoragePaths() {}
 
+    /** A real directory reachable only through its mapped name indicates a Java/native routing gap. */
+    public static boolean needsJavaPathFallback(boolean translatedRuntime, boolean internalVisible,
+            boolean internalMapped, boolean externalVisible, boolean externalMapped) {
+        return translatedRuntime || internalMapped && !internalVisible || externalMapped && !externalVisible;
+    }
+
     public static boolean isGamePath(String path) {
         if (path == null) return false;
         for (String root : GAME_ROOTS) {

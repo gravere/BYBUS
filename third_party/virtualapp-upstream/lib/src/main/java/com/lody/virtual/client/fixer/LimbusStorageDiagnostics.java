@@ -44,7 +44,8 @@ public final class LimbusStorageDiagnostics {
                     }
                     rows.put(row);
                 }
-                JSONObject state=new JSONObject().put("schema",1).put("pid",Process.myPid())
+                JSONObject state=new JSONObject().put("schema",2).put("pid",Process.myPid())
+                    .put("mappedJavaContext",com.lody.virtual.client.VClient.isLimbusJavaStorageFallback())
                     .put("at",SystemClock.elapsedRealtime()).put("areas",rows);
                 File dir=new File(output);if(!dir.isDirectory()&&!dir.mkdirs())return;
                 File temp=new File(dir,"storage-"+Process.myPid()+".tmp");
@@ -55,6 +56,12 @@ public final class LimbusStorageDiagnostics {
     }
     private static void inspect(JSONObject row,String prefix,File path)throws Exception {
         row.put(prefix+"Exists",path.isDirectory()).put(prefix+"CanWrite",path.canWrite());
+        row.put(prefix+"FileExists",path.exists());
+        try {
+            android.system.StructStat stat=Os.stat(path.getAbsolutePath());
+            row.put(prefix+"OsDirectory",android.system.OsConstants.S_ISDIR(stat.st_mode))
+                .put(prefix+"Mode",stat.st_mode);
+        }catch(ErrnoException error){row.put(prefix+"StatErrno",error.errno);}
         try {
             android.system.StructStatVfs stat=Os.statvfs(path.getAbsolutePath());
             row.put(prefix+"AvailableBytes",Math.multiplyExact(stat.f_bavail,stat.f_frsize));

@@ -10,8 +10,9 @@ internal object CruiseTeamTransfer {
     private const val DECK="MainUI.FormationUIDeckPanel"
     private fun rows(f:CruiseFrame)=(f.raw.optJSONArray("formations")?:JSONArray()).let{a->(0 until a.length()).mapNotNull(a::optJSONObject)}
     fun pending(profiles:List<AutomationProfile>)=profiles.filter(CruiseTeamBinding::pending)
-    fun next(s:JSONObject,f:CruiseFrame,now:Long,profiles:List<AutomationProfile>,reserve:(String,Int,String)->Unit,bind:(String,JSONObject)->AutomationProfile):CruiseBattle.Action? {
-        val list=pending(profiles)
+    fun next(s:JSONObject,f:CruiseFrame,now:Long,profiles:List<AutomationProfile>,reserve:(String,Int,String)->Unit,bind:(String,JSONObject)->AutomationProfile,selectedProfileId:String?=null):CruiseBattle.Action? {
+        // Scope the work, not the reservations: all other teams still own their slots.
+        val list=pending(profiles).filter{selectedProfileId==null||it.id==selectedProfileId}
         if(list.isEmpty()){s.remove("teamTransfer");s.remove("transferTeamSnapshot");return null}
         if(f.raw.optJSONObject("battle")?.optBoolean("active")==true)
             return CruisePlanRunner.stop(s,"请先完成当前战斗，再同步编队")
@@ -19,7 +20,10 @@ internal object CruiseTeamTransfer {
         val profile=list.firstOrNull{it.id==old?.optString("profile")}?:list.first()
         val tx=old?.takeIf{it.optString("profile")==profile.id}?:JSONObject().put("profile",profile.id).put("at",now).also{s.put("teamTransfer",it)}
         val all=rows(f)
-        if(all.isEmpty())return wait(s,tx,now,"等待游戏编队加载")
+        if(all.isEmpty()) {
+            wait(s,tx,now,"等待游戏编队加载")
+            return if(s.optString("status")=="paused")null else CruiseTeamSync.navigate(s,f,now)
+        }
         var slot=tx.optInt("slot",profile.configuration.optInt("_gameFormationId",profile.configuration.optInt("_gameTargetId",-1)))
         if(profile.configuration.has("_gameTargetBeforeCode")&&!tx.has("beforeCode"))tx.put("beforeCode",profile.configuration.getString("_gameTargetBeforeCode"))
         if(slot<0) {
@@ -67,9 +71,20 @@ internal object CruiseTeamTransfer {
         val same=(!profile.configuration.optBoolean("_gameCreatePending")&&!restoring)||CruiseTeamBinding.sameCode(wanted.optString("team_code"),row.optString("code"))
         if(restoring&&!same&&!CruiseTeamBinding.sameCode(profile.configuration.getString(CruiseTeamChanges.RESTORE),row.optString("code")))
             return CruisePlanRunner.stop(s,"游戏编队再次变化，未覆盖；请返回 BYBUS 重新确认")
-        if(profile.configuration.optBoolean("_gameCreatePending")&&!same&&tx.has("beforeCode")&&
-            (!CruiseTeamBinding.sameCode(tx.getString("beforeCode"),row.getString("code")) || row.optJSONArray("nameParts")?.length()!=0))
-            return CruisePlanRunner.stop(s,"目标编队已被修改，未覆盖新的配置")
+        if(profile.configuration.optBoolean("_gameCreatePending")&&!same&&tx.has("beforeCode")) {
+            val parts=row.optJSONArray("nameParts")
+            val unchanged=CruiseTeamBinding.sameCode(tx.getString("beforeCode"),row.optString("code"))
+            s.put("teamTransferCheck",JSONObject().put("slot",slot).put("namesReadable",parts!=null)
+                .put("originalCodeMatches",unchanged).put("requestedCodeMatches",same)
+                .put("nameParts",parts?.length()?:-1))
+            if(!unchanged||parts!=null&&FormationNameCatalog.parts(parts)!=FormationNameCatalog.parts(tx.optJSONArray("beforeName")?:JSONArray()))
+                return CruisePlanRunner.stop(s,"目标编队已被修改，未覆盖新的配置")
+            // Missing metadata is not evidence that the user renamed this slot.
+            if(parts==null) {
+                wait(s,tx,now,"等待目标编队名称加载")
+                return if(s.optString("status")=="paused")null else CruiseTeamSync.navigate(s,f,now)
+            }
+        }
         val desired=profile.configuration.optJSONArray("_pendingGameNameParts")
         val codePopup=CruisePlanRunner.data(f,"LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup").isNotEmpty()
         val namePopup=CruisePlanRunner.data(f,NAME).singleOrNull()
@@ -80,11 +95,7 @@ internal object CruiseTeamTransfer {
         }
         val panel=CruisePlanRunner.data(f,FORMATION).singleOrNull()
         if(panel==null || panel.optBoolean("battle",true)) {
-            if(panel?.optBoolean("battle")==true)return CruisePlanRunner.stop(s,"请返回游戏首页后继续同步编队")
-            CruisePlanRunner.informationalClose(f)?.let{return CruisePlanRunner.send(s,f,it,"关闭说明",now,"plan_notice")}
-            val nav=CruisePlanRunner.data(f,"MainUI.LowerMenuButtonSlot").singleOrNull{it.has("formation")}
-            val button=nav?.let{CruisePlanRunner.button(f,it,"formation")}
-            return if(button!=null)CruisePlanRunner.send(s,f,button,"打开游戏编队",now) else CruisePlanRunner.goHome(s,f,now)
+            return CruiseTeamSync.navigate(s,f,now)
         }
         if(CruiseTeamSelection.selected(f)!=slot) {
             if(namePopup!=null)return CruisePlanRunner.stop(s,"名称窗口不属于目标编队，请关闭后继续")

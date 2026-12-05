@@ -48,7 +48,16 @@ class CruiseService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!BuildConfig.CRUISE_AVAILABLE) { stopSelf(); return START_NOT_STICKY }
         if (!CruiseSettings(this).enabled) { stopSelf(); return START_NOT_STICKY }
-        val state = snapshot(this) ?: idleState()
+        val state = synchronized(lock) {
+            val saved=data.read("cruise.json") ?: idleState()
+            if(CruiseRecovery.restoreSession(saved,processSession,systemRestart=intent==null)) {
+                data.write("cruise.json",saved);invalidate(this)
+            }
+            saved
+        }
+        // Android may restart an active foreground service with a null Intent.
+        // Explicit pause/end/disable never become an automatic Continue.
+        if(intent==null&&!CruiseRecovery.unfinished(state)) {stopSelf();return START_NOT_STICKY}
         channel(this)
         if (Build.VERSION.SDK_INT >= 34) startForeground(ID, notice(this, state), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(ID, notice(this, state))
@@ -60,7 +69,7 @@ class CruiseService : Service() {
             }
             delay(tickInterval)
         } }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun tick() = synchronized(lock) {
@@ -93,7 +102,8 @@ class CruiseService : Service() {
             else CruiseFrame.read(raw, now)
         val status = state.optString("status")
         keepAwake(status in setOf("waiting","running","recovering"),now)
-        gameBinding.update(status in setOf("waiting","running","recovering"),raw,now)
+        lastWindow=data.read("window.json")
+        gameBinding.update(status in setOf("waiting","running","recovering"),raw,now,lastWindow)
         val lastTouch = raw?.optJSONObject("lastUserInput")
         val touchAt = lastTouch?.optLong("at", 0) ?: 0
         if (touchAt > userInputAt) {
@@ -207,21 +217,22 @@ class CruiseService : Service() {
                         else if(state.optBoolean("prepareTeams")) {
                             val library=AutomationStore(File(filesDir,"automation"))
                             val profiles=library.profiles()
-                            if(CruiseTeamTransfer.pending(profiles).isEmpty()) {
+                            val selectedProfileId=state.optString("profileId").takeUnless{state.optBoolean("teamSyncOnly")}
+                            if(CruiseTeamTransfer.pending(profiles).none{selectedProfileId==null||it.id==selectedProfileId}) {
                                 state.remove("prepareTeams")
                                 profiles.firstOrNull{it.id==state.optString("profileId")}?.let {bound->
                                     CruiseTeamSession.bound(state,bound)
                                 }
                                 if(state.optBoolean("teamSyncOnly"))state.put("status","done").put("label","编队已同步到游戏")
                                 null
-                            } else CruiseTeamTransfer.next(state,frame,now,profiles,library::reserve,library::bind)
+                            } else CruiseTeamTransfer.next(state,frame,now,profiles,library::reserve,library::bind,selectedProfileId)
                         } else if(state.optBoolean("syncOnly")) {
                             if(CruiseTeamSync.update(state,frame.raw.optJSONArray("formations"),frame.pid,now) {
                                 AutomationStore(File(filesDir,"automation")).syncGameTeams(it)
                             }) {
                                 CruiseSettings(this).preferences.edit().remove("sync_pending").apply()
                             }
-                            null
+                            if(state.optString("status")=="running")CruiseTeamSync.navigate(state,frame,now) else null
                         } else if(CruisePlanRunner.hasPlan(state))CruisePlanRunner.next(state,frame,now)
                         else CruiseBattle.next(state, frame, now))?.let { send(state, frame, it.control, it.purpose,it.dragY,it.dragX,it.holdMs) }
                 }
@@ -351,10 +362,11 @@ class CruiseService : Service() {
         keepAwake(false,SystemClock.elapsedRealtime())
         overlay.close()
         scope.cancel(); loop = null
-        // A paused notification remains actionable; no automatic paid/game operation on restart.
+        // Preserve the intent to run when Android destroys the service. A sticky restart
+        // first reconciles the real screen and all pending receipts; it never replays them.
         synchronized(lock) {
             snapshot(this)?.takeIf { it.optString("status") in setOf("running", "recovering", "waiting") }?.let {
-                it.put("status", "paused").put("label", "运行服务已停止，进度已保留")
+                it.put("status", "recovering").put("takeoverRequested",true).put("label", "运行服务已中断，等待恢复")
                 data.write("cruise.json", it); invalidate(this)
                 getSystemService(NotificationManager::class.java).notify(ID, notice(this, it))
             }
@@ -409,7 +421,7 @@ class CruiseService : Service() {
                 .put("teamSnapshot", team)
                 .put("checkTeamChange",true)
                 .put("policy", policy).put("turns", 0).put("startedAt", System.currentTimeMillis()).put("label", "等待进入游戏")
-            if(CruiseTeamTransfer.pending(AutomationStore(File(context.filesDir,"automation")).profiles()).isNotEmpty())state.put("prepareTeams",true)
+            if(profile!=null&&CruiseTeamBinding.pending(profile))state.put("prepareTeams",true)
             if(plan!=null)state.put("plan",plan.json()).put("planStep",0).put("completedInStep",0)
                 .put("modulesUsed",0).put("lunacyUsed",0).put("refillsUsed",0)
             state.put("battleOptions",(plan?.battleOptions?:CruiseBattleOptions.fromAalc(team)).json())

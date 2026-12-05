@@ -37,7 +37,10 @@ internal class DebugLogExporter(private val context: Context) {
                     (if(Build.VERSION.SDK_INT>=28)info.longVersionCode else info.versionCode.toLong())==containerStatus.importedVersionCode
                 }?.versionName
         }.getOrNull() else null
-        val output = File(outputDirectory,DiagnosticArchiveName.create(BuildConfig.VERSION_NAME,BuildConfig.VERSION_CODE,
+        // Kotlin callers can retain an older inlined BuildConfig after an incremental build.
+        val installed = context.packageManager.getPackageInfo(context.packageName,0)
+        val installedCode = if(Build.VERSION.SDK_INT>=28)installed.longVersionCode else installed.versionCode.toLong()
+        val output = File(outputDirectory,DiagnosticArchiveName.create(installed.versionName.orEmpty(),installedCode.toInt(),
             gameVersion,containerStatus.importedVersionCode,stamp))
         val captureStarted = Instant.now()
         ZipOutputStream(BufferedOutputStream(FileOutputStream(output))).use { zip ->

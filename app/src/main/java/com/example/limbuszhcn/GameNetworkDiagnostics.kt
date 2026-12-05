@@ -22,4 +22,8 @@ internal fun gameNetworkSnapshot(context: Context): String = runCatching {
     "networkSnapshot=available active=${active != null} transports=$transports " +
         "validated=${caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)} " +
         "vpnVisibleForHost=$vpnVisible processBound=${manager.boundNetworkForProcess != null}"
-}.getOrElse { "networkSnapshot=unavailable error=${it.javaClass.simpleName}" }
+}.getOrElse { error ->
+    // Class and code locations identify SDK/linkage failures without recording network addresses.
+    "networkSnapshot=unavailable error=${error.javaClass.simpleName} cause=${error.cause?.javaClass?.simpleName} " +
+        "at="+error.stackTrace.take(6).joinToString("<-"){"${it.className}.${it.methodName}:${it.lineNumber}"}
+}

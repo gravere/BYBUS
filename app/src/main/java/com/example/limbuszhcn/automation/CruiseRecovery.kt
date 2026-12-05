@@ -9,8 +9,13 @@ internal object CruiseRecovery {
         task.optString("id").isNotBlank() &&
         task.optString("status") in setOf("waiting", "running", "recovering", "paused")
 
-    fun restoreSession(task: JSONObject, session: String): Boolean {
+    fun restoreSession(task: JSONObject, session: String, systemRestart:Boolean=false): Boolean {
         if (!unfinished(task) || task.optString("hostSession") == session) return false
+        if(systemRestart && task.optString("status") in setOf("running","recovering","waiting")) {
+            task.put("hostSession",session).put("status","recovering").put("takeoverRequested",true)
+                .put("label","服务已恢复，正在核对任务进度")
+            return true
+        }
         task.put("hostSession", session).put("status", "paused")
             .put("label", "应用已重新启动，进度已保留")
         return true

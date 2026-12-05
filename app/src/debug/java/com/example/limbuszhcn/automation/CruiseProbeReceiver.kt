@@ -20,9 +20,9 @@ class CruiseProbeReceiver : BroadcastReceiver() {
                         val samples=org.json.JSONArray()
                         val binding=CruiseProcessBinding(context.applicationContext){value->synchronized(samples){samples.put(value)}}
                         try {
-                            binding.update(true,store.read("snapshot.json"),android.os.SystemClock.elapsedRealtime())
+                            binding.update(true,store.read("snapshot.json"),android.os.SystemClock.elapsedRealtime(),store.read("window.json"))
                             android.os.SystemClock.sleep(6000)
-                            binding.update(true,store.read("snapshot.json"),android.os.SystemClock.elapsedRealtime())
+                            binding.update(true,store.read("snapshot.json"),android.os.SystemClock.elapsedRealtime(),store.read("window.json"))
                             android.os.SystemClock.sleep(500)
                         } finally { binding.close() }
                         result.put("bindingCheck",samples)

@@ -19,15 +19,14 @@ internal class CruiseProcessBinding(private val context:Context,private val writ
     private var boundAt=0L
     private var errorClass=""
 
-    @Synchronized fun update(active:Boolean,frame:JSONObject?,now:Long) {
+    @Synchronized fun update(active:Boolean,frame:JSONObject?,now:Long,window:JSONObject?=null) {
         if(!active){close();return}
         if(now<nextCheck)return
         nextCheck=now+5000
         val processes=context.getSystemService(ActivityManager::class.java).runningAppProcesses.orEmpty()
-        val candidate=frame?.optInt("pid",0)?:0
+        val candidate=CruiseProcessTarget.candidate(frame,window,now,pid)
         val existing=processes.singleOrNull{it.pid==pid&&it.uid==Process.myUid()}
-        val fresh=frame!=null&&now-frame.optLong("receivedElapsed",-30_000) in 0..15_000
-        val target=processes.singleOrNull{it.pid==(if(fresh)candidate else pid)&&it.uid==Process.myUid()}
+        val target=processes.singleOrNull{it.pid==candidate&&it.uid==Process.myUid()}
         val slot=target?.processName?.let{CruiseProcessTarget.slot(context.packageName,it)}
         if(target==null||slot==null){release();state="game_missing";publish(now);return}
         if(pid!=target.pid||existing==null)release()
@@ -84,6 +83,13 @@ internal class CruiseProcessBinding(private val context:Context,private val writ
 }
 
 internal object CruiseProcessTarget {
+    fun candidate(frame:JSONObject?,window:JSONObject?,now:Long,existing:Int):Int {
+        // A verified game window is published before Unity's first model capture.
+        // The actual package and PID are still checked by the Binder lease below.
+        val sources=listOf(frame to "receivedElapsed",window to "observedElapsed")
+            .filter{(value,key)->value!=null&&value.optInt("pid")>0&&now-value.optLong(key,-30_000) in 0..15_000}
+        return sources.maxByOrNull{(value,key)->value!!.optLong(key)}?.first?.optInt("pid")?:existing
+    }
     fun slot(host:String,process:String):Int? {
         val suffix=process.removePrefix("$host:p")
         if(suffix==process||!suffix.matches(Regex("0|[1-9][0-9]?")))return null

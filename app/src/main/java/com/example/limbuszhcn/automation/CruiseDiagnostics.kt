@@ -56,11 +56,17 @@ internal object CruiseDiagnostics {
             "fresh canObserve starlightReadable costReadable remainingReadable"))
         out.put("observationTransaction",select(task?.optJSONObject("observationTx"),"pid at cost before ledgerBefore","acquired","phase"))
         out.put("formation",select(task?.optJSONObject("formationCheck"),"maximum activeMaximum selected dataSelected displaySelected","","dailyKind"))
+        out.put("teamTransfer",select(task?.optJSONObject("teamTransferCheck"),"slot nameParts","namesReadable originalCodeMatches requestedCodeMatches"))
         out.put("openingDecision",select(task?.optJSONObject("openingCheck"),"maximum modelMaximum selected wanted","","action"))
         out.put("network",select(task?.optJSONObject("popupNetwork"),"attempts failures since sentAt deliveredAt","halted leftError","phase"))
         out.put("recovery",select(task,"recoverySteps resumeStartedAt popupAckAttempts","takeoverRequested","status"))
         val models=frame?.optJSONArray("models")
         val rows=(0 until minOf(models?.length()?:0,512)).mapNotNull{models?.optJSONObject(it)}
+        out.put("localization",select(rows.singleOrNull{it.optString("type")=="Cruise.Localization"},
+            "_loginUIList _errorCodeMsgList _uiList _gachaTitle _gachaNotice","remoteReady"))
+        val formations=frame?.optJSONArray("formations")
+        out.put("formationCatalogue",JSONObject().put("present",formations!=null).put("count",formations?.length()?:0)
+            .put("namesReady",(0 until (formations?.length()?:0)).count{formations?.optJSONObject(it)?.optBoolean("namesReady")==true}))
         out.put("dialogs",org.json.JSONArray(rows.filter{it.optString("type") in setOf("NetworkingUI","MainUI.TextOkUIPopup",
             "MainUI.MinimalTextOkUIPopup","MainUI.AlarmUIPopup","GlobalPopupUI","MainUI.BattleResult.PlayerLevelUpUIPopup","MainUI.BattlePassLevelExpPopup")}
             .take(8).map{select(it,"instance confirm cancel retry update","errorActive connecting reportActive autoQuit retryEnabled retryReachable updateReachable confirmReachable cancelReachable hasConfirmAction","type")}))

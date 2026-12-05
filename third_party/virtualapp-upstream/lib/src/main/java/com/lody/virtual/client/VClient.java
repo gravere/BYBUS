@@ -8,7 +8,6 @@ import android.app.Application;
 import android.app.Instrumentation;
 import android.app.Service;
 import android.content.BroadcastReceiver;
-import android.content.AttributionSource;
 import android.content.ComponentName;
 import android.content.ContentProviderClient;
 import android.content.ContentResolver;
@@ -1765,11 +1764,37 @@ public final class VClient extends IVClient.Stub {
         }
     }
 
+    private static Boolean limbusJavaStorageFallback;
+
+    private static synchronized boolean useLimbusMappedJavaPaths() {
+        if (limbusJavaStorageFallback != null) return limbusJavaStorageFallback;
+        File internal = new File("/data/user/0/" + LIMBUS_PACKAGE_NAME);
+        File external = new File("/storage/emulated/0/Android/data/" + LIMBUS_PACKAGE_NAME);
+        String inside = NativeEngine.getRedirectedPath(internal.getPath() + "/");
+        String outside = NativeEngine.getRedirectedPath(external.getPath() + "/");
+        boolean internalMapped = inside != null && !inside.equals(internal.getPath()+"/") && new File(inside).isDirectory();
+        boolean externalMapped = outside != null && !outside.equals(external.getPath()+"/") && new File(outside).isDirectory();
+        boolean internalVisible = internal.isDirectory(), externalVisible = external.isDirectory();
+        limbusJavaStorageFallback = com.lody.virtual.helper.compat.LimbusStoragePaths.needsJavaPathFallback(
+            com.lody.virtual.helper.compat.ContainerAbiCompat.requiresHostContextPaths(Build.SUPPORTED_ABIS),
+            internalVisible, internalMapped, externalVisible, externalMapped);
+        Log.i("LimbusVA", "game_java_storage_route mapped=" + limbusJavaStorageFallback
+            + " internalVisible=" + internalVisible + " internalMapped=" + internalMapped
+            + " externalVisible=" + externalVisible + " externalMapped=" + externalMapped);
+        return limbusJavaStorageFallback;
+    }
+
+    public static boolean isLimbusJavaStorageFallback() { return Boolean.TRUE.equals(limbusJavaStorageFallback); }
+
     private static void applyLimbusVisibleLoadedApkDirs(Object loadedApk, String packageName) {
         if (loadedApk == null || !"com.ProjectMoon.LimbusCompany".equals(packageName)) {
             return;
         }
         File dataDir = new File("/data/user/0/" + packageName);
+        if (useLimbusMappedJavaPaths()) {
+            String mapped = NativeEngine.getRedirectedPath(dataDir.getPath()+"/");
+            if (mapped != null) dataDir = new File(mapped);
+        }
         try {
             setLoadedApkObjectDir(loadedApk, LoadedApk.mDataDir, dataDir.getAbsolutePath());
             setLoadedApkFileDir(loadedApk, LoadedApk.mCredentialProtectedDataDirFile, dataDir);
@@ -1801,10 +1826,10 @@ public final class VClient extends IVClient.Stub {
         File dataDir = new File("/data/user/0/" + packageName);
         File externalPackageDir = new File(
                 "/storage/emulated/0/Android/data/" + packageName);
-        if (com.lody.virtual.helper.compat.ContainerAbiCompat.requiresHostContextPaths(Build.SUPPORTED_ABIS)) {
-            // Unity's Java resource extraction otherwise writes to the official app's directory:
-            // x86 libcore does not pass through the translated ARM libc IO hooks. Use the existing
-            // mapping, not a second cache or a copy of the original game's data.
+        if (useLimbusMappedJavaPaths()) {
+            // Some ROMs' Java directory checks bypass the native path hooks (also true
+            // under ARM translation). Reuse the same physical storage; never move or
+            // recreate resources, and preserve native package/source identity separately.
             String internalPath = NativeEngine.getRedirectedPath(dataDir.getAbsolutePath() + "/");
             String externalPath = NativeEngine.getRedirectedPath(externalPackageDir.getAbsolutePath() + "/");
             if (internalPath == null || externalPath == null) {
@@ -1921,15 +1946,12 @@ public final class VClient extends IVClient.Stub {
                     if (virtualPackageName.equals(arg)) {
                         args[index] = hostPackageName;
                         identityRewritten = true;
-                    } else if (arg instanceof AttributionSource) {
-                        AttributionSource original = (AttributionSource) arg;
-                        if (virtualPackageName.equals(original.getPackageName())
-                                || original.getUid() != hostUid) {
-                            args[index] = new AttributionSource.Builder(hostUid)
-                                    .setPackageName(hostPackageName)
-                                    .build();
-                            identityRewritten = true;
-                        }
+                    } else if (Build.VERSION.SDK_INT >= 31 && arg != null
+                            && "android.content.AttributionSource".equals(arg.getClass().getName())) {
+                        Object rewritten = com.lody.virtual.helper.compat.ConnectivityAttributionCompat.rewrite(
+                                Build.VERSION.SDK_INT, arg, virtualPackageName, hostPackageName, hostUid);
+                        identityRewritten |= rewritten != arg;
+                        args[index] = rewritten;
                     } else if (arg != null
                             && "android.net.NetworkRequest".equals(arg.getClass().getName())) {
                         identityRewritten |= rewriteNetworkRequest(

@@ -73,7 +73,7 @@ std::string capture_formations() {
     if(millis()-checked<2500)return cached;
     checked=millis();cached="null";formation_names="null";
     void *owner=initialized_user_data();if(!owner)return cached;
-    if(!ready_formation_texts())return cached;
+    const bool textsReady=ready_formation_texts()!=nullptr;
     void *data=get_ref(owner,"get_Formations","UserFormationListData");int32_t current=-1;
     get_int(data,"GetCurrentFormationId",current);
     void *listOwner=get_ref(data,"GetFormationList","FormationList");
@@ -86,7 +86,7 @@ std::string capture_formations() {
     void *nameType=api.klass("FormationNameDataManager");
     auto ctor=api.method(nameType,".ctor","","System.Void");
     auto nameMethod=api.method(nameType,"GetNameString","FormationNameData","System.String");
-    void *formatter=ctor&&nameMethod?api.object_new(nameType):nullptr;Root formatRoot(formatter);
+    void *formatter=textsReady&&ctor&&nameMethod?api.object_new(nameType):nullptr;Root formatRoot(formatter);
     if(!formatRoot.valid()||!api.perform(ctor,formatter))formatter=nullptr;
     if(formatter)capture_formation_names(formatter);
     auto defaults=api.method(api.klass("Formation"),"GetDefaultFormation","System.Int32,System.Collections.Generic.List<Server.FormationNameElement>","Formation",true);
@@ -103,7 +103,7 @@ std::string capture_formations() {
         if(emitted++)out<<',';
         out<<"{\"id\":"<<id<<",\"code\":"<<codeJson<<",\"current\":"<<(id==current?"true":"false");
         void *nameData=ref_field(formation,"_nameData","FormationNameData");auto parts=formation_name_parts(nameData);
-        out<<",\"nameParts\":"<<parts<<",\"namesReady\":true";
+        out<<",\"nameParts\":"<<parts<<",\"namesReady\":"<<(formatter?"true":"false");
         if(formatter&&nameData) {
             void *nameArgs[]={nameData};void *text=api.call(nameMethod,formatter,nameArgs);Root nameRoot(text);
             if(nameRoot.valid()&&api.string_length(text)<=160)out<<",\"name\":"<<managed_json(text,160);
