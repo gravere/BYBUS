@@ -7,9 +7,18 @@ internal object CruiseFormation {
     private fun portraits(f:CruiseFrame)=CruisePlanRunner.data(f,"MainUI.FormationPersonalityUI")
         .filter{it.optBoolean("hasData")}
 
+    private fun maximum(m:JSONObject):Int {
+        val total=m.optInt("maximum",-1)
+        val active=m.optInt("activeMaximum",-1)
+        // Daily stages have no reserve deployment. Mirror reinforcement encounters
+        // retain the game's larger total limit, independently of front-line slots.
+        return if(m.optString("dailyKind") in setOf("exp","thread") && active in 1..12 && total in 1..12)
+            minOf(total,active) else total
+    }
+
     private fun target(s:JSONObject,f:CruiseFrame,m:JSONObject):Int? {
         val items=portraits(f)
-        val maximum=m.optInt("maximum",-1)
+        val maximum=maximum(m)
         if(maximum !in 1..12||items.isEmpty()||items.size>12||items.any{!it.has("selected")||!it.has("blocked")})return null
         if(items.count{it.optBoolean("selected")}!=m.optInt("selectedCount",-1))return null
         if(m.has("dataSelectedCount")&&m.getInt("dataSelectedCount")!=m.optInt("selectedCount",-1))return null
@@ -39,7 +48,7 @@ internal object CruiseFormation {
     fun ready(s:JSONObject,f:CruiseFrame,m:JSONObject):Boolean {
         if(s.optString("status")=="paused"||!CruiseTeamApply.matches(s,f))return false
         val target=runCatching{target(s,f,m)}.getOrNull()?:return false
-        val wanted=runCatching{desired(s,f,m.optInt("maximum"))}.getOrNull()
+        val wanted=runCatching{desired(s,f,maximum(m))}.getOrNull()
         if(wanted!=null&&ordered(portraits(f))?.map{it.optInt("identity")}!=wanted)return false
         val ready=target>0&&m.optInt("selectedCount")==target&&m.optBoolean("canStart")
         if(ready){s.remove("teamApplyWait");s.remove("appliedTeamCode")}
@@ -51,13 +60,30 @@ internal object CruiseFormation {
         // Refresh once with a normal toggle, then let the ordinary ordered selection converge.
         val items=portraits(f)
         val dataCount=m.optInt("dataSelectedCount",-1)
+        val limit=maximum(m)
+        val selected=items.filter{it.optBoolean("selected")}
+        s.put("formationCheck",JSONObject().put("maximum",limit).put("activeMaximum",m.optInt("activeMaximum",-1))
+            .put("selected",selected.size).put("dataSelected",dataCount).put("displaySelected",m.optInt("selectedCount",-1))
+            .put("dailyKind",m.optString("dailyKind")))
+        // A saved mirror roster can exceed a daily stage's cap. Some game builds
+        // suppress/clamp the label in this invalid state; the typed selected roster
+        // still proves which surplus member to remove. Never use it to start a battle.
+        if(limit in 1..12 && selected.size>limit && dataCount==selected.size && items.size<=12 &&
+            items.all{it.has("selected")&&it.has("blocked")}) {
+            val wanted=try{desired(s,f,limit)}catch(e:IllegalArgumentException){return CruisePlanRunner.stop(s,e.message?:"编队设置无效")}
+            val tail=ordered(items)?.lastOrNull{wanted==null||it.optInt("identity") !in wanted}
+                ?:return CruisePlanRunner.waitOrPause(s,now,"等待核对多余参战队员")
+            val signature=selected.joinToString(","){"${it.optInt("identity")}:${it.optInt("order")}"}
+            if(s.optString("formationSelection")!=signature){s.put("formationSelection",signature);s.remove("planNavigation")}
+            return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,tail,"select"),"调整参战人数 · 最多 $limit 人",now)
+        }
         if(m.optInt("selectedCount",-1)==0 && dataCount in 1..12 && m.has("canStart") &&
             !m.getBoolean("canStart") && m.has("instance") && m.has("stage") &&
             m.optInt("maximum",-1) in dataCount..12 && items.size in dataCount..12 &&
             items.all{it.has("selected")&&it.has("blocked")} && items.count{it.getBoolean("selected")}==dataCount) {
             val key="${f.pid}:${m.getInt("instance")}:${m.getInt("stage")}"
             if(s.optString("formationRefresh")!=key) {
-                val wanted=try{desired(s,f,m.getInt("maximum"))}catch(e:IllegalArgumentException){
+                val wanted=try{desired(s,f,limit)}catch(e:IllegalArgumentException){
                     return CruisePlanRunner.stop(s,e.message?:"编队设置无效")
                 }
                 val last=ordered(items)?.lastOrNull{!it.getBoolean("blocked") &&
@@ -73,7 +99,7 @@ internal object CruiseFormation {
         val target=try{target(s,f,m)}catch(e:IllegalArgumentException){return CruisePlanRunner.stop(s,e.message?:"编队设置无效")}
             ?:return CruisePlanRunner.waitOrPause(s,now,"等待编队人数核对")
         if(target<=0)return CruisePlanRunner.stop(s,"没有可参战的队员，已暂停")
-        val wanted=desired(s,f,m.optInt("maximum"))
+        val wanted=desired(s,f,limit)
         if(wanted!=null) {
             val current=portraits(f)
             val sequence=ordered(current)?:return CruisePlanRunner.waitOrPause(s,now,"等待核对上场顺序")

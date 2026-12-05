@@ -163,6 +163,9 @@ class CruiseService : Service() {
                     val retryNavigation=checkBattle||CruiseEgo.receipt(state,result)||CruisePopups.deferInterruptedInput(state,frame,result,now)||CruisePopups.retry(state,frame,result,now)||CruiseResume.retry(state,result,now)||CruiseReceipts.retryHandoff(state,frame,result,now)||
                         CruiseReceipts.retryNavigation(state,frame,result,now)||CruiseReceipts.retryBattle(state,frame,result,now)
                     CruiseReceipts.settle(state, result)
+                    if(result.optString("reason")=="occluded"&&!result.optBoolean("attempted")&&!result.optBoolean("delivered"))
+                        state.put("blockedNavigation",JSONObject().put("pid",frame.pid).put("scene",frame.scene).put("path",pending.optString("path")).put("at",now))
+                    else if(result.optBoolean("delivered"))state.remove("blockedNavigation")
                     if (!result.optBoolean("delivered")) {
                         if(retryNavigation)state.put("label",if(checkBattle)"正在核对回合状态" else "等待页面就绪")
                         else CruiseTakeover.request(state,"界面已变化，正在重新定位")

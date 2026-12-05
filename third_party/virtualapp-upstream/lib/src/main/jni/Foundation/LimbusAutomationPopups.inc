@@ -51,6 +51,8 @@ void add_popup_description_identity(std::ostringstream &s,void *o) {
     }
 }
 void add_popup_confirmation(std::ostringstream &s,void *o) {
+    s<<",\"confirmReachable\":"<<(control_reachable(button_field(o,"btn_ok"))?"true":"false")
+     <<",\"cancelReachable\":"<<(control_reachable(button_field(o,"btn_cancel"))?"true":"false");
     add_popup_description_identity(s,o);
     const void *field=api.field(api.object_class(o),"_confirmEvent");
     void *base=api.klass("System.Delegate");
@@ -91,14 +93,18 @@ void capture_interruptions(std::ostringstream &out) {
         add_active_object(s,o,"reportPopup","reportActive");add_bool(s,o,"_isAutoQuit","autoQuit");
         add_popup_text(s,o,"tmp_error","description");
         add_network_button(s,o,"btn_retry","retry");add_network_button(s,o,"btn_update","update");
+        s<<",\"retryReachable\":"<<(control_reachable(network_button(o,"btn_retry"))?"true":"false")
+         <<",\"updateReachable\":"<<(control_reachable(network_button(o,"btn_update"))?"true":"false");
         void *retry=network_button(o,"btn_retry");bool enabled=false;
         if(retry&&get_bool(retry,"get_interactable",enabled))s<<",\"retryEnabled\":"<<(enabled&&visible(retry)?"true":"false");
     });
     visible_models(out,"GlobalPopupUI",[](std::ostringstream &s,void *o){
         add_popup_text(s,o,"text_alarm","description");add_button(s,o,"button_close","confirm");
+        s<<",\"confirmReachable\":"<<(control_reachable(button_field(o,"button_close"))?"true":"false");
     });
     visible_models(out,"MainUI.AlarmUIPopup",[](std::ostringstream &s,void *o){
         add_popup_text(s,o,"_text","description");add_button(s,o,"_okButton","confirm");
+        s<<",\"confirmReachable\":"<<(control_reachable(button_field(o,"_okButton"))?"true":"false");
     });
     visible_models(out,"MainUI.MinimalTextOkUIPopup",[](std::ostringstream &s,void *o){
         add_popup_text(s,o,"tmp_title","title");add_popup_text(s,o,"tmp_description","description");

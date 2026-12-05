@@ -112,6 +112,12 @@ internal object CruiseResume {
         // Settings and inventory can leave their underlying task controls alive. Close
         // their explicit navigation layer before handing the page back to that task.
         close(f, overlaysOnly = true)?.let { return navigate(s, f, it, now) }
+        // A rejected hit on an underlying task is evidence of an intervening
+        // layer, even when its old task models and lower menu remain active.
+        if(s.optJSONObject("blockedNavigation")?.optInt("pid")==f.pid&&
+            s.getJSONObject("blockedNavigation").optString("scene")==f.scene)
+            close(f)?.let{return navigate(s,f,it,now)}
+        else s.remove("blockedNavigation")
 
         val step = step(s)
         val battle = f.raw.optJSONObject("battle")?.optBoolean("active") == true
@@ -145,6 +151,9 @@ internal object CruiseResume {
         }
         val readOnly = s.optBoolean("syncOnly") || s.optBoolean("catalogOnly") || s.optBoolean("prepareTeams")
         val taskPage = taskPage(f, step?.job)
+        // A different foreground page can retain the lower navigation bar and
+        // old task models underneath it. Unwind its explicit exit first.
+        if(!taskPage&&!formation)close(f)?.let{return navigate(s,f,it,now)}
         val mainNavigation = f.controls.any { it.path.contains("LowerMenuButtonSlot") ||
             it.path.contains("EnterMirrorDungeon") || it.path.contains("EnterRewardDungeon") }
         if (taskPage || mainNavigation || readOnly && f.controls.size > 2) {
@@ -160,9 +169,9 @@ internal object CruiseResume {
             return ready(s, f)
         }
         val checkpoint = s.optJSONObject("checkpoint")
-        if (checkpoint == null || CruiseNavigation.sameCheckpoint(checkpoint, f)) return ready(s, f)
         close(f)?.let { return navigate(s, f, it, now) }
-        val path = CruiseNavigation.route(checkpoint, f, routes)?.firstOrNull()
+        if (checkpoint != null && CruiseNavigation.sameCheckpoint(checkpoint, f)) return ready(s, f)
+        val path = checkpoint?.let{CruiseNavigation.route(it, f, routes)?.firstOrNull()}
         f.controls.singleOrNull { it.path == path }?.let { return navigate(s, f, it, now) }
         return wait(s, "正在识别任务入口")
     }
@@ -188,6 +197,7 @@ internal object CruiseResume {
     }
 
     private fun close(f: CruiseFrame, overlaysOnly: Boolean = false): CruiseControl? {
+        if(!overlaysOnly)return CruiseNavigation.close(f)
         val candidates = f.controls.filter { c ->
             val path = c.path
             val last = path.substringAfterLast('/').replace(Regex("\\[[^]]+]"), "").lowercase()

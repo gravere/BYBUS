@@ -48,11 +48,11 @@ class CruisePopupsTest {
                 .put("confirmDeclaringType","MainUI.MirrorDungeonEntranceScrollUIPanel+<>c__DisplayClass64_1")
             assertEquals(CruisePopups.ACK,CruisePopups.next(state(),frame(1000,m),1000).action?.purpose)
             m.put("descriptionId","mainui_stageinfo_recommendlevel")
-            assertNull(CruisePopups.next(state(),frame(1000,m),1000).action)
+            assertEquals(8,CruisePopups.next(state(),frame(1000,m),1000).action?.control?.id)
         }
     }
     @Test fun unknownActionCannotBorrowTheLevelWarningCaptionOrCallbackName() {
-        for(m in listOf(popup().put("hasConfirmAction",true),popup().put("cancel",8),
+        for(m in listOf(popup().put("hasConfirmAction",true),
                 popup().put("hasConfirmAction",true).put("confirmMethod","<OpenStageRecommendLevelAlramPopup>b__0")
                     .put("confirmDeclaringType","PaidShop+<>c__DisplayClass2_0"))) {
             val s=state();assertNull(CruisePopups.next(s,frame(1000,m),1000).action)
@@ -79,11 +79,14 @@ class CruisePopupsTest {
         CruisePopups.next(s,frame(2000),2000)
         assertNotNull(CruisePopups.next(s,frame(3000,popup()),3000).action)
     }
-    @Test fun aDialogThatNeverClosesPausesInsteadOfTappingContinuously() {
-        val s=state();val f=frame(1000,popup())
-        deliver(s,CruisePopups.next(s,f,1000).action!!,1100)
-        CruisePopups.next(s,frame(3000,popup()),3000)
-        CruisePopups.next(s,frame(16000,popup()),16000)
+    @Test fun aDialogThatNeverClosesRetriesWithFreshFramesThenPauses() {
+        val s=state()
+        for(now in listOf(1000L,10000L,19000L)) {
+            val a=CruisePopups.next(s,frame(now,popup()),now).action!!
+            deliver(s,a,now+100)
+            assertNull(CruisePopups.next(s,frame(now+1000,popup()),now+1000).action)
+        }
+        assertNull(CruisePopups.next(s,frame(28000,popup()),28000).action)
         assertEquals("paused",s.getString("status"))
     }
     @Test fun authorizedShopAndRewardConfirmationsAreDelegatedToTheirExistingHandlers() {

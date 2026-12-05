@@ -677,9 +677,11 @@ std::string capture_models(const std::string &paths) {
     });
     if(paths.find("LevelUp")!=std::string::npos)visible_models(out,"MainUI.BattleResult.PlayerLevelUpUIPopup",[](std::ostringstream &s,void *o){
         add_button(s,o,"btn_ok","confirm");
+        s<<",\"confirmReachable\":"<<(control_reachable(button_field(o,"btn_ok"))?"true":"false");
     });
     if(paths.find("BattlePassLevelExpPopup")!=std::string::npos)visible_models(out,"MainUI.BattlePassLevelExpPopup",[](std::ostringstream &s,void *o){
         add_button(s,o,"btn_ok","confirm");
+        s<<",\"confirmReachable\":"<<(control_reachable(button_field(o,"btn_ok"))?"true":"false");
     });
     if(paths.find("BattleResult")!=std::string::npos)visible_models(out,"MainUI.BattleResultUIPanel",[](std::ostringstream &s,void *o){
         void *result=get_ref(existing_singleton("GlobalGameManager"),"GetStageResult","StageResultData");
@@ -705,7 +707,7 @@ std::string capture_models(const std::string &paths) {
             int32_t count=0,total=0,maximum=0;
             if(formation_number(participants,"tmp_total",total)&&total>0&&
                get_int(data,"GetParticipantCountForLabel",maximum)&&maximum==total&&
-               formation_number(participants,"tmp_count",count,total)&&count<=total)
+               formation_number(participants,"tmp_count",count,total))
                 s<<",\"selectedCount\":"<<count;
             void *start=button_field(enter,"_gameStartButton");bool enabled=false;
             if(start&&visible(start)&&api.value(interactable,start,enabled)) {
@@ -718,6 +720,8 @@ std::string capture_models(const std::string &paths) {
                 add_get_bool(s,data,"IsConfirmClickable","canStart");
             }
         }
+        // Preserve over-limit counts too: importing a seven-person roster into a
+        // six-person stage must allow the planner to deselect the extra member.
         // Reinforcement battles distinguish active front-line slots from total selectable members.
         add_get_int(s,data,"GetParticipantCount","activeMaximum");
         add_get_int(s,data,"GetParticipantCountForLabel","maximum");

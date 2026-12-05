@@ -17,10 +17,10 @@ internal object CruiseMirrorScenes {
         val signature="${popup.optInt("instance")}:${popup.getInt("index")}:${popup.optString("name")}"
         val previous=s.optJSONObject("giftNoticeState")
         if(previous?.optString("signature")!=signature) {
-            s.put("giftNoticeState",JSONObject().put("signature",signature).put("at",now).put("generation",f.generation))
+            s.put("giftNoticeState",JSONObject().put("signature",signature).put("at",now).put("frameAt",f.elapsed).put("generation",f.generation))
             s.remove("planNavigation");return null
         }
-        if(f.generation<=previous.optLong("generation")||now-previous.optLong("at")<1200)return null
+        if(f.elapsed<=previous.optLong("frameAt",previous.optLong("at"))&&f.generation<=previous.optLong("generation")||now-previous.optLong("at")<1200)return null
         if(s.optInt("giftNotices")>=128)return CruisePlanRunner.stop(s,"饰品提示过多，已暂停")
         val action=CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,popup,"close"),"确认获得饰品",now,"plan_notice")
         if(action!=null)s.put("giftNotices",s.optInt("giftNotices")+1)
@@ -47,11 +47,11 @@ internal object CruiseMirrorScenes {
             ":"+controller.optBoolean("resultVisible")+":"+(skip?.id?:0)+
             ":"+f.controls.filter{it.role in setOf("event_continue","event_dialogue","event_result_dialogue")}.joinToString("|"){it.id.toString()+it.role+it.labels.joinToString()}
         if(s.optString("eventState")!=signature) {
-            s.put("eventState",signature).put("eventSince",now).put("eventGeneration",f.generation)
+            s.put("eventState",signature).put("eventSince",now).put("eventGeneration",f.generation).put("eventFrameAt",f.elapsed)
             s.remove("planWait")
             s.remove("planNavigation");return null
         }
-        if(f.generation<=s.optLong("eventGeneration")||now-s.optLong("eventSince")<1200)return null
+        if(f.elapsed<=s.optLong("eventFrameAt",s.optLong("eventSince"))&&f.generation<=s.optLong("eventGeneration")||now-s.optLong("eventSince")<1200)return null
         f.controls.singleOrNull{it.role=="event_continue"}?.let {
             return CruisePlanRunner.send(s,f,it,"继续事件结果",now)
         }

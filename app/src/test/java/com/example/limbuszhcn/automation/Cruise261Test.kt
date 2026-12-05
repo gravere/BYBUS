@@ -48,23 +48,20 @@ class Cruise261Test {
             assertEquals(125,result.getInt("importance"))
         } finally { root.deleteRecursively() }
     }
-    @Test fun openingClosesBlockingDescriptionBeforeNextGiftAndBeforeConfirming() {
-        val gifts=JSONArray((0..2).map{JSONObject().put("index",it).put("gift",901+it).put("selected",it==0).put("select",it+1)})
-        gifts.getJSONObject(0).put("descriptionVisible",true)
-        val panel=JSONObject().put("keyword","Combustion").put("maximum",3).put("gifts",gifts).put("dismissDescription",4).put("confirm",5)
-        val controls=(1..5).map{CruiseControl(it,"UI/$it",emptyList(),100.0,100.0,role=if(it==4)"opening_dismiss" else "")}
-        val frame=CruiseFrame(7,4,3000,1200,800,controls,"opening",JSONObject())
-        val state=JSONObject().put("status","running")
-        val strategy=MirrorStrategy(system=MirrorSystem.Burn)
-        assertEquals("plan_opening_dismiss",CruiseTeamChoices.opening(state,frame,panel,strategy,3000)?.purpose)
-        assertNull(CruiseTeamChoices.opening(state,frame,panel,strategy,3500))
-        gifts.getJSONObject(0).put("descriptionVisible",false)
-        assertEquals(2,CruiseTeamChoices.opening(state,frame.copy(generation=5),panel,strategy,4000)?.control?.id)
-        gifts.getJSONObject(1).put("selected",true).put("descriptionVisible",true)
-        assertEquals(4,CruiseTeamChoices.opening(state,frame.copy(generation=6),panel,strategy,5000)?.control?.id)
-        gifts.getJSONObject(1).put("descriptionVisible",false)
-        gifts.getJSONObject(2).put("selected",true)
-        assertEquals(5,CruiseTeamChoices.opening(state,frame.copy(generation=7),panel,strategy,6000)?.control?.id)
+    @Test fun inlineGiftDescriptionsNeverBlockSelectionOrConfirmation() {
+        for(limit in 1..3) {
+            val gifts=JSONArray((0..2).map{JSONObject().put("index",it).put("gift",901+it)
+                .put("selected",false).put("select",it+1).put("descriptionVisible",true)})
+            val panel=JSONObject().put("keyword","Combustion").put("maximum",limit).put("gifts",gifts).put("confirm",5)
+            val controls=(1..5).map{CruiseControl(it,"UI/$it",emptyList(),100.0,100.0)}
+            val frame=CruiseFrame(7,4,3000,1200,800,controls,"opening",JSONObject())
+            val state=JSONObject().put("status","running")
+            for(i in 0 until limit) {
+                assertEquals(i+1,CruiseTeamChoices.opening(state,frame,panel,MirrorStrategy(),3000+i*1000L)?.control?.id)
+                gifts.getJSONObject(i).put("selected",true)
+            }
+            assertEquals(5,CruiseTeamChoices.opening(state,frame,panel,MirrorStrategy(),7000)?.control?.id)
+        }
     }
     @Test fun bindingTargetsOnlyHostGuestSlots() {
         assertEquals(0,CruiseProcessTarget.slot("host","host:p0"))

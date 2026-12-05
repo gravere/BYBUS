@@ -544,6 +544,23 @@ bool owned_by(void *component,void *owner) {
 }
 void publish(const std::string &text) {std::lock_guard<std::mutex> guard(result_lock);result=text;}
 
+// Only a handful of dismissal controls need a foreground check. Active hierarchy
+// alone includes panels underneath popups. This reads EventSystem; it sends no input.
+bool control_reachable(void *button) {
+    if(!button||!visible(button))return false;
+    for(float x:{.5f,.25f,.75f}) {
+        Vector2 point{};bool centered=false;std::string hit;
+        if(position(button,point,centered,x,.5f)&&centered&&hit_test(button,point,hit))return true;
+    }
+    return false;
+}
+bool navigation_close_name(const std::string &name) {
+    for(const char *v:{"\"[Button]Back\"","\"[Button]Close\"","\"[Button]Cancel\"",
+            "\"Button_Back\"","\"Button_Close\"","\"BackButton\"","\"CloseButton\"",
+            "\"btn_cancel\"","\"btn_close\"","\"btn_back\""})if(name==v)return true;
+    return false;
+}
+
 #include "LimbusAutomationModels.inc"
 #include "LimbusAutomationDefense.inc"
 #include "LimbusAutomationEgo.inc"
@@ -586,6 +603,7 @@ void capture() {
     // with many loaded objects. Keep the bounded walk separate and expose both timings.
     const int64_t walking_started=millis();
     int64_t hit_test_ms=0;
+    int navigation_checks=0;
     auto emit=[&](void *button,bool enabled,const char *role="",void *geometry=nullptr,void *input_owner=nullptr) {
         if(!button||!visible(button))return;
         int32_t id=0;if(!api.value(instance_id,button,id))return;
@@ -602,6 +620,10 @@ void capture() {
             <<",\"role\":"<<quote(role)<<",\"path\":"<<control_path<<",\"labels\":"<<(ego_hold?"[]":labels(geometry?geometry:button))
             <<",\"located\":"<<(located?"true":"false")<<",\"centered\":"<<(centered?"true":"false");
         if(ego_hold)json<<",\"inputOwnerType\":"<<quote(input_owner?api.type(api.class_type(api.object_class(input_owner))):"");
+        if(enabled&&navigation_checks<8&&navigation_close_name(managed_json(api.call(get_name,button),96))) {
+            ++navigation_checks;
+            json<<",\"navigationReachable\":"<<(enabled&&control_reachable(button)?"true":"false");
+        }
         if(id==hit_target) {
             const auto hit_started=millis();
             std::string hit_path="[]",centre_hit_path="[]",hit_types="[]";int samples=0;
@@ -782,18 +804,6 @@ void capture() {
             void *trigger=model_field(portrait,"_trigger","UnityEngine.EventSystems.EventTrigger");
             if(trigger&&owned_by(trigger,portrait)&&api.value(behaviour_enabled,trigger,enabled))
                 emit(trigger,enabled,"shop_personality",portrait,trigger);
-        }
-    }
-    if(visible_paths.find("SelectEgoGift")!=std::string::npos) {
-        auto panels=objects(api.klass("MainUI.SelectEgoGiftCategorySetUIPanel"));Root hold(panels);
-        if(hold.valid()&&length(panels)<=4)for(int i=0;i<length(panels);++i) {
-            void *panel=element(panels,i);if(!panel||!visible(panel))continue;
-            void *items=list_field(panel,"_egoGiftDescriptionItems","EgoGiftUIWithDescriptionObject");int32_t count=0;
-            if(get_int(items,"get_Count",count)&&count>0&&count<=12)for(int32_t j=0;j<count;++j) {
-                void *gift=formation_item(items,j,"EgoGiftUIWithDescriptionObject");
-                void *desc=ref_field(gift,"_descObject","UnityEngine.GameObject");bool shown=false;
-                if(desc&&api.value(active,desc,shown)&&shown){emit(panel,true,"opening_dismiss");break;}
-            }
         }
     }
     if(visible_paths.find("ObservationEgoGift")!=std::string::npos) {

@@ -55,7 +55,18 @@ internal object CruiseDiagnostics {
             "selectedCount wantedCount maximum cost remaining quotedBalance inventoryBalance tableCost",
             "fresh canObserve starlightReadable costReadable remainingReadable"))
         out.put("observationTransaction",select(task?.optJSONObject("observationTx"),"pid at cost before ledgerBefore","acquired","phase"))
+        out.put("formation",select(task?.optJSONObject("formationCheck"),"maximum activeMaximum selected dataSelected displaySelected","","dailyKind"))
+        out.put("openingDecision",select(task?.optJSONObject("openingCheck"),"maximum modelMaximum selected wanted","","action"))
+        out.put("network",select(task?.optJSONObject("popupNetwork"),"attempts failures since sentAt deliveredAt","halted leftError","phase"))
+        out.put("recovery",select(task,"recoverySteps resumeStartedAt popupAckAttempts","takeoverRequested","status"))
         val models=frame?.optJSONArray("models")
+        val rows=(0 until minOf(models?.length()?:0,512)).mapNotNull{models?.optJSONObject(it)}
+        out.put("dialogs",org.json.JSONArray(rows.filter{it.optString("type") in setOf("NetworkingUI","MainUI.TextOkUIPopup",
+            "MainUI.MinimalTextOkUIPopup","MainUI.AlarmUIPopup","GlobalPopupUI","MainUI.BattleResult.PlayerLevelUpUIPopup","MainUI.BattlePassLevelExpPopup")}
+            .take(8).map{select(it,"instance confirm cancel retry update","errorActive connecting reportActive autoQuit retryEnabled retryReachable updateReachable confirmReachable cancelReachable hasConfirmAction","type")}))
+        rows.singleOrNull{it.optString("type")=="MainUI.FormationUIPanel"}?.let {
+            out.put("liveFormation",select(it,"maximum activeMaximum selectedCount dataSelectedCount cachedSelectedCount","canStart battle mirrorFormation","dailyKind"))
+        }
         val opening=(0 until minOf(models?.length()?:0,512)).mapNotNull{models?.optJSONObject(it)}
             .singleOrNull{it.optString("type")=="MainUI.SelectEgoGiftCategorySetUIPanel"}
         opening?.let { panel ->

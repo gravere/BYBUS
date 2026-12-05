@@ -60,10 +60,12 @@ internal object CruiseTeamChoices {
         if(s.optString("openingSelection")!=signature){s.put("openingSelection",signature);s.remove("planNavigation")}
         val change=items.firstOrNull{it.optBoolean("selected")&&it.optInt("index") !in wantedItems}
             ?:ordered.firstOrNull{!it.optBoolean("selected")&&it.optInt("index") in wantedItems}
-        if(items.any{it.optBoolean("descriptionVisible")})return CruisePlanRunner.send(s,f,
-            CruisePlanRunner.button(f,panel,"dismissDescription")?.takeIf{it.role=="opening_dismiss"},
-            "收起饰品说明",now,"plan_opening_dismiss")
-        if(s.optJSONObject("planNavigation")?.optInt("id")==panel.optInt("dismissDescription",0))s.remove("planNavigation")
+        // _descObject is the inline text on each gift row, not a modal. Its presence
+        // must never block selection. Actual EgoGiftPopup overlays are closed by
+        // CruiseMirrorScenes before this reconciler is called; inputs still raycast.
+        s.put("openingCheck",JSONObject().put("maximum",maximum).put("modelMaximum",modelMaximum)
+            .put("selected",items.count{it.optBoolean("selected")}).put("wanted",wantedItems.size)
+            .put("action",if(change!=null)"select" else "confirm"))
         if(change!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,change,"select"),"选择开局饰品",now)
         return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,panel,"confirm"),"确认开局饰品",now)
     }

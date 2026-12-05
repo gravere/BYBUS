@@ -16,6 +16,7 @@ internal object CruisePopups {
         (0 until a.length()).mapNotNull(a::optJSONObject)
     }.orEmpty()
     private fun button(f: CruiseFrame, m: JSONObject, key: String) = CruisePlanRunner.button(f, m, key)
+    private fun reachable(m:JSONObject,key:String)=!m.has(key+"Reachable")||m.optBoolean(key+"Reachable")
     private fun signature(f: CruiseFrame, m: JSONObject) =
         "${f.pid}:${m.optString("type")}:${m.optInt("instance")}:${m.optString("description")}:${m.optString("confirmMethod")}".take(1600)
 
@@ -28,17 +29,23 @@ internal object CruisePopups {
         val all = models(f)
         CruiseWaitClock.observe(s, all.any { it.optString("type")=="NetworkingUI" &&
             (it.optBoolean("errorActive") || it.optBoolean("connecting")) }, now)
-        val dialogs = all.filter { it.optString("type") in generic + informational }
+        // Visible-in-hierarchy dialogs can be underneath NetworkingUI. The topmost
+        // retry button is established by Unity's real raycast, not translated words.
+        if(all.any{it.optString("type")=="NetworkingUI"&&it.optBoolean("errorActive")&&it.optBoolean("retryReachable")})
+            return network(s,f,all,now)
+        val dialogs = all.filter { it.optString("type") in generic + informational &&
+            (reachable(it,"confirm")||it.optInt("cancel")!=0&&reachable(it,"cancel")) }
         // Task-specific confirmations still belong to their resource/selection reconciler.
         val interrupts = dialogs.filterNot { ownedByTask(s, f, it) }
         if (interrupts.isNotEmpty()) {
-            val m = interrupts.singleOrNull() ?: return wait(s, now, "有多个提示，请在游戏中确认")
+            val m = interrupts.filter{it.optBoolean("confirmReachable")||it.optBoolean("cancelReachable")}.singleOrNull()
+                ?:interrupts.singleOrNull() ?: return wait(s, now, "等待前台提示就绪")
             val key = signature(f, m)
             s.put("popupLast", JSONObject().put("type", m.optString("type")).put("title", m.optString("title").take(160))
                 .put("description", m.optString("description").take(1024)).put("pid", f.pid))
             if (s.optString("popupKey") != key) {
                 s.put("popupKey", key).put("popupSeenAt", now)
-                s.remove("popupAck"); s.remove("popupInputRetries")
+                s.remove("popupAck"); s.remove("popupInputRetries");s.remove("popupAckAttempts")
             }
             val level = m.optString("descriptionId") in levelDescriptions || m.optString("confirmDeclaringType").let {
                 it == "LimbusCompany.WarningUILibs.WarningStageRecommendLevel" ||
@@ -46,13 +53,20 @@ internal object CruisePopups {
             } && m.optString("confirmMethod").startsWith("<OpenStageRecommendLevelAlramPopup>")
             val plain = m.optString("type") in informational ||
                 m.has("hasConfirmAction") && !m.getBoolean("hasConfirmAction") && m.optInt("cancel") == 0
-            if (level || plain) {
-                val c = button(f, m, "confirm") ?: return wait(s, now, "等待提示按钮就绪")
+            val dismiss = if(level||plain)"confirm" else "cancel"
+            if (level || plain || m.optInt("cancel")!=0 && reachable(m,"cancel")) {
+                val c = button(f, m, dismiss)?.takeIf{reachable(m,dismiss)} ?: return wait(s, now, "等待提示按钮就绪")
                 val sent = s.optJSONObject("popupAck")
-                if (sent != null) return wait(s, now, "提示尚未关闭，已暂停")
+                if (sent != null) {
+                    if(now-sent.optLong("at")<8000||f.elapsed<=sent.optLong("at")) {
+                        s.put("label","等待提示关闭");return Decision(true)
+                    }
+                    if(s.optInt("popupAckAttempts")>=3)return stop(s,"提示连续三次未响应，已暂停")
+                }
                 s.remove("popupWaitAt")
                 s.put("popupAck", JSONObject().put("key", key).put("at", now))
-                    .put("label", if (level) "确认等级提醒" else "确认游戏提示")
+                    .put("popupAckAttempts",s.optInt("popupAckAttempts")+1)
+                    .put("label", if (level) "确认等级提醒" else if(dismiss=="cancel")"关闭非任务提示" else "确认游戏提示")
                 return Decision(true, CruiseBattle.Action(c, ACK))
             }
             // A single OK button may still buy, abandon, log out or accept an agreement.
@@ -62,7 +76,7 @@ internal object CruisePopups {
             else s.put("label", "正在识别游戏提示")
             return Decision(true)
         }
-        for (k in listOf("popupKey", "popupSeenAt", "popupAck", "popupWaitAt", "popupInputRetries")) s.remove(k)
+        for (k in listOf("popupKey", "popupSeenAt", "popupAck", "popupWaitAt", "popupInputRetries","popupAckAttempts")) s.remove(k)
         if (CruiseNotices.present(f)) return Decision(true, CruiseNotices.next(s, f, now))
         CruiseNotices.cleared(s, now)
         return network(s, f, all, now)
@@ -77,6 +91,7 @@ internal object CruisePopups {
                 CruisePlanRunner.data(f, "MainUI.MirrorDungeonRewardPopup_Season4").any { it.optInt("instance") == owner })) return true
         // Exact button references from typed panels, never just a visible shop behind an alert.
         return CruisePlanRunner.data(f, "Dungeon.Shop.MirrorDungeonShopUIController").any { it.optInt("confirm") == id } ||
+            CruisePlanRunner.data(f,"MirrorDungeonStartBuffCardUIPanel").any{it.optInt("purchaseConfirm")==id} ||
             CruisePlanRunner.data(f, "MainUI.ObservationEgoGiftUI").any {
                 it.optInt("purchaseConfirm") == id || it.optInt("cancelConfirm") == id
             } ||
@@ -108,11 +123,14 @@ internal object CruisePopups {
         }
         n.remove("clearAt"); n.remove("clearFrame")
         s.put("popupLast", JSONObject().put("type", "NetworkingUI").put("description", m?.optString("description").orEmpty().take(1024)))
-        if (m?.optBoolean("autoQuit") == true || m?.optInt("update", 0) != 0 || m?.optBoolean("reportActive") == true)
+        if (m?.optBoolean("autoQuit") == true || m?.optInt("update", 0) != 0 && reachable(m,"update") ||
+            m?.optBoolean("reportActive") == true && m.optBoolean("retryReachable")!=true)
             return stop(s, "游戏要求更新或处理错误，已暂停")
         if (n.optBoolean("halted")) return stop(s, "重连连续失败 ${n.optInt("failures")} 次，已暂停")
-        val c = m?.let { button(f, it, "retry") }
-        if (connecting || !error || c == null) {
+        val c = m?.let { button(f, it, "retry")?.takeIf{_->reachable(m,"retry")} }
+        // Some builds keep the connecting spinner active beneath the error. A
+        // reachable retry owns input and must not wait on that stale spinner.
+        if (connecting && m?.optBoolean("retryReachable")!=true || !error || c == null) {
             n.put("leftError", true)
             s.put("label", "等待网络恢复")
             if (now - n.optLong("sentAt", n.optLong("since", now)) > 120_000)
@@ -191,7 +209,7 @@ internal object CruisePopups {
     }
 
     fun resumed(s: JSONObject, now: Long) {
-        for (k in listOf("popupAck", "popupWaitAt", "popupKey", "popupSeenAt", "popupInputRetries", "networkInputRetries", "popupBlockedAt", "popupPaused")) s.remove(k)
+        for (k in listOf("popupAck", "popupWaitAt", "popupKey", "popupSeenAt", "popupInputRetries", "networkInputRetries", "popupBlockedAt", "popupPaused","popupAckAttempts")) s.remove(k)
         // The user's explicit Continue starts a new retry budget after the limit, not a service restart.
         if (s.optJSONObject("popupNetwork")?.optBoolean("halted") == true) s.remove("popupNetwork")
         else s.optJSONObject("popupNetwork")?.let {

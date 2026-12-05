@@ -296,8 +296,7 @@ internal object CruisePlanRunner {
 
     internal fun goHome(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
         val energyClose=f.controls.filter{it.path.contains("PurchaseEnkephalinUIPopup")&&it.path.endsWith("/[Button]Cancel")}.singleOrNull()
-        val close=energyClose?:f.controls.filter {CruiseNavigation.reversible(it.path) &&
-            (it.path.endsWith("/[Button]Back")||it.path.endsWith("/Button_Back")||it.path.endsWith("/[Button]Cancel")||it.path.endsWith("/Button_Close")||it.path.endsWith("/[Button]Close")||it.path.endsWith("/btn_cancel"))}.singleOrNull()
+        val close=energyClose?:CruiseNavigation.close(f)
         val home=f.controls.filter{it.path.endsWith("/[Script]LowerMenuButtonSlot")}.singleOrNull()
         val target=close?:home
         return if(target!=null)action(s,f,target,"返回首页",now) else waitOrPause(s,now,"等待首页入口")
