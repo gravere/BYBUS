@@ -171,6 +171,24 @@ class CruisePopupsTest {
             assertEquals("paused",t.getString("status"))
         }
     }
+    @Test fun reportAndUpdateCanOwnTheScreenWithoutTheErrorRoot() {
+        for(m in listOf(net(false).put("reportActive",true), net(false).put("update",8).put("updateReachable",true))) {
+            val s=state();val f=frame(1000,m)
+            assertTrue(CruisePopups.present(f))
+            val d=CruisePopups.next(s,f,1000)
+            assertTrue(d.handled);assertNull(d.action);assertEquals("paused",s.getString("status"))
+        }
+        val pooled=frame(1000,net(false).put("update",8).put("updateReachable",false).put("autoQuit",true))
+        assertFalse(CruisePopups.present(pooled))
+        assertFalse(CruisePopups.next(state(),pooled,1000).handled)
+    }
+    @Test fun aNetworkRetryThatIsMissingFromTheFrameCannotStarveAReachableAlert() {
+        val network=net().put("retryReachable",true)
+        val message=popup("GlobalPopupUI").put("confirm",8).put("confirmReachable",true)
+        val d=CruisePopups.next(state(),frame(1000,network,message,enabled=false),1000)
+        assertEquals(CruisePopups.ACK,d.action?.purpose)
+        assertEquals(8,d.action?.control?.id)
+    }
     @Test fun rejectedTapDoesNotConsumeNetworkRetryBudgetAndInputRetriesAreBounded() {
         val s=state()
         repeat(4) { i->

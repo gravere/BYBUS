@@ -11,6 +11,29 @@ inline bool description(const char *field) {
     return f=="desc"||f=="description"||f=="simpleDesc"||f=="rawDesc"||f=="behaveDesc"||
         f=="eventDesc"||f=="subDesc"||f=="successDesc"||f=="failureDesc";
 }
+// The live JVM pairer has already proved this exact enriched leaf against the
+// current original resource. A raw leaf or a different scope is never upgraded here.
+template<class Table>
+bool is_proved_live_skill(const std::string &id,const char *field,const std::string &source,const Table &models) {
+    if (!field || std::string(field)!="desc" || id.compare(0,7,"@skill:")!=0 ||
+        source.empty() || source.size()>256) return false;
+    const auto witness=models.find("@legacy-skill-proof:"+id+'\x1f'+field);
+    return witness!=models.end() && witness->second==source;
+}
+// The index marker can only come from an exact source/target/structure pairing.
+// Live typed models must additionally prove that the pairing matches their
+// current release; stale index entries must not override a changed release.
+template<class Contexts, class Models>
+std::string proved_skill_pair(const std::string &id,const char *field,const std::string &source,
+                              const Contexts &contexts,const Models &models,bool live) {
+    if (!field || std::string(field)!="desc" || id.compare(0,7,"@skill:")!=0 ||
+        source.empty() || source.size()>256) return {};
+    const auto scope=id+'\x1f'+field;
+    auto exact=contexts.find("@legacy-skill-paired:"+scope+'\x1f'+source);
+    if (exact==contexts.end()) return {};
+    if (live && !is_proved_live_skill(id,field,std::string(exact->second),models)) return {};
+    return std::string(exact->second);
+}
 // Only restore glossary IDs proved by this exact source field. Never infer a
 // buff from a Chinese substring or use another skill's description as evidence.
 template<class Table>

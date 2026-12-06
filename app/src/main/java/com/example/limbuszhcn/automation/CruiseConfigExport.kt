@@ -41,7 +41,7 @@ internal object CruiseConfigExport {
         val warnings=mutableListOf<String>()
         if(!aalc) {
             // Older importers clamp adversity to 15. Schema 3 prevents silently weakening a full run.
-            val version=if(plan.battleOptions.egoRules.isNotEmpty()||plan.battleOptions.accelerateEgo||plan.strategy.fusionGoals.isNotEmpty())7 else if(plan.expSkip>0||plan.threadSkip>0||plan.strategy.selectedSystems.size>1)6 else if(plan.strategy.shop.skillPersonalities!=null)5 else if(plan.floorConstraints!=null)4 else if(plan.constraintTarget()>15||plan.strategy.manualStartBuffs)3 else if(plan.strategy.shop.usesSpecificRules())2 else 1
+            val version=if(plan.battleOptions.egoRules.any{it.ignoreSanityThreshold})8 else if(plan.battleOptions.egoRules.isNotEmpty()||plan.battleOptions.accelerateEgo||plan.strategy.fusionGoals.isNotEmpty())7 else if(plan.expSkip>0||plan.threadSkip>0||plan.strategy.selectedSystems.size>1)6 else if(plan.strategy.shop.skillPersonalities!=null)5 else if(plan.floorConstraints!=null)4 else if(plan.constraintTarget()>15||plan.strategy.manualStartBuffs)3 else if(plan.strategy.shop.usesSpecificRules())2 else 1
             val root=JSONObject().put("format","bybus-cruise").put("version",version).put("name",profile.name)
                 .put("team",team).put("plan",plan.json()).put("policy",policy)
             if(profile.remark.isNotEmpty())root.put("remark",CruiseTeamLabels.normalize(profile.remark))
@@ -112,7 +112,7 @@ internal object CruiseConfigExport {
         "skill_replacement skill_replacement_select skill_replacement_mode ignore_shop max_keyword_refresh max_normal_refresh remark_name "+
         "use_custom_theme_pack_weight custom_theme_pack_weight use_team_code team_code").split(' ').toSet()
     fun read(root:JSONObject):AalcImportResult {
-        require(root.optString("format")=="bybus-cruise"&&root.optInt("version") in 1..7){"巡航配置版本不支持，请更新 BYBUS"}
+        require(root.optString("format")=="bybus-cruise"&&root.optInt("version") in 1..8){"巡航配置版本不支持，请更新 BYBUS"}
         val plan=CruisePlanSettings.parse(root.getJSONObject("plan"));plan.plan()
         val policy=root.optString("policy","winrate");require(policy in setOf("winrate","damage"))
         val incoming=root.getJSONObject("team")

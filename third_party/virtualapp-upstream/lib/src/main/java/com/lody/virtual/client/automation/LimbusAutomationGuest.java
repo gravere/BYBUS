@@ -218,6 +218,9 @@ public final class LimbusAutomationGuest {
             }
             synchronized (LimbusAutomationGuest.class) {
                 if (id != activityGeneration || foreground.get() == null) return;
+                if(changed && "observing".equals(json.optString("status")) && !json.optBoolean("truncated")) {
+                    try { saveMirrorGiftRegistry(dir,json); } catch(Exception ignored) { /* QA cache, not input state */ }
+                }
                 json.put("focused", foreground.get().hasWindowFocus());
                 json.put("teamCodeEditor",teamCodeEditor);
                 json.put("privateDisplay",LimbusCruiseDisplay.owns(foreground.get()));
@@ -701,6 +704,54 @@ public final class LimbusAutomationGuest {
         writeFile(dir,"inventory.json",new JSONObject().put("schema",1).put("capturedAt",System.currentTimeMillis())
             .put("inventory",inventory).toString());
         savedInventory=content;
+    }
+    private static final String MIRROR_GIFT_REGISTRY="mirror-gift-registry.json";
+    private static final java.util.Set<String> GIFT_KEYWORDS=new java.util.HashSet<>(java.util.Arrays.asList(
+            "None","Combustion","Laceration","Vibration","Burst","Sinking","Breath","Charge","Slash","Penetrate","Hit","Random"));
+    private static String savedMirrorRegistry;
+    private static int rawGiftInt(JSONObject value,String key) { return rawGiftInt(value.opt(key)); }
+    private static int rawGiftInt(Object value) {
+        if(value instanceof Integer)return (Integer)value;
+        if(value instanceof Long && (Long)value>=Integer.MIN_VALUE && (Long)value<=Integer.MAX_VALUE)
+            return ((Long)value).intValue();
+        return -1;
+    }
+    private static void saveMirrorGiftRegistry(File dir,JSONObject frame) throws Exception {
+        int pid=android.os.Process.myPid();
+        long captured=frame.optLong("capturedElapsed",-1);
+        long age=SystemClock.elapsedRealtime()-captured;
+        if(rawGiftInt(frame,"pid")!=pid||captured<=0||age<0||age>2000)return;
+        JSONArray models=frame.optJSONArray("models");
+        JSONObject registry=null;
+        if(models==null||models.length()>512)return;
+        for(int i=0;i<models.length();i++) {
+            JSONObject candidate=models.optJSONObject(i);
+            if(candidate!=null&&"Cruise.RawMirrorGiftRegistry".equals(candidate.optString("type"))) {
+                if(registry!=null)return;
+                registry=candidate;
+            }
+        }
+        if(registry==null||!"raw".equals(registry.optString("status")))return;
+        int dungeon=rawGiftInt(registry,"dungeon"),count=rawGiftInt(registry,"count");
+        JSONArray rows=registry.optJSONArray("rows");
+        if(dungeon<=0||count<1||count>1500||rawGiftInt(registry,"scanned")!=count||rows==null||rows.length()!=count)return;
+        String content=rows.toString();
+        if(content.length()>64*1024)return;
+        String identity=pid+":"+dungeon+":"+content;
+        if(identity.equals(savedMirrorRegistry)&&new File(dir,MIRROR_GIFT_REGISTRY).isFile())return;
+        int previous=0;
+        for(int i=0;i<count;i++) {
+            JSONArray row=rows.optJSONArray(i);
+            if(row==null||row.length()!=4)return;
+            int id=rawGiftInt(row.opt(0)),tier=rawGiftInt(row.opt(1));
+            if(id<=previous||tier<0||tier>64||!GIFT_KEYWORDS.contains(row.opt(2))||!(row.opt(3) instanceof Boolean))return;
+            previous=id;
+        }
+        JSONObject clean=new JSONObject().put("type","Cruise.RawMirrorGiftRegistry").put("status","raw")
+            .put("dungeon",dungeon).put("count",count).put("scanned",count).put("rows",rows);
+        writeFile(dir,MIRROR_GIFT_REGISTRY,new JSONObject().put("schema",1).put("pid",pid)
+            .put("capturedElapsed",captured).put("registry",clean).toString());
+        savedMirrorRegistry=identity;
     }
     private static String savedFormationNames;
     private static void saveFormations(File dir,JSONObject frame) throws Exception {

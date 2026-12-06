@@ -425,22 +425,10 @@ private class VirtualAppBridge(
     }
 
     fun logGameLocalizeDiagnostics(packageName: String) {
-        val root = localizeRoot(packageName)
-        val remoteList = root.resolve("RemoteLocalizeFileList.json")
-        val locales = listOf("jp", "en", "kr").joinToString(" ") { locale ->
-            val archive = root.resolve("localize_$locale.zip")
-            val directory = root.resolve(locale)
-            val pending = root.resolve("Temp/LocalizeTemp_$locale/LocalizeTemp_$locale")
-            "$locale.zip=${archive.exists()}:${archive.length()} " +
-                "$locale.dir=${directory.exists()}:${directory.listFiles()?.size ?: -1} " +
-                "$locale.pending=${pending.exists()}:${pending.listFiles()?.size ?: -1}"
+        runCatching {
+            com.example.limbuszhcn.PersistentDiagnosticLog.info(TAG,
+                "localize launch sources "+containerLocalizeEvidence(localizeRoot(packageName)))
         }
-        Log.i(
-            TAG,
-            "localize diagnostics root=${root.absolutePath} rootExists=${root.exists()} " +
-                "remoteList=${remoteList.exists()}:${remoteList.length()} " +
-                locales
-        )
     }
 
     fun installNativeLibraries(packageName: String, apkPaths: List<String>): Int {

@@ -90,6 +90,20 @@ class CruiseDefenseTest {
         assertNull(CruiseBattle.next(s,targetingFrame(generation=4),3000)) // Never replay the target click.
         assertEquals("start",CruiseBattle.next(s,frame(defense=true,equipped=true),3200)?.purpose)
     }
+    @Test fun pendingCounterCanSelectOriginalTargetWhileDefenseButtonIsHidden(){
+        val s=state(CruiseBattleOptions(true))
+        assertEquals(4,CruiseBattle.next(s,targetingFrame(),1000)?.control?.id)
+        delivered(s,"battle_defense")
+        fun selector(generation:Long):CruiseFrame = targetingFrame(target=0,generation=generation).let {
+            it.copy(controls=it.controls.filterNot { control -> control.id==4 })
+        }
+        assertNull(CruiseBattle.next(s,selector(2),2000))
+        assertEquals("running",s.getString("status")) // The old pending selector is not actionable.
+        assertEquals(9,CruiseBattle.next(s,selector(3),2200)?.control?.id)
+        delivered(s,"battle_defense",2200)
+        assertNull(CruiseBattle.next(s,selector(4),3000)) // Do not resend the target click.
+        assertEquals("running",s.getString("status"))
+    }
     @Test fun unknownOrAmbiguousTargetDoesNotChooseAnotherEnemy(){
         val s=state(CruiseBattleOptions(true))
         assertEquals(4,CruiseBattle.next(s,targetingFrame(target=999),1000)?.control?.id)

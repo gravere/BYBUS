@@ -26,6 +26,33 @@ internal object CruiseDiagnostics {
         return out
     }
 
+    private fun formationCatalogue(rows:org.json.JSONArray?):JSONObject {
+        val count=rows?.length()?:0
+        val out=JSONObject().put("present",rows!=null).put("count",count)
+            .put("namesReady",(0 until minOf(count,40)).count{rows?.optJSONObject(it)?.optBoolean("namesReady")==true})
+        if(count !in 1..40)return out
+        var malformed=0;var invalidSlot=0;var emptySlot=0;var missingCode=0
+        var unrecognizedCode=0;var inactiveRoster=0;var eligible=0;var duplicateEligible=0
+        val slots=HashSet<Int>()
+        for(i in 0 until count) {
+            val row=rows?.optJSONObject(i)
+            if(row==null){malformed++;continue}
+            val slot=row.optInt("id",-1)
+            if(slot !in 0..39){invalidSlot++;continue}
+            if(row.optBoolean("empty")&&!row.optBoolean("current")){emptySlot++;continue}
+            val code=row.optString("code")
+            if(code.isBlank()){missingCode++;continue}
+            val formation=(FormationCode.read(code) as? FormationRead.Known)?.formation
+            if(formation==null){unrecognizedCode++;continue}
+            if(formation.active.isEmpty()){inactiveRoster++;continue}
+            eligible++
+            if(!slots.add(slot))duplicateEligible++
+        }
+        return out.put("malformedRows",malformed).put("invalidSlots",invalidSlot).put("emptySlots",emptySlot)
+            .put("missingCodes",missingCode).put("unrecognizedCodes",unrecognizedCode)
+            .put("inactiveRosters",inactiveRoster).put("eligible",eligible).put("duplicateEligible",duplicateEligible)
+    }
+
     fun snapshot(task:JSONObject?,frame:JSONObject?,window:JSONObject?,receipt:JSONObject?,now:Long):JSONObject {
         val out=JSONObject().put("schema",2).put("collectedElapsed",now)
             .put("task",select(task,"startedAt updatedAt planStep completedInStep mirrorFloor mirrorFloors turns",
@@ -62,6 +89,7 @@ internal object CruiseDiagnostics {
         out.put("recovery",select(task,"recoverySteps resumeStartedAt popupAckAttempts","takeoverRequested","status"))
         val models=frame?.optJSONArray("models")
         val rows=(0 until minOf(models?.length()?:0,512)).mapNotNull{models?.optJSONObject(it)}
+        CruiseMailDiagnostics.capture(task,rows,controls)?.let{out.put("mailbox",it)}
         out.put("dungeonStarlight",select(rows.singleOrNull{it.optString("type")=="Cruise.MirrorSave"},
             "totalStarlight ownedStarlight reservedStarlight observationConsumed","running"))
         out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation price before from to currencySwitchAt",
@@ -81,11 +109,20 @@ internal object CruiseDiagnostics {
         out.put("localization",select(rows.singleOrNull{it.optString("type")=="Cruise.Localization"},
             "_loginUIList _errorCodeMsgList _uiList _gachaTitle _gachaNotice","remoteReady"))
         val formations=frame?.optJSONArray("formations")
-        out.put("formationCatalogue",JSONObject().put("present",formations!=null).put("count",formations?.length()?:0)
-            .put("namesReady",(0 until (formations?.length()?:0)).count{formations?.optJSONObject(it)?.optBoolean("namesReady")==true}))
+        out.put("formationCatalogue",formationCatalogue(formations))
         out.put("dialogs",org.json.JSONArray(rows.filter{it.optString("type") in setOf("NetworkingUI","MainUI.TextOkUIPopup",
             "MainUI.MinimalTextOkUIPopup","MainUI.AlarmUIPopup","GlobalPopupUI","MainUI.BattleResult.PlayerLevelUpUIPopup","MainUI.BattlePassLevelExpPopup")}
             .take(8).map{select(it,"instance confirm cancel retry update","errorActive connecting reportActive autoQuit retryEnabled retryReachable updateReachable confirmReachable cancelReachable hasConfirmAction","type")}))
+        if(rows.any{it.optString("type")=="NetworkingUI"&&it.optBoolean("errorActive")}) {
+            val retry=org.json.JSONArray()
+            for(i in 0 until minOf(controls?.length()?:0,512)) {
+                val control=controls?.optJSONObject(i)?:continue
+                if(control.optString("role")!="network_retry")continue
+                if(retry.length()==4)break
+                retry.put(select(control,"id hitSamples","enabled located centered navigationReachable hittable","role"))
+            }
+            out.put("networkRetryControls",retry)
+        }
         rows.singleOrNull{it.optString("type")=="MainUI.FormationUIPanel"}?.let {
             out.put("liveFormation",select(it,"maximum activeMaximum selectedCount dataSelectedCount cachedSelectedCount","canStart battle mirrorFormation","dailyKind"))
         }
@@ -98,6 +135,7 @@ internal object CruiseDiagnostics {
                 .put("selected",rows.count{it.optBoolean("selected")})
                 .put("descriptions",rows.count{it.optBoolean("descriptionVisible")}))
         }
+        CruiseGiftRegistryDiagnostics.capture(frame)?.let{out.put("rawGiftRegistry",it)}
         return out
     }
 
@@ -116,9 +154,12 @@ internal object CruiseDiagnostics {
                 if(size>512*1024)null else JSONObject(String(bytes,0,size,Charsets.UTF_8))
             }
         }.getOrNull()
-        return snapshot(read("cruise.json"),read("snapshot.json"),read("window.json"),read("input-result.json"),now)
+        val frame=read("snapshot.json")
+        val observer=read("observer.json")
+        return snapshot(read("cruise.json"),frame,read("window.json"),read("input-result.json"),now)
+            .apply { CruiseGiftRegistryDiagnostics.export(frame,read(CruiseGiftRegistryDiagnostics.CACHE_FILE),observer,now)?.let{put("rawGiftRegistry",it)} }
             .put("gate",select(read("enabled.json"),"","enabled"))
-            .put("observer",select(read("observer.json"),"pid at","nativeEnabled gatePresent gateEnabled gamePackage","event activity"))
+            .put("observer",select(observer,"pid at","nativeEnabled gatePresent gateEnabled gamePackage","event activity"))
             .put("processBinding",select(read("process-binding.json"),"pid hostPid at boundAt importance","","state errorClass"))
             .toString(2)
     }

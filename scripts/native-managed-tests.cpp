@@ -64,6 +64,7 @@ bool ensure_tmp_font() { return font_ready; }
 #include "runtime-terms-under-test.inc"
 
 // Generated from the current runtime, not a separate implementation of the algorithm.
+void append_native_metadata(const char *, const char *line);
 #include "runtime-translation-under-test.inc"
 using rich_text_one_fn = void *(*)(void *, const void *);
 using rich_text_all_fn = void *(*)(void *, bool, const void *);
@@ -124,7 +125,11 @@ const void *g_tmp_get_text_info = &tmp_get, *g_tmp_set_text_info = &tmp_set;
 bool main_thread = true;
 bool is_unity_main_thread() { return main_thread; }
 std::vector<std::string> tutorial_logs;
-void append_native_metadata(const char *, const char *line) { tutorial_logs.emplace_back(line); }
+std::vector<std::string> legacy_skill_logs;
+void append_native_metadata(const char *, const char *line) {
+    if (std::string(line).compare(0,19,"legacy_skill_route=")==0) legacy_skill_logs.emplace_back(line);
+    else tutorial_logs.emplace_back(line);
+}
 void *invoke_object_getter(const void *method, void *object) { assert(method == &tmp_get); return component_text.at(object); }
 void tmp_original(void *object, void *value, const void *method) { assert(method == &tmp_set); component_text[object] = value; }
 auto g_original_tmp_set_text = tmp_original;
@@ -323,6 +328,30 @@ int main() {
     assert(g_translated_objects.find(merged_input));
     // Identical visible source text has different names in different typed tables.
     // Stable release identity must win even after a previous pass or cache eviction.
+    // Exact paired old skill must beat its verified current raw model, without
+    // changing the choice made for unknown text, another scope or future Zero.
+    const std::string old_skill="@skill:1060201/level:2/coin:0/text:0";
+    const std::string old_source="[OnSucceedAttack] Inflict 2 Bleed";
+    const std::string old_model="[OnSucceedAttack] 使目标增加2级流血 强度";
+    const std::string old_rich="[OnSucceedAttack] 使目标增加2级[Laceration] 强度";
+    const auto old_key=old_skill+'\x1f'+"desc";
+    const auto old_witness="@legacy-skill-proof:"+old_key;
+    g_model_fields[old_key]=old_model;
+    g_model_fields[old_witness]=old_rich;
+    g_contextual_index["@legacy-skill-paired:"+old_key+'\x1f'+old_source]=old_rich;
+    g_live_resources=true;
+    assert(text(translate_managed_string(new_managed_string(old_source),old_skill,"desc"))==old_rich);
+    auto old_live=new_managed_string(old_rich);
+    assert(translate_managed_string(old_live,old_skill,"desc")==old_live);
+    assert(text(translate_managed_string(new_managed_string(old_model),old_skill,"desc"))==old_model);
+    assert(text(translate_managed_string(new_managed_string(old_source+" "),old_skill,"desc"))==old_model);
+    assert(text(translate_managed_string(new_managed_string(old_source),"@skill:unknown","desc"))==old_source);
+    g_model_fields.erase(old_witness);
+    assert(text(translate_managed_string(new_managed_string(old_source),old_skill,"desc"))==old_model);
+    g_model_fields.erase(old_key);
+    g_live_resources=false;
+    assert(text(translate_managed_string(new_managed_string(old_source),old_skill,"desc"))==old_rich);
+    assert(legacy_skill_logs.size()==3);
     g_model_fields["@skill-tag:X\x1f" "name"] = "技能特性";
     g_model_fields["@battle-keyword:X\x1f" "name"] = "战斗特性";
     for (const auto source : {"特性", "<color=red>特性</color>", "技能特性"}) {

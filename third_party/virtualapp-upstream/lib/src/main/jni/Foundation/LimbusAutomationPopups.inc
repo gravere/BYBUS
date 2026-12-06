@@ -69,8 +69,14 @@ void add_popup_confirmation(std::ostringstream &s,void *o) {
     s<<",\"confirmMethod\":"<<managed_json(get_ref(method,"get_Name","System.String"),160)
      <<",\"confirmDeclaringType\":"<<managed_json(get_ref(type,"get_FullName","System.String"),240);
 }
+void *network_button_field(void *o,const char *field) {
+    // The game's current NetworkingUI uses UISlot, like AskAfterDefeatBattlePopup.
+    // Support the exact serialized field as either known button class, never by label.
+    if(void *slot=model_field(o,field,"UISlot"))return slot;
+    return model_field(o,field,"UnityEngine.UI.Button");
+}
 void *network_button(void *o,const char *field) {
-    void *button=model_field(o,field,"UnityEngine.UI.Button");
+    void *button=network_button_field(o,field);
     return button&&owned_by(button,o)?button:nullptr;
 }
 void add_network_button(std::ostringstream &s,void *o,const char *field,const char *key) {
@@ -82,7 +88,6 @@ template<typename Emit> void capture_network_controls(Emit emit) {
     if(!hold.valid()||length(array)>4)return;
     for(int i=0;i<length(array);++i) {
         void *o=element(array,i);if(!o||!visible(o))continue;
-        // The retry button is a Unity Button, not the game's UISlot.
         void *retry=network_button(o,"btn_retry");bool enabled=false;
         if(retry&&get_bool(retry,"get_interactable",enabled))emit(retry,enabled,"network_retry",nullptr,nullptr);
     }

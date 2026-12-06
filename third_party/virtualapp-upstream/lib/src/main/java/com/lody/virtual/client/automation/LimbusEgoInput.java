@@ -13,12 +13,25 @@ public final class LimbusEgoInput {
             if(row!=null&&row.optInt(key)==value){if(result!=null)return null;result=row;}}
         return result;
     }
+    private static JSONObject candidateMode(JSONObject candidate,JSONObject rule) {
+        return candidate==null?null:candidate.optJSONObject(rule.optString("mode").equals("StableOverclock")?"overclock":"awakening");
+    }
     private static boolean usable(JSONObject candidate,JSONObject rule) {
-        if(candidate==null)return false;
-        JSONObject mode=candidate.optJSONObject(rule.optString("mode").equals("StableOverclock")?"overclock":"awakening");
-        return mode!=null&&mode.optBoolean("known")&&mode.optBoolean("available")&&mode.has("sanityAfter")&&
-            mode.optInt("sanityAfter")>=rule.optInt("minSanityAfter")&&
-            (rule.optBoolean("allowFriendlyFire")||!mode.optBoolean("friendlyFire",true));
+        JSONObject mode=candidateMode(candidate,rule);
+        return usableMode(mode,rule.optInt("minSanityAfter"),rule.optBoolean("ignoreSanityThreshold"),rule.optBoolean("allowFriendlyFire"));
+    }
+    public static boolean usableMode(JSONObject mode,int minSanityAfter,boolean ignoreSanityThreshold,boolean allowFriendlyFire) {
+        return mode!=null&&mode.optBoolean("available")&&passesPolicy(mode,minSanityAfter,ignoreSanityThreshold,allowFriendlyFire);
+    }
+    /** Both game objects must positively report this exact action as forced. */
+    public static boolean isForcedSlot(JSONObject slot) {
+        return slot!=null&&Boolean.TRUE.equals(slot.opt("unitUncontrollable"))&&
+            Boolean.TRUE.equals(slot.opt("portraitUncontrollable"));
+    }
+    private static boolean passesPolicy(JSONObject mode,int minSanityAfter,boolean ignoreSanityThreshold,boolean allowFriendlyFire) {
+        return mode!=null&&mode.optBoolean("known")&&
+            mode.has("sanityAfter")&&(ignoreSanityThreshold||mode.optInt("sanityAfter")>=minSanityAfter)&&
+            (allowFriendlyFire||!mode.optBoolean("friendlyFire",true));
     }
     public static boolean previewMatches(JSONObject choice,String mode) {
         if(choice==null||!choice.optBoolean("equipReady"))return false;
@@ -35,12 +48,22 @@ public final class LimbusEgoInput {
         if(intent==null||ego==null||rule==null||ego.optBoolean("open"))return 0;
         JSONObject slot=single(ego.optJSONArray("slots"),"action",intent.optInt("action"));
         if(slot==null||slot.optInt("identity")!=rule.optInt("identity"))return 0;
-        boolean restoring=intent.optString("phase").equals("restoring");
+        String phase=intent.optString("phase");
+        boolean restoring=phase.equals("restoring");
         JSONObject candidate=single(slot.optJSONArray("candidates"),"id",rule.optInt("ego"));
         if(!restoring&&(candidate==null||!candidate.optBoolean("equippedKnown")||!candidate.optBoolean("equipped")||
             !candidate.optString("equippedMode").equals(rule.optString("mode"))))return 0;
         boolean selected=slot.optInt("selected")==rule.optInt("ego")&&slot.optString("mode").equals(rule.optString("mode"));
-        if(!restoring&&!selected&&!usable(candidate,rule))return 0;
+        if(!restoring&&!selected&&!usable(candidate,rule)) {
+            // Confirming an E.G.O can reserve its affinity resources before
+            // the now-equipped skill is linked. The remaining stock is a
+            // pre-equip gate, not evidence against that exact native slot.
+            JSONObject mode=candidateMode(candidate,rule);
+            if(!intent.optBoolean("confirmDelivered")||!(phase.equals("confirming")||phase.equals("chaining"))||
+                candidate.optInt("equippedSlot")<=0||candidate.optInt("equippedSkill")<=0||
+                mode==null||!Boolean.FALSE.equals(mode.opt("available"))||!passesPolicy(mode,rule.optInt("minSanityAfter"),
+                    rule.optBoolean("ignoreSanityThreshold"),rule.optBoolean("allowFriendlyFire")))return 0;
+        }
         if(ego.optBoolean("focused"))return restoring||selected?0:candidate.optInt("equippedSlot");
         JSONArray saved=intent.optJSONArray("chain"),live=ego.optJSONArray("chain");
         if(!ego.optBoolean("encounterKnown")||saved==null||live==null||saved.length()==0||saved.length()!=live.length()||saved.length()>64)return 0;
@@ -74,21 +97,22 @@ public final class LimbusEgoInput {
         JSONObject rule=rules.optJSONObject(intent.optInt("rule",-1));if(rule==null)return false;
         int control=request.optInt("control"),hold=request.optInt("holdMs");
         if(purpose.equals("battle_ego_slot"))return hold==0&&control!=0&&control==nextSlot(intent,ego,rule);
+        JSONObject owner=single(ego.optJSONArray("slots"),"action",intent.optInt("action"));
+        boolean forced=owner!=null&&owner.optInt("identity")==rule.optInt("identity")&&isForcedSlot(owner);
         if(purpose.equals("battle_ego_open")) {
-            JSONObject slot=single(ego.optJSONArray("slots"),"action",intent.optInt("action"));
-            return !ego.optBoolean("open")&&slot!=null&&slot.optInt("identity")==rule.optInt("identity")&&
-                slot.optInt("portrait")==control&&slot.optInt("selected")==0&&hold>=200&&hold==slot.optInt("holdMs")&&
-                usable(single(slot.optJSONArray("candidates"),"id",rule.optInt("ego")),rule);
+            return !forced&&!ego.optBoolean("open")&&owner!=null&&owner.optInt("identity")==rule.optInt("identity")&&
+                owner.optInt("portrait")==control&&owner.optInt("selected")==0&&hold>=200&&hold==owner.optInt("holdMs")&&
+                usable(single(owner.optJSONArray("candidates"),"id",rule.optInt("ego")),rule);
         }
         if(purpose.equals("battle_ego_confirm")) {
             JSONObject choice=single(ego.optJSONArray("choices"),"control",control);
-            return hold==0&&ego.optBoolean("open")&&choice!=null&&choice.optInt("action")==intent.optInt("action")&&
+            return !forced&&hold==0&&ego.optBoolean("open")&&choice!=null&&choice.optInt("action")==intent.optInt("action")&&
                 choice.optInt("ego")==rule.optInt("ego")&&choice.optBoolean("equipReady")&&
                 previewMatches(choice,rule.optString("mode"))&&usable(choice,rule);
         }
         if(purpose.equals("battle_ego_select")) {
             JSONObject choice=single(ego.optJSONArray("choices"),"control",control);
-            return ego.optBoolean("open")&&choice!=null&&choice.optInt("action")==intent.optInt("action")&&
+            return !forced&&ego.optBoolean("open")&&choice!=null&&choice.optInt("action")==intent.optInt("action")&&
                 choice.optInt("ego")==rule.optInt("ego")&&usable(choice,rule)&&
                 (rule.optString("mode").equals("StableOverclock")?hold>=200&&hold==choice.optInt("holdMs"):hold==0);
         }

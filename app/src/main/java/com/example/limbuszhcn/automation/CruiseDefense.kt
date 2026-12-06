@@ -45,9 +45,6 @@ internal object CruiseDefense {
         if(missing!=null) {
             s.remove("defenseReadySince")
             val key=if(missing.optBoolean("equipped"))"defense" else "portrait"
-            val target=missing.optInt(key)
-            val control=f.controls.singleOrNull{it.id==target&&it.role.startsWith("battle_defense_")}
-                ?:return pause("防御控件不可操作，已暂停")
             val identity="$round:${missing.optInt("action")}:$key"
             val targetIdentity="$round:${missing.optInt("action")}:target"
             val waiting=s.optString("defenseWaiting")
@@ -71,6 +68,11 @@ internal object CruiseDefense {
                 if(CruiseWaitClock.elapsed(s,s.optLong("defenseWaitingAt"),now)>8000)return pause("防御选择尚未生效，已暂停")
                 s.put("label","等待防御选择");return Decision(true)
             }
+            // Lookup the underlying control only for a new click. A pending
+            // selector may cover it while the original target is still valid.
+            val target=missing.optInt(key)
+            val control=f.controls.singleOrNull{it.id==target&&it.role.startsWith("battle_defense_")}
+                ?:return pause("防御控件不可操作，已暂停")
             if(missing.optInt("targetAction")!=0) {
                 val targets=s.optJSONObject("defenseTargets")?:JSONObject().also{s.put("defenseTargets",it)}
                 targets.put(missing.optInt("action").toString(),missing.optInt("targetAction"))

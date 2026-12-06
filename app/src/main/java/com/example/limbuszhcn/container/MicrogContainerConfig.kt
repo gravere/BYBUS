@@ -3,6 +3,7 @@ package com.example.limbuszhcn.container
 import android.content.Context
 import com.lody.virtual.helper.compat.ApkSignatureCompat
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.net.URL
 import java.nio.file.AtomicMoveNotSupportedException
@@ -10,6 +11,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Properties
+import java.util.zip.ZipFile
 
 class MicrogContainerConfig(private val context: Context) {
     private val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
@@ -114,30 +116,22 @@ class MicrogContainerConfig(private val context: Context) {
         }
         val stagedApks = manifest.entries.map { entry ->
             val target = File(stageDirectory, entry.assetName)
-            val temporary = File(stageDirectory, ".${entry.assetName}.tmp-${System.nanoTime()}")
-            val digest = MessageDigest.getInstance("SHA-256")
+            val temporary = File(stageDirectory, ".${entry.assetName}.tmp-${System.nanoTime()}.apk")
             try {
-                temporary.outputStream().use { output ->
-                    entry.assetParts.forEach { assetPart ->
-                        context.assets.open("$BUNDLED_ASSET_DIRECTORY/$assetPart").use { input ->
-                            copyAndDigest(input, output, digest)
-                        }
-                    }
-                }
-            } catch (error: Throwable) {
-                temporary.delete()
-                throw error
-            }
-            val actualSha256 = digest.digest().toHex()
-            if (actualSha256 != entry.sha256) {
-                temporary.delete()
-                error(
+                val actualSha256 = copyBundledMicrogEntry(
+                    entry.assetParts, temporary,
+                    assetOpen = { part -> context.assets.open("$BUNDLED_ASSET_DIRECTORY/$part") },
+                    apkZip = { File(context.applicationInfo.sourceDir) }
+                )
+                check(actualSha256 == entry.sha256) {
                     "Bundled microG digest mismatch asset=${entry.assetName} " +
                         "expected=${entry.sha256} actual=$actualSha256"
-                )
+                }
+                verifyBundledApk(temporary, entry)
+                moveReplacing(temporary, target)
+            } finally {
+                temporary.delete()
             }
-            moveReplacing(temporary, target)
-            verifyBundledApk(target, entry)
             target
         }
         saveStagedApks(
@@ -145,16 +139,6 @@ class MicrogContainerConfig(private val context: Context) {
             SOURCE_BUNDLED_PREFIX + manifest.bundleVersion
         )
         return stagedApks.sortedBy(File::getName)
-    }
-
-    private fun copyAndDigest(input: InputStream, output: java.io.OutputStream, digest: MessageDigest) {
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        while (true) {
-            val count = input.read(buffer)
-            if (count < 0) break
-            digest.update(buffer, 0, count)
-            output.write(buffer, 0, count)
-        }
     }
 
     private fun loadBundledManifest(): BundledMicrogManifest =
@@ -237,6 +221,62 @@ class MicrogContainerConfig(private val context: Context) {
         private const val SOURCE_BUNDLED_PREFIX = "bundled:"
     }
 }
+
+/**
+ * Some system AssetManager implementations fail while inflating large packaged assets.
+ * Retry from the same installed host APK, restarting the temporary file and digest,
+ * never substituting downloaded content or bypassing the caller's signature checks.
+ */
+internal fun copyBundledMicrogEntry(
+    parts: List<String>,
+    temporary: File,
+    assetOpen: (String) -> InputStream,
+    apkZip: () -> File
+): String {
+    fun copy(readPart: (String) -> InputStream): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        temporary.outputStream().use { output ->
+            parts.forEach { part ->
+                val stream = try { readPart(part) } catch (e: IOException) {
+                    throw BundledComponentReadException(part, e)
+                }
+                stream.use { input ->
+                    while (true) {
+                        val count = try { input.read(buffer) } catch (e: IOException) {
+                            throw BundledComponentReadException(part, e)
+                        }
+                        if (count < 0) break
+                        digest.update(buffer, 0, count)
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+        }
+        return digest.digest().toHex()
+    }
+
+    return try {
+        copy(assetOpen)
+    } catch (assetFailure: BundledComponentReadException) {
+        try {
+            ZipFile(apkZip()).use { zip ->
+                copy { part ->
+                    val name = "assets/microg/$part"
+                    val asset = zip.getEntry(name)?.takeUnless { it.isDirectory }
+                        ?: throw IOException("Missing bundled component asset: $name")
+                    zip.getInputStream(asset)
+                }
+            }
+        } catch (zipFailure: IOException) {
+            zipFailure.addSuppressed(assetFailure)
+            throw zipFailure
+        }
+    }
+}
+
+private class BundledComponentReadException(part: String, cause: IOException) :
+    IOException("Unable to read bundled Google component part: $part", cause)
 
 internal data class BundledMicrogManifest(
     val bundleVersion: String,

@@ -20,19 +20,27 @@ internal object CruisePopups {
     private fun signature(f: CruiseFrame, m: JSONObject) =
         "${f.pid}:${m.optString("type")}:${m.optInt("instance")}:${m.optString("description")}:${m.optString("confirmMethod")}".take(1600)
 
+    private fun networkActive(m: JSONObject) = m.optString("type") == "NetworkingUI" &&
+        (m.optBoolean("errorActive") || m.optBoolean("connecting") || m.optBoolean("reportActive") ||
+            m.optInt("update") != 0 && m.optBoolean("updateReachable"))
+    private fun liveRetry(f: CruiseFrame, m: JSONObject) =
+        m.optBoolean("errorActive") && m.optBoolean("retryReachable") && button(f, m, "retry") != null
+
+    fun networkErrorPresent(f:CruiseFrame)=models(f).any {
+        it.optString("type")=="NetworkingUI"&&(it.optBoolean("errorActive")||it.optBoolean("reportActive"))
+    }
+
     fun present(f: CruiseFrame) = models(f).any {
-        it.optString("type") in generic + informational || it.optString("type") == "NetworkingUI" &&
-            (it.optBoolean("errorActive") || it.optBoolean("connecting"))
+        it.optString("type") in generic + informational || networkActive(it)
     } || CruiseNotices.present(f)
 
     fun next(s: JSONObject, f: CruiseFrame, now: Long): Decision {
         val all = models(f)
-        CruiseWaitClock.observe(s, all.any { it.optString("type")=="NetworkingUI" &&
-            (it.optBoolean("errorActive") || it.optBoolean("connecting")) }, now)
-        // Visible-in-hierarchy dialogs can be underneath NetworkingUI. The topmost
-        // retry button is established by Unity's real raycast, not translated words.
-        if(all.any{it.optString("type")=="NetworkingUI"&&it.optBoolean("errorActive")&&it.optBoolean("retryReachable")})
-            return network(s,f,all,now)
+        val panels = all.filter(::networkActive)
+        CruiseWaitClock.observe(s, panels.isNotEmpty(), now)
+        // A retry claims foreground only when its exact native control is in this
+        // frame. A stale or omitted control must not starve a reachable game alert.
+        if (panels.any { liveRetry(f, it) }) return network(s,f,panels,now)
         val dialogs = all.filter { it.optString("type") in generic + informational &&
             (reachable(it,"confirm")||it.optInt("cancel")!=0&&reachable(it,"cancel")) }
         // Task-specific confirmations still belong to their resource/selection reconciler.
@@ -79,7 +87,7 @@ internal object CruisePopups {
         for (k in listOf("popupKey", "popupSeenAt", "popupAck", "popupWaitAt", "popupInputRetries","popupAckAttempts")) s.remove(k)
         if (CruiseNotices.present(f)) return Decision(true, CruiseNotices.next(s, f, now))
         CruiseNotices.cleared(s, now)
-        return network(s, f, all, now)
+        return network(s, f, panels, now)
     }
 
     private fun ownedByTask(s: JSONObject, f: CruiseFrame, m: JSONObject): Boolean {
@@ -101,14 +109,16 @@ internal object CruisePopups {
             }
     }
 
-    private fun network(s: JSONObject, f: CruiseFrame, all: List<JSONObject>, now: Long): Decision {
-        val panels = all.filter { it.optString("type") == "NetworkingUI" }
-        if (panels.size > 1) return wait(s, now, "网络提示不明确，已暂停")
-        val m = panels.singleOrNull()
+    private fun network(s: JSONObject, f: CruiseFrame, panels: List<JSONObject>, now: Long): Decision {
+        val liveRetries = panels.filter { liveRetry(f, it) }
+        if(liveRetries.size>1 || liveRetries.isEmpty()&&panels.size>1)
+            return wait(s, now, "网络提示不明确，已暂停","popupNetworkAmbiguousAt")
+        val m = liveRetries.singleOrNull() ?: panels.singleOrNull()
+        s.remove("popupNetworkAmbiguousAt")
         val error = m?.optBoolean("errorActive") == true
         val connecting = m?.optBoolean("connecting") == true
         var n = s.optJSONObject("popupNetwork")
-        if (!error && !connecting) {
+        if (m == null) {
             if (n != null) {
                 n.put("leftError", true)
                 if (!n.has("clearAt")) n.put("clearAt", now).put("clearFrame", f.elapsed)
@@ -122,15 +132,15 @@ internal object CruisePopups {
             s.put("popupNetwork", n)
         }
         n.remove("clearAt"); n.remove("clearFrame")
-        s.put("popupLast", JSONObject().put("type", "NetworkingUI").put("description", m?.optString("description").orEmpty().take(1024)))
-        if (m?.optBoolean("autoQuit") == true || m?.optInt("update", 0) != 0 && reachable(m,"update") ||
-            m?.optBoolean("reportActive") == true && m.optBoolean("retryReachable")!=true)
+        s.put("popupLast", JSONObject().put("type", "NetworkingUI").put("description", m.optString("description").take(1024)))
+        if (m.optBoolean("autoQuit") || m.optInt("update") != 0 && reachable(m,"update") ||
+            m.optBoolean("reportActive") && !liveRetry(f,m))
             return stop(s, "游戏要求更新或处理错误，已暂停")
         if (n.optBoolean("halted")) return stop(s, "重连连续失败 ${n.optInt("failures")} 次，已暂停")
-        val c = m?.let { button(f, it, "retry")?.takeIf{_->reachable(m,"retry")} }
+        val c = button(f, m, "retry")?.takeIf{reachable(m,"retry")}
         // Some builds keep the connecting spinner active beneath the error. A
         // reachable retry owns input and must not wait on that stale spinner.
-        if (connecting && m?.optBoolean("retryReachable")!=true || !error || c == null) {
+        if (connecting && !m.optBoolean("retryReachable") || !error || c == null) {
             n.put("leftError", true)
             s.put("label", "等待网络恢复")
             if (now - n.optLong("sentAt", n.optLong("since", now)) > 120_000)
@@ -209,7 +219,8 @@ internal object CruisePopups {
     }
 
     fun resumed(s: JSONObject, now: Long) {
-        for (k in listOf("popupAck", "popupWaitAt", "popupKey", "popupSeenAt", "popupInputRetries", "networkInputRetries", "popupBlockedAt", "popupPaused","popupAckAttempts")) s.remove(k)
+        for (k in listOf("popupAck", "popupWaitAt", "popupNetworkAmbiguousAt", "popupKey", "popupSeenAt", "popupInputRetries", "networkInputRetries", "popupBlockedAt", "popupPaused","popupAckAttempts")) s.remove(k)
+        if(s.optJSONObject("giftNoticeState")?.optInt("attempts")==3)s.remove("giftNoticeState")
         // The user's explicit Continue starts a new retry budget after the limit, not a service restart.
         if (s.optJSONObject("popupNetwork")?.optBoolean("halted") == true) s.remove("popupNetwork")
         else s.optJSONObject("popupNetwork")?.let {
@@ -232,10 +243,10 @@ internal object CruisePopups {
         if(handled)s.put("popupBlockedAt",now) else s.remove("popupBlockedAt")
     }
 
-    private fun wait(s: JSONObject, now: Long, label: String): Decision {
-        if (!s.has("popupWaitAt")) s.put("popupWaitAt", now)
+    private fun wait(s: JSONObject, now: Long, label: String, key:String="popupWaitAt"): Decision {
+        if (!s.has(key)) s.put(key, now)
         s.put("label", label)
-        if (now - s.optLong("popupWaitAt") > 12_000) return stop(s, label)
+        if (now - s.optLong(key) > 12_000) return stop(s, label)
         return Decision(true)
     }
     private fun stop(s: JSONObject, label: String): Decision {

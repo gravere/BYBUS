@@ -6,26 +6,55 @@ import org.json.JSONObject
 internal object CruiseMirrorScenes {
     fun giftNoticePresent(f:CruiseFrame)=CruisePlanRunner.data(f,"MainUI.EgoGiftPopup").isNotEmpty()
     fun giftNotice(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
-        val popup=CruisePlanRunner.data(f,"MainUI.EgoGiftPopup").singleOrNull()
+        val models=CruisePlanRunner.data(f,"MainUI.EgoGiftPopup")
+        val popup=models.filter{it.optBoolean("closeReachable")}.singleOrNull()
+            ?:models.singleOrNull()?.takeIf{!it.has("closeReachable")||it.optBoolean("closeReachable")}
             ?:return CruisePlanRunner.waitOrPause(s,now,"等待饰品提示就绪")
         if(!popup.has("acquired")||!popup.has("index"))
             return CruisePlanRunner.waitOrPause(s,now,"等待饰品提示就绪")
         if(!popup.getBoolean("acquired"))
             return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,popup,"close"),"关闭饰品详情",now,"plan_notice")
-        s.remove("planWait")
+
         s.optJSONObject("observationTx")?.let{if(it.optInt("pid")==f.pid)it.put("acquired",true)}
-        val signature="${popup.optInt("instance")}:${popup.getInt("index")}:${popup.optString("name")}"
+        val signature="${f.pid}:${popup.optInt("instance")}:${popup.getInt("index")}:${popup.optString("name")}"
         val previous=s.optJSONObject("giftNoticeState")
         if(previous?.optString("signature")!=signature) {
             s.put("giftNoticeState",JSONObject().put("signature",signature).put("at",now).put("frameAt",f.elapsed).put("generation",f.generation))
-            s.remove("planNavigation");return null
+            s.remove("planWait");s.remove("planNavigation");s.remove("giftNotices");return null
         }
         if(f.elapsed<=previous.optLong("frameAt",previous.optLong("at"))&&f.generation<=previous.optLong("generation")||now-previous.optLong("at")<1200)return null
-        if(s.optInt("giftNotices")>=128)return CruisePlanRunner.stop(s,"饰品提示过多，已暂停")
-        val action=CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,popup,"close"),"确认获得饰品",now,"plan_notice")
-        if(action!=null)s.put("giftNotices",s.optInt("giftNotices")+1)
+        val sent=previous.optLong("sentAt")
+        if(sent!=0L&&(now-sent<8000||f.elapsed<=previous.optLong("sentFrameAt")&&f.generation<=previous.optLong("sentGeneration")))return null
+        if(previous.optInt("attempts")>=3)return CruisePlanRunner.stop(s,"同一饰品提示连续三次未关闭，已暂停")
+        val button=CruisePlanRunner.button(f,popup,"close")
+            ?:return CruisePlanRunner.waitOrPause(s,now,"等待饰品提示确认按钮")
+        // Only retire navigation for our own previous tap. The service's normal
+        // pending-input and generation gates still apply to sends from this scene.
+        val navigation=s.optJSONObject("planNavigation")
+        if(sent!=0L&&navigation?.optLong("at")==sent&&navigation.optInt("id")==button.id)
+            s.remove("planNavigation")
+        val action=CruisePlanRunner.send(s,f,button,"确认获得饰品",now,"plan_notice")
+        if(action!=null)previous.put("attempts",previous.optInt("attempts")+1)
+            .put("sentAt",now).put("sentFrameAt",f.elapsed).put("sentGeneration",f.generation)
         return action
     }
+    fun startingGiftKeywordClose(f:CruiseFrame):CruiseControl? {
+        // Only the native, typed keyword popup can expose this EventTrigger role.
+        // The service still requires a fresh first-hit probe on the trigger itself.
+        val triggers=f.controls.filter{it.role=="mirror_gift_keyword_dismiss"}
+        if(triggers.isNotEmpty())return triggers.singleOrNull()
+        val controls=f.raw.optJSONArray("controls")?:return null
+        val reachable=(0 until controls.length()).mapNotNull(controls::optJSONObject)
+            .filter{it.optBoolean("navigationReachable")}.map{it.optInt("id")}.toSet()
+        return f.controls.singleOrNull { control ->
+            control.id in reachable && CruiseNavigation.closePath(control.path) &&
+                control.path.substringBeforeLast('/').split('/').any { name ->
+                    name.contains("Keyword",true) &&
+                        listOf("Popup","ToolTip","Description").any{ name.contains(it,true) }
+                }
+        }
+    }
+
     fun eventPresent(f:CruiseFrame)=CruisePlanRunner.data(f,"ChoiceEvent.ChoiceEventController").any{it.optBoolean("active")}
 
     fun event(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {

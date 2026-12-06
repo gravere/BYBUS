@@ -14,6 +14,9 @@ internal class LegacyKeywordMarkup(records:List<TranslationIndexRecord>) {
         .groupBy{it.stableId!!.substringAfter(':')}
         .mapValues{(_,rows)->rows.map{it.translation.trim()}.distinct().filter{it.length in 2..80&&it.none{c->c in "<>[]"}}}
 
+    fun restoreLive(record:TranslationIndexRecord):String =
+        LegacySkillKeywordProof.restore(record) ?: restore(record).translation
+
     fun restore(record:TranslationIndexRecord):TranslationIndexRecord {
         if(!TranslationTextPolicy.isStructuredDescriptionField(record.field)||'<' in record.translation)return record
         val allowed=token.findAll(record.source).map{it.groupValues[1]}.filter{it in names}.distinct().sorted().toList()

@@ -3,9 +3,19 @@ package com.example.limbuszhcn.automation
 import org.json.JSONObject
 
 internal object CruiseRewards {
+    private const val MAIL_PANEL="MainUI.MailUIPopup"
+
+    private fun mailPanel(f:CruiseFrame):JSONObject? {
+        val panels=CruisePlanRunner.data(f,MAIL_PANEL)
+        return panels.singleOrNull() ?: panels.singleOrNull{CruisePlanRunner.button(f,it,"close")!=null}
+    }
+
+    internal fun ownsMailClose(f:CruiseFrame,c:CruiseControl)=
+        mailPanel(f)?.let{CruisePlanRunner.button(f,it,"close")}==c
+
     fun next(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):CruiseBattle.Action? {
         val mail=step.job==AutomationJob.ClaimMail
-        val panel=CruisePlanRunner.data(f,if(mail)"MainUI.MailUIPopup" else "MainUI.BattlePassUIPopup").singleOrNull()
+        val panel=if(mail)mailPanel(f) else CruisePlanRunner.data(f,"MainUI.BattlePassUIPopup").singleOrNull()
         val acquired=f.controls.filter {
             // The current reward sheet is ElementListPopup, not ElementListUIPopup.
             // Match its observed hierarchy, never another popup's generic OK button.
@@ -26,6 +36,22 @@ internal object CruiseRewards {
                 if(step.job==AutomationJob.ClaimMissions)return missions(s,f,step,panel,now)
             }
             val claim=CruisePlanRunner.button(f,panel,"claim")
+            if(mail) {
+                // Native only emits the typed empty-mailbox text when its TMP component
+                // is visible. An unavailable claim button alone could mean loading,
+                // an obscured panel, or a transition after a sent action.
+                val empty=panel.optString("empty").isNotBlank()
+                if(empty||(claim==null&&s.optBoolean("claimObserved"))) {
+                    if(s.optBoolean("claimSent")&&!s.optBoolean("claimObserved"))
+                        return CruisePlanRunner.waitOrPause(s,now,"等待邮件领取回执")
+                    val claimed=s.optBoolean("claimObserved")
+                    CruisePlanRunner.finishStep(s,step)
+                    s.put("label",if(claimed)"邮件已领取" else "已跳过空邮箱")
+                    return null
+                }
+                if(claim==null)return CruisePlanRunner.waitOrPause(s,now,
+                    if(s.optBoolean("claimSent"))"等待邮件领取回执" else "等待邮箱确认可领取状态")
+            }
             if(claim!=null) {
                 if(s.optBoolean("claimSent"))return CruisePlanRunner.waitOrPause(s,now,"等待领取结果")
                 s.put("claimSent",true)
@@ -35,6 +61,10 @@ internal object CruiseRewards {
                 return CruisePlanRunner.waitOrPause(s,now,"等待领取结果")
             CruisePlanRunner.finishStep(s,step);return null
         }
+        // Multiple visible pooled instances without a unique reachable Close
+        // are not proof that the mailbox is absent or should be dismissed.
+        if(mail&&CruisePlanRunner.data(f,MAIL_PANEL).isNotEmpty())
+            return CruisePlanRunner.waitOrPause(s,now,"等待邮箱前台页面就绪")
         val entry=f.controls.filter{if(mail)it.path.endsWith("/[Button]Mail")||it.path.endsWith("/Button_Mail")
             else it.path.contains("Prefab_MainLobbyBannerUI")&&it.path.endsWith("/[Script]FirstBanner")}.singleOrNull()
         return if(entry!=null)CruisePlanRunner.send(s,f,entry,"打开${if(mail)"邮件" else "通行证"}",now)

@@ -123,7 +123,8 @@ internal object TranslationJsonPairer {
                         skillContext: String? = null, skillRelation: String? = null,
                         objectScope: String? = null, edits: MutableList<(LegacyKeywordMarkup?) -> Unit>? = null,
                         onMatched: ((Any, String) -> Unit)? = null,
-                        snapshots: IdentityHashMap<Any, Any>? = null) {
+                        snapshots: IdentityHashMap<Any, Any>? = null,
+                        singleCoinDescription: Boolean = false) {
         require(depth <= 64) { "Resource nesting exceeds limit" }
         when {
             original is JSONObject && translated is JSONObject -> {
@@ -177,9 +178,11 @@ internal object TranslationJsonPairer {
                     if (source is String && target is String && source.isNotBlank() && target.isNotBlank() &&
                         TranslationTextPolicy.isDisplayField(field) &&
                         TranslationTextPolicy.isUsableDisplayText(source) && TranslationTextPolicy.isUsableDisplayText(target)) {
-                        val record = TranslationIndexRecord(path, objectContext, field, source, target, stableId)
+                        val record = TranslationIndexRecord(path, objectContext, field, source, target, stableId, singleCoinDescription)
                         records += record
-                        edits?.add { keywords -> original.put(field, keywords?.restore(record)?.translation ?: target) }
+                        edits?.add { keywords ->
+                            original.put(field, keywords?.restoreLive(record) ?: target)
+                        }
                         onMatched?.invoke(original, field)
                     } else if (source is JSONObject || source is JSONArray) {
                         collect(source, target, path, "$objectContext.$field", records, depth + 1,
@@ -241,7 +244,9 @@ internal object TranslationJsonPairer {
                         }
                     }?.takeIf { it.length <= 256 }
                     collect(source, target, path, "$context[$index]", records, depth + 1,
-                        skillContext = nestedSkill, edits = edits, onMatched = onMatched, snapshots = snapshots)
+                        skillContext = nestedSkill, edits = edits, onMatched = onMatched, snapshots = snapshots,
+                        singleCoinDescription = nestedSkill != null && skillRelation == "coindescs" &&
+                            original.length() == 1 && translated.length() == 1)
                 }
             }
         }

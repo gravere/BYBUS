@@ -256,6 +256,11 @@ class ContainerPatchInstaller(
             availableSourceFileCount = availableFiles
         )
         val resourcesReady = hasSufficientOriginalSources(availableFiles, candidateFiles)
+        if (!resourcesReady && storage is ContainerWorkspaceStorage) runCatching {
+            com.example.limbuszhcn.PersistentDiagnosticLog.info(TAG,
+                "localize index sources readable=$readableFiles paired=$pairedFiles candidate=$candidateFiles "+
+                    containerLocalizeEvidence(java.io.File(storage.rootPath())))
+        }
         val previousIndexAvailable = active != null
         val previousCount = active?.getProperty("sourceRecordCount")?.toIntOrNull() ?: 0
         val recordCountSafe = previousCount == 0 || compiledIndex.sourceRecordCount * 100L >= previousCount * 90L

@@ -112,7 +112,7 @@ internal class LiveTranslationStore(private val cache: Path) {
     data class Snapshot(val version: String, val archive: String, val entries: List<Entry>, val fontHash: String, val labels: Int)
 
     companion object {
-        private const val SCHEMA = 9
+        private const val SCHEMA = 10
         const val MAX_JSON_BYTES = 16L * 1024 * 1024
         private val SHA = Regex("[0-9a-f]{64}")
         private fun validKey(key: String): Boolean = key.startsWith("jp/") && key.length <= 512 &&
@@ -126,6 +126,8 @@ internal class LiveTranslationStore(private val cache: Path) {
 internal class ReleasedModelFields {
     private val values = sortedMapOf<String, String>()
     private val conflicts = mutableSetOf<String>()
+    private val witnesses = mutableMapOf<String, String>()
+    private val blockedWitnesses = mutableSetOf<String>()
 
     fun add(path: String, json: String) {
         TranslationJsonPairer.releasedModelRecords(path, json).forEach { row ->
@@ -135,6 +137,13 @@ internal class ReleasedModelFields {
             if (row.field in TranslationTextPolicy.STRING_ARRAY_FIELDS) return@forEach
             val key = "$id\u001f${row.field}"
             if (key in conflicts) return@forEach
+            if (LegacySkillKeywordProof.hasScope(row)) {
+                // Any conflicting or non-single-leaf record for this identity
+                // removes the witness, even when the visible wording is identical.
+                val witness = LegacySkillKeywordProof.liveWitness(row)
+                if (witness == null) blockedWitnesses += key
+                else witnesses[key] = witness
+            }
             val previous = values.putIfAbsent(key, row.translation)
             if (previous != null && previous != row.translation) {
                 values.remove(key); conflicts += key
@@ -142,7 +151,15 @@ internal class ReleasedModelFields {
         }
     }
 
-    fun fields(): Map<String, String> = values
+    fun fields(): Map<String, String> {
+        if (witnesses.isEmpty()) return values
+        return values.toMutableMap().apply {
+            witnesses.forEach { (key,witness) ->
+                if (key !in blockedWitnesses && key !in conflicts)
+                    put(LegacySkillKeywordProof.LIVE_WITNESS_PREFIX + key, witness)
+            }
+        }.toSortedMap()
+    }
 }
 
 /** Per-process snapshot with a bounded content-addressed cache; no polling or game-file access. */

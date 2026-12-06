@@ -32,7 +32,7 @@ struct Control {
     bool clickable=false,reflection_error=false;
     bool fitter=false,measure_error=false,reenter=false,measuring=false,measure_caption=false;
     Control *skill_owner=nullptr,*material_owner=nullptr,*exp_owner=nullptr,*label=nullptr,*counter=nullptr,*tutorial_owner=nullptr,*card_owner=nullptr;
-    Control *battle_tutorial_owner=nullptr,*announcer_name_owner=nullptr;
+    Control *battle_tutorial_owner=nullptr,*announcer_name_owner=nullptr,*mirror_finished_owner=nullptr,*mirror_reward_owner=nullptr;
     Control *frame=nullptr,*body=nullptr;
     float point[3]={};
     float bounds[6]={300,0,0,50,20,0},local_rect[4]={0,-20,400,40};
@@ -51,7 +51,7 @@ int g_tmp_get_wrapping_mode_info=Wrap,g_tmp_set_wrapping_mode_info=Wrap;
 int g_tmp_set_overflow_mode_info=Overflow,g_tmp_get_overflow_mode_info=Overflow;
 int g_tmp_get_auto_sizing_info=AutoSize,base_field;
 const void *g_tmp_base_size_field=&base_field;
-int measuring_field,label_field,counter_field,frame_field,body_field,skill_type,material_type,exp_type,tutorial_type,card_type,battle_tutorial_type,announcer_name_type;
+int measuring_field,label_field,counter_field,frame_field,body_field,skill_type,material_type,exp_type,tutorial_type,card_type,battle_tutorial_type,announcer_name_type,mirror_finished_type,mirror_reward_type;
 void field_get(void *i,const void *field,void *out) {
     auto c=static_cast<Control *>(i);
     if(field==&measuring_field){*static_cast<bool *>(out)=c->measuring;return;}
@@ -93,7 +93,7 @@ void *invoke_component(int key,void *i,void **args,void **error) {
     auto c=static_cast<Control *>(i);
     if(c->reflection_error){*error=c;return nullptr;}
     if(key==108||key==109){std::copy(static_cast<float *>(args[0]),static_cast<float *>(args[0])+3,c->point);return c->point;}
-    if(key==104){assert(args[1]&&*static_cast<bool *>(args[1]));return args[0]==&announcer_name_type?c->announcer_name_owner:args[0]==&battle_tutorial_type?c->battle_tutorial_owner:args[0]==&skill_type?c->skill_owner:args[0]==&exp_type?c->exp_owner:args[0]==&tutorial_type?c->tutorial_owner:args[0]==&card_type?c->card_owner:c->material_owner;}
+    if(key==104){if(args[0]==&mirror_finished_type||args[0]==&mirror_reward_type){assert(args[1]&&!*static_cast<bool *>(args[1]));return args[0]==&mirror_finished_type?c->mirror_finished_owner:c->mirror_reward_owner;}assert(args[1]&&*static_cast<bool *>(args[1]));return args[0]==&announcer_name_type?c->announcer_name_owner:args[0]==&battle_tutorial_type?c->battle_tutorial_owner:args[0]==&skill_type?c->skill_owner:args[0]==&exp_type?c->exp_owner:args[0]==&tutorial_type?c->tutorial_owner:args[0]==&card_type?c->card_owner:c->material_owner;}
     if(key==105){std::copy(static_cast<float *>(args[0]),static_cast<float *>(args[0])+4,c->margins);return nullptr;}
     if(key==106)return c->local_rect;
     if(key==103){assert(args[0]==g_content_fitter_runtime_type);return c->fitter?i:nullptr;}
@@ -366,12 +366,60 @@ int main() {
     exp.choice=true;apply_translated_tmp_style(&exp,&translated,exp.tmp);
     assert(exp.values[Size]==40 && !exp.tmp.label_size.active); // reuse as managed text flow
     exp.choice=false;apply_translated_tmp_style(&exp,&translated,exp.tmp);
+    // Mirror EXP title aligns to the visible sibling gain, without moving the
+    // gain, resizing its rect, or affecting the generic EXP gauge fit.
+    g_mirror_finished_type=&mirror_finished_type;
+    Control mirror_finished;
+    exp.choice=false;exp.exp_owner=&gauge;exp.parent=&exp_row;exp.mirror_finished_owner=&mirror_finished;
+    exp.local_rect[1]=-20;exp.local_rect[2]=66;exp.local_rect[3]=40;
+    gain.parent=&exp_row;gain.local_rect[1]=-14;gain.local_rect[3]=40;gain.margins[1]=4;
+    gain.values[Vertical]=512;
+    apply_translated_tmp_style(&exp,&translated,exp.tmp);
+    assert(exp.values[Vertical]==512 && std::fabs(exp.margins[1]+4)<.01f &&
+            std::fabs(exp.margins[3]-4)<.01f && gain.margins[1]==4);
+    apply_translated_tmp_style(&exp,&translated,exp.tmp);
+    assert(std::fabs(exp.margins[1]+4)<.01f); // no cumulative drift
+    gain.values[FitterEnabled]=0;
+    apply_translated_tmp_style(&exp,&translated,exp.tmp);
+    assert(exp.values[Vertical]==256 && exp.margins[1]==0 && exp.margins[3]==0);
+    gain.values[FitterEnabled]=1;exp.mirror_finished_owner=nullptr;
+    apply_translated_tmp_style(&exp,&translated,exp.tmp);
+    assert(exp.values[Vertical]==256 && exp.margins[1]==0 && exp.margins[3]==0);
     exp.exp_owner=nullptr;apply_translated_tmp_style(&exp,&translated,exp.tmp);
     assert(exp.values[Size]==40 && !exp.tmp.label_size.active); // reused outside the owning gauge
     exp.exp_owner=&gauge;gain.parent=nullptr;apply_translated_tmp_style(&exp,&translated,exp.tmp);
     assert(exp.values[Size]==40 && exp.margins[2]==0); // same owner, different row: not a caption
     gain.parent=&exp_row;exp.name="unrelated label";apply_translated_tmp_style(&exp,&translated,exp.tmp);
     assert(exp.values[Size]==40); // same dimensions and parent are insufficient
+    // The separate exploration reward popup has neither an ExpGaugeUI nor
+    // sibling TMPs: the caption is a child of the popup's numeric field.
+    g_mirror_reward_exp_owner={&mirror_reward_type,&label_field,nullptr};
+    Control reward_popup,reward_label,reward_number,other_popup_number;
+    reward_label.name="[Text]UserExpLabel";reward_number.name=other_popup_number.name="[Text]UserExpCount";
+    reward_label.mirror_reward_owner=&reward_popup;reward_popup.label=&reward_number;
+    reward_label.parent=&reward_number;
+    reward_label.values[Vertical]=1024;reward_number.values[Vertical]=4096;
+    reward_label.values[Size]=50;reward_number.values[Size]=60;
+    reward_label.values[AutoSize]=reward_number.values[AutoSize]=0;
+    reward_label.local_rect[1]=reward_number.local_rect[1]=-42.5f;
+    reward_label.local_rect[3]=reward_number.local_rect[3]=85;
+    reward_label.rect={150,85};reward_number.rect={180,85};
+    reward_number.fitter=true;reward_number.values[FitterEnabled]=1;reward_number.values[FitX]=2;
+    apply_translated_tmp_style(&reward_label,&translated,reward_label.tmp);
+    assert(reward_label.values[Vertical]==4096 && reward_label.values[Size]==50);
+    assert(reward_label.margins[1]==0 && reward_label.margins[3]==0);
+    assert(reward_number.values[Vertical]==4096 && reward_number.values[Size]==60 && reward_number.writes.empty());
+    apply_translated_tmp_style(&reward_label,&translated,reward_label.tmp);
+    assert(reward_label.values[Vertical]==4096 && reward_label.margins[1]==0); // idempotent
+    reward_label.parent=&other_popup_number; // identical name is not the bound numeric field
+    apply_translated_tmp_style(&reward_label,&translated,reward_label.tmp);
+    assert(reward_label.values[Vertical]==1024);
+    reward_label.parent=&reward_number;reward_label.mirror_reward_owner=nullptr;
+    apply_translated_tmp_style(&reward_label,&translated,reward_label.tmp);
+    assert(reward_label.values[Vertical]==1024); // lookalike outside the popup
+    reward_label.mirror_reward_owner=&reward_popup;reward_number.values[FitterEnabled]=0;
+    apply_translated_tmp_style(&reward_label,&translated,reward_label.tmp);
+    assert(reward_label.values[Vertical]==1024); // invisible counter
     // Official UnitInformationPersonalitySkillTypeButton uses 36pt fixed text
     // in a 70.29 x 50 slot and intentionally overflows into a much wider tab.
     // No text-length heuristic may shrink skills 1/2/3 relative to defence.

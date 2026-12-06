@@ -852,7 +852,9 @@ void *translate_managed_string(void *managed_text, const std::string &stable_id 
     // before a complete source-language index can be built.
     auto model = context_id.empty() || !context_field ? g_model_fields.end() :
             g_model_fields.find(context_id + '\x1f' + context_field);
-    if (already_translated && model == g_model_fields.end()) return managed_text;
+    const auto paired_skill = limbus_legacy_keywords::proved_skill_pair(context_id, context_field, source,
+            g_contextual_index, g_model_fields, g_live_resources);
+    if (already_translated && model == g_model_fields.end() && paired_skill.empty()) return managed_text;
     auto match = g_index.find(source);
     std::string translated;
     auto context = context_id.empty() || context_field == nullptr ? g_contextual_index.end() :
@@ -863,7 +865,7 @@ void *translate_managed_string(void *managed_text, const std::string &stable_id 
     }
     // Copies of released Chinese strings are stable independent of lookup order.
     // Compiler contexts disambiguate original JP fields that share those bytes.
-    if (model == g_model_fields.end() && (g_live_resources || context == g_contextual_index.end())) {
+    if (paired_skill.empty() && model == g_model_fields.end() && (g_live_resources || context == g_contextual_index.end())) {
         pthread_mutex_lock(&g_font_state_lock);
         bool released_output = g_recent_font_outputs.contains(source) || g_font_catalogue.contains(source);
         pthread_mutex_unlock(&g_font_state_lock);
@@ -873,7 +875,28 @@ void *translate_managed_string(void *managed_text, const std::string &stable_id 
     // particular, a floor-name rule must never turn a timer's :30 into :30层.
     if (model == g_model_fields.end() && context == g_contextual_index.end() &&
         limbus_font_proof::numeric_display(source)) return managed_text;
-    if (model != g_model_fields.end()) {
+    const bool live_skill_proved = g_live_resources && model != g_model_fields.end() &&
+            limbus_legacy_keywords::is_proved_live_skill(context_id, context_field, source, g_model_fields);
+    // Anonymous one-line route samples: each path logs at most once per process.
+    if (context_field && strcmp(context_field, "desc") == 0 &&
+            context_id.compare(0, 7, "@skill:") == 0) {
+        static std::atomic<bool> live_seen{false}, paired_seen{false}, witness_only_seen{false};
+        if (live_skill_proved) {
+            if (!live_seen.exchange(true, std::memory_order_relaxed))
+                append_native_metadata("font-state.log", "legacy_skill_route=live_enriched_input");
+        } else if (!paired_skill.empty()) {
+            if (!paired_seen.exchange(true, std::memory_order_relaxed))
+                append_native_metadata("font-state.log", "legacy_skill_route=exact_paired_source");
+        } else if (g_live_resources && g_model_fields.count("@legacy-skill-proof:" + context_id + '\x1f' + context_field)) {
+            if (!witness_only_seen.exchange(true, std::memory_order_relaxed))
+                append_native_metadata("font-state.log", "legacy_skill_route=witness_without_proved_input");
+        }
+    }
+    if (live_skill_proved) {
+        translated = source;
+    } else if (!paired_skill.empty()) {
+        translated = paired_skill;
+    } else if (model != g_model_fields.end()) {
         translated = model->second;
     } else if (context != g_contextual_index.end()) {
         translated = context->second;
@@ -3263,7 +3286,8 @@ struct TextRowBinding {
     void *type = nullptr;
     const void *target = nullptr, *counter = nullptr;
 };
-TextRowBinding g_skill_label_owner, g_material_label_owner, g_exp_gain_owner;
+TextRowBinding g_skill_label_owner, g_material_label_owner, g_exp_gain_owner, g_mirror_reward_exp_owner;
+void *g_mirror_finished_type = nullptr;
 TextRowBinding g_tutorial_label_owner, g_card_title_owner, g_card_upper_title_owner;
 TextRowBinding g_battle_tutorial_body_owner, g_battle_tutorial_popup_owner;
 TextRowBinding g_observation_balance_owner;
@@ -3766,24 +3790,103 @@ thread_local bool g_fitting_fixed_label = false;
 // through the game's typed gauge and gain-value field, then require the exact
 // sibling relationship of the shipped prefab. A small text rect alone is not
 // a clipping contract: skill tabs deliberately overflow into their wider button.
-bool is_exp_counter_caption(void *target) {
+void *exp_caption_gain(void *target) {
     if (!target || !g_exp_gain_owner.type || !g_exp_gain_owner.target ||
             !g_text_owner_info || !g_runtime_invoke || !g_field_get_value ||
             !g_component_get_transform_info || !g_transform_get_parent_info ||
-            read_unity_object_name(target) != "[Tmpro]ExpTitle") return false;
+            read_unity_object_name(target) != "[Tmpro]ExpTitle") return nullptr;
     bool inactive = true;
     void *args[] = {g_exp_gain_owner.type, &inactive}, *error = nullptr;
     void *owner = g_runtime_invoke(g_text_owner_info, target, args, &error);
-    if (error || !owner) return false;
+    if (error || !owner) return nullptr;
     void *gain = nullptr;
     g_field_get_value(owner, g_exp_gain_owner.target, &gain);
-    if (!gain || gain == target) return false;
+    if (!gain || gain == target) return nullptr;
     void *caption_transform = invoke_object_getter(g_component_get_transform_info, target);
     void *gain_transform = invoke_object_getter(g_component_get_transform_info, gain);
     void *parent = caption_transform ? invoke_object_getter(g_transform_get_parent_info, caption_transform) : nullptr;
-    return parent && gain_transform && parent == invoke_object_getter(g_transform_get_parent_info, gain_transform);
+    return parent && gain_transform && parent == invoke_object_getter(g_transform_get_parent_info, gain_transform) ? gain : nullptr;
 }
 
+bool is_exp_counter_caption(void *target) { return exp_caption_gain(target) != nullptr; }
+
+// Scope layout correction to the Mirror results panel's typed gain row. The
+// shared ExpGaugeUI also occurs on ordinary battle and story screens.
+void *mirror_exp_caption_gain(void *target) {
+    if (!g_mirror_finished_type || !g_text_owner_info || !g_runtime_invoke) return nullptr;
+    void *gain = exp_caption_gain(target);
+    if (!gain) return nullptr;
+    bool inactive = false;
+    void *args[] = {g_mirror_finished_type, &inactive}, *error = nullptr;
+    return g_runtime_invoke(g_text_owner_info, target, args, &error) && !error ? gain : nullptr;
+}
+
+// The reward popup uses a different prefab from the results panel. Its
+// static label is a child of the exact numeric TMP field, not an ExpGaugeUI.
+void *mirror_reward_exp_caption_gain(void *target) {
+    const auto &binding = g_mirror_reward_exp_owner;
+    if (!target || !binding.type || !binding.target || !g_text_owner_info ||
+            !g_runtime_invoke || !g_field_get_value || !g_component_get_transform_info ||
+            !g_transform_get_parent_info || read_unity_object_name(target) != "[Text]UserExpLabel") return nullptr;
+    bool inactive = false;
+    void *args[] = {binding.type, &inactive}, *error = nullptr;
+    void *owner = g_runtime_invoke(g_text_owner_info, target, args, &error);
+    if (error || !owner) return nullptr;
+    void *gain = nullptr;
+    g_field_get_value(owner, binding.target, &gain);
+    if (!gain || gain == target || read_unity_object_name(gain) != "[Text]UserExpCount") return nullptr;
+    void *caption_transform = invoke_object_getter(g_component_get_transform_info, target);
+    void *parent = caption_transform ? invoke_object_getter(g_transform_get_parent_info, caption_transform) : nullptr;
+    return parent && parent == invoke_object_getter(g_component_get_transform_info, gain) ? gain : nullptr;
+}
+
+bool align_mirror_exp_caption(void *caption, void *gain, TmpComponentState &state, bool reward_popup) {
+    int32_t previous_alignment = 0, gain_alignment = 0;
+    if (!g_text_vertical_set_info ||
+            !invoke_int_getter(g_text_vertical_get_info, caption, &previous_alignment) ||
+            !invoke_int_getter(g_text_vertical_get_info, gain, &gain_alignment)) return false;
+    // TMP Top / Middle / Bottom; baseline and geometry-dependent alignments
+    // are intentionally unchanged because margins alone cannot reconcile them.
+    float anchor;
+    switch (gain_alignment) {
+        case 256: anchor = 1; break;
+        case 512: anchor = .5f; break;
+        case 1024: anchor = 0; break;
+        case 4096: // TMP Geometry/Midline: center the visible glyphs, not the font line box.
+            if (!reward_popup) return false;
+            anchor = .5f;
+            break;
+        default: return false;
+    }
+    bool gain_active = false;
+    if (!invoke_bool_getter(g_behaviour_get_active_info, gain, &gain_active) || !gain_active ||
+            !fixed_label_dimensions(caption) || (!reward_popup && !fixed_label_dimensions(gain))) return false;
+    float own[4], sibling[4], margin[4], gain_margin[4];
+    void *rect = invoke_object_getter(g_tmp_get_rect_transform_info, caption);
+    if (!text_own_rect_in(rect, caption, own) || !text_own_rect_in(rect, gain, sibling) ||
+            !read_text_margin(caption, margin) || !read_text_margin(gain, gain_margin)) return false;
+    const auto gain_size = read_component_rect(gain, g_tmp_get_rect_transform_info);
+    const float height = own[3] - own[1], gain_height = sibling[3] - sibling[1];
+    if (height <= 0 || gain_height <= 0 || gain_size.height <= 0 ||
+            sibling[3] <= own[1] || sibling[1] >= own[3]) return false;
+    const float top = state.row_top.observe(margin[1]), bottom = state.row_bottom.observe(margin[3]);
+    const float gain_scale = gain_height / gain_size.height;
+    const float delta = sibling[1] + gain_margin[3] * gain_scale +
+            anchor * (gain_height - (gain_margin[1] + gain_margin[3]) * gain_scale) -
+            (own[1] + bottom + anchor * (height - top - bottom));
+    if (!std::isfinite(delta) || std::fabs(delta) > height * .25f ||
+            height <= top + bottom || gain_height <= (gain_margin[1] + gain_margin[3]) * gain_scale) return false;
+    const float desired_top = top - delta, desired_bottom = bottom + delta;
+    if (margin[1] != desired_top || margin[3] != desired_bottom) {
+        margin[1] = desired_top; margin[3] = desired_bottom;
+        if (!write_text_margin(caption, margin)) return false;
+    }
+    state.row_alignment.observe(previous_alignment);
+    if (previous_alignment != gain_alignment) invoke_int_setter(g_text_vertical_set_info, caption, gain_alignment);
+    state.row_alignment.record(gain_alignment);
+    state.row_top.record(desired_top); state.row_bottom.record(desired_bottom);
+    return true;
+}
 void fit_fixed_tmp_label(void *instance, void *managed_text, const std::string &text,
                          bool single, bool material_name, ComponentRect rect, TmpComponentState &state) {
     if (g_fitting_fixed_label) return;
@@ -3885,7 +3988,14 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
         save_tmp_layout_state(instance, state);
         return;
     }
-    const bool material_name = reserve_material_counter(instance, state);
+    // Keep the material-row restoration out of a matched mirror EXP row.
+    // If the row is unavailable or the geometry is unsafe, it restores only
+    // values still equal to our old override.
+    void *exp_gain = mirror_reward_exp_caption_gain(instance);
+    const bool reward_popup = exp_gain != nullptr;
+    if (!exp_gain) exp_gain = mirror_exp_caption_gain(instance);
+    const bool exp_aligned = exp_gain && align_mirror_exp_caption(instance, exp_gain, state, reward_popup);
+    const bool material_name = !exp_aligned && reserve_material_counter(instance, state);
     const bool announcer_name = is_announcer_name(instance);
     if (announcer_name) layout_announcer_detail(instance, state);
     const float live_size = read_tmp_layout_size(instance);
@@ -5256,7 +5366,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
     void *skill_label_class = nullptr, *material_label_class = nullptr, *rect_utility_class = nullptr, *card_title_class = nullptr;
     void *title_size_checker_class = nullptr;
     void *observation_class = nullptr;
-    void *exp_gauge_class = nullptr;
+    void *exp_gauge_class = nullptr, *mirror_finished_class = nullptr, *mirror_reward_popup_class = nullptr;
     const char *localized_layout_names[] = {"TextSizeByLocalize", "TextMarginByLocalize"};
     const char *localized_layout_item_names[] = {"TextChangeInfoByLocalize", "TextMarginInfoByLocalize"};
     void *announcer_ui_class = nullptr;
@@ -5391,6 +5501,9 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
         if (!title_size_checker_class) title_size_checker_class = class_from_name(image, "", "TextSizeCheckerByTextLine");
         if (!observation_class) observation_class = class_from_name(image, "MainUI", "ObservationEgoGiftUI");
         if (!exp_gauge_class) exp_gauge_class = class_from_name(image, "MainUI", "ExpGaugeUI");
+        if (!mirror_finished_class) mirror_finished_class = class_from_name(image, "MainUI", "MirrorDungeonFinishedPanel");
+        if (!mirror_reward_popup_class) mirror_reward_popup_class =
+                class_from_name(image, "MainUI", "MirrorDungeonRewardPopup_Season4");
         if (!rect_utility_class) rect_utility_class = class_from_name(image, "UnityEngine", "RectTransformUtility");
         for (size_t slot = 0; slot < 2; ++slot) {
             if (!localized_layout_classes[slot]) localized_layout_classes[slot] =
@@ -6415,6 +6528,12 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                 if (!g_exp_gain_owner.target)
                     g_exp_gain_owner.target = choice_field(exp_gauge_class, "tmp_gainExpText", type);
             if (g_exp_gain_owner.target) g_exp_gain_owner.type = type_get_object(class_get_type(exp_gauge_class));
+            if (mirror_finished_class) g_mirror_finished_type = type_get_object(class_get_type(mirror_finished_class));
+            for (const char *type : {"TMPro.TMP_Text", "TMPro.TextMeshProUGUI"})
+                if (!g_mirror_reward_exp_owner.target)
+                    g_mirror_reward_exp_owner.target = choice_field(mirror_reward_popup_class, "tmp_userExp", type);
+            if (g_mirror_reward_exp_owner.target)
+                g_mirror_reward_exp_owner.type = type_get_object(class_get_type(mirror_reward_popup_class));
         }
         append_native_metadata("font-state.log", g_skill_label_owner.type ? "skill_layout_owner=1" : "skill_layout_owner=0");
         append_native_metadata("font-state.log", g_battle_tutorial_body_owner.type && g_battle_tutorial_popup_owner.type ?

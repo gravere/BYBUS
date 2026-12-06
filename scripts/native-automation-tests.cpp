@@ -303,7 +303,38 @@ void world_canvas_position_tests() {
     std::puts("World-space target projection: main camera fallback, explicit camera, overlay and unknown camera passed");
 }
 
+static void network_slot_binding_tests() {
+    using namespace limbus_automation;
+    const auto saved=api;
+    static int network=0, retryField=0, slotClass=0, unityButtonClass=0, otherClass=0;
+    static int slot=0, unityButton=0, other=0;
+    static void *value=nullptr;
+    static bool isStatic=false;
+    api.classes["UISlot"]=&slotClass;
+    api.classes["UnityEngine.UI.Button"]=&unityButtonClass;
+    api.object_class=[](void *o)->void * {
+        return o==&slot?&slotClass:o==&unityButton?&unityButtonClass:o==&other?&otherClass:&network;
+    };
+    api.field=[](void *c,const char *name)->const void * {
+        return c==&network&&std::strcmp(name,"btn_retry")==0?&retryField:nullptr;
+    };
+    api.field_flags=[](const void *)->uint32_t {return isStatic?0x10u:0u;};
+    api.field_object=[](const void *field,void *owner)->void * {
+        assert(field==&retryField&&owner==&network);return value;
+    };
+    api.assignable=[](void *expected,void *actual){return expected==actual;};
+    value=&slot;assert(network_button_field(&network,"btn_retry")==&slot);
+    assert(!network_button_field(&network,"btn_update"));
+    value=&unityButton;assert(network_button_field(&network,"btn_retry")==&unityButton);
+    value=&other;assert(!network_button_field(&network,"btn_retry"));
+    value=nullptr;assert(!network_button_field(&network,"btn_retry"));
+    value=&slot;isStatic=true;assert(!network_button_field(&network,"btn_retry"));
+    api=saved;
+    std::puts("Network retry binding: exact UISlot and Unity Button accepted; other fields rejected");
+}
+
 int main() {
+    network_slot_binding_tests();
     using namespace limbus_automation;
     static_assert(sizeof(void *) == 8, "Run the ARM64/64-bit handle regression on a 64-bit target");
     api.gc = {retain, retain, target, release};

@@ -25,6 +25,11 @@ internal object CruiseTeamChoices {
         return items.sortedBy{priority.indexOf(it.optInt("index",-1)).takeIf{it>=0}?:99}
     }
     fun opening(s:JSONObject,f:CruiseFrame,panel:JSONObject,strategy:MirrorStrategy,now:Long):CruiseBattle.Action? {
+        // This is the category-based opening, not SelectEgoGiftPanel.
+        // Do not select the next card through a foreground keyword explanation.
+        CruiseMirrorScenes.startingGiftKeywordClose(f)?.let {
+            return CruisePlanRunner.send(s,f,it,"关闭开局饰品关键词说明",now,"plan_notice")
+        }
         if(!CruiseStarlight.beforeRound(s,f,strategy,now))return null
         if(strategy.skipGiftObservation||strategy.observedGifts.isNotEmpty()) {
             if(!panel.has("observationEnabled"))return CruisePlanRunner.waitOrPause(s,now,"等待饰品观测开关")

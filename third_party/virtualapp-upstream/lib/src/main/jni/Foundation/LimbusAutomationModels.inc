@@ -292,11 +292,13 @@ void *initialized_user_data() {
 #include "LimbusAutomationShop.inc"
 #include "LimbusAutomationPopups.inc"
 #include "LimbusAutomationObservation.inc"
+#include "LimbusAutomationGiftRegistry.inc"
 
 std::string capture_models(const std::string &paths) {
     std::ostringstream out;
     capture_interruptions(out);
     capture_localization_state(out);
+    gift_registry::capture(out,paths);
     if(paths.find("GachaUIPanel")!=std::string::npos) {
         visible_models(out,"MainUI.GachaUIPanel",[](std::ostringstream &s,void *o){
             add_int(s,o,"_lastSettingId","gachaId");
@@ -369,6 +371,7 @@ std::string capture_models(const std::string &paths) {
     if(paths.find("EgoGiftInfoPopup")!=std::string::npos)visible_models(out,"MainUI.EgoGiftPopup",[](std::ostringstream &s,void *o){
         add_active_object(s,o,"_titleAcquiredObject","acquired");
         add_int(s,o,"_index","index");add_text(s,o,"tmp_name","name");add_button(s,o,"btn_cancel","close");
+        s<<",\"closeReachable\":"<<(control_reachable(button_field(o,"btn_cancel"))?"true":"false");
     });
     if(paths.find("Enkephalin")!=std::string::npos || paths.find("Enkaphalin")!=std::string::npos) {
         for(const char *type:{"MainUI.ChargeEnkephalinSuccessPanel","MainUI.ChargeEnkephalinBoxSuccessPanel"})
@@ -1115,7 +1118,9 @@ std::string capture_models(const std::string &paths) {
             add_text(s,o,"tmp_totalSelectedConstraintScore","scoreText");
         });
     }
-    if(paths.find("MailUIPopup")!=std::string::npos)visible_models(out,"MainUI.MailUIPopup",[](std::ostringstream &s,void *o){
+    // The mailbox prefab hierarchy need not match its managed class name.
+    // Use the exact typed model from the current frame's shared behaviour query.
+    visible_models(out,"MainUI.MailUIPopup",[](std::ostringstream &s,void *o){
         add_button(s,o,"btn_receiveAll","claim");add_button(s,o,"btn_close","close");
         add_text(s,o,"tmp_empty_mailbox_notice","empty");
     });

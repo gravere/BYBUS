@@ -34,9 +34,11 @@ class Cruise184PresentationTest {
             FormationNameChoice(FormationNamePart(0,103),"唐吉诃德")))))
         compose.setContent {LimbusZhCNTheme {Surface(color=MaterialTheme.colorScheme.background) {BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
             if(stage==0)CruiseLibraryPage(emptyList(),null,true,maxWidth>=840.dp&&maxWidth>maxHeight,
-                {},{},{},{},{},{},{},{stage=1},{},{})
+                selectedTab=0,onSelect={},onDelete={},onImport={},onFile={},onCode={},onExport={},onEdit={},
+                onGameSync={stage=1},onGameRefresh={},onClear={},onRemark={})
             else if(stage==2)CruiseLibraryPage(samples,"0",true,maxWidth>=840.dp&&maxWidth>maxHeight,
-                {},{},{},{},{},{},{},{},{},{})
+                selectedTab=0,onSelect={},onDelete={},onImport={},onFile={},onCode={},onExport={},onEdit={},
+                onGameSync={},onGameRefresh={},onClear={},onRemark={})
             else if(stage==3)com.example.limbuszhcn.BybusDialog({stage=2},
                 title={Text("确认导入")},text={CruiseImportPreview(AalcImportResult(AalcImportKind.Team,samples[0].configuration,emptyList(),1))},
                 confirmButton={TextButton({stage=2}){Text("导入")}},dismissButton={TextButton({stage=2}){Text("取消")}})

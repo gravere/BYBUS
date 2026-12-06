@@ -114,12 +114,16 @@ internal object CruiseResume {
         close(f, overlaysOnly = true)?.let { return navigate(s, f, it, now) }
         // A rejected hit on an underlying task is evidence of an intervening
         // layer, even when its old task models and lower menu remain active.
+        val step = step(s)
         if(s.optJSONObject("blockedNavigation")?.optInt("pid")==f.pid&&
             s.getJSONObject("blockedNavigation").optString("scene")==f.scene)
-            close(f)?.let{return navigate(s,f,it,now)}
+            close(f)?.let{
+                // A stale rejected tap does not justify closing the current mail job's own page.
+                // Explicit exit controls for a different foreground layer still unwind normally.
+                if(step?.job!=AutomationJob.ClaimMail||!CruiseRewards.ownsMailClose(f,it))
+                    return navigate(s,f,it,now)
+            }
         else s.remove("blockedNavigation")
-
-        val step = step(s)
         val battle = f.raw.optJSONObject("battle")?.optBoolean("active") == true
         if (battle) {
             if (step != null && step.job !in setOf(AutomationJob.Experience, AutomationJob.Thread, AutomationJob.Mirror, AutomationJob.Battle))

@@ -116,7 +116,9 @@ internal object CruiseEgoNames {
                             }}
                             item{CruisePanel {
                                 ChoiceChips("释放方式",CruiseEgoMode.entries.map{it.title},rule.mode.ordinal){edited=rule.copy(mode=CruiseEgoMode.entries[it])}
-                                NumberOption("使用后理智至少",rule.minSanityAfter,-45..45,true){edited=rule.copy(minSanityAfter=it)}
+                                ToggleOption("忽略理智阈值",rule.ignoreSanityThreshold,true){edited=rule.copy(ignoreSanityThreshold=it)}
+                                if(!rule.ignoreSanityThreshold)NumberOption("使用后理智至少",rule.minSanityAfter,-45..45,true){edited=rule.copy(minSanityAfter=it)}
+                                else Text("只跳过 BYBUS 的理智检查，仍遵守游戏的可用条件。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                                 ToggleOption("允许有友伤风险的 E.G.O",rule.allowFriendlyFire,true){edited=rule.copy(allowFriendlyFire=it)}
                                 Text("防御回合优先防御；稳定超频条件不足时不释放。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                             }}

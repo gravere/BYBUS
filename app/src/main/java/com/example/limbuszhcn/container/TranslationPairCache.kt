@@ -21,12 +21,12 @@ internal class TranslationPairCache(private val root: Path, private val enabled:
             val payload = bytes.copyOfRange(32, bytes.size)
             require(MessageDigest.isEqual(bytes.copyOfRange(0,32), MessageDigest.getInstance("SHA-256").digest(payload)))
             DataInputStream(ByteArrayInputStream(payload)).use { input ->
-                require(input.readInt() == 2)
+                require(input.readInt() == 3)
                 fun text(): String { val length = input.readInt(); require(length in 0..1024*1024)
                     val bytes = ByteArray(length); input.readFully(bytes); return String(bytes, Charsets.UTF_8) }
                 require(text() == key)
                 val count = input.readInt(); require(count in 0..100_000)
-                val rows = List(count) { TranslationIndexRecord(text(), text(), text(), text(), text(), text().takeIf(String::isNotEmpty)) }
+                val rows = List(count) { TranslationIndexRecord(text(), text(), text(), text(), text(), text().takeIf(String::isNotEmpty), input.readBoolean()) }
                 require(input.read() == -1); rows
             }
         }.getOrNull()?.let { return it }
@@ -39,8 +39,8 @@ internal class TranslationPairCache(private val root: Path, private val enabled:
             DataOutputStream(buffer).use { output ->
                 fun text(value: String) { val bytes = value.toByteArray(Charsets.UTF_8); require(bytes.size <= 1024*1024)
                     output.writeInt(bytes.size); output.write(bytes); require(buffer.size() <= 16 * 1024 * 1024) }
-                output.writeInt(2); text(key); output.writeInt(rows.size)
-                rows.forEach { text(it.path); text(it.id); text(it.field); text(it.source); text(it.translation); text(it.stableId.orEmpty()) }
+                output.writeInt(3); text(key); output.writeInt(rows.size)
+                rows.forEach { text(it.path); text(it.id); text(it.field); text(it.source); text(it.translation); text(it.stableId.orEmpty()); output.writeBoolean(it.singleCoinDescription) }
             }
             val payload = buffer.toByteArray()
             if (payload.size + 32 <= 16*1024*1024) {

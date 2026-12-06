@@ -20,7 +20,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.outputStream
 import kotlin.io.path.writeText
 
-internal const val TRANSLATION_COMPILER_REVISION = "full-locales-23"
+internal const val TRANSLATION_COMPILER_REVISION = "full-locales-25"
 internal val SOURCE_TEXT_LOCALES = listOf("jp", "en", "kr")
 
 /**
@@ -38,7 +38,8 @@ internal data class TranslationIndexRecord(
     val field: String,
     val source: String,
     val translation: String,
-    val stableId: String? = null
+    val stableId: String? = null,
+    val singleCoinDescription: Boolean = false
 )
 
 /**
@@ -241,6 +242,14 @@ internal class TranslationIndexCompiler {
                 }
             }
         }
+        // Scope synthesized syntax to the exact paired field. Plain lines may
+        // recur in unrelated skills, so never feed this output to unique/terms.
+        sorted.asSequence().filter(LegacySkillKeywordProof::hasScope)
+            .mapNotNull { record -> record.stableId?.let { contextKey(it,record.field,record.source) }?.let { it to record } }
+            .groupBy({ it.first }, { it.second }).forEach { (key, rows) ->
+                val output = rows.map(LegacySkillKeywordProof::restore).distinct().singleOrNull()
+                if (output != null) contextual[LegacySkillKeywordProof.INDEX_PROOF_PREFIX + key] = output
+            }
         val digest = MessageDigest.getInstance("SHA-256")
         fun updateDigest(value: String) {
             val bytes = value.toByteArray(Charsets.UTF_8)
@@ -252,7 +261,7 @@ internal class TranslationIndexCompiler {
         }
         updateDigest(TRANSLATION_COMPILER_REVISION)
         sorted.forEach { record ->
-            listOf(record.path, record.id, record.field, record.source, record.translation, record.stableId.orEmpty())
+            listOf(record.path, record.id, record.field, record.source, record.translation, record.stableId.orEmpty(), record.singleCoinDescription.toString())
                 .forEach(::updateDigest)
         }
         return CompiledTranslationIndex(

@@ -23,22 +23,45 @@ import kotlinx.coroutines.withContext
     val context=LocalContext.current
     var goals by remember{mutableStateOf(initial)};var query by remember{mutableStateOf("")};var category by remember{mutableStateOf("")}
     var catalog by remember{mutableStateOf<List<CruiseGift>>(emptyList())};var busy by remember{mutableStateOf(true)};var error by remember{mutableStateOf<String?>(null)}
+    var browsing by remember{mutableStateOf(false)}
+    var targets by remember{mutableStateOf<List<CruiseGift>>(emptyList())}
     LaunchedEffect(Unit) {
-        runCatching{withContext(Dispatchers.IO){CruiseGiftCatalog.load(context,CruiseGiftCatalog.saved(context),includeUnobserved=true)}}
-            .onSuccess{catalog=it.filter{g->g.tier in 1..5&&g.keyword in MirrorSystem.entries.map{m->m.keyword}+"None"}}
+        runCatching{withContext(Dispatchers.IO){
+            val registry=CruiseGiftCatalog.registry(context)
+            val currentTargets=CruiseGiftCatalog.targetFusionGifts(
+                CruiseGiftCatalog.load(context,CruiseGiftCatalog.saved(context),includeUnobserved=true))
+            registry to currentTargets
+        }}
+            .onSuccess{(registry,currentTargets)->
+                targets=currentTargets
+                val known=registry.map{it.id}.toSet()
+                catalog=registry+currentTargets.filter{it.id !in known}
+            }
             .onFailure{error="无法读取饰品目录"};busy=false
     }
     val byId=remember(catalog){catalog.associateBy{it.id}}
+    val visible=remember(targets,catalog,browsing,category,query) {
+        (if(browsing)catalog else targets).filter{(category.isEmpty()||it.keyword==category)&&CruiseGiftCatalog.matchesFusionQuery(it,query.trim())}
+    }
     CruiseFullScreenDialog(onDismiss) {Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
         Box(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
             Column(Modifier.widthIn(max=1040.dp).fillMaxSize()) {
-                Box(Modifier.padding(horizontal=20.dp)){CruiseHeader("目标合成",onDismiss){TextButton({onSave(goals);onDismiss()}){Text("完成")}}}
+                Box(Modifier.padding(horizontal=20.dp)){
+                    if(browsing) CruiseHeader("镜牢饰品图鉴",{browsing=false}) {
+                        TextButton({browsing=false}){Text("返回目标合成")}
+                    }
+                    else CruiseHeader("目标合成",onDismiss){TextButton({onSave(goals);onDismiss()}){Text("完成")}}
+                }
                 LazyVerticalGrid(GridCells.Adaptive(144.dp),Modifier.weight(1f),contentPadding=PaddingValues(20.dp),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     item("mode",span={GridItemSpan(maxLineSpan)}){CruisePanel {
-                        Text("获得目标后停止",style=MaterialTheme.typography.titleSmall)
-                        Text("按顺序尝试，次数按每轮镜像迷宫累计。保留合成材料，不自动出售。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                        if(browsing) Text("仅展示已收录饰品，不改变合成目标。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                        else {
+                            Text("获得目标后停止",style=MaterialTheme.typography.titleSmall)
+                            Text("按顺序尝试，次数按每轮镜像迷宫累计。保留合成材料，不自动出售。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                            TextButton({browsing=true}){Text("查看饰品图鉴")}
+                        }
                     }}
-                    goals.forEachIndexed{index,goal->item("goal-${goal.gift}",span={GridItemSpan(maxLineSpan)}){CruisePanel {
+                    if(!browsing)goals.forEachIndexed{index,goal->item("goal-${goal.gift}",span={GridItemSpan(maxLineSpan)}){CruisePanel {
                         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                             byId[goal.gift]?.let{CruiseGiftPicture(it,Modifier.size(54.dp))}
                             Column(Modifier.weight(1f)) {
@@ -52,17 +75,25 @@ import kotlinx.coroutines.withContext
                     item("search",span={GridItemSpan(maxLineSpan)}){OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,placeholder={Text("搜索饰品名称或编号")},shape=RoundedCornerShape(16.dp))}
                     item("categories",span={GridItemSpan(maxLineSpan)}){LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                         item{FilterChip(category.isEmpty(),{category=""},label={Text("全部")})}
+                        item{FilterChip(category=="None",{category="None"},label={Text("无关键词")})}
                         items(MirrorSystem.entries.filter{it!=MirrorSystem.Any}){system->FilterChip(category==system.keyword,{category=system.keyword},label={Text(system.title)})}
                     }}
                     if(busy)item(span={GridItemSpan(maxLineSpan)}){LinearProgressIndicator(Modifier.fillMaxWidth())}
                     error?.let{item(span={GridItemSpan(maxLineSpan)}){Text(it,color=C.Error)}}
-                    items(catalog.filter{(category.isEmpty()||it.keyword==category)&&(query.isEmpty()||it.name.contains(query,true)||it.english.contains(query,true)||it.id.toString().contains(query))},key={it.id}){gift->
-                        val selected=goals.any{it.gift==gift.id}
+                    if(!busy&&error==null&&visible.isEmpty())item(span={GridItemSpan(maxLineSpan)}) {
+                        Text("未找到匹配的饰品",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                    }
+                    items(visible,key={it.id}){gift->
+                        val selected=!browsing&&goals.any{it.gift==gift.id}
                         Surface(shape=RoundedCornerShape(18.dp),color=if(selected)C.AccentSoft else C.Panel,border=BorderStroke(1.dp,if(selected)C.Accent else C.Line)) {
-                            Column(Modifier.clickable(enabled=selected||goals.size<20){goals=if(selected)goals.filterNot{it.gift==gift.id}else goals+CruiseFusionGoal(gift.id,gift.tier,gift.keyword)}.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                            val card=if(browsing)Modifier else Modifier.clickable(enabled=selected||goals.size<20){
+                                goals=if(selected)goals.filterNot{it.gift==gift.id}else goals+CruiseFusionGoal(gift.id,gift.tier,gift.keyword)
+                            }
+                            Column(card.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                                 CruiseGiftPicture(gift,Modifier.fillMaxWidth().height(90.dp))
                                 Text(gift.name,Modifier.basicMarquee(),maxLines=1,style=MaterialTheme.typography.labelLarge)
-                                Text(if(selected)"已加入目标" else "加入目标",style=MaterialTheme.typography.bodyMedium,color=C.Accent)
+                                if(browsing) Text("${gift.rarity.ifBlank{gift.tier.toString()}} 级 · #${gift.id}",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                                else Text(if(selected)"已加入目标" else "加入目标",style=MaterialTheme.typography.bodyMedium,color=C.Accent)
                             }
                         }
                     }

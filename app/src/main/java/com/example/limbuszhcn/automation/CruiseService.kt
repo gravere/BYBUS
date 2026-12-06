@@ -48,9 +48,12 @@ class CruiseService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!BuildConfig.CRUISE_AVAILABLE) { stopSelf(); return START_NOT_STICKY }
         if (!CruiseSettings(this).enabled) { stopSelf(); return START_NOT_STICKY }
+        var restoredAlert:CruiseAlertPolicy.Alert?=null
         val state = synchronized(lock) {
             val saved=data.read("cruise.json") ?: idleState()
+            val before=saved.optString("status")
             if(CruiseRecovery.restoreSession(saved,processSession,systemRestart=intent==null)) {
+                restoredAlert=CruiseAlertPolicy.observe(before,saved,null,SystemClock.elapsedRealtime())
                 data.write("cruise.json",saved);invalidate(this)
             }
             saved
@@ -61,11 +64,12 @@ class CruiseService : Service() {
         channel(this)
         if (Build.VERSION.SDK_INT >= 34) startForeground(ID, notice(this, state), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(ID, notice(this, state))
+        restoredAlert?.let{CruiseAlertNotice.post(this,it)}
         if (loop == null) loop = scope.launch { while (isActive) {
             runCatching { tick() }.onFailure {
                 android.util.Log.w("BybusCruise","Cruise tick failed: "+it.javaClass.simpleName+" "+
                     it.stackTrace.take(8).joinToString(" <- "){f->"${f.className}.${f.methodName}:${f.lineNumber}"})
-                pause(this@CruiseService, "运行状态读取中断，进度已保留")
+                pause(this@CruiseService, "运行状态读取中断，进度已保留", serviceError=true)
             }
             delay(tickInterval)
         } }
@@ -238,12 +242,14 @@ class CruiseService : Service() {
                 }
             }
         }
+        val alert=CruiseAlertPolicy.observe(status,state,frame?.let(CruisePopups::networkErrorPresent),now)
         if (previousState != state.toString()) {
-            if(state.optString("status")=="paused"&&JSONObject(previousState).optString("status")!="paused"&&
+            if(state.optString("status")=="paused"&&status!="paused"&&
                 state.optString("label") !in setOf("已暂停","已暂停 · 你正在操作游戏"))state.put("failureReason",state.optString("label"))
             if(state.optString("status") in setOf("running","recovering"))state.remove("failureReason")
             state.put("updatedAt", System.currentTimeMillis()); data.write("cruise.json", state)
         }
+        alert?.let{CruiseAlertNotice.post(this,it)}
         if(state.has("teamDuplicate")&&!state.optBoolean("duplicatePromptShown") || state.has(CruiseTeamChanges.TASK)&&!state.optBoolean("teamChangePromptShown")) {
             if(state.has("teamDuplicate"))state.put("duplicatePromptShown",true)
             if(state.has(CruiseTeamChanges.TASK))state.put("teamChangePromptShown",true)
@@ -448,7 +454,7 @@ class CruiseService : Service() {
             storage(context).write("cruise.json",state);invalidate(context)
             context.startForegroundService(Intent(context,CruiseService::class.java))
         }
-        fun pause(context: Context, reason: String) = synchronized(lock) {
+        fun pause(context: Context, reason: String, serviceError:Boolean=false) = synchronized(lock) {
             val state = snapshot(context) ?: return@synchronized
             if (state.optString("status") in setOf("ended", "done", "paused")) return@synchronized
             val frame = CruiseFrame.read(storage(context).read("snapshot.json"), SystemClock.elapsedRealtime())
@@ -457,6 +463,7 @@ class CruiseService : Service() {
             state.remove("takeoverRequested")
             storage(context).write("cruise.json", state); invalidate(context)
             channel(context); context.getSystemService(NotificationManager::class.java).notify(ID, notice(context, state))
+            if(serviceError)CruiseAlertNotice.post(context,CruiseAlertPolicy.serviceError())
         }
         internal fun updateObservation(context:Context,id:String,value:MirrorStrategy)=synchronized(lock) {
             val state=requireNotNull(snapshot(context)){"任务已结束"}
@@ -493,6 +500,7 @@ class CruiseService : Service() {
             val accepted = CruiseResume.begin(state, frame, storage(context).read("input-result.json"), SystemClock.elapsedRealtime())
             storage(context).write("cruise.json", state)
             if (!accepted) return@synchronized false
+            CruiseAlertNotice.cancel(context)
             context.startForegroundService(Intent(context, CruiseService::class.java)); true
         }
         internal fun chooseTeamChange(context:Context,id:String,expected:String,restore:Boolean)=synchronized(lock) {
@@ -512,6 +520,7 @@ class CruiseService : Service() {
             context.startForegroundService(Intent(context,CruiseService::class.java))
         }
         fun end(context: Context) = synchronized(lock) {
+            CruiseAlertNotice.cancel(context)
             snapshot(context)?.let { it.put("status", "ended").put("label", "巡航已结束").remove("pending")
                 it.remove("teamDuplicate");it.remove("duplicatePromptShown")
                 it.remove(CruiseTeamChanges.TASK);it.remove("teamChangePromptShown")

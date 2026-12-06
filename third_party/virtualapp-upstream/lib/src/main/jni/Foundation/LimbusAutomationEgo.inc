@@ -135,6 +135,11 @@ template<typename Emit> std::string capture_ego(void *controller,Emit emit,void 
         void *selected_ego=get_ref(sin,"GetEgoModel","BattleEgoModel");int32_t selected_id=0,skill_type=0;
         get_int(selected_ego,"get_ID",selected_id);
         const bool type_known=skill&&api.value(api.method(api.object_class(skill),"GetSkillEgoType","","SKILL_TYPE",false,true),skill,skill_type);
+        // The model and the portrait have separate, typed control state. A
+        // failed binding is unknown, not a reason to call the unit forced.
+        bool unit_uncontrollable=false,portrait_uncontrollable=false;
+        const bool unit_control_known=get_bool(unit,"IsUncontrollable",unit_uncontrollable);
+        const bool portrait_control_known=portrait&&bool_field(portrait,"_isUncontrollable",portrait_uncontrollable);
         void *first=get_ref(slot,"get_FirstSinSlot","BattleUI.Operation.NewOperationSinSlot");
         void *second=get_ref(slot,"get_SecondSinSlot","BattleUI.Operation.NewOperationSinSlot");
         // Preserve the ordinary skill chosen by the game's auto-selector if resources change.
@@ -147,7 +152,10 @@ template<typename Emit> std::string capture_ego(void *controller,Emit emit,void 
             // 600ms delivered successfully but did not open; 850ms does on the same live control.
             <<",\"holdMs\":"<<ego_hold_millis(portrait,"TOUCHDOWN_OPENEGOPOPUP_TIME",850)<<",\"restore\":"<<id_of(ordinary)
             <<",\"selected\":"<<selected_id<<",\"mode\":"<<quote(type_known&&enum_is(skill_type,"SKILL_TYPE","EGO_AWAKEN")?"Awakening":
-                type_known&&enum_is(skill_type,"SKILL_TYPE","EGO_EROSION_STABLE")?"StableOverclock":"Unknown")<<",\"candidates\":[";
+                type_known&&enum_is(skill_type,"SKILL_TYPE","EGO_EROSION_STABLE")?"StableOverclock":"Unknown");
+        if(unit_control_known)out<<",\"unitUncontrollable\":"<<(unit_uncontrollable?"true":"false");
+        if(portrait_control_known)out<<",\"portraitUncontrollable\":"<<(portrait_uncontrollable?"true":"false");
+        out<<",\"candidates\":[";
         void *egos=get_ref(unit,"GetEgoModelList","System.Collections.Generic.List<BattleEgoModel>");
         if(!egos)egos=get_ref(unit,"GetEgoModelList","System.Collections.Generic.List`1<BattleEgoModel>");
         int32_t n=0;int e=0;

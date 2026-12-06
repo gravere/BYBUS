@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.PersistentDiagnosticLog
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -9,8 +10,53 @@ internal object CruiseEgo {
     private fun rows(a:JSONArray?)=(0 until (a?.length()?:0)).mapNotNull{a?.optJSONObject(it)}
     internal fun usable(candidate:JSONObject?,rule:CruiseEgoRule):Boolean {
         val mode=candidate?.optJSONObject(if(rule.mode==CruiseEgoMode.Awakening)"awakening" else "overclock")?:return false
-        return mode.optBoolean("known")&&mode.optBoolean("available")&&mode.has("sanityAfter")&&
-            mode.optInt("sanityAfter")>=rule.minSanityAfter&&(rule.allowFriendlyFire||!mode.optBoolean("friendlyFire",true))
+        return com.lody.virtual.client.automation.LimbusEgoInput.usableMode(mode,rule.minSanityAfter,rule.ignoreSanityThreshold,rule.allowFriendlyFire)
+    }
+    // Project only the pending action's evidence. No raw frame, display labels, team, or account data.
+    private fun recordTimeout(s:JSONObject,f:CruiseFrame,battle:JSONObject,intent:JSONObject,rule:CruiseEgoRule?,reason:String) {
+        val action=intent.optInt("action");val sentAt=intent.optLong("sentAt")
+        val phase=intent.optString("phase").takeIf{it in setOf("opening","selecting","confirming","chaining","restoring")}
+        val previous=s.optJSONObject("egoTimeout")
+        if(previous!=null&&previous.optInt("action")==action&&previous.optLong("sentAt")==sentAt&&previous.optString("reason")==reason)return
+        val ego=battle.optJSONObject("ego")
+        val slot=rows(ego?.optJSONArray("slots")).singleOrNull{it.optInt("action")==action}
+        val candidate=rule?.let{r->rows(slot?.optJSONArray("candidates")).singleOrNull{it.optInt("id")==r.ego}}
+        val choice=rule?.let{r->rows(ego?.optJSONArray("choices")).singleOrNull{it.optInt("action")==action&&it.optInt("ego")==r.ego}}
+        val mode=(if(ego?.optBoolean("open")==true)choice else candidate)
+            ?.optJSONObject(if(rule?.mode==CruiseEgoMode.StableOverclock)"overclock" else "awakening")
+        val target=intent.optInt("target")
+        val targets=rows(battle.optJSONArray("defenseTargets"))
+        val targetControl=targets.singleOrNull{target!=0&&it.optInt("action")==target}?.optInt("control")?:0
+        val next=if(rule==null||ego==null)0 else com.lody.virtual.client.automation.LimbusEgoInput.nextSlot(intent,ego,rule.json())
+        fun number(source:JSONObject?,name:String)=source?.opt(name) as? Int
+        fun flag(source:JSONObject?,name:String)=source?.opt(name) as? Boolean
+        val input=s.optJSONObject("lastInput")
+        val purpose=input?.optString("purpose")?.takeIf{it in setOf("battle_ego_open","battle_ego_select","battle_ego_confirm",
+            "battle_ego_restore","battle_ego_target","battle_ego_slot")}
+        val evidence=JSONObject().put("reason",reason).put("phase",phase).put("sentAt",sentAt)
+            .put("action",action).put("controller",battle.optInt("controllerId")).put("round",battle.optInt("round"))
+            .put("active",battle.optBoolean("active")).put("turnKnown",battle.optBoolean("turnKnown"))
+            .put("selectedAll",battle.optBoolean("selectedAll")).put("endEnabled",battle.optBoolean("endEnabled"))
+            .put("egoPresent",ego!=null).put("open",flag(ego,"open")).put("focused",flag(ego,"focused"))
+            .put("slotPresent",slot!=null).put("choicePresent",choice!=null).put("candidatePresent",candidate!=null)
+            .put("identity",rule?.identity).put("ego",rule?.ego).put("mode",rule?.mode?.name)
+            .put("selected",number(slot,"selected")).put("selectedSkill",number(slot,"selectedSkill"))
+            .put("unitUncontrollable",flag(slot,"unitUncontrollable")).put("portraitUncontrollable",flag(slot,"portraitUncontrollable"))
+            .put("selectedMode",slot?.optString("mode")?.takeIf{it in setOf("Awakening","StableOverclock","Unknown")})
+            .put("confirmDelivered",intent.optBoolean("confirmDelivered")).put("chainSent",intent.optInt("chainSent"))
+            .put("equippedKnown",flag(candidate,"equippedKnown")).put("equipped",flag(candidate,"equipped"))
+            .put("equippedSlot",number(candidate,"equippedSlot")).put("equippedSkill",number(candidate,"equippedSkill"))
+            .put("equippedMode",candidate?.optString("equippedMode")?.takeIf{it in setOf("Awakening","StableOverclock","Unknown")})
+            .put("known",flag(mode,"known")).put("available",flag(mode,"available"))
+            .put("sanityAfter",number(mode,"sanityAfter")).put("friendlyFire",flag(mode,"friendlyFire"))
+            .put("ignoreSanityThreshold",rule?.ignoreSanityThreshold).put("minSanityAfter",rule?.minSanityAfter)
+            .put("nextSlot",next).put("nextSlotVisible",next!=0&&f.controls.any{it.id==next&&it.role in setOf("battle_ego_slot","battle_defense_skill")})
+            .put("target",target).put("targetControl",targetControl).put("targetCount",targets.size)
+            .put("targetVisible",targetControl!=0&&f.controls.any{it.id==targetControl&&it.role=="battle_defense_target"})
+            .put("targetSent",intent.optBoolean("targetSent")).put("lastPurpose",purpose)
+            .put("lastDelivered",if(purpose!=null)flag(input,"delivered") else null)
+        s.put("egoTimeout",evidence)
+        runCatching{PersistentDiagnosticLog.info("BybusCruise","EgoTimeout $evidence")}
     }
     fun acceleration(s:JSONObject,f:CruiseFrame):CruiseBattle.Action? {
         if(!CruiseBattleOptions.parse(s.optJSONObject("battleOptions")).accelerateEgo)return null
@@ -27,8 +73,10 @@ internal object CruiseEgo {
             val pending=s.optJSONObject("egoIntent")?:return Decision(false)
             // An opening/closing selector can hide the operation layer for a frame.
             // Keep ownership, send no input from stale data, and use the E.G.O deadline.
-            if(CruiseWaitClock.elapsed(s,pending.optLong("sentAt",now),now)>8000)
+            if(CruiseWaitClock.elapsed(s,pending.optLong("sentAt",now),now)>8000) {
+                recordTimeout(s,f,battle,pending,rules.getOrNull(pending.optInt("rule",-1)),"turnUnavailable")
                 s.put("status","paused").put("label","E.G.O 选择结果未确认，已暂停")
+            }
             else s.put("label","等待 E.G.O 窗口")
             return Decision(true)
         }
@@ -58,8 +106,12 @@ internal object CruiseEgo {
             return Decision(true,CruiseBattle.Action(control,purpose,holdMs=hold))
         }
         if(intent!=null) {
-            if(intent.optInt("rejectedInputs")>=6)return pause("E.G.O 操作持续受阻，已暂停")
             val i=intent.optInt("rule",-1);val rule=rules.getOrNull(i)?:return pause("E.G.O 配置已变化，已暂停")
+            fun examinedPause(reason:String,label:String):Decision {
+                recordTimeout(s,f,battle,intent,rule,reason)
+                return pause(label)
+            }
+            if(intent.optInt("rejectedInputs")>=6)return examinedPause("inputsRejected","E.G.O 操作持续受阻，已暂停")
             val slot=slots.singleOrNull{it.optInt("action")==intent.optInt("action")}
             val selected=slot?.optInt("selected")==rule.ego&&slot.optString("mode")==rule.mode.name
             if(selected&&!ego.optBoolean("open")&&battle.optBoolean("selectedAll")&&battle.optBoolean("endEnabled")) {
@@ -71,6 +123,12 @@ internal object CruiseEgo {
             // A newer capture of that same page can already expose its target picker.
             if(f.generation<=intent.optLong("generation")&&f.elapsed<=intent.optLong("frameAt"))return wait("等待 E.G.O 选择")
             val phase=intent.optString("phase")
+            if(phase in setOf("opening","selecting")&&slot?.optInt("identity")==rule.identity&&
+                com.lody.virtual.client.automation.LimbusEgoInput.isForcedSlot(slot)) {
+                // If the state changes after opening a card, keep ownership of
+                // that in-flight intent rather than assuming it can be dropped.
+                return if(age>8000)examinedPause("slotForced","E.G.O 行动槽不可控制，已暂停") else wait("等待可控制的 E.G.O 行动槽")
+            }
             if(phase=="opening"&&!ego.optBoolean("open")&&slot!=null&&slot.optInt("selected")==0&&age>=1500&&intent.optInt("openRetries")<2) {
                 val candidate=rows(slot.optJSONArray("candidates")).singleOrNull{it.optInt("id")==rule.ego}
                 val control=f.controls.singleOrNull{it.id==slot.optInt("portrait")&&it.role=="battle_defense_portrait"}
@@ -108,7 +166,7 @@ internal object CruiseEgo {
                 // Missing observations cannot prove a resource failure.
                 val cost=choice?.optJSONObject(if(rule.mode==CruiseEgoMode.Awakening)"awakening" else "overclock")
                 if(choice==null||cost?.optBoolean("known")!=true) {
-                    return if(age>8000)pause("E.G.O 卡片尚未就绪，已暂停") else wait("等待 E.G.O 卡片")
+                    return if(age>8000)examinedPause("cardUnknown","E.G.O 卡片尚未就绪，已暂停") else wait("等待 E.G.O 卡片")
                 }
                 if(usable(choice,rule)) {
                     val control=f.controls.singleOrNull{it.id==choice.optInt("control")&&it.role=="battle_ego_choice"}
@@ -117,7 +175,7 @@ internal object CruiseEgo {
                         intent.put("phase","selecting");s.put("label","选择指定 E.G.O")
                         return act(control,"battle_ego_select",hold)
                     }
-                    return if(age>8000)pause("E.G.O 卡片尚未就绪，已暂停") else wait("等待 E.G.O 卡片")
+                    return if(age>8000)examinedPause("cardControlMissing","E.G.O 卡片尚未就绪，已暂停") else wait("等待 E.G.O 卡片")
                 }
                 // A resource change between opening and selecting must not choose a different E.G.O.
                 intent.put("phase","restoring").put("sentAt",now).put("restoreSent",false)
@@ -138,7 +196,7 @@ internal object CruiseEgo {
                 val control=f.controls.singleOrNull{it.id==target?.optInt("control")&&it.role=="battle_defense_target"}
                 if(control!=null){intent.put("targetSent",true);return act(control,"battle_ego_target")}
             }
-            if(age>8000)return pause("E.G.O 选择结果未确认，已暂停")
+            if(age>8000)return examinedPause("choiceUnconfirmed","E.G.O 选择结果未确认，已暂停")
             return wait("核对 E.G.O 选择")
         }
         if(ego.optBoolean("open"))return pause("E.G.O 窗口与配置不一致，已暂停")
@@ -152,7 +210,11 @@ internal object CruiseEgo {
             // One E.G.O per identity per round. Defense has priority in explicitly defensive turns.
             val options=slots.filter{it.optInt("identity")==rule.identity}
             if(options.any{it.optInt("selected")!=0}){done.put(key,"occupied");continue}
-            val slot=options.firstOrNull{row->defenses.none{it.optInt("action")==row.optInt("action")&&it.optBoolean("selectedDefense")}}
+            val eligible=options.filter{row->defenses.none{it.optInt("action")==row.optInt("action")&&it.optBoolean("selectedDefense")}}
+            val slot=eligible.firstOrNull{!com.lody.virtual.client.automation.LimbusEgoInput.isForcedSlot(it)}
+            if(slot==null&&eligible.isNotEmpty()){
+                done.put(key,"forced");s.put("egoSkipReason","当前行动槽由游戏控制，跳过指定 E.G.O");continue
+            }
             val candidate=slot?.let{rows(it.optJSONArray("candidates")).singleOrNull{c->c.optInt("id")==rule.ego}}
             val hold=slot?.optInt("holdMs")?:0
             if(slot==null||!usable(candidate,rule)||hold !in 200..1100) {
@@ -186,10 +248,14 @@ internal object CruiseEgo {
         val p=s.optJSONObject("pending")?:return false
         if(!p.optString("purpose").startsWith("battle_ego_"))return false
         if(p.optString("purpose")=="battle_ego_speed")return true // An ending animation cancels its hold normally.
+        val intent=s.optJSONObject("egoIntent")
+        if(p.optString("purpose")=="battle_ego_confirm"&&intent!=null&&intent.optString("phase")=="confirming") {
+            if(result.optBoolean("delivered"))intent.put("confirmDelivered",true)
+            else intent.remove("confirmDelivered")
+        }
         if(!result.optBoolean("attempted")&&!result.optBoolean("delivered")) {
             // A rejected DOWN changed nothing. Keep ownership of an already-open popup,
             // recheck it before retrying, and never replay a partially delivered gesture.
-            val intent=s.optJSONObject("egoIntent")
             intent?.put("rejectedInputs",intent.optInt("rejectedInputs")+1)
             when(p.optString("purpose")) {
                 "battle_ego_open"->intent?.put("phase","opening")

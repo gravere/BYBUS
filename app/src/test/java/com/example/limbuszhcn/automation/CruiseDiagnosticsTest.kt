@@ -21,6 +21,43 @@ class CruiseDiagnosticsTest {
         assertFalse(CruiseDiagnostics.snapshot(task,null,null,null,4000).getJSONObject("capture").getBoolean("present"))
     }
 
+    @Test fun reportsBoundedFormationRejectionCountsWithoutNamesOrCodes() {
+        val members=(1..12).map{FormationMember(it,0,0,List(5){0})}
+        val inactive=FormationCode.write(Formation("bitset-553",members))
+        val active=FormationCode.write(Formation("bitset-553",members.map{
+            if(it.sinner==1)it.copy(identity=10101,order=1) else it
+        }))
+        val rows=org.json.JSONArray("""[null,{"id":43},{"id":1,"empty":true},{"id":2,"code":""},{"id":3,"code":"PRIVATE-CODE"}]""")
+            .put(JSONObject().put("id",4).put("code",inactive))
+            .put(JSONObject().put("id",5).put("code",active).put("name","PRIVATE-NAME").put("namesReady",true))
+            .put(JSONObject().put("id",5).put("code",active).put("empty",true).put("current",true))
+        val catalogue=CruiseDiagnostics.snapshot(null,JSONObject().put("formations",rows),null,null,1)
+            .getJSONObject("formationCatalogue")
+        assertEquals(8,catalogue.getInt("count"))
+        assertEquals(1,catalogue.getInt("namesReady"))
+        for(key in listOf("malformedRows","invalidSlots","emptySlots","missingCodes","unrecognizedCodes","inactiveRosters","duplicateEligible")) {
+            assertEquals(key,1,catalogue.getInt(key))
+        }
+        assertEquals(2,catalogue.getInt("eligible"))
+        assertFalse(catalogue.toString().contains("PRIVATE"))
+        assertFalse(catalogue.toString().contains(active))
+        assertFalse(catalogue.toString().contains(inactive))
+    }
+
+    @Test fun recordsOnlyTypedNetworkRetryControlsAndOnlyDuringAnError() {
+        val frame=JSONObject("""{"models":[{"type":"NetworkingUI","errorActive":true}],"controls":[{"role":"network_retry","id":27,"enabled":true,"located":true,"centered":true,"hittable":false,"hitSamples":9,"path":["PRIVATE-PATH"],"labels":["PRIVATE-TEXT"]},{"role":"unknown","id":28}]}""")
+        val observed=CruiseDiagnostics.snapshot(null,frame,null,null,1000)
+        val controls=observed.getJSONArray("networkRetryControls")
+        assertEquals(1,controls.length())
+        val c=controls.getJSONObject(0)
+        assertEquals(27,c.getInt("id"))
+        assertEquals(9,c.getInt("hitSamples"))
+        assertFalse(c.getBoolean("hittable"))
+        assertFalse(observed.toString().contains("PRIVATE"))
+        frame.getJSONArray("models").getJSONObject(0).put("errorActive",false)
+        assertFalse(CruiseDiagnostics.snapshot(null,frame,null,null,1000).has("networkRetryControls"))
+    }
+
     @Test fun rejectsUnexpectedTypesAndFreeTextInIdentifiers() {
         val frame=JSONObject("""{"status":"error with private message","pid":"PRIVATE-ACCOUNT","generation":{},"focused":"true","ioError":"IllegalStateException"}""")
         val capture=CruiseDiagnostics.snapshot(null,frame,null,null,10).getJSONObject("capture")

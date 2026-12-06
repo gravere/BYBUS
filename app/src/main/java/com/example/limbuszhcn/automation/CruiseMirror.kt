@@ -166,6 +166,11 @@ internal object CruiseMirror {
             return CruiseThemes.next(s,f,themes,strategy,step.options.optBoolean("hard"),now)
         val gifts=CruisePlanRunner.data(f,"MainUI.SelectEgoGiftPanel").singleOrNull()
         if(gifts!=null) {
+            // Keyword text is itself a tap target. Close only a foreground, reversible
+            // dismissal under a keyword overlay before deciding whether the card was selected.
+            CruiseMirrorScenes.startingGiftKeywordClose(f)?.let {
+                return CruisePlanRunner.send(s,f,it,"关闭饰品关键词说明",now,"plan_notice")
+            }
             if(!gifts.has("maximum")||!gifts.has("selectedCount"))return CruisePlanRunner.stop(s,"无法核对饰品选择数量")
             if(gifts.getInt("selectedCount")>=gifts.getInt("maximum"))
                 return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,gifts,"confirm"),"确认饰品",now)
@@ -174,7 +179,7 @@ internal object CruiseMirror {
                 .sortedByDescending{it.optInt("gift") in strategy.preferredGifts}
                 .firstNotNullOfOrNull{CruisePlanRunner.button(f,it,"select")}
             return if(gift!=null)CruisePlanRunner.send(s,f,gift,"选择饰品",now)
-                else CruisePlanRunner.stop(s,"当前饰品选项尚未识别")
+                else CruisePlanRunner.waitOrPause(s,now,"等待可选饰品就绪")
         }
         // The selected node opens an overlay while all map models remain alive underneath it.
         // Advance the overlay before consulting reachable nodes again; a second map click is occluded.

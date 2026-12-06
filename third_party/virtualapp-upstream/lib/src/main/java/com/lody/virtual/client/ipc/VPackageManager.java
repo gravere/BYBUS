@@ -10,6 +10,7 @@ import android.content.pm.PermissionInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
+import android.os.DeadObjectException;
 import android.os.RemoteException;
 import android.util.Log;
 
@@ -214,9 +215,25 @@ public class VPackageManager {
 
     public ProviderInfo resolveContentProvider(String name, int flags, int userId) {
         try {
-            return getService().resolveContentProvider(name, flags, userId);
+            return resolveContentProviderWithReconnect(name, flags, userId);
         } catch (RemoteException e) {
             return VirtualRuntime.crash(e);
+        }
+    }
+
+    ProviderInfo resolveContentProviderWithReconnect(String name, int flags, int userId)
+            throws RemoteException {
+        final IPackageManager service = getService();
+        try {
+            return DeadServiceQuery.requireService(service).resolveContentProvider(name, flags, userId);
+        } catch (DeadObjectException dead) {
+            // Foreground resume can race a frozen or reclaimed container server.
+            // Retry just this read, without forwarding unknown authorities to the
+            // host or replaying the observer registration. Keep a newer proxy.
+            synchronized (VPackageManager.class) {
+                if (mService == service) mService = null;
+            }
+            return DeadServiceQuery.requireService(getService()).resolveContentProvider(name, flags, userId);
         }
     }
 
