@@ -238,6 +238,7 @@ bool is_language_font_target(void *p) { return static_cast<Component *>(p)->lang
 void refresh_localized_layout(void *, void *) {}
 void prepare_numeric_counter_layout(void *, const std::string &) {}
 void prepare_tmp_line_spacing(void *) {}
+void prepare_skill_description_layout(void *) {}
 #include "runtime-prepare-text-under-test.inc"
 #include "runtime-font-refresh-under-test.inc"
 

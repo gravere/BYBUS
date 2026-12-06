@@ -296,9 +296,23 @@ public class VPackageManager {
 
     public String getNameForUid(int uid) {
         try {
-            return getService().getNameForUid(uid);
+            return getNameForUidWithReconnect(uid);
         } catch (RemoteException e) {
             return VirtualRuntime.crash(e);
+        }
+    }
+
+    String getNameForUidWithReconnect(int uid) throws RemoteException {
+        final IPackageManager service = getService();
+        try {
+            return DeadServiceQuery.requireService(service).getNameForUid(uid);
+        } catch (DeadObjectException dead) {
+            // The exact same virtual UID query may be retried once. Do not
+            // clear a service published by another thread or ask the host PM.
+            synchronized (VPackageManager.class) {
+                if (mService == service) mService = null;
+            }
+            return DeadServiceQuery.requireService(getService()).getNameForUid(uid);
         }
     }
 

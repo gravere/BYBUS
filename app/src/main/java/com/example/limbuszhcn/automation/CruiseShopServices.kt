@@ -130,6 +130,11 @@ internal object CruiseShopServices {
             tx.put("gift",chosen.getInt("gift")).put("phase","selected").put("at",now).put("before",shop.getInt("cost"))
             s.remove("planNavigation");return send(s,f,chosen,"select",if(kind=="enhance")"选择强化饰品" else "选择出售饰品",now)
         }
+        // A restored selection may predate the current lock set.
+        if(kind=="sell"&&(tx.optInt("gift") in strategy.protectedGifts||
+                panel.optInt("gift") in strategy.protectedGifts||
+                (confirmation?.optInt("gift")?:0) in strategy.protectedGifts))
+            return Step(CruisePlanRunner.stop(s,"所选饰品已锁定，未出售"))
         val selected=items.singleOrNull{it.optInt("gift")==tx.optInt("gift")}
         if(selected==null)return wait(s,tx,now,"正在核对所选饰品")
         if(confirmation!=null) {

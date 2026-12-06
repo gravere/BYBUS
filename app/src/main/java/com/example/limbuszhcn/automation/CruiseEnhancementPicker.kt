@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
     var rules by remember{mutableStateOf(value.enhancements)}
     var query by remember{mutableStateOf("")}
     var category by remember{mutableStateOf("")}
+    var tier by remember{mutableStateOf<Int?>(null)}
     var catalog by remember{mutableStateOf<List<CruiseGift>>(emptyList())}
     var busy by remember{mutableStateOf(true)}
     var error by remember{mutableStateOf<String?>(null)}
@@ -31,8 +32,7 @@ import kotlinx.coroutines.withContext
         busy=false
     }
     val byId=remember(catalog){catalog.associateBy{it.id}}
-    val visible=remember(catalog,category,query){catalog.filter{
-        (category.isEmpty()||it.keyword==category)&&(query.isBlank()||it.name.contains(query,true)||it.english.contains(query,true)||it.id.toString().contains(query))}}
+    val visible=remember(catalog,category,query,tier){CruiseGiftCatalog.visibleGifts(catalog,category,query,tier)}
     fun level(id:Int,next:Int) {rules=if(next==0)rules.filterNot{it.gift==id}
         else if(rules.any{it.gift==id})rules.map{if(it.gift==id)it.copy(level=next)else it}
         else rules+CruiseGiftEnhancement(id,next)}
@@ -67,8 +67,12 @@ import kotlinx.coroutines.withContext
                         item("categories",span={GridItemSpan(maxLineSpan)}) {
                             LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                 item{FilterChip(category.isBlank(),{category=""},label={Text("全部")})}
+                                item{FilterChip(category=="None",{category="None"},label={Text("无关键词")})}
                                 items(MirrorSystem.entries.filter{it!=MirrorSystem.Any}){c->FilterChip(category==c.keyword,{category=c.keyword},label={Text(c.title)})}
                             }
+                        }
+                        item("tiers",span={GridItemSpan(maxLineSpan)}) {
+                            CruiseGiftTierFilter(tier,{tier=it},includeUnknown=catalog.any{it.tierFilterKey==0})
                         }
                         if(busy)item("loading",span={GridItemSpan(maxLineSpan)}){LinearProgressIndicator(Modifier.fillMaxWidth())}
                         error?.let{item("error",span={GridItemSpan(maxLineSpan)}){Text(it,color=C.Error)}}
@@ -80,6 +84,7 @@ import kotlinx.coroutines.withContext
                                 Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                                     CruiseGiftPicture(gift,Modifier.fillMaxWidth().height(80.dp))
                                     Text(gift.name,Modifier.fillMaxWidth().basicMarquee(),style=MaterialTheme.typography.labelLarge,maxLines=1,softWrap=false)
+                                    Text("${gift.tierLabel} · #${gift.id}",style=MaterialTheme.typography.labelSmall,color=C.Muted)
                                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                         (if(purchaseMode)listOf(1) else listOf(1,2)).forEach{target->FilterChip(selected==target,{level(gift.id,if(selected==target)0 else target)},
                                             modifier=Modifier.weight(1f),enabled=selected>0||rules.size<200,

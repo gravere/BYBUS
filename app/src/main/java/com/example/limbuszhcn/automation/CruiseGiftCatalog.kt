@@ -7,16 +7,19 @@ import java.io.File
 
 internal data class CruiseGift(
     val id:Int,val name:String,val english:String,val image:String,val keyword:String,val tier:Int,
-    val rarity:String=""
+    val rarity:String="",val aliases:List<String> = emptyList()
 ) {
     val displayOnly:Boolean get()=rarity=="EX"
+    val tierFilterKey:Int get()=if(displayOnly) -1 else tier.takeIf{it in 1..5}?:0
+    val tierLabel:String get()=CruiseGiftCatalog.tierLabel(tierFilterKey)
+    val materialOnly:Boolean get()=id in CruiseGiftCatalog.fusionMaterialsOnly
 }
 
 /** Display metadata only. Runtime selection always uses the current game's own observation list. */
 internal object CruiseGiftCatalog {
     const val FILE="observation-catalog.json"
     // Duplicate-gift Vestiges are fusion inputs, not normal rolled or fixed-recipe outputs.
-    private val fusionMaterialsOnly=setOf(9991,9992,9993,9994,9995)
+    internal val fusionMaterialsOnly=setOf(9991,9992,9993,9994,9995)
     internal fun isGiftTable(path:String)=Regex("^(?:(?:EN|JP|KR)_)?EGOgift[^/]*\\.json$",RegexOption.IGNORE_CASE)
         .matches(path.substringAfterLast('/'))
     internal fun isMirrorGiftTable(path:String)=Regex("^(?:(?:EN|JP|KR)_)?EGOgift_MirrorDungeon(?:[-_][^/]*)?\\.json$",RegexOption.IGNORE_CASE)
@@ -48,12 +51,24 @@ internal object CruiseGiftCatalog {
     }
     internal fun targetFusionGifts(gifts:List<CruiseGift>):List<CruiseGift> {
         val keywords=MirrorSystem.entries.filter{it!=MirrorSystem.Any}.map{it.keyword}.toSet()+"None"
-        return catalogueRows(gifts).filter{!it.displayOnly&&it.id !in fusionMaterialsOnly&&it.tier in 1..5&&it.keyword in keywords}
+        return catalogueRows(gifts).filter{!it.displayOnly&&!it.materialOnly&&it.tier in 1..5&&it.keyword in keywords}
     }
     internal fun catalogueRows(gifts:List<CruiseGift>)=gifts.map{it.copy(keyword=fusionKeyword(it.keyword))}
+    internal fun tierLabel(tier:Int?):String=when(tier) {
+        null -> "全部等级"
+        -1 -> "EX"
+        0 -> "等级未知"
+        else -> "${tier} 级"
+    }
+    internal fun visibleGifts(gifts:List<CruiseGift>,category:String,query:String,tier:Int?):List<CruiseGift> {
+        val trimmed=query.trim()
+        return gifts.filter{(category.isBlank()||fusionKeyword(it.keyword)==category)&&
+            (tier==null||it.tierFilterKey==tier)&&matchesFusionQuery(it,trimmed)}
+    }
     internal fun matchesFusionQuery(gift:CruiseGift,query:String):Boolean =
         query.isBlank()||gift.name.contains(query,true)||gift.english.contains(query,true)||
-            gift.id.toString().contains(query)||(gift.id==9070&&"明镜止水".contains(query,true))
+            gift.id.toString().contains(query)||gift.aliases.any{it.contains(query,true)}||
+            (gift.id==9070&&"明镜止水".contains(query,true))
     fun parse(o:JSONObject):List<CruiseGift> {
         val a=o.getJSONArray("gifts");require(a.length() in 1..2000)
         return (0 until a.length()).map {i->val r=a.getJSONObject(i)
@@ -61,14 +76,20 @@ internal object CruiseGiftCatalog {
             require(id>0&&name.length in 1..200&&image.length<=180&&image.none{it=='/'||it=='\\'||it.code<32})
             val tier=r.optInt("tier");val rarity=r.optString("rarity")
             require(rarity.isEmpty()||rarity=="EX"&&tier==0)
-            CruiseGift(id,name,r.optString("english"),image,r.optString("keyword","None"),tier,rarity)
+            val aliases=r.optJSONArray("aliases")?.let{aliases->
+                require(aliases.length()<=16)
+                (0 until aliases.length()).map{aliases.getString(it).trim()}.also{list->
+                    require(list.all{it.length in 1..200&&it.none{ch->ch.code<32||ch=='\uFFFD'}})
+                }.distinct().filterNot{it==name}
+            }.orEmpty()
+            CruiseGift(id,name,r.optString("english"),image,r.optString("keyword","None"),tier,rarity,aliases)
         }.also{require(it.map{g->g.id}.distinct().size==it.size)}
     }
     /** A translated string is a label, not proof of an independently obtainable base gift. */
     fun registry(context:Context):List<CruiseGift> =
-        catalogueRows(load(context,null,includeUnobserved=true,registryOnly=true))
+        catalogueRows(load(context,saved(context),includeUnobserved=true,registryOnly=true,includeObservedRegistry=true))
 
-    fun load(context:Context,live:JSONObject?,includeUnobserved:Boolean=false,registryOnly:Boolean=false):List<CruiseGift> {
+    fun load(context:Context,live:JSONObject?,includeUnobserved:Boolean=false,registryOnly:Boolean=false,includeObservedRegistry:Boolean=false):List<CruiseGift> {
         val observed=parse(context.assets.open("automation/gift-catalog.json").bufferedReader().use{JSONObject(it.readText())})
         val crafting=parse(context.assets.open("automation/gift-crafting-catalog.json").bufferedReader().use{JSONObject(it.readText())})
         val names=mutableMapOf<Int,String>()
@@ -87,18 +108,20 @@ internal object CruiseGiftCatalog {
                 }
             }
         }
-        return mergeGifts(observed,crafting,live,names,mirrorNames,includeUnobserved,registryOnly)
+        return mergeGifts(observed,crafting,live,names,mirrorNames,includeUnobserved,registryOnly,includeObservedRegistry)
     }
 
     internal fun mergeGifts(
         observed:List<CruiseGift>,crafting:List<CruiseGift>,live:JSONObject?,
-        names:Map<Int,String>,mirrorNames:Map<Int,String>,includeUnobserved:Boolean,registryOnly:Boolean
+        names:Map<Int,String>,mirrorNames:Map<Int,String>,includeUnobserved:Boolean,registryOnly:Boolean,includeObservedRegistry:Boolean=false
     ):List<CruiseGift> {
         val viewOnly=crafting.filter{it.displayOnly}.map{it.id}.toSet()
         // A stale observation snapshot or a translated string cannot make a special gift actionable.
         val rows=observed.filter{it.id !in viewOnly&&!it.displayOnly}.associateBy{it.id}.toMutableMap()
         if(includeUnobserved)crafting.filter{registryOnly||!it.displayOnly}.forEach{rows.putIfAbsent(it.id,it)}
-        if(!registryOnly)live?.optJSONArray("gifts")?.let{a->for(i in 0 until minOf(a.length(),2000)) {
+        // The read-only catalogue also includes gifts positively identified by a complete game
+        // observation snapshot, even if their tiers/keywords make them ineligible for target fusion.
+        if(!registryOnly||includeObservedRegistry)live?.optJSONArray("gifts")?.let{a->for(i in 0 until minOf(a.length(),2000)) {
             val g=a.optJSONObject(i)?:continue;val id=g.optInt("gift");if(id<=0)continue
             if(id !in rows&&id !in viewOnly)rows[id]=CruiseGift(id,names[id]?:"饰品 #$id","","",g.optString("keyword","None"),g.optInt("tier"))
         }}
@@ -113,7 +136,8 @@ internal object CruiseGiftCatalog {
                 includeUnobserved -> mirrorNames[it.id]?:names[it.id]?:it.name
                 else -> names[it.id]?:it.name
             }
-            it.copy(name=name)
+            // Keep the bundled name searchable when the selected translation has another name.
+            it.copy(name=name,aliases=if(name==it.name)it.aliases else (it.aliases+it.name).distinct())
         }.sortedWith(compareBy<CruiseGift>{it.tier.takeIf{tier->tier in 1..5}?:Int.MAX_VALUE}.thenBy{it.id})
     }
     fun saved(context:Context)=AutomationStore(File(context.filesDir,"automation-runtime")).read(FILE)

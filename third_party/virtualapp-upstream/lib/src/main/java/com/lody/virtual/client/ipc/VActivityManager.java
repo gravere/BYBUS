@@ -713,7 +713,7 @@ public class VActivityManager {
             return DeadServiceQuery.run(() -> DeadServiceQuery.requireService(getService())
                     .getRunningAppProcesses(packageName, userId), () -> mService = null);
         } catch (RemoteException e) {
-            List<AppRunningProcessInfo> fallback = getCurrentLimbusRunningProcessFallback(packageName);
+            List<AppRunningProcessInfo> fallback = getCurrentLimbusRunningProcessFallback(packageName, userId);
             if (fallback != null) {
                 VLog.w("VActivityManager", "getRunningAppProcesses fallback for Limbus after remote failure: " + e);
                 return fallback;
@@ -722,18 +722,23 @@ public class VActivityManager {
         }
     }
 
-    private List<AppRunningProcessInfo> getCurrentLimbusRunningProcessFallback(String packageName) {
+    private List<AppRunningProcessInfo> getCurrentLimbusRunningProcessFallback(String packageName, int userId) {
         if (!"com.ProjectMoon.LimbusCompany".equals(packageName)) {
             return null;
         }
         VClient client = VClient.get();
-        if (!"com.ProjectMoon.LimbusCompany".equals(client.getCurrentPackage())) {
+        // The launcher host has no bound guest. Consulting getCurrentPackage()
+        // there would issue another remote lookup just as the server is dying.
+        android.content.pm.ApplicationInfo bound = client.getCurrentApplicationInfo();
+        if (bound == null || !"com.ProjectMoon.LimbusCompany".equals(bound.packageName)) {
             return null;
         }
         ClientConfig config = client.getClientConfig();
+        int vuid = client.getVUid();
+        if (VUserHandle.getUserId(vuid) != userId) return null;
         AppRunningProcessInfo info = new AppRunningProcessInfo();
         info.pid = Process.myPid();
-        info.vuid = VClient.get().getVUid();
+        info.vuid = vuid;
         info.vpid = config != null ? config.vpid : 0;
         info.packageName = packageName;
         info.processName = config != null && !TextUtils.isEmpty(config.processName)

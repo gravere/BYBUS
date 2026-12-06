@@ -64,6 +64,7 @@ internal object CruisePlanRunner {
             s.remove(k)
         }
         s.remove("dailyEntryProof")
+        CruisePackEventChoices.clear(s)
         s.remove("planWait")
         s.put("label","${step.job.title}已完成")
         if(step.job==AutomationJob.Mirror) {
@@ -99,8 +100,12 @@ internal object CruisePlanRunner {
         // Pause/resume leaves the immutable plan and outstanding transaction intact.
         val battle=f.raw.optJSONObject("battle")?.let{it.optBoolean("active")||it.optInt("egoAnimation")!=0}==true
         if(CruiseMirrorScenes.eventPresent(f) && step.job in setOf(AutomationJob.Experience,AutomationJob.Thread,AutomationJob.Mirror,AutomationJob.Battle))
-            return CruiseMirrorScenes.event(s,f,now)
+            return CruiseMirrorScenes.event(s,f,now,if(step.job==AutomationJob.Mirror)
+                CruiseTreatment.strategy(step.options.optJSONObject("strategy"),s.optJSONObject("teamSnapshot")).eventChoices
+            else emptyList())
         for(k in listOf("eventState","eventSince","eventGeneration"))s.remove(k)
+        if(battle || f.controls.any{it.role=="mirror_theme" || it.path.contains("/MirrorDungeonNodeUI/")})
+            CruisePackEventChoices.leave(s,f,now)
         if(battle) {
             s.remove("planWait")
             if(step.job !in setOf(AutomationJob.Experience,AutomationJob.Thread,AutomationJob.Mirror,AutomationJob.Battle))

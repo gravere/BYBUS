@@ -258,12 +258,18 @@ internal object CruiseShop {
             }
             return wait(s,tx,now,"等待合成结果，未重复提交")
         }
+        // Recheck the saved intent before any selection or confirmation after resuming.
+        // An already-sent operation above is receipt-only; it must never be replayed.
+        if(ids.any{it in strategy.protectedGifts})
+            return CruisePlanRunner.stop(s,"合成材料中有已锁定的饰品，未提交")
         if(panel==null)return wait(s,tx,now,"等待合成面板")
         if(!CruiseFusionReceipt.unchanged(tx,shop))
             return CruisePlanRunner.stop(s,"合成库存已变化，未继续消耗材料")
         if(!CruiseFusionKeyword.matches(panel,strategy,tx.optString("targetKeyword",CruiseFusionKeyword.expected(strategy))))
             return CruisePlanRunner.stop(s,"合成关键词与所选体系不符，材料已保留")
         val selected=owned.filter{it.optBoolean("selected")}
+        if(selected.any{it.optInt("gift") in strategy.protectedGifts})
+            return CruisePlanRunner.stop(s,"合成材料中有已锁定的饰品，未提交")
         if(selected.any{it.optInt("instance") !in slots})return CruisePlanRunner.stop(s,"合成材料发生变化，未确认")
         if(confirmation!=null) {
             if(selected.size!=slots.size||selected.map{it.optInt("gift")}.sorted()!=ids.sorted()||

@@ -19,16 +19,17 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-@Composable internal fun CruiseFusionGoalPicker(initial:List<CruiseFusionGoal>,onDismiss:()->Unit,onSave:(List<CruiseFusionGoal>)->Unit) {
+@Composable internal fun CruiseFusionGoalPicker(initial:List<CruiseFusionGoal>,onDismiss:()->Unit,catalogOnly:Boolean=false,onSave:(List<CruiseFusionGoal>)->Unit) {
     val context=LocalContext.current
     var goals by remember{mutableStateOf(initial)};var query by remember{mutableStateOf("")};var category by remember{mutableStateOf("")}
     var catalog by remember{mutableStateOf<List<CruiseGift>>(emptyList())};var busy by remember{mutableStateOf(true)};var error by remember{mutableStateOf<String?>(null)}
-    var browsing by remember{mutableStateOf(false)}
+    var browsing by remember{mutableStateOf(catalogOnly)}
+    var tier by remember{mutableStateOf<Int?>(null)}
     var targets by remember{mutableStateOf<List<CruiseGift>>(emptyList())}
     LaunchedEffect(Unit) {
         runCatching{withContext(Dispatchers.IO){
             val registry=CruiseGiftCatalog.registry(context)
-            val currentTargets=CruiseGiftCatalog.targetFusionGifts(
+            val currentTargets=if(catalogOnly)emptyList() else CruiseGiftCatalog.targetFusionGifts(
                 CruiseGiftCatalog.load(context,CruiseGiftCatalog.saved(context),includeUnobserved=true))
             registry to currentTargets
         }}
@@ -40,21 +41,25 @@ import kotlinx.coroutines.withContext
             .onFailure{error="无法读取饰品目录"};busy=false
     }
     val byId=remember(catalog){catalog.associateBy{it.id}}
-    val visible=remember(targets,catalog,browsing,category,query) {
-        (if(browsing)catalog else targets).filter{(category.isEmpty()||it.keyword==category)&&CruiseGiftCatalog.matchesFusionQuery(it,query.trim())}
+    val visible=remember(targets,catalog,browsing,category,query,tier) {
+        CruiseGiftCatalog.visibleGifts(if(browsing)catalog else targets,category,query,tier)
+    }
+    fun exitCatalog() {
+        if(catalogOnly)onDismiss()
+        else {browsing=false;if(tier==0||tier==-1)tier=null}
     }
     CruiseFullScreenDialog(onDismiss) {Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
         Box(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
             Column(Modifier.widthIn(max=1040.dp).fillMaxSize()) {
                 Box(Modifier.padding(horizontal=20.dp)){
-                    if(browsing) CruiseHeader("镜牢饰品图鉴",{browsing=false}) {
-                        TextButton({browsing=false}){Text("返回目标合成")}
+                    if(browsing) CruiseHeader("镜牢饰品图鉴",::exitCatalog) {
+                        TextButton(::exitCatalog){Text(if(catalogOnly)"关闭" else "返回目标合成")}
                     }
                     else CruiseHeader("目标合成",onDismiss){TextButton({onSave(goals);onDismiss()}){Text("完成")}}
                 }
                 LazyVerticalGrid(GridCells.Adaptive(144.dp),Modifier.weight(1f),contentPadding=PaddingValues(20.dp),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     item("mode",span={GridItemSpan(maxLineSpan)}){CruisePanel {
-                        if(browsing) Text("仅展示已收录饰品，不改变合成目标。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                        if(browsing) Text("已收录 ${catalog.size} 件。含 5 种残影、EX 和历史限时联动饰品；强化版不单列。图鉴收录不代表本轮可获得或合成。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                         else {
                             Text("获得目标后停止",style=MaterialTheme.typography.titleSmall)
                             Text("按顺序尝试，次数按每轮镜像迷宫累计。保留合成材料，不自动出售。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
@@ -78,6 +83,9 @@ import kotlinx.coroutines.withContext
                         item{FilterChip(category=="None",{category="None"},label={Text("无关键词")})}
                         items(MirrorSystem.entries.filter{it!=MirrorSystem.Any}){system->FilterChip(category==system.keyword,{category=system.keyword},label={Text(system.title)})}
                     }}
+                    item("tiers",span={GridItemSpan(maxLineSpan)}) {
+                        CruiseGiftTierFilter(tier,{tier=it},includeSpecial=browsing,includeUnknown=browsing&&catalog.any{it.tierFilterKey==0})
+                    }
                     if(busy)item(span={GridItemSpan(maxLineSpan)}){LinearProgressIndicator(Modifier.fillMaxWidth())}
                     error?.let{item(span={GridItemSpan(maxLineSpan)}){Text(it,color=C.Error)}}
                     if(!busy&&error==null&&visible.isEmpty())item(span={GridItemSpan(maxLineSpan)}) {
@@ -92,8 +100,10 @@ import kotlinx.coroutines.withContext
                             Column(card.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                                 CruiseGiftPicture(gift,Modifier.fillMaxWidth().height(90.dp))
                                 Text(gift.name,Modifier.basicMarquee(),maxLines=1,style=MaterialTheme.typography.labelLarge)
-                                if(browsing) Text("${gift.rarity.ifBlank{gift.tier.toString()}} 级 · #${gift.id}",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
-                                else Text(if(selected)"已加入目标" else "加入目标",style=MaterialTheme.typography.bodyMedium,color=C.Accent)
+                                Text("${gift.tierLabel} · #${gift.id}",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                                if(!browsing) Text(if(selected)"已加入目标" else "加入目标",style=MaterialTheme.typography.bodyMedium,color=C.Accent)
+                                else if(gift.displayOnly||gift.materialOnly) Text(if(gift.materialOnly)"仅合成材料" else "仅图鉴",
+                                    style=MaterialTheme.typography.labelSmall,color=C.Muted)
                             }
                         }
                     }

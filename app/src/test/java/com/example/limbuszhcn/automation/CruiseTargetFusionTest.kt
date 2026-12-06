@@ -61,6 +61,48 @@ class CruiseTargetFusionTest {
             assertTrue(CruiseGiftCatalog.targetFusionGifts(actionRows).any{it.id==9940}) // retain game-read catalog entries
         }
     }
+    @Test fun currentRegistryIncludesLocalizedReplicaThemesAndAllTiersWithoutTranslationCache() {
+        val observed=catalog("gift-catalog")
+        val crafting=catalog("gift-crafting-catalog")
+        val rows=CruiseGiftCatalog.mergeGifts(observed,crafting,null,emptyMap(),emptyMap(),true,true)
+        val byTier=rows.groupingBy{it.tierFilterKey}.eachCount()
+        assertEquals(mapOf(1 to 59,2 to 144,3 to 147,4 to 121,5 to 2,-1 to 2),byTier)
+        val soot=rows.single{it.id==9088}
+        assertEquals("镇魂",soot.name)
+        assertEquals("Soothe the Dead",soot.english)
+        assertEquals(rows.single{it.id==9825}.english,"Cultivation: Cut, File, Carve, Polish")
+        assertNotEquals(rows.single{it.id==9825}.english,rows.single{it.id==9825}.name)
+        assertEquals(listOf(9088),CruiseGiftCatalog.visibleGifts(rows,"Combustion"," 镇魂 ",4).map{it.id})
+        assertEquals(listOf(9088),CruiseGiftCatalog.visibleGifts(rows,"Combustion","soothe the dead",4).map{it.id})
+        assertTrue(CruiseGiftCatalog.visibleGifts(rows,"Combustion","镇魂",3).isEmpty())
+        assertTrue(CruiseGiftCatalog.visibleGifts(rows,"Laceration","镇魂",4).isEmpty())
+        assertEquals(setOf(9799,9800),CruiseGiftCatalog.visibleGifts(rows,"","",-1).map{it.id}.toSet())
+        assertEquals(setOf(9083,9995),CruiseGiftCatalog.visibleGifts(rows,"","",5).map{it.id}.toSet())
+        assertTrue(rows.single{it.id==9995}.materialOnly)
+    }
+    @Test fun wikiAliasesFindTheSameGiftWithoutReplacingCanonicalNames() {
+        val rows=CruiseGiftCatalog.mergeGifts(catalog("gift-catalog"),catalog("gift-crafting-catalog"),null,
+            emptyMap(),mapOf(9191 to "选定译名"),true,true)
+        val expected=mapOf(
+            "声望卡" to 9191,"贵宾卡" to 9191,"杰作：进化的跃动" to 9263,
+            "杰作：剥制的野性" to 9264,"古旧的乐谱" to 9836,"古旧乐谱残章" to 9836
+        )
+        for((name,id) in expected)assertEquals(listOf(id),CruiseGiftCatalog.visibleGifts(rows,"",name,null).map{it.id})
+        assertEquals("选定译名",rows.single{it.id==9191}.name)
+        assertEquals("杰作：正在进化的跃动",rows.single{it.id==9263}.name)
+        assertEquals("古旧乐谱残章",rows.single{it.id==9836}.name)
+        assertTrue(CruiseGiftCatalog.visibleGifts(rows,"","声望卡",4).isEmpty())
+    }
+    @Test fun confirmedObservationCanExtendRegistryEvenWhenNotEligibleForFusion() {
+        val live=JSONObject().put("gifts",JSONArray().put(JSONObject()
+            .put("gift",9935).put("keyword","None").put("tier",0)))
+        val rows=CruiseGiftCatalog.mergeGifts(catalog("gift-catalog"),catalog("gift-crafting-catalog"),live,
+            mapOf(9935 to "测试饰品",9936 to "无实物的文本"),mapOf(9936 to "无实物的文本"),true,true,true)
+        assertTrue(rows.any{it.id==9935&&it.name=="测试饰品"})
+        assertTrue(rows.none{it.id==9936})
+        assertEquals(listOf(9935),CruiseGiftCatalog.visibleGifts(rows,"","",0).map{it.id})
+        assertTrue(CruiseGiftCatalog.targetFusionGifts(rows).none{it.id==9935})
+    }
     @Test fun liveTierTableAvoidsSpendingThreeTierTwoGiftsForATierTwoTarget() {
         val choice=CruiseTargetFusion.materials(panel(),listOf(gift(9011),gift(9012),gift(9013)),strategy,goal)!!
         assertEquals(2,choice.items.size);assertFalse(choice.fixed)

@@ -39,6 +39,7 @@ import kotlinx.coroutines.withContext
     var selected by rememberSaveable {mutableStateOf(value.observedGifts)}
     var budget by rememberSaveable {mutableIntStateOf(value.observationBudget)}
     var category by rememberSaveable {mutableStateOf("")}
+    var tier by rememberSaveable {mutableStateOf<Int?>(null)}
     var query by rememberSaveable {mutableStateOf("")}
     var onlySelected by rememberSaveable {mutableStateOf(false)}
     var catalog by remember{mutableStateOf<List<CruiseGift>>(emptyList())}
@@ -69,10 +70,9 @@ import kotlinx.coroutines.withContext
         val list=live?.takeIf{it.optString("session").isNotBlank()&&it.optString("session")==inventory?.optString("session")}?.optJSONArray("gifts")
         (0 until (list?.length()?:0)).mapNotNull{list?.optJSONObject(it)}.filter{it.optBoolean("unobservable")}.map{it.optInt("gift")}.toSet()
     }
-    val visible=remember(catalog,category,query,onlySelected,selected){catalog.filter {
-        (category.isBlank()||it.keyword==category)&&(!onlySelected||it.id in selected)&&
-            (query.isBlank()||it.name.contains(query,true)||it.english.contains(query,true)||it.id.toString().contains(query))
-    }}
+    val visible=remember(catalog,category,query,onlySelected,selected,tier){
+        CruiseGiftCatalog.visibleGifts(catalog,category,query,tier).filter{!onlySelected||it.id in selected}
+    }
     val canSave=mode!=2||CruiseObservationSelection.canSave(selected,inventory,knownMaximum,unavailable)
     CruiseFullScreenDialog(onDismiss) {
         Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
@@ -121,6 +121,9 @@ import kotlinx.coroutines.withContext
                                     item{FilterChip(category=="None",{category="None"},label={Text("通用")})}
                                 }
                             }
+                            item("tiers",span={GridItemSpan(maxLineSpan)}) {
+                                CruiseGiftTierFilter(tier,{tier=it},includeUnknown=catalog.any{it.tierFilterKey==0})
+                            }
                             if(busy)item("loading",span={GridItemSpan(maxLineSpan)}){LinearProgressIndicator(Modifier.fillMaxWidth())}
                             error?.let{item("error",span={GridItemSpan(maxLineSpan)}){Text(it,color=C.Error)}}
                             if(!busy&&visible.isEmpty())item("empty",span={GridItemSpan(maxLineSpan)}){Text("没有符合条件的饰品",Modifier.padding(vertical=24.dp),color=C.Muted)}
@@ -136,7 +139,7 @@ import kotlinx.coroutines.withContext
                                             if(chosen)Surface(color=C.Accent,shape=RoundedCornerShape(8.dp)){Text("已选",Modifier.padding(5.dp),color=C.OnPrimary,style=MaterialTheme.typography.labelSmall)}
                                         }
                                         Text(gift.name,Modifier.fillMaxWidth().basicMarquee(iterations=Int.MAX_VALUE),style=MaterialTheme.typography.labelLarge,maxLines=1,softWrap=false)
-                                        Text("${"ⅠⅡⅢ".getOrNull(gift.tier-1)?:""} · #${gift.id}",style=MaterialTheme.typography.labelSmall,color=C.Muted)
+                                        Text("${gift.tierLabel} · #${gift.id}",style=MaterialTheme.typography.labelSmall,color=C.Muted)
                                         if(gift.id in unavailable)Text("当前不可观测",style=MaterialTheme.typography.labelSmall,color=C.Muted)
                                         else if(!chosen&&selected.size<maximum&&nextCost!=null&&balance!=null&&nextCost>balance)
                                             Text("星芒不足",style=MaterialTheme.typography.labelSmall,color=C.Error)

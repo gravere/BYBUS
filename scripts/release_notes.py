@@ -1,6 +1,10 @@
 """Render release prose from APK metadata; keep version numbers out of maintained docs."""
 import re
 
+RELEASE_CATEGORIES = ("新增", "修复", "优化", "更新")
+MAX_CHANGES = 8
+MAX_CHANGE_LENGTH = 42
+
 
 def section(source: str, title: str) -> str:
     headings = list(re.finditer(r'^## (.+?)\s*$', source, re.MULTILINE))
@@ -22,6 +26,26 @@ def update_summary(source: str) -> str:
     return '\n'.join(lines)
 
 
+def public_release_sections(source: str) -> str:
+    """Require short, explicit categories for new releases, not archived notes."""
+    groups = {name: [] for name in RELEASE_CATEGORIES}
+    changes = update_summary(source).splitlines()
+    if len(changes) > MAX_CHANGES:
+        raise ValueError(f'Keep at most {MAX_CHANGES} user-facing changes')
+    for line in changes:
+        match = re.fullmatch(r'- \[([^\[\]]+)\] (\S.*)', line)
+        if not match or match[1] not in groups:
+            raise ValueError('Start each change with [新增], [修复], [优化] or [更新]')
+        category, body = match.groups()
+        if len(body) > MAX_CHANGE_LENGTH:
+            raise ValueError(f'Keep each change to {MAX_CHANGE_LENGTH} characters')
+        groups[category].append(body)
+    return '\n\n'.join(
+        f"## {category}\n\n" + '\n'.join(f'- {body}' for body in bodies)
+        for category, bodies in groups.items() if bodies
+    )
+
+
 def render_release_notes(manifest: dict, source: str) -> str:
     version, code = manifest['versionName'], manifest['versionCode']
     if not re.fullmatch(r'v\d+(?:\.\d+){1,2}', version) or type(code) is not int or code <= 0:
@@ -36,4 +60,4 @@ def render_release_notes(manifest: dict, source: str) -> str:
         expected = f'BYBUS-update-{previous}-to-{code}.delta'
         if delta['name'] != expected:
             raise ValueError('Delta filename does not match APK versions')
-    return f"{update_summary(source)}\n\n[下载完整安装包（首次安装或手动更新）]({url})\n"
+    return f"{public_release_sections(source)}\n\n[下载完整安装包（首次安装或手动更新）]({url})\n"

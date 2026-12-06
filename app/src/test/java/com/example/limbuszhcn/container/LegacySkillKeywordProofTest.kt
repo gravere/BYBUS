@@ -62,4 +62,90 @@ class LegacySkillKeywordProofTest {
         assertFalse(models.fields().containsKey(proofKey))
         assertEquals(zero,models.fields()[key])
     }
+
+    @Test fun restoresRealOldPersonalityAndEgoAliasesAtTheirTypedLeaves() {
+        val rip = pair(id=1030201).single().copy(stableId="@skill:1030201/level:4",
+            translation="若自身的充能 层数不低于5层，则使本技能的硬币威力+2")
+        for (original in listOf("At 5+ Charge Count, Coin Power +2",
+            "充電 回数が5以上なら、コイン威力 +2", "충전 횟수가 5 이상이면, 코인 위력 +2")) {
+            assertEquals("若自身的[Charge] 层数不低于5层，则使本技能的硬币威力+2",
+                LegacySkillKeywordProof.restore(rip.copy(source=original)))
+        }
+        val egoPath = "Localize/en/EN_Skills_Ego.json"
+        val ego = """{"dataList":[{"id":2050211,"levelList":[{"level":1,"desc":"[EndSkill] Gain 3 Protection"}]}]}"""
+        val zh = ego.replace("Gain 3 Protection","使自身获得3层守护 ")
+        val merged = TranslationJsonPairer.merge(egoPath, ego, zh, LegacyKeywordMarkup(emptyList()))
+        assertTrue(merged!!.contains("使自身获得3层[Protection] "))
+        val records = TranslationJsonPairer.pair(egoPath, ego, zh).records
+        val index = TranslationIndexCompiler().apply { records.forEach(::add) }.compile("v","test")
+        assertEquals("[EndSkill] 使自身获得3层守护 ",index.uniqueEntries["[EndSkill] Gain 3 Protection"])
+        assertEquals("[EndSkill] 使自身获得3层[Protection] ",index.contextualEntries[
+            "${LegacySkillKeywordProof.INDEX_PROOF_PREFIX}@skill:2050211/level:1\u001fdesc\u001f[EndSkill] Gain 3 Protection"])
+    }
+
+    @Test fun tremorInLegacyJapaneseAndExactNumericStyleKeepTheirStructure() {
+        val tremor = pair().single().copy(stableId="@skill:1050103/level:4/coin:1/text:0",
+            source="[OnSucceedAttackHead] 振動 1を付与", translation="[OnSucceedAttackHead] 使目标增加1级震颤 强度")
+        assertEquals("[OnSucceedAttackHead] 使目标增加1级[Vibration] 强度",LegacySkillKeywordProof.restore(tremor))
+        val style = """<style="highlight">75</style>"""
+        val ego = tremor.copy(stableId="@skill:2010411/level:3",
+            source="[BeforeAttack] Spend [Charge] Count to deal more damage (Max $style%)",
+            translation="[BeforeAttack] 消耗充能 层数并相应使本技能造成的伤害增加(最多+$style%)")
+        assertEquals(ego.translation.replace("充能 ","[Charge] "),LegacySkillKeywordProof.restore(ego))
+    }
+
+    @Test fun refusesSubtypesUnscopedRowsAndDifferentClauses() {
+        val base = pair().single().copy(stableId="@skill:2050211/level:1", translation="使自身获得3层守护 ")
+        for (original in listOf("Gain 3 Slash Protection", "斬撃保護 3を得る", "참격 보호 3 얻음",
+            "Apply 3 Rupture Protection", "Gain 3 [BurstProtection]")) {
+            assertNull(original,LegacySkillKeywordProof.restore(base.copy(source=original)))
+        }
+        assertNull(LegacySkillKeywordProof.restore(base.copy(stableId="@passive:2050211",source="Gain 3 Protection")))
+        assertNull(LegacySkillKeywordProof.restore(base.copy(source="Gain 3 Protection",translation="获得3层突刺守护 ")))
+        assertNull(LegacySkillKeywordProof.restore(base.copy(source="Protection appears here\nSomething else",
+            translation="别的内容\n使自身获得3层守护 ")))
+        assertNull(LegacySkillKeywordProof.restore(base.copy(source="Inflict 4 Bleed",
+            translation="使目标增加4级流血 强度")))
+        assertNull(LegacySkillKeywordProof.restore(base.copy(source="Charge into battle",
+            translation="充能 ")))
+    }
+
+    @Test fun reporterScreenshotsCoverPoiseHasteParalysisDefenseAndSurgery() {
+        val base = pair().single()
+        fun check(scope: String, source: String, target: String, expected: String) {
+            assertEquals(expected, LegacySkillKeywordProof.restore(base.copy(stableId=scope,source=source,translation=target)))
+        }
+        check("@skill:1010301/level:4", "[WhenUse] 呼吸 回数を2得る",
+            "[WhenUse] 使自身获得2层呼吸法 ", "[WhenUse] 使自身获得2层[Breath] ")
+        for (source in listOf("At 2+ Haste, Final Power +1", "自分のクイック が2以上なら、最終威力 +1",
+            "자신의 신속 이 2 이상이면, 최종 위력 +1")) {
+            check("@skill:1060701/level:4",source,"若自身的迅捷 层数不低于2层，则使本技能的最终威力+1",
+                "若自身的[Agility] 层数不低于2层，则使本技能的最终威力+1")
+        }
+        check("@skill:1020101/level:1/coin:0/text:0","[OnSucceedAttackHead] 麻痺 1を付与",
+            "[OnSucceedAttackHead] 对目标施加1层麻痹 ","[OnSucceedAttackHead] 对目标施加1层[Paralysis] ")
+        val defense = "[WhenUse] 使自身获得2层防御等级提升 \n[DefeatDuel] 使自身获得(自身的防御等级提升 层数 × 5)点护盾。下回合使自身获得2层防御等级提升 。"
+        check("@skill:1120601/level:4",
+            "[WhenUse] Gain 2 Defense Level Up\n[DefeatDuel] Gain Shield by (5 * Defense Level Up on self); Gain 2 Defense Level Up next turn",
+            defense, defense.replace("防御等级提升 ", "[DefenseUp] "))
+        check("@skill:2050211/level:3","[EndSkill] Gain 3 Protection\n[EndSkill] Gain 1 Surgery next turn",
+            "[EndSkill] 使自身获得3层守护 \n[EndSkill] 下回合使自身获得1层手术 ",
+            "[EndSkill] 使自身获得3层[Protection] \n[EndSkill] 下回合使自身获得1层[Operation] ")
+    }
+
+    @Test fun additionalAmbiguousEffectRequiresExactMechanicTriggerAmountAndPosition() {
+        val tail = pair().single().copy(stableId="@skill:1100501/level:1/coin:1/text:0",
+            source="[OnSucceedAttackTail] Inflict 2 Burn",
+            translation="[OnSucceedAttackTail] 使目标增加2级烧伤 强度")
+        assertEquals("[OnSucceedAttackTail] 使目标增加2级[Combustion] 强度",
+            LegacySkillKeywordProof.restore(tail))
+        assertNull(LegacySkillKeywordProof.restore(tail.copy(source=tail.source.replace("Tail","Head"))))
+        assertNull(LegacySkillKeywordProof.restore(tail.copy(stableId="@skill:1100501/level:1/coin:0/text:0")))
+        val critical = tail.copy(stableId="@skill:1090203/level:3/coin:0/text:0",
+            source="[CriticalOnSucceedAttack] Inflict 10 Bleed",
+            translation="[CriticalOnSucceedAttack] 使目标增加10级流血 强度")
+        assertEquals("[CriticalOnSucceedAttack] 使目标增加10级[Laceration] 强度",
+            LegacySkillKeywordProof.restore(critical))
+        assertNull(LegacySkillKeywordProof.restore(critical.copy(source=critical.source.replace("10","9"))))
+    }
 }

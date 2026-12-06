@@ -57,7 +57,7 @@ internal object CruiseMirrorScenes {
 
     fun eventPresent(f:CruiseFrame)=CruisePlanRunner.data(f,"ChoiceEvent.ChoiceEventController").any{it.optBoolean("active")}
 
-    fun event(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
+    fun event(s:JSONObject,f:CruiseFrame,now:Long,eventChoices:List<CruisePackEventChoice> = emptyList()):CruiseBattle.Action? {
         val controllers=CruisePlanRunner.data(f,"ChoiceEvent.ChoiceEventController").filter{it.optBoolean("active")}
         val controller=controllers.singleOrNull()?:return CruisePlanRunner.waitOrPause(s,now,"等待事件画面就绪")
         if(CruisePlanRunner.data(f,"TutorialUIManager").any{it.optBoolean("blocksEvent")})
@@ -67,7 +67,15 @@ internal object CruiseMirrorScenes {
         val confirms=CruisePlanRunner.data(f,"ChoiceEvent.ChoiceConfirmButton").filter{it.optBoolean("opened")}
             .mapNotNull{CruisePlanRunner.button(f,it,"confirm")}.distinctBy{it.id}
         val skip=skipControl(f,controller)
-        val signature=controller.optInt("event").toString()+":"+choices.joinToString("|"){it.optString("text")}+
+        val restricted=CruisePackEventChoices.restricted(eventChoices,controller)
+        val packChoiceTx=CruisePackEventChoices.current(s,f,controller)
+        fun waitForConfiguredChoice():CruiseBattle.Action? {
+            s.put("label","等待核对卡包指定事件选项")
+            return if(CruiseWaitClock.expired(s,packChoiceTx?.optLong("at",now)?:s.optLong("eventSince",now),now))
+                CruisePlanRunner.stop(s,"无法核对卡包指定事件选项，未替选，进度已保留") else null
+        }
+        val signature=controller.optInt("event").toString()+":"+controller.optInt("mirrorPack")+":"+
+            choices.joinToString("|"){it.optInt("index",-1).toString()+":"+it.optInt("select")+":"+it.optString("text")}+
             ":"+controller.optInt("instance")+":"+controller.optString("eventType")+":"+controller.optBoolean("judgementVisible")+
             ":"+controller.optBoolean("canSelectPersonality")+":"+people.joinToString(","){it.optBoolean("selected").toString()}+
             ":"+controller.optInt("selectedPeople",-1)+":"+controller.optBoolean("judgementReady")+
@@ -101,7 +109,23 @@ internal object CruiseMirrorScenes {
         }
         if(controller.optBoolean("resultVisible"))
             return CruisePlanRunner.waitOrPause(s,now,"等待事件结果就绪")
+        if(restricted && confirms.isNotEmpty()) {
+            val confirm=confirms.singleOrNull()
+            if(confirm!=null && CruisePackEventChoices.canConfirm(packChoiceTx,f,confirm,controller))
+                return CruisePlanRunner.send(s,f,confirm,"确认卡包指定事件选项",now,CruisePackEventChoices.CONFIRM)
+                    ?.also { packChoiceTx!!.put("phase","confirm") }
+            return waitForConfiguredChoice()
+        }
+        if(restricted && packChoiceTx!=null)return waitForConfiguredChoice()
         val options=choices.filter{CruisePlanRunner.button(f,it,"select")!=null}.sortedBy{it.optInt("index")}
+        val available=options.mapNotNull { row -> CruisePlanRunner.button(f,row,"select")?.let { row to it } }
+        when(val override=CruisePackEventChoices.resolve(eventChoices,controller,available)) {
+            is CruisePackEventChoices.Decision.Select ->
+                return CruisePlanRunner.send(s,f,override.control,"选择卡包指定事件选项",now,CruisePackEventChoices.SELECT)
+                    ?.also { CruisePackEventChoices.markSelection(s,f,controller,override.control,now) }
+            CruisePackEventChoices.Decision.Unavailable -> return waitForConfiguredChoice()
+            CruisePackEventChoices.Decision.Default -> Unit
+        }
         // Skip unrevealed choices and prefer the first known option; do not infer hidden rewards.
         val choice=options.firstOrNull{!it.optString("text").contains(Regex("[?？]{2,}"))}
         if(choice!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,choice,"select"),"选择事件选项",now)

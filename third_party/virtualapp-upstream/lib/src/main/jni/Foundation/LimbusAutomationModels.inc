@@ -796,6 +796,15 @@ std::string capture_models(const std::string &paths) {
         visible_models(out,"ChoiceEvent.ChoiceEventController",[](std::ostringstream &s,void *o){
             s<<",\"root\":"<<path(o);
             add_get_bool(s,o,"get_IsActivated","active");add_get_int(s,o,"GetCurrentEventID","event");
+            bool active_event=false;
+            if(get_bool(o,"get_IsActivated",active_event)&&active_event) {
+                void *user=initialized_user_data();
+                void *save=get_ref(user,"get_MirrorDungeonSaveData","UserMirrorDungeonSaveData");
+                bool running=false,ended=false;
+                if(get_bool(save,"IsRunnginMirrorDungeon",running)&&running&&
+                   get_bool(save,"get_IsEndDungeon",ended)&&!ended)
+                    add_get_int(s,save,"GetCurrentThemeId","mirrorPack");
+            }
             void *progress=ref_field(o,"_eventProgressData","ChoiceEvent.ChoiceEventProgressData");
             int32_t event_type=0;
             if(progress&&api.value(api.method(api.object_class(progress),"get_CurrentEventType","","CHOICE_EVENT_TYPE"),progress,event_type)) {

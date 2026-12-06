@@ -30,7 +30,7 @@ struct Control {
     UiComponentState ui;
     bool announcer=false,choice=false,ruby=false,fitted=false;
     bool clickable=false,reflection_error=false;
-    bool fitter=false,measure_error=false,reenter=false,measuring=false,measure_caption=false;
+    bool fitter=false,measure_error=false,reenter=false,measuring=false,measure_caption=false,translated_font=true;
     Control *skill_owner=nullptr,*material_owner=nullptr,*exp_owner=nullptr,*label=nullptr,*counter=nullptr,*tutorial_owner=nullptr,*card_owner=nullptr;
     Control *battle_tutorial_owner=nullptr,*announcer_name_owner=nullptr,*mirror_finished_owner=nullptr,*mirror_reward_owner=nullptr;
     Control *frame=nullptr,*body=nullptr;
@@ -52,6 +52,12 @@ int g_tmp_set_overflow_mode_info=Overflow,g_tmp_get_overflow_mode_info=Overflow;
 int g_tmp_get_auto_sizing_info=AutoSize,base_field;
 const void *g_tmp_base_size_field=&base_field;
 int measuring_field,label_field,counter_field,frame_field,body_field,skill_type,material_type,exp_type,tutorial_type,card_type,battle_tutorial_type,announcer_name_type,mirror_finished_type,mirror_reward_type;
+int skill_description_types[4], font_asset, g_tmp_get_font_info=0;
+void *g_tmp_font_asset=&font_asset;
+void *read_font(void *i,int) {return static_cast<Control *>(i)->translated_font?g_tmp_font_asset:nullptr;}
+auto g_tmp_get_font=read_font;
+bool g_inside_tmp_parse=false;
+bool find_tmp_component_state(void *i, TmpComponentState *out) {*out=static_cast<Control *>(i)->tmp;return true;}
 void field_get(void *i,const void *field,void *out) {
     auto c=static_cast<Control *>(i);
     if(field==&measuring_field){*static_cast<bool *>(out)=c->measuring;return;}
@@ -93,7 +99,7 @@ void *invoke_component(int key,void *i,void **args,void **error) {
     auto c=static_cast<Control *>(i);
     if(c->reflection_error){*error=c;return nullptr;}
     if(key==108||key==109){std::copy(static_cast<float *>(args[0]),static_cast<float *>(args[0])+3,c->point);return c->point;}
-    if(key==104){if(args[0]==&mirror_finished_type||args[0]==&mirror_reward_type){assert(args[1]&&!*static_cast<bool *>(args[1]));return args[0]==&mirror_finished_type?c->mirror_finished_owner:c->mirror_reward_owner;}assert(args[1]&&*static_cast<bool *>(args[1]));return args[0]==&announcer_name_type?c->announcer_name_owner:args[0]==&battle_tutorial_type?c->battle_tutorial_owner:args[0]==&skill_type?c->skill_owner:args[0]==&exp_type?c->exp_owner:args[0]==&tutorial_type?c->tutorial_owner:args[0]==&card_type?c->card_owner:c->material_owner;}
+    if(key==104){if(args[0]==&mirror_finished_type||args[0]==&mirror_reward_type){assert(args[1]&&!*static_cast<bool *>(args[1]));return args[0]==&mirror_finished_type?c->mirror_finished_owner:c->mirror_reward_owner;}assert(args[1]&&*static_cast<bool *>(args[1]));for(int &desc:skill_description_types)if(args[0]==&desc)return c->skill_owner;return args[0]==&announcer_name_type?c->announcer_name_owner:args[0]==&battle_tutorial_type?c->battle_tutorial_owner:args[0]==&skill_type?c->skill_owner:args[0]==&exp_type?c->exp_owner:args[0]==&tutorial_type?c->tutorial_owner:args[0]==&card_type?c->card_owner:c->material_owner;}
     if(key==105){std::copy(static_cast<float *>(args[0]),static_cast<float *>(args[0])+4,c->margins);return nullptr;}
     if(key==106)return c->local_rect;
     if(key==103){assert(args[0]==g_content_fitter_runtime_type);return c->fitter?i:nullptr;}
@@ -280,6 +286,40 @@ int main() {
     apply_translated_tmp_style(&skill,&skill_text,skill.tmp);assert(skill.measurements==0);
     skill_owner.label=&skill;apply_translated_tmp_style(&skill,&skill_text,skill.tmp);
     assert(skill.values[Size]==36 && !skill.tmp.label_size.active);
+    for (int slot=0; slot<4; ++slot) {
+        g_skill_description_owners[slot]={&skill_description_types[slot],&label_field,nullptr};
+        Control desc_owner,desc,unrelated;
+        desc_owner.label=&desc;desc.skill_owner=unrelated.skill_owner=&desc_owner;
+        desc.values[Overflow]=unrelated.values[Overflow]=3;
+        desc.values[Wrap]=slot%2==0?0:3;
+        desc.rect={420,94};
+        const auto before=desc.values;
+        const auto long_desc=codec.to_bytes(u"<link=Bleed>\u6d41\u8840</link>\n\u6280\u80fd\u63cf\u8ff0\u8d85\u51fa\u6587\u672c\u6846");
+        prepare_skill_description_layout(&unrelated);
+        assert(unrelated.writes.empty()); // same owner, different field
+        g_inside_tmp_parse=true;
+        prepare_skill_description_layout(&desc);
+        g_inside_tmp_parse=false;
+        desc.measuring=true;
+        prepare_skill_description_layout(&desc);
+        desc.measuring=false;
+        desc.translated_font=false;
+        prepare_skill_description_layout(&desc);
+        desc.translated_font=true;
+        assert(desc.writes.empty());
+        prepare_skill_description_layout(&desc);
+        assert(desc.writes==std::vector<int>{Wrap});
+        assert(desc.values[Wrap]==(slot%2==0?1:2));
+        assert(desc.tmp.wrapping.restore(desc.values[Wrap]) && desc.tmp.wrapping.original==before.at(Wrap));
+        apply(desc,long_desc);
+        prepare_skill_description_layout(&desc);
+        assert(desc.writes.size()==1 && desc.values[Overflow]==3 && desc.measurements==0);
+        desc.values[Overflow]=5;desc.values[Wrap]=0;
+        prepare_skill_description_layout(&desc);
+        apply(desc,long_desc);
+        assert(desc.writes.size()==1 && desc.values[Wrap]==0 && desc.values[Overflow]==5);
+        g_skill_description_owners[slot]={};
+    }
     Control measurement;measurement.rect={66,40};measurement.values[Size]=50;
     measurement.values[AutoSize]=0;measurement.measuring=true;apply(measurement,"经验");
     assert(measurement.measurements==0 && measurement.writes.empty());

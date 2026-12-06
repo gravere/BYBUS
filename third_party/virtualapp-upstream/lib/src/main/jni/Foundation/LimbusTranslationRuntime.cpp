@@ -3287,6 +3287,7 @@ struct TextRowBinding {
     const void *target = nullptr, *counter = nullptr;
 };
 TextRowBinding g_skill_label_owner, g_material_label_owner, g_exp_gain_owner, g_mirror_reward_exp_owner;
+TextRowBinding g_skill_description_owners[4];
 void *g_mirror_finished_type = nullptr;
 TextRowBinding g_tutorial_label_owner, g_card_title_owner, g_card_upper_title_owner;
 TextRowBinding g_battle_tutorial_body_owner, g_battle_tutorial_popup_owner;
@@ -3317,6 +3318,12 @@ void *text_layout_owner(void *target, const TextRowBinding &binding) {
 
 bool is_announcer_name(void *target) {
     for (const auto &binding : g_announcer_name_owners)
+        if (text_layout_owner(target, binding)) return true;
+    return false;
+}
+
+bool is_skill_description(void *target) {
+    for (const auto &binding : g_skill_description_owners)
         if (text_layout_owner(target, binding)) return true;
     return false;
 }
@@ -3786,6 +3793,34 @@ bool reserve_material_counter(void *instance, TmpComponentState &state) {
 
 thread_local bool g_fitting_fixed_label = false;
 
+// These descriptions live in game-managed, height-fitted cards/scroll views.
+// Install word wrapping at assignment time, before SetSkillDescription /
+// SetText returns and the owner measures its dynamic height. Do not rewrite
+// overflow, sizing or the text itself: the game owns clipping and scrolling.
+void prepare_skill_description_wrap(void *instance, TmpComponentState &state) {
+    int32_t wrap = 0, overflow = 0;
+    if (!read_tmp_wrapping(instance, &wrap) ||
+            !invoke_int_getter(g_tmp_get_overflow_mode_info, instance, &overflow) ||
+            overflow < 0 || overflow >= 4 || wrap < 0 || wrap > 3) return;
+    const int32_t original = state.wrapping.observe(wrap);
+    const int32_t desired = tmp_wrapping_mode(original, true);
+    if (wrap != desired) write_tmp_wrapping(instance, desired);
+    state.wrapping.record(desired);
+    save_tmp_layout_state(instance, state);
+}
+
+void prepare_skill_description_layout(void *instance) {
+    if (!g_inside_tmp_parse && is_skill_description(instance)) {
+        bool measuring = true;
+        if (g_tmp_measuring_field && g_field_get_value)
+            g_field_get_value(instance, g_tmp_measuring_field, &measuring);
+        TmpComponentState state;
+        if (!measuring && find_tmp_component_state(instance, &state) &&
+                g_tmp_get_font && g_tmp_get_font(instance, g_tmp_get_font_info) == g_tmp_font_asset)
+            prepare_skill_description_wrap(instance, state);
+    }
+}
+
 // This static caption has no serialized field of its own. Identify its role
 // through the game's typed gauge and gain-value field, then require the exact
 // sibling relationship of the shipped prefab. A small text rect alone is not
@@ -3972,6 +4007,10 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
         return;
     }
     auto state = previous;
+    // Preserve the same layout policy for measurement and drawing; running
+    // the generic "body -> Overflow" heuristic here let skill text paint
+    // outside the very area that the game computed for the card.
+    if (is_skill_description(instance)) return;
     if (text_layout_owner(instance, g_skill_label_owner)) {
         // SkillAndCoinUI calculates width and size repeatedly during clashes.
         // Font replacement must not participate in that size feedback loop.
@@ -4485,6 +4524,7 @@ void *prepare_tmp_text(void *instance, void *managed_text, bool restore_untransl
     }
     refresh_localized_layout(instance, replacement);
     prepare_tmp_line_spacing(instance);
+    prepare_skill_description_layout(instance);
     return replacement;
 }
 
@@ -6520,6 +6560,19 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                 g_observation_balance_owner.type = type_get_object(class_get_type(observation_class));
             g_skill_label_owner.target = choice_field(skill_label_class, "tmp_skillName", "TMPro.TextMeshProUGUI");
             if (g_skill_label_owner.target) g_skill_label_owner.type = type_get_object(class_get_type(skill_label_class));
+            const char *skill_description_namespaces[] = {"", "", "BattleUI.Information", "BattleUI"};
+            const char *skill_description_classes[] = {"UnitInformationSkillContent", "SkillDetailUI",
+                "UnitInformationUpdatedSkillBox", "SkillInfoCoinTextSlot"};
+            const char *skill_description_fields[] = {"tmp_skillDesc", "tmp_skillDesc", "tmp_skillInfo", "tmp_content"};
+            for (size_t slot = 0; slot < 4; ++slot) {
+                void *owner = nullptr;
+                for (size_t a = 0; a < assembly_count && !owner; ++a)
+                    owner = class_from_name(assembly_get_image(assemblies[a]),
+                            skill_description_namespaces[slot], skill_description_classes[slot]);
+                auto &binding = g_skill_description_owners[slot];
+                binding.target = choice_field(owner, skill_description_fields[slot], "TMPro.TextMeshProUGUI");
+                if (binding.target) binding.type = type_get_object(class_get_type(owner));
+            }
             g_material_label_owner.target = choice_field(material_label_class, "tmp_name", "TMPro.TextMeshProUGUI");
             g_material_label_owner.counter = choice_field(material_label_class, "tmp_count", "TMPro.TextMeshProUGUI");
             if (g_material_label_owner.target && g_material_label_owner.counter)

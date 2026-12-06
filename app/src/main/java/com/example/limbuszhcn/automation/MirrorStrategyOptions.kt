@@ -21,6 +21,12 @@ import com.example.limbuszhcn.DetailDisclosure
         Text(if(value.skipGiftObservation)"关闭" else if(value.observedGifts.isEmpty())"沿用游戏" else "已选 ${value.observedGifts.size} 件",style=MaterialTheme.typography.bodyMedium)
     }
     if(observationPicker)CruiseObservationPicker(value,{observationPicker=false},onChange)
+    var catalogPicker by remember{mutableStateOf(false)}
+    OutlinedButton({catalogPicker=true},Modifier.fillMaxWidth()){
+        Text("镜牢饰品图鉴",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
+    }
+    if(catalogPicker)CruiseFusionGoalPicker(emptyList(),{catalogPicker=false},catalogOnly=true){}
+    CruiseGiftLockOption(value.protectedGifts,editable){onChange(value.copy(protectedGifts=it))}
     DetailDisclosure("路线与主题卡包") {
         FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             CruiseRoute.entries.forEach { route->FilterChip(value.route==route,{onChange(value.copy(route=route))},enabled=editable,label={Text(route.title)}) }
@@ -30,6 +36,7 @@ import com.example.limbuszhcn.DetailDisclosure
             if(value.themeRules.isNotEmpty()||value.themeWeights.isNotEmpty())Text("已导入 ${value.themeRules.size+value.themeWeights.size} 条卡包优先级",style=MaterialTheme.typography.bodyMedium)
         } else if(value.floorThemes.isEmpty())Text("未指定卡包时，沿用通用规则。",style=MaterialTheme.typography.bodyMedium)
         if(value.floorThemes.isNotEmpty())Text("已设置 ${value.floorThemes.size} 组逐层卡包",style=MaterialTheme.typography.bodyMedium)
+        CruisePackEventOption(value,editable,onChange)
     }
     DetailDisclosure("开局恩惠") {
         ToggleOption("开局暂停，手动选择",value.manualStartBuffs,editable){onChange(value.copy(manualStartBuffs=it))}

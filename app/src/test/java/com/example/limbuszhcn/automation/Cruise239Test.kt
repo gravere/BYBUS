@@ -35,6 +35,43 @@ class Cruise239Test {
         assertEquals(0,s.optInt("weeklyBonusesUsed"));assertEquals(3,s.optInt("mirrorBonusRemaining"))
         assertEquals(270,s.optInt("settledObservationSpent"));assertFalse(s.has("mirrorRewardTx"))
     }
+    @Test fun authorizedNetLossWaitsForFreshBalanceAtReviewAndReceive() {
+        fun stale(f:CruiseFrame)=f.apply{raw.getJSONObject("inventory").put("sampledAt",1)}
+        val s=state()
+        assertNull(CruiseMirrorRewards.next(s,stale(frame(panel(),15000)),step,15000))
+        assertEquals("running",s.getString("status"));assertFalse(s.has("mirrorRewardTx"))
+        assertEquals("plan_mirror_review",CruiseMirrorRewards.next(s,frame(panel(),16000),step,16000)?.purpose)
+        assertNull(CruiseMirrorRewards.next(s,stale(frame(panel().put("receive",2),17000)),step,17000))
+        assertEquals("running",s.getString("status"));assertEquals("review",s.getJSONObject("mirrorRewardTx").getString("phase"))
+        assertEquals("plan_mirror_receive",CruiseMirrorRewards.next(s,frame(panel().put("receive",2),18000),step,18000)?.purpose)
+        assertNull(CruiseMirrorRewards.next(s,frame(null,19000,2460,57),step,19000))
+        assertNull(CruiseMirrorRewards.next(s,frame(null,23000,2460,57),step,23000))
+        assertEquals(1,s.getInt("planStep"));assertEquals(2460,s.getInt("latestStarlight"))
+        assertFalse(s.has("mirrorRewardTx"))
+    }
+
+    @Test fun missingBalanceTimesOutAndInvalidLedgerIsNotTreatedAsTransient() {
+        val s=state()
+        fun missing(p:JSONObject,t:Long)=frame(p,t).apply{raw.getJSONObject("inventory").remove("starlight")}
+        assertNull(CruiseMirrorRewards.next(s,missing(panel(),3000),step,3000))
+        assertEquals("running",s.getString("status"));assertFalse(s.has("mirrorRewardTx"))
+        val expired=3000L+CruiseWaitClock.RESPONSE_LIMIT+1
+        assertNull(CruiseMirrorRewards.next(s,missing(panel(),expired),step,expired))
+        assertEquals("paused",s.getString("status"));assertFalse(s.has("mirrorRewardTx"))
+        val invalid=state()
+        assertNull(CruiseMirrorRewards.next(invalid,missing(panel().put("packStarlightConsumed",1),3000),step,3000))
+        assertEquals("paused",invalid.getString("status"));assertFalse(invalid.has("mirrorRewardTx"))
+    }
+
+    @Test fun changedQuoteCannotSlipThroughWhileBalanceRefreshes() {
+        val s=state()
+        assertEquals("plan_mirror_review",CruiseMirrorRewards.next(s,frame(panel()),step,3000)?.purpose)
+        val changed=frame(panel(171).put("receive",2),4000).apply{raw.remove("inventory")}
+        assertNull(CruiseMirrorRewards.next(s,changed,step,4000))
+        assertEquals("paused",s.getString("status"))
+        assertEquals("review",s.getJSONObject("mirrorRewardTx").getString("phase"))
+    }
+
     @Test fun previousRoundsCannotAuthorizeANewDebit() {
         val s=state().put("settledObservationSpent",270)
         assertFalse(CruiseRewardStarlight.verified(s,frame(panel()),panel()))

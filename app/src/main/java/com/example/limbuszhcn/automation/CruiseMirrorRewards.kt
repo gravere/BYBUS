@@ -108,10 +108,14 @@ internal object CruiseMirrorRewards {
             if(tx.optString("phase")=="review"&&panel!=null) {
                 val receive=receiveControl(f,panel)
                 if(receive!=null) {
-                    if(!matches(panel,wanted,cost)||!CruiseRewardStarlight.verified(s,f,panel)||
+                    val stars=CruiseRewardStarlight.verify(s,f,panel)
+                    if(!matches(panel,wanted,cost)||stars==CruiseRewardStarlight.Quote.Rejected||
                         panel.optLong("starlightCost",Long.MIN_VALUE)!=tx.optLong("starlightCost",0)||
-                        (tx.has("starBefore")&&CruiseStarlight.balance(f.raw.optJSONObject("inventory"))!=tx.getInt("starBefore"))||
                         resources?.optInt("modules",-1)!=tx.getInt("before"))
+                        return CruisePlanRunner.stop(s,"结算信息已变化，未确认领取")
+                    if(stars==CruiseRewardStarlight.Quote.AwaitingBalance)
+                        return CruisePlanRunner.waitOrPause(s,now,"刷新结算星芒余额")
+                    if(tx.has("starBefore")&&CruiseStarlight.balance(f.raw.optJSONObject("inventory"))!=tx.getInt("starBefore"))
                         return CruisePlanRunner.stop(s,"结算信息已变化，未确认领取")
                     tx.put("phase","sent")
                     return CruisePlanRunner.send(s,f,receive,"领取镜像迷宫奖励",now,"plan_mirror_receive")
@@ -136,9 +140,12 @@ internal object CruiseMirrorRewards {
             else CruisePlanRunner.stop(s,"无法选择指定周常次数，奖励已保留")
         }
         val cost=panel.optInt("moduleCost",-1)
+        val stars=CruiseRewardStarlight.verify(s,f,panel)
         if(cost>0&&resources?.has("modules")==true&&resources.optInt("modules")<cost) {
-            if(panel.optInt("selectedBonus",-1)!=wanted||panel.optInt("rewardBonus",-1)!=wanted||!CruiseRewardStarlight.verified(s,f,panel))
+            if(panel.optInt("selectedBonus",-1)!=wanted||panel.optInt("rewardBonus",-1)!=wanted||stars==CruiseRewardStarlight.Quote.Rejected)
                 return CruisePlanRunner.stop(s,"无法核对结算费用，奖励已保留")
+            if(stars==CruiseRewardStarlight.Quote.AwaitingBalance)
+                return CruisePlanRunner.waitOrPause(s,now,"刷新结算星芒余额")
             if(CruiseSupply.begin(s,cost,step.options,now))return CruiseSupply.next(s,f,now)
             return null
         }
@@ -151,8 +158,10 @@ internal object CruiseMirrorRewards {
             s.put("label","核对奖励是否可领取");return null
         }
         s.remove("mirrorIneligible")
-        if(cost<0||!matches(panel,wanted,cost)||!CruiseRewardStarlight.verified(s,f,panel)||resources?.has("modules")!=true)
+        if(cost<0||!matches(panel,wanted,cost)||stars==CruiseRewardStarlight.Quote.Rejected||resources?.has("modules")!=true)
             return CruisePlanRunner.stop(s,"无法核对结算费用，奖励已保留")
+        if(stars==CruiseRewardStarlight.Quote.AwaitingBalance)
+            return CruisePlanRunner.waitOrPause(s,now,"刷新结算星芒余额")
         val plan=AutomationPlan.parse(s.getJSONObject("plan"))
         if(cost>resources.getInt("modules")||(!step.options.optBoolean("useRemainingStock")&&cost>plan.budget.maxModules-s.optInt("modulesUsed")))
             return if(step.options.optBoolean("repeatUntilNoReward"))CruisePlanRunner.stopRepeating(s,"已达到模块上限，探索奖励已保留",true) else CruisePlanRunner.stop(s,"结算所需模块超出本次预算，奖励已保留")

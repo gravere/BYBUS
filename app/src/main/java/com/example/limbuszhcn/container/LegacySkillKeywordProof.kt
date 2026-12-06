@@ -2,13 +2,13 @@ package com.example.limbuszhcn.container
 
 /**
  * Presentation-only provenance for old coin text with no explicit keyword ID.
- * 72 exact leaves / 31 skills in the 1.120.1 EN/JP/KR and Zero 2026120302 corpora.
+ * Exact leaves in the EN/JP/KR and Zero 2026120302 corpora.
  * Mechanical join: PGGB/limbus-company-data@b0f287a930a9db24c036d438347dd5e353d24563,
- * StaticData/skill/personality-skill-01..12; one GiveBuffOnSucceedAttack(Head)
+ * StaticData/skill/personality-skill-01..12; one applicable on-hit buff
  * script with target Target, nonzero potency, zero count and no delayed activation.
  * The mechanics snapshot is historical, not a current game dump. Current release
  * eligibility always requires the exact skill leaf, structure and complete strings.
- * New effects, formats, wording, or other versions are not inferred by alias.
+ * Ambiguous effects, formats and wording are not inferred by alias.
  */
 internal object LegacySkillKeywordProof {
     private enum class Effect(val id:String,val en:String,val jp:String,val kr:String,val zh:String) {
@@ -16,8 +16,13 @@ internal object LegacySkillKeywordProof {
         R("Burst","Rupture","破裂","파열","破裂"),
         B("Combustion","Burn","火傷","화상","烧伤")
     }
-    private data class Proof(val effect:Effect,val amount:Int,val onHeads:Boolean) {
-        val trigger get() = if(onHeads) "[OnSucceedAttackHead]" else "[OnSucceedAttack]"
+    private data class Proof(val effect:Effect,val amount:Int,val kind:Char) {
+        val trigger get() = when (kind) {
+            '1' -> "[OnSucceedAttackHead]"
+            '2' -> "[OnSucceedAttackTail]"
+            '3' -> "[CriticalOnSucceedAttack]"
+            else -> "[OnSucceedAttack]"
+        }
         val raw get() = "$trigger 使目标增加${amount}级${effect.zh} 强度"
         val restored get() = "$trigger 使目标增加${amount}级[${effect.id}] 强度"
         fun accepts(source:String) = source == "$trigger Inflict $amount ${effect.en}" ||
@@ -25,7 +30,51 @@ internal object LegacySkillKeywordProof {
             source == "$trigger ${effect.kr} $amount 부여"
     }
 
-    fun hasScope(record:TranslationIndexRecord) = record.field=="desc" && record.stableId?.let(entries::containsKey) == true
+    // These titles are unique across the official EN/JP/KR BattleKeywords
+    // glossary. Ambiguous names (Bleed/Burn) still require the exact mechanic
+    // witness above. This rule never runs on gifts, passives, narrative, or UI.
+    private data class Status(val id: String, val en: String, val jp: String, val kr: String, val zh: String) {
+        val target = Regex("(?<!斩击|突刺|打击|暴怒|色欲|怠惰|暴食|忧郁|傲慢|嫉妒|破裂|过度)" +
+            Regex.escape(zh) + "(?=[ \\t\\r\\n\\u00a0])")
+        val originals = listOf(
+            // Require named status grammar, not a verb ("Charge") or
+            // overlapping derived statuses ("Charge Barrier", "Slash Protection").
+            Regex("(?:\\b(?:Gain|Inflict|Apply) [+-]?[0-9]{1,3} " + Regex.escape(en) +
+                "(?![A-Za-z0-9_]| (?:Barrier|Boost|Burst|Sync|Deluge|Fragility|Protection|[-]))|(?<![A-Za-z0-9_])" +
+                Regex.escape(en) + "(?= (?:Count|Potency)\\b)|\\bAt [0-9]{1,3}\\+ " +
+                Regex.escape(en) + "(?=,)|(?<=[0-9] \\* )" + Regex.escape(en) + "(?= on self\\)))"),
+            Regex("(?<!斬撃|貫通|打撃|憤怒|色欲|怠惰|暴食|憂鬱|傲慢|嫉妬|破裂|過)" +
+                Regex.escape(jp) + "(?= (?:[+-]?[0-9]|回数|威力|が[0-9]|× [0-9]+\\)))"),
+            Regex("(?<!참격 |관통 |타격 |분노 |색욕 |나태 |탐식 |우울 |오만 |질투 |파열 |자가 |과)" +
+                Regex.escape(kr) + "(?= (?:[+-]?[0-9]|횟수|위력|이 [0-9]|X [0-9]+\\)))")
+        )
+    }
+    private val statuses = listOf(
+        Status("Charge", "Charge", "充電", "충전", "充能"),
+        Status("Protection", "Protection", "保護", "보호", "守护"),
+        Status("Vibration", "Tremor", "振動", "진동", "震颤"),
+        Status("Sinking", "Sinking", "沈潜", "침잠", "沉沦"),
+        Status("Burst", "Rupture", "破裂", "파열", "破裂"),
+        Status("Breath", "Poise", "呼吸", "호흡", "呼吸法"),
+        Status("Agility", "Haste", "クイック", "신속", "迅捷"),
+        Status("Paralysis", "Paralyze", "麻痺", "마비", "麻痹"),
+        Status("DefenseUp", "Defense Level Up", "防御レベル増加", "방어 레벨 증가", "防御等级提升"),
+        Status("Operation", "Surgery", "施術", "시술", "手术")
+    )
+    private val typedLeaf = Regex("@skill:[0-9]{5,12}/level:[0-9]+(?:/coin:[0-9]+/text:[0-9]+)?")
+    private val markup = Regex("\\[[A-Za-z][A-Za-z0-9_]*]")
+    private val numberHighlight = Regex("<style=\"highlight\">([0-9+.%−-]{0,24})</style>")
+    private fun proofText(text: String): String? =
+        numberHighlight.replace(text) { it.groupValues[1] }.takeUnless { '<' in it || '>' in it }
+
+    private fun allowUniqueStatuses(record: TranslationIndexRecord) =
+        record.field == "desc" && record.stableId?.let(typedLeaf::matches) == true &&
+            record.translation.toByteArray(Charsets.UTF_8).size <= 256 &&
+            proofText(record.translation) != null
+
+    fun hasScope(record:TranslationIndexRecord) = record.field=="desc" &&
+        (record.stableId?.let(entries::containsKey) == true ||
+            (allowUniqueStatuses(record) && statuses.any { it.target.containsMatchIn(record.translation) }))
 
     private fun matching(record:TranslationIndexRecord):Proof? {
         if(record.field!="desc" || !record.singleCoinDescription) return null
@@ -34,11 +83,39 @@ internal object LegacySkillKeywordProof {
     }
 
     fun restore(record:TranslationIndexRecord):String? =
-        matching(record)?.takeIf { it.accepts(record.source) }?.restored
+        matching(record)?.takeIf { it.accepts(record.source) }?.restored ?: uniqueStatusMarkup(record, true)
 
     // This is a private model-file witness to recognize, not create, an already
     // enriched live leaf. Live original resource pairing is the source authority.
-    fun liveWitness(record:TranslationIndexRecord):String? = matching(record)?.restored
+    fun liveWitness(record:TranslationIndexRecord):String? = matching(record)?.restored ?: uniqueStatusMarkup(record, false)
+
+    private fun uniqueStatusMarkup(record: TranslationIndexRecord, verifyOriginal: Boolean): String? {
+        if (!allowUniqueStatuses(record)) return null
+        val target = record.translation
+        // A witness describes the single full alternative, not an arbitrary
+        // partial enrichment. If any candidate is unproved, leave the leaf alone.
+        val candidates = statuses.filter { it.target.containsMatchIn(target) }
+        if (candidates.isEmpty()) return null
+        if (verifyOriginal) {
+            if (record.source.toByteArray(Charsets.UTF_8).size > 256) return null
+            val sources = (proofText(record.source) ?: return null).lines()
+            val targets = (proofText(target) ?: return null).lines()
+            if (sources.size != targets.size) return null
+            for ((sourceLine, targetLine) in sources.zip(targets)) {
+                val original = markup.replace(sourceLine, " ")
+                if (candidates.any { status ->
+                    val rawCount = status.target.findAll(targetLine).count()
+                    if (rawCount == 0) return@any false
+                    val tag = "[${status.id}]"
+                    val explicit = markup.findAll(sourceLine).count { it.value == tag }
+                    val count = rawCount + markup.findAll(targetLine).count { it.value == tag }
+                    status.originals.none { explicit + it.findAll(original).count() == count }
+                }) return null
+            }
+        }
+        return candidates.fold(target) { text, status -> status.target.replace(text, "[${status.id}]") }
+            .takeIf { it.toByteArray(Charsets.UTF_8).size <= 256 }
+    }
 
     private val entries = """
 1030201 1 0 1 R 1
@@ -113,9 +190,14 @@ internal object LegacySkillKeywordProof {
 1120401 1 1 1 L 1
 1120401 2 1 1 L 0
 1120403 3 0 1 L 0
+1070401 1 0 1 L 2
+1090203 3 0 10 L 3
+1100501 1 1 2 B 2
+1100502 1 1 1 B 2
+1100502 1 2 1 B 2
     """.trimIndent().lineSequence().associate { row ->
         val (id,level,coin,amount,effect) = row.split(' ')
-        "@skill:$id/level:$level/coin:$coin/text:0" to Proof(Effect.valueOf(effect),amount.toInt(),row.last()=='1')
+        "@skill:$id/level:$level/coin:$coin/text:0" to Proof(Effect.valueOf(effect),amount.toInt(),row.last())
     }
 
     const val LIVE_WITNESS_PREFIX = "@legacy-skill-proof:"

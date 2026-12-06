@@ -20,7 +20,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.outputStream
 import kotlin.io.path.writeText
 
-internal const val TRANSLATION_COMPILER_REVISION = "full-locales-25"
+internal const val TRANSLATION_COMPILER_REVISION = "full-locales-27"
 internal val SOURCE_TEXT_LOCALES = listOf("jp", "en", "kr")
 
 /**
@@ -244,7 +244,7 @@ internal class TranslationIndexCompiler {
         }
         // Scope synthesized syntax to the exact paired field. Plain lines may
         // recur in unrelated skills, so never feed this output to unique/terms.
-        sorted.asSequence().filter(LegacySkillKeywordProof::hasScope)
+        records.asSequence().filter(LegacySkillKeywordProof::hasScope)
             .mapNotNull { record -> record.stableId?.let { contextKey(it,record.field,record.source) }?.let { it to record } }
             .groupBy({ it.first }, { it.second }).forEach { (key, rows) ->
                 val output = rows.map(LegacySkillKeywordProof::restore).distinct().singleOrNull()

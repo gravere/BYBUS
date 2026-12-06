@@ -81,6 +81,7 @@ internal object CruiseReceipts {
         val pending = state.optJSONObject("pending") ?: return true
         if (receipt?.optString("id") != pending.optString("id")) return false
         CruisePopups.receipt(state,pending,receipt)
+        CruisePackEventChoices.receipt(state,pending,receipt)
         if(receipt.optBoolean("delivered")) { state.remove("navigationRetry"); state.remove("battleInputRetry") }
         if (receipt.optBoolean("delivered")) when (pending.optString("purpose")) {
             "plan_login" -> state.put("loginDeliveredAt", pending.optLong("createdAt"))
