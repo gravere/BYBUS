@@ -68,6 +68,7 @@ pthread_mutex_t g_font_state_lock = PTHREAD_MUTEX_INITIALIZER;
 char g_active_pointer[PATH_MAX] = {};
 bool g_live_resources = false;
 jmethodID g_resource_bridge_method = nullptr;
+jmethodID g_skill_proof_bridge_method = nullptr;
 jmethodID g_notice_bridge_method = nullptr;
 jmethodID g_language_observer_method = nullptr;
 std::unordered_map<int32_t, const char *> g_language_codes;
@@ -829,6 +830,43 @@ std::string reflow_personality_title(const std::string &text, size_t *line_count
 
 bool ensure_tmp_font();
 
+std::string prove_live_skill_original(const std::string &id, const char *field,
+                                      const std::string &source, std::string_view model) {
+    if (!g_live_resources || !g_skill_proof_bridge_method || id.compare(0,7,"@skill:") != 0 ||
+        id.size() > 256 || !field || strcmp(field,"desc") != 0 ||
+        source.empty() || source.size() > 256 || model.empty() || model.size() > 256 ||
+        model == source) return {};
+    const auto expected = limbus_legacy_keywords::expected_live_original(
+        id,field,source,std::string(model),g_model_fields);
+    if (expected.empty()) return {};
+    LimbusResourceJniScope jni;
+    if (!jni.valid()) return {};
+    auto *env = jni.env;
+    auto to_java = [&](const std::string &value) -> jstring {
+        std::u16string utf16;
+        if (env->ExceptionCheck() || !utf8_to_utf16(value,&utf16) || utf16.empty()) return nullptr;
+        return env->NewString(reinterpret_cast<const jchar *>(utf16.data()), static_cast<jsize>(utf16.size()));
+    };
+    const auto scope_arg = to_java(id);
+    const auto original_arg = to_java(source);
+    const auto model_arg = to_java(std::string(model));
+    if (!scope_arg || !original_arg || !model_arg || env->ExceptionCheck()) return {};
+    const auto result = static_cast<jstring>(env->CallStaticObjectMethod(nativeEngineClass,
+        g_skill_proof_bridge_method, scope_arg, original_arg, model_arg));
+    if (!result || env->ExceptionCheck()) return {};
+    const auto length = env->GetStringLength(result);
+    if (length <= 0 || length > 256) return {};
+    const auto *chars = env->GetStringChars(result, nullptr);
+    if (!chars) return {};
+    std::string candidate;
+    const bool decoded = utf16_to_utf8(reinterpret_cast<const uint16_t *>(chars), length, &candidate);
+    env->ReleaseStringChars(result, chars);
+    // The runtime must still see the exact current-release witness. Neither
+    // a stale/missing witness nor a callback's unverified result can win.
+    return decoded && limbus_legacy_keywords::matches_live_original(candidate,expected) ?
+        candidate : std::string{};
+}
+
 void *translate_managed_string(void *managed_text, const std::string &stable_id = {},
                                const char *display_field = nullptr) {
     if (managed_text == nullptr || g_string_length == nullptr || g_string_chars == nullptr) {
@@ -852,8 +890,13 @@ void *translate_managed_string(void *managed_text, const std::string &stable_id 
     // before a complete source-language index can be built.
     auto model = context_id.empty() || !context_field ? g_model_fields.end() :
             g_model_fields.find(context_id + '\x1f' + context_field);
-    const auto paired_skill = limbus_legacy_keywords::proved_skill_pair(context_id, context_field, source,
+    auto paired_skill = limbus_legacy_keywords::proved_skill_pair(context_id, context_field, source,
             g_contextual_index, g_model_fields, g_live_resources);
+    bool live_original_proved = false;
+    if (paired_skill.empty() && model != g_model_fields.end() && !already_translated) {
+        paired_skill = prove_live_skill_original(context_id,context_field,source,model->second);
+        live_original_proved = !paired_skill.empty();
+    }
     if (already_translated && model == g_model_fields.end() && paired_skill.empty()) return managed_text;
     auto match = g_index.find(source);
     std::string translated;
@@ -884,6 +927,10 @@ void *translate_managed_string(void *managed_text, const std::string &stable_id 
         if (live_skill_proved) {
             if (!live_seen.exchange(true, std::memory_order_relaxed))
                 append_native_metadata("font-state.log", "legacy_skill_route=live_enriched_input");
+        } else if (live_original_proved) {
+            static std::atomic<bool> original_seen{false};
+            if (!original_seen.exchange(true, std::memory_order_relaxed))
+                append_native_metadata("font-state.log", "legacy_skill_route=live_original_validated");
         } else if (!paired_skill.empty()) {
             if (!paired_seen.exchange(true, std::memory_order_relaxed))
                 append_native_metadata("font-state.log", "legacy_skill_route=exact_paired_source");
@@ -7523,6 +7570,7 @@ void configure_limbus_translation_runtime(const char *active_index_pointer, bool
     }
     g_live_resources = false;
     g_resource_bridge_method = nullptr;
+    g_skill_proof_bridge_method = nullptr;
     g_notice_bridge_method = nullptr;
     g_language_observer_method = nullptr;
     g_observed_language.store(INT32_MIN);
@@ -7533,6 +7581,9 @@ void configure_limbus_translation_runtime(const char *active_index_pointer, bool
         { NativeStartupTiming catalogue_timing("translation_catalogue");
           g_live_resources = jni.valid() && g_resource_bridge_method && load_live_font_catalogue(); }
         if (jni.valid()) {
+            g_skill_proof_bridge_method = jni.env->GetStaticMethodID(nativeEngineClass,
+                    "proveLimbusSkillOriginal", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+            if (jni.env->ExceptionCheck()) jni.env->ExceptionClear();
             g_notice_bridge_method = jni.env->GetStaticMethodID(nativeEngineClass,
                     "translateLimbusNotice", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
             if (jni.env->ExceptionCheck()) jni.env->ExceptionClear();

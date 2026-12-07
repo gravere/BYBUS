@@ -148,4 +148,21 @@ class LegacySkillKeywordProofTest {
             LegacySkillKeywordProof.restore(critical))
         assertNull(LegacySkillKeywordProof.restore(critical.copy(source=critical.source.replace("10","9"))))
     }
+
+    @Test fun liveTypedOriginalCanReproveSameCoinInThreeLocalesButNotRawModelOrAmbiguousText() {
+        val id = "@skill:2050111/level:3/coin:0/text:4"
+        val zh = "[OnSucceedAttackHead] 下回合使自身获得2层守护 "
+        val expected = "[OnSucceedAttackHead] 下回合使自身获得2层[Protection] "
+        for (source in listOf("[OnSucceedAttackHead] Gain 2 Protection next turn",
+            "[OnSucceedAttackHead] 次のターンに保護 2を得る", "[OnSucceedAttackHead] 다음 턴에 보호 2 얻음")) {
+            assertEquals(expected,LegacySkillKeywordProof.proveLiveOriginal(id,source,zh))
+        }
+        assertNull(LegacySkillKeywordProof.proveLiveOriginal(id,zh,zh))
+        assertNull(LegacySkillKeywordProof.proveLiveOriginal(id,"Gain 2 Slash Protection next turn",zh))
+        assertNull(LegacySkillKeywordProof.proveLiveOriginal(id,"[OnSucceedAttackHead] Gain 3 Protection next turn",zh))
+        assertNull(LegacySkillKeywordProof.proveLiveOriginal(id,"[OnSucceedAttack] Gain 2 Protection next turn",zh))
+        assertNull(LegacySkillKeywordProof.proveLiveOriginal(id,"[OnSucceedAttackHead] Gain 2 Protection this turn",zh))
+        assertNull(LegacySkillKeywordProof.proveLiveOriginal("@unscoped:2050111","Gain 2 Protection next turn",zh))
+        assertNull(LegacySkillKeywordProof.proveLiveOriginal(scope,en,zero))
+    }
 }

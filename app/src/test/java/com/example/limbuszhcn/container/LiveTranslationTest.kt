@@ -165,6 +165,32 @@ class LiveTranslationTest {
         assertTrue(Files.isRegularFile(cache.resolve("patch-cache/200/0.json")))
     }
 
+    @Test fun previousProofCatalogueRemainsReadableUntilSameReleaseIsRebuilt() {
+        val skill = """{"dataList":[{"id":2050111,"levelList":[{"level":3,"desc":"[WhenUse] 使自身获得2层守护 "}]}]}"""
+        val names = listOf("JP_Skills_Ego.json")
+        val store = prepare(names,skill)
+        val descriptor = cache.resolve("translation-index/live-resources.json")
+        val fonts = cache.resolve("translation-index/live-fonts.bin")
+        val oldHash = fonts.sha256()
+        descriptor.writeText(JSONObject(descriptor.readText()).put("schema", 10).toString())
+        assertEquals(10,store.read()?.catalogueRevision)
+        assertNotNull(store.open())
+        val invalid = cache.resolve("patch-cache/201")
+        Files.createDirectories(invalid)
+        val path = invalid.resolve("bad.json")
+        path.writeText("broken json")
+        val file = PatchFileEntry("bad.json","bad.json","jp/JP_Skills_Ego.json",Files.size(path),path.sha256())
+        val bad = PatchManifest("201",201,"b".repeat(64),1,1,listOf(file))
+        assertThrows(IllegalArgumentException::class.java) { store.prepare(invalid,bad) { it } }
+        assertEquals(oldHash,fonts.sha256())
+        assertEquals(10,store.read()?.catalogueRevision)
+        assertNotNull(store.open())
+        val rebuilt = prepare(names,skill)
+        assertEquals(11,rebuilt.read()?.catalogueRevision)
+        assertTrue(Files.readAllBytes(fonts).toString(Charsets.UTF_8)
+            .contains("@legacy-skill-proof:@skill:2050111/level:3\u001fdesc"))
+    }
+
     @Test fun firstSessionTranslatesResourcesAsTheyArriveWithoutOriginalFilesOrRestart() {
         val store = prepare(listOf("JP_UI.json", "JP_Story.json"))
         assertFalse(Files.exists(cache.resolve("Localize")))

@@ -317,6 +317,11 @@ public class NativeEngine {
     }
 
     @Keep
+    public static String proveLimbusSkillOriginal(String scope, String original, String released) {
+        return VirtualCore.getConfig().proveLimbusSkillOriginal(scope, original, released);
+    }
+
+    @Keep
     public static String translateLimbusNotice(String language, String original) {
         if (!"com.ProjectMoon.LimbusCompany".equals(VClient.get().getCurrentPackage())) return null;
         return VirtualCore.getConfig().translateLimbusNotice(language, original);

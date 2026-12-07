@@ -20,6 +20,26 @@ bool is_proved_live_skill(const std::string &id,const char *field,const std::str
     const auto witness=models.find("@legacy-skill-proof:"+id+'\x1f'+field);
     return witness!=models.end() && witness->second==source;
 }
+// Identify an eligible current release witness before requesting original
+// provenance. This gate is not itself proof: the independent bounded parser
+// must accept the actual source and return exactly this expected value.
+template<class Table>
+std::string expected_live_original(const std::string &id, const char *field,
+        const std::string &source, const std::string &model, const Table &models) {
+    if (!field || std::string(field)!="desc" || id.compare(0,7,"@skill:")!=0 ||
+        id.size()>256 || source.empty() || source.size()>256 ||
+        model.empty() || model.size()>256 || source==model) return {};
+    const auto scope=id+'\x1f'+field;
+    const auto raw=models.find(scope);
+    const auto proof=models.find("@legacy-skill-proof:"+scope);
+    if (raw==models.end() || raw->second!=model || proof==models.end() ||
+        proof->second.empty() || proof->second.size()>256 ||
+        proof->second==source || proof->second==model) return {};
+    return std::string(proof->second);
+}
+inline bool matches_live_original(const std::string &candidate, const std::string &expected) {
+    return !expected.empty() && candidate==expected;
+}
 // The index marker can only come from an exact source/target/structure pairing.
 // Live typed models must additionally prove that the pairing matches their
 // current release; stale index entries must not override a changed release.

@@ -128,6 +128,11 @@ class LimbusZhCNApplication : Application() {
         override fun translateLimbusResource(resource: String, original: String): String? =
             liveTranslation?.translate(resource, original)
 
+        override fun proveLimbusSkillOriginal(scope: String, original: String, released: String): String? =
+            liveTranslation?.let {
+                com.example.limbuszhcn.container.LegacySkillKeywordProof.proveLiveOriginal(scope, original, released)
+            }
+
         override fun translateLimbusNotice(language: String, original: String): String? = notices?.translate(language, original)
 
         override fun onLimbusTextLanguage(language: String) {

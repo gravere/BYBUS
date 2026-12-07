@@ -36,7 +36,8 @@ internal class LiveTranslationStore(private val cache: Path) {
         }
         require(entries.isNotEmpty() && entries.size <= 5000 && entries.map { it.key }.toSet().size == entries.size)
         require(entries.all { validKey(it.key) && SHA.matches(it.hash) && it.size in 1..MAX_JSON_BYTES })
-        read()?.takeIf { !forceRebuild && it.version == manifest.requestedVersion && it.archive == manifest.archiveSha256 &&
+        read()?.takeIf { !forceRebuild && it.catalogueRevision == SCHEMA &&
+            it.version == manifest.requestedVersion && it.archive == manifest.archiveSha256 &&
             it.entries == entries && it.fontHash == fonts.sha256() }?.let { return it }
 
         val labels = sortedSetOf<String>()
@@ -73,7 +74,7 @@ internal class LiveTranslationStore(private val cache: Path) {
             }
         }
         AtomicFiles.move(pendingFonts, fonts, true)
-        val snapshot = Snapshot(manifest.requestedVersion, manifest.archiveSha256, entries, fonts.sha256(), labels.size)
+        val snapshot = Snapshot(manifest.requestedVersion, manifest.archiveSha256, entries, fonts.sha256(), labels.size, SCHEMA)
         val json = JSONObject().put("schema", SCHEMA).put("version", snapshot.version).put("archive", snapshot.archive)
             .put("fontHash", snapshot.fontHash).put("labels", labels.size).put("entries", JSONArray().apply {
                 entries.forEach { put(JSONObject().put("key", it.key).put("path", it.path).put("size", it.size).put("hash", it.hash)) }
@@ -87,7 +88,10 @@ internal class LiveTranslationStore(private val cache: Path) {
     fun read(): Snapshot? = runCatching {
         require(Files.size(descriptor) in 1..4_000_000 && Files.isRegularFile(fonts))
         val json = JSONObject(descriptor.readText(Charsets.UTF_8))
-        require(json.getInt("schema") == SCHEMA)
+        val revision = json.getInt("schema")
+        // v10 has exactly the same wire format. It remains usable until its
+        // replacement is ready, but prepare() never treats its proofs as current.
+        require(revision == SCHEMA || revision == COMPATIBLE_PREVIOUS_SCHEMA)
         val array = json.getJSONArray("entries")
         require(array.length() in 1..5000)
         val entries = (0 until array.length()).map { index -> array.getJSONObject(index).let {
@@ -98,7 +102,7 @@ internal class LiveTranslationStore(private val cache: Path) {
             '\\' !in it.path && ':' !in it.path && it.size in 1..MAX_JSON_BYTES && SHA.matches(it.hash) })
         require(entries.map { it.key }.toSet().size == entries.size)
         val result = Snapshot(json.getString("version"), json.getString("archive"), entries,
-            json.getString("fontHash"), json.getInt("labels"))
+            json.getString("fontHash"), json.getInt("labels"), revision)
         require(result.version.isNotBlank() && SHA.matches(result.archive) && SHA.matches(result.fontHash) && result.labels >= 0 && (result.labels > 0 || entries.any { NoticeTexts.isResource(it.key) }))
         result
     }.getOrNull()
@@ -109,10 +113,14 @@ internal class LiveTranslationStore(private val cache: Path) {
     fun deactivate() { Files.deleteIfExists(descriptor); Files.deleteIfExists(fonts) }
 
     data class Entry(val key: String, val path: String, val size: Long, val hash: String)
-    data class Snapshot(val version: String, val archive: String, val entries: List<Entry>, val fontHash: String, val labels: Int)
+    data class Snapshot(val version: String, val archive: String, val entries: List<Entry>,
+                        val fontHash: String, val labels: Int, val catalogueRevision: Int)
 
     companion object {
-        private const val SCHEMA = 10
+        // Covers typed model proof semantics as well as the wire shape. Existing
+        // release files otherwise legitimately reuse a catalogue with old proofs.
+        private const val SCHEMA = 11
+        private const val COMPATIBLE_PREVIOUS_SCHEMA = 10
         const val MAX_JSON_BYTES = 16L * 1024 * 1024
         private val SHA = Regex("[0-9a-f]{64}")
         private fun validKey(key: String): Boolean = key.startsWith("jp/") && key.length <= 512 &&

@@ -45,6 +45,8 @@ public abstract class SettingConfig {
 
     public String translateLimbusResource(String resource, String original) { return null; }
 
+    public String proveLimbusSkillOriginal(String scope, String original, String released) { return null; }
+
     public void onLimbusTextLanguage(String language) { }
 
     /** Null on stable builds. A private host directory, never supplied by the guest app. */

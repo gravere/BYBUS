@@ -64,6 +64,10 @@ internal object LegacySkillKeywordProof {
     private val typedLeaf = Regex("@skill:[0-9]{5,12}/level:[0-9]+(?:/coin:[0-9]+/text:[0-9]+)?")
     private val markup = Regex("\\[[A-Za-z][A-Za-z0-9_]*]")
     private val numberHighlight = Regex("<style=\"highlight\">([0-9+.%−-]{0,24})</style>")
+    private val leadingTag = Regex("^\\s*\\[[A-Za-z][A-Za-z0-9_]*]")
+    private val rawNumbers = Regex("[0-9]+")
+    private val originalNextTurn = Regex("\\bnext turn\\b|次のターン|다음 턴", RegexOption.IGNORE_CASE)
+    private val releasedNextTurn = Regex("下(?:一|个)?回合")
     private fun proofText(text: String): String? =
         numberHighlight.replace(text) { it.groupValues[1] }.takeUnless { '<' in it || '>' in it }
 
@@ -84,6 +88,26 @@ internal object LegacySkillKeywordProof {
 
     fun restore(record:TranslationIndexRecord):String? =
         matching(record)?.takeIf { it.accepts(record.source) }?.restored ?: uniqueStatusMarkup(record, true)
+
+    // Live typed models supply the actual original, while their validated release
+    // snapshot supplies the raw target and independent expected witness. This
+    // unpaired fallback deliberately excludes the mechanical single-coin table:
+    // the caller does not know enough of the original coin's list structure.
+    fun proveLiveOriginal(stableId: String, original: String, released: String): String? {
+        if (original == released || !typedLeaf.matches(stableId) ||
+            original.length > 256 || released.length > 256) return null
+        val sourceLines = (proofText(original) ?: return null).lines()
+        val targetLines = (proofText(released) ?: return null).lines()
+        if (sourceLines.size != targetLines.size) return null
+        for ((sourceLine,targetLine) in sourceLines.zip(targetLines)) {
+            if (leadingTag.find(sourceLine)?.value?.trim() != leadingTag.find(targetLine)?.value?.trim() ||
+                originalNextTurn.containsMatchIn(sourceLine) != releasedNextTurn.containsMatchIn(targetLine) ||
+                rawNumbers.findAll(markup.replace(sourceLine,"")).map { it.value }.toList() !=
+                rawNumbers.findAll(markup.replace(targetLine,"")).map { it.value }.toList()) return null
+        }
+        return uniqueStatusMarkup(
+            TranslationIndexRecord("", "", "desc", original, released, stableId), true)
+    }
 
     // This is a private model-file witness to recognize, not create, an already
     // enriched live leaf. Live original resource pairing is the source authority.
