@@ -893,6 +893,12 @@ void *translate_managed_string(void *managed_text, const std::string &stable_id 
             g_model_fields.find(context_id + '\x1f' + context_field);
     auto paired_skill = limbus_legacy_keywords::proved_skill_pair(context_id, context_field, source,
             g_contextual_index, g_model_fields, g_live_resources);
+    bool cached_skill_proved = false;
+    if (g_live_resources && paired_skill.empty() && model != g_model_fields.end() && model->second == source) {
+        paired_skill = limbus_legacy_keywords::proved_cached_skill(context_id,context_field,source,
+                g_contextual_index,g_model_fields);
+        cached_skill_proved = !paired_skill.empty();
+    }
     bool live_original_proved = false;
     if (paired_skill.empty() && model != g_model_fields.end() && !already_translated) {
         paired_skill = prove_live_skill_original(context_id,context_field,source,model->second);
@@ -932,6 +938,10 @@ void *translate_managed_string(void *managed_text, const std::string &stable_id 
             static std::atomic<bool> original_seen{false};
             if (!original_seen.exchange(true, std::memory_order_relaxed))
                 append_native_metadata("font-state.log", "legacy_skill_route=live_original_validated");
+        } else if (cached_skill_proved) {
+            static std::atomic<bool> cached_seen{false};
+            if (!cached_seen.exchange(true, std::memory_order_relaxed))
+                append_native_metadata("font-state.log", "legacy_skill_route=exact_cached_release");
         } else if (!paired_skill.empty()) {
             if (!paired_seen.exchange(true, std::memory_order_relaxed))
                 append_native_metadata("font-state.log", "legacy_skill_route=exact_paired_source");

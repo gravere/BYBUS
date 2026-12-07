@@ -61,6 +61,22 @@ std::string proved_skill_pair(const std::string &id,const char *field,const std:
     if (live && !is_proved_live_skill(id,field,std::string(exact->second),models)) return {};
     return std::string(exact->second);
 }
+// A data model can receive the exact untranslated-by-BYBUS release wording
+// from an already translated resource. Trust only a compiled original pairing
+// plus the independently rebuilt proof and release wording in that same scope.
+template<class Contexts, class Models>
+std::string proved_cached_skill(const std::string &id,const char *field,const std::string &source,
+                                const Contexts &contexts,const Models &models) {
+    if (!field || std::string(field)!="desc" || !status_model_scope(id) ||
+        source.empty() || source.size()>256) return {};
+    const auto scope=id+'\x1f'+field;
+    const auto raw=models.find(scope);
+    if (raw==models.end() || raw->second!=source) return {};
+    const auto paired=contexts.find("@legacy-skill-cached:"+scope+'\x1f'+source);
+    if (paired==contexts.end() || paired->second==source ||
+        !is_proved_live_skill(id,field,std::string(paired->second),models)) return {};
+    return std::string(paired->second);
+}
 // Only restore glossary IDs proved by this exact source field. Never infer a
 // buff from a Chinese substring or use another skill's description as evidence.
 template<class Table>

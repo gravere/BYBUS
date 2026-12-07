@@ -51,6 +51,10 @@ class LegacySkillKeywordProofTest {
         assertEquals(zero,result.uniqueEntries[en])
         val scopedKey = "$scope\u001fdesc\u001f$en"
         assertEquals(rich,result.contextualEntries[LegacySkillKeywordProof.INDEX_PROOF_PREFIX + scopedKey])
+        val cachedKey = LegacySkillKeywordProof.CACHED_PROOF_PREFIX + "$scope\u001fdesc\u001f$zero"
+        assertEquals(rich,result.contextualEntries[cachedKey])
+        assertNull(TranslationIndexCompiler().apply { pair(source=en.replace("4","3")).forEach(::add) }
+            .compile("v","test").contextualEntries[cachedKey])
         assertNotEquals(rich,result.contextualEntries[scopedKey])
         assertFalse(result.contextualEntries.containsKey("@skill:1060302/level:2/coin:0/text:0\u001fdesc\u001f$en"))
         val key = "$scope\u001fdesc"
@@ -61,6 +65,44 @@ class LegacySkillKeywordProofTest {
         models.add(path,document(zero,duplicate=true))
         assertFalse(models.fields().containsKey(proofKey))
         assertEquals(zero,models.fields()[key])
+    }
+
+    @Test fun latestReportSymptomsUseCanonicalTermsAcrossPersonasAndEgo() {
+        val hit = "[OnSucceedAttack]"
+        data class Case(val id: Int, val raw: String, val term: String, val key: String, val sources: List<String>)
+        val cases = listOf(
+            Case(1080403, "消耗1发弹药\n$hit 对目标施加5层易损 ", "易损", "Vulnerable",
+                listOf("Spend 1 Ammo\n$hit Inflict 5 Fragile")),
+            Case(1020401, "$hit 对目标施加1层尖钉 ", "尖钉", "NailPersonality",
+                listOf("$hit Inflict 1 [NailPersonality]","$hit 釘 1を付与","$hit 못 1 부여")),
+            Case(2050311, "$hit 使目标震颤引爆 ", "震颤引爆", "VibrationExplosion",
+                listOf("$hit Trigger [VibrationExplosion]","$hit 振動爆発","$hit 진동 폭발")),
+            Case(2090111, "$hit 使目标增加2级流血 强度", "流血", "Laceration",
+                listOf("$hit Inflict 2 [Laceration]"))
+        )
+        for ((id, raw, term, key, sources) in cases) {
+            val rows = sources.flatMap { source ->
+                pair(source, raw, id).also { assertTrue(merge(source,raw,id)!!.contains("[$key]")) }
+            }
+            val compiled = TranslationIndexCompiler().apply { rows.forEach(::add) }.compile("v", "test")
+            val cacheKey = "@skill:$id/level:2/coin:0/text:0\u001fdesc\u001f$raw"
+            assertEquals(raw.replace(term,"[$key]"), compiled.contextualEntries[LegacySkillKeywordProof.CACHED_PROOF_PREFIX + cacheKey])
+            assertFalse(compiled.uniqueEntries.containsKey(raw))
+            assertNull(LegacySkillKeywordProof.restore(rows.first().copy(source=raw)))
+        }
+        val bleed = cases.last()
+        val row = pair(bleed.sources.single(),bleed.raw,bleed.id).single()
+        assertNull(LegacySkillKeywordProof.restore(row.copy(source="$hit Inflict 2 [Bleeding]")))
+        assertNull(LegacySkillKeywordProof.restore(row.copy(source="$hit Inflict 2 Bleed")))
+        val contradicted = TranslationIndexCompiler().apply {
+            add(row); add(row.copy(source="$hit Inflict 2 [Bleeding]"))
+        }.compile("v","test")
+        assertNull(contradicted.contextualEntries[LegacySkillKeywordProof.CACHED_PROOF_PREFIX +
+            "@skill:2090111/level:2/coin:0/text:0\u001fdesc\u001f${bleed.raw}"])
+        assertNull(LegacySkillKeywordProof.restore(row.copy(source="$hit Inflict 2 [Laceration] [Bleeding]")))
+        val nails = cases[1]
+        val nail = pair(nails.sources.first(),nails.raw,nails.id).single()
+        assertNull(LegacySkillKeywordProof.restore(nail.copy(source="$hit Inflict 1 [Nail]")))
     }
 
     @Test fun restoresRealOldPersonalityAndEgoAliasesAtTheirTypedLeaves() {

@@ -34,10 +34,10 @@ internal object LegacySkillKeywordProof {
     // glossary. Ambiguous names (Bleed/Burn) still require the exact mechanic
     // witness above. This rule never runs on gifts, narrative, or UI.
     private data class Status(val id: String, val en: String, val jp: String, val kr: String, val zh: String,
-                              val extraOriginals: List<Regex> = emptyList(), val strict: Boolean = false) {
+                              val extraOriginals: List<Regex> = emptyList(), val strict: Boolean = false, val explicitOnly: Boolean = false) {
         val target = Regex("(?<!斩击|突刺|打击|暴怒|色欲|怠惰|暴食|忧郁|傲慢|嫉妒|破裂|过度)" +
             Regex.escape(zh) + "(?=[ \\t\\r\\n\\u00a0])")
-        val originals = listOf(
+        val originals = if (explicitOnly) emptyList() else listOf(
             // Require named status grammar, not a verb ("Charge") or
             // overlapping derived statuses ("Charge Barrier", "Slash Protection").
             Regex("(?:\\b(?:Gains?|Inflicts?|Appl(?:y|ies)) [+-]?[0-9]{1,3} " + Regex.escape(en) +
@@ -92,6 +92,22 @@ internal object LegacySkillKeywordProof {
                 Regex("精神力回復効率[ \\t]*[+＋][0-9]{1,3}"),
                 Regex("정신력 회복 효율[ \\t]*[+＋][0-9]{1,3}")), strict = true)
     )
+    // Do not let new witnesses displace previously proved output for a
+    // mixed legacy line. Both production paths must derive the same witness.
+    private val additionalStatuses = listOf(
+        // Bleed and Burn may refer to distinct glossary IDs. Their plain
+        // names alone never prove an effect outside the exact mechanic table.
+        Status("Laceration", "Bleed", "出血", "출혈", "流血", strict = true, explicitOnly = true),
+        Status("Combustion", "Burn", "火傷", "화상", "烧伤", strict = true, explicitOnly = true),
+        Status("Vulnerable", "Fragile", "脆弱", "취약", "易损", strict = true),
+        // The glossary distinguishes the Sinner debuff (NailPersonality) from
+        // the separate N Corp's Nails (Nail), and Burst from the Tremor stack.
+        Status("NailPersonality", "Nails", "釘", "못", "尖钉", strict = true),
+        Status("VibrationExplosion", "Tremor Burst", "振動爆発", "진동 폭발", "震颤引爆",
+            listOf(Regex("""\b[Tt]rigger(?:s|ed)? Tremor Burst(?=\s*(?:[.;,)]|$))"""),
+                Regex("""振動爆発(?=\s*(?:[。、]|$))"""),
+                Regex("""진동 폭발(?=\s*(?:[.,]|$))""")), strict = true)
+    )
     private val typedLeaf = Regex("@skill:[0-9]{5,12}/level:[0-9]+(?:/coin:[0-9]+/text:[0-9]+)?")
     private val passiveLeaf = Regex("@passive:[12][0-9]{6}")
     private fun typedDescription(id: String) = typedLeaf.matches(id) || passiveLeaf.matches(id)
@@ -111,7 +127,8 @@ internal object LegacySkillKeywordProof {
 
     fun hasScope(record:TranslationIndexRecord) = record.field=="desc" &&
         (record.stableId?.let(entries::containsKey) == true ||
-            (allowUniqueStatuses(record) && statuses.any { it.target.containsMatchIn(record.translation) }))
+            (allowUniqueStatuses(record) && (statuses.any { it.target.containsMatchIn(record.translation) } ||
+                additionalStatuses.any { it.target.containsMatchIn(record.translation) })))
 
     private fun matching(record:TranslationIndexRecord):Proof? {
         if(record.field!="desc" || !record.singleCoinDescription) return null
@@ -155,11 +172,13 @@ internal object LegacySkillKeywordProof {
     fun liveWitness(record:TranslationIndexRecord):String? = matching(record)?.restored ?: uniqueStatusMarkup(record, false)
 
     private fun uniqueStatusMarkup(record: TranslationIndexRecord, verifyOriginal: Boolean): String? {
-        if (!allowUniqueStatuses(record)) return null
+        if (!allowUniqueStatuses(record) ||
+            record.stableId in entries && !record.singleCoinDescription) return null
         val target = record.translation
         // A witness describes the single full alternative, not an arbitrary
         // partial enrichment. If any candidate is unproved, leave the leaf alone.
         val candidates = statuses.filter { it.target.containsMatchIn(target) }
+            .ifEmpty { additionalStatuses.filter { it.target.containsMatchIn(target) } }
         if (candidates.isEmpty()) return null
         if (verifyOriginal) {
             val passive = record.stableId?.let(passiveLeaf::matches) == true
@@ -173,16 +192,17 @@ internal object LegacySkillKeywordProof {
                 if (candidates.any { status ->
                     val rawCount = status.target.findAll(targetLine).count()
                     if (rawCount == 0) return@any false
+                    if (conflictingSource(status.id, sourceLine)) return@any true
                     val tag = "[${status.id}]"
                     val explicit = markup.findAll(sourceLine).count { it.value == tag }
                     val count = rawCount + markup.findAll(targetLine).count { it.value == tag }
-                    status.originals.none { explicit + it.findAll(original).count() == count } ||
+                    (explicit != count && status.originals.none { explicit + it.findAll(original).count() == count }) ||
                         (passive && explicit != count && !status.samePassiveAmount(original, targetLine))
                 }) return null
             }
         }
         return candidates.fold(target) { text, status -> status.target.replace(text, "[${status.id}]") }
-            .takeIf { it.toByteArray(Charsets.UTF_8).size <= 256 }
+            .takeIf { it.toByteArray(Charsets.UTF_8).size <= 256 && (!verifyOriginal || it != record.source) }
     }
 
     private val entries = """
@@ -268,6 +288,21 @@ internal object LegacySkillKeywordProof {
         "@skill:$id/level:$level/coin:$coin/text:0" to Proof(Effect.valueOf(effect),amount.toInt(),row.last())
     }
 
+    // The active locale is unknown when the incoming text is already
+    // Chinese. An explicit conflicting mechanic in another source forbids
+    // replay, even if another locale had enough evidence to produce a proof.
+    fun contradictsCachedWitness(record: TranslationIndexRecord, witnessed: String): Boolean =
+        additionalStatuses.any { "[${it.id}]" in witnessed && conflictingSource(it.id, record.source) }
+
+    private fun conflictingSource(id: String, original: String): Boolean = when (id) {
+        "Laceration" -> "[Bleeding]" in original
+        "Combustion" -> "[Burn]" in original
+        "NailPersonality" -> listOf("[Nail]", "N Corp’s Nails", "N Corp's Nails", "N社の釘", "N사의 못").any { it in original }
+        "Vulnerable" -> "Fragile Mind" in original
+        else -> false
+    }
+
     const val LIVE_WITNESS_PREFIX = "@legacy-skill-proof:"
     const val INDEX_PROOF_PREFIX = "@legacy-skill-paired:"
+    const val CACHED_PROOF_PREFIX = "@legacy-skill-cached:"
 }

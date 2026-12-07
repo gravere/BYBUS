@@ -20,7 +20,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.outputStream
 import kotlin.io.path.writeText
 
-internal const val TRANSLATION_COMPILER_REVISION = "full-locales-28"
+internal const val TRANSLATION_COMPILER_REVISION = "full-locales-29"
 internal val SOURCE_TEXT_LOCALES = listOf("jp", "en", "kr")
 
 /**
@@ -244,11 +244,22 @@ internal class TranslationIndexCompiler {
         }
         // Scope synthesized syntax to the exact paired field. Plain lines may
         // recur in unrelated skills, so never feed this output to unique/terms.
-        records.asSequence().filter(LegacySkillKeywordProof::hasScope)
-            .mapNotNull { record -> record.stableId?.let { contextKey(it,record.field,record.source) }?.let { it to record } }
-            .groupBy({ it.first }, { it.second }).forEach { (key, rows) ->
-                val output = rows.map(LegacySkillKeywordProof::restore).distinct().singleOrNull()
-                if (output != null) contextual[LegacySkillKeywordProof.INDEX_PROOF_PREFIX + key] = output
+        val skillProofs = records.asSequence().filter(LegacySkillKeywordProof::hasScope)
+            .map { row -> row to LegacySkillKeywordProof.restore(row) }.toList()
+        skillProofs.groupBy { (row,_) -> row.stableId?.let { contextKey(it,row.field,row.source) } }
+            .forEach { (key, proofs) ->
+                val output = proofs.map { it.second }.distinct().singleOrNull()
+                if (key != null && output != null) contextual[LegacySkillKeywordProof.INDEX_PROOF_PREFIX + key] = output
+            }
+        // Some typed display models receive the exact released wording after
+        // an earlier translation. This is not a global Chinese substitution.
+        skillProofs.groupBy { (row,_) -> row.stableId?.let { contextKey(it,row.field,row.translation) } }
+            .forEach { (key, proofs) ->
+                val paired = proofs.mapNotNull { it.second }.distinct().singleOrNull()
+                if (key != null && paired != null && proofs.all { (row,_) ->
+                    LegacySkillKeywordProof.liveWitness(row) == paired &&
+                        !LegacySkillKeywordProof.contradictsCachedWitness(row,paired)
+                }) contextual[LegacySkillKeywordProof.CACHED_PROOF_PREFIX + key] = paired
             }
         val digest = MessageDigest.getInstance("SHA-256")
         fun updateDigest(value: String) {

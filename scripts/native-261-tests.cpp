@@ -47,6 +47,17 @@ int main() {
     using limbus_legacy_keywords::proved_skill_pair;
     assert(proved_skill_pair(scope,"desc",original,paired,models,true)==enriched);
     assert(proved_skill_pair(scope,"desc",original,paired,models,false)==enriched);
+    using limbus_legacy_keywords::proved_cached_skill;
+    assert(proved_cached_skill(ego,"desc",egoRaw,paired,models).empty());
+    const auto cachedKey="@legacy-skill-cached:"+egoKey+'\x1f'+egoRaw;
+    paired[cachedKey]=egoWitness;
+    assert(proved_cached_skill(ego,"desc",egoRaw,paired,models)==egoWitness);
+    assert(proved_cached_skill(ego,"desc",egoRaw+" ",paired,models).empty());
+    assert(proved_cached_skill(ego+"/other","desc",egoRaw,paired,models).empty());
+    assert(proved_cached_skill(ego,"name",egoRaw,paired,models).empty());
+    paired[cachedKey]="stale pairing";
+    assert(proved_cached_skill(ego,"desc",egoRaw,paired,models).empty());
+
     assert(proved_skill_pair(scope,"desc",original+" ",paired,models,true).empty());
     assert(proved_skill_pair("@skill:other","desc",original,paired,models,true).empty());
     assert(proved_skill_pair(scope,"name",original,paired,models,true).empty());

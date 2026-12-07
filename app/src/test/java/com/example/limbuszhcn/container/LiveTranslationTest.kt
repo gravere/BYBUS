@@ -186,7 +186,7 @@ class LiveTranslationTest {
         assertEquals(10,store.read()?.catalogueRevision)
         assertNotNull(store.open())
         val rebuilt = prepare(names,skill)
-        assertEquals(12,rebuilt.read()?.catalogueRevision)
+        assertEquals(13,rebuilt.read()?.catalogueRevision)
         assertTrue(Files.readAllBytes(fonts).toString(Charsets.UTF_8)
             .contains("@legacy-skill-proof:@skill:2050111/level:3\u001fdesc"))
     }
