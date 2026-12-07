@@ -241,6 +241,25 @@ class LiveTranslationTest {
         assertNull(runtime.translate("de/menu/DE_UI.json", source))
     }
 
+    @Test fun readsExactLocaleTablesFromTheGameDownloadStagingLayout() {
+        val runtime = prepare(listOf("menu/JP_UI.json", "other/JP_UI.json")).open()!!
+        val english = """{"dataList":[{"id":1,"content":"Next"},{"id":2,"content":"Start"}]}"""
+        val stable = runtime.translate("Localize/en/menu/EN_UI.json", english)
+        assertNotNull(stable)
+        assertEquals(stable, runtime.translate(
+            "/game/files/Assets/Resources_moved/Localize/Temp/LocalizeTemp_en/LocalizeTemp_en/menu/EN_UI.json",
+            english,
+        ))
+        assertEquals(stable, runtime.translate(
+            "Temp/LocalizeTemp_en/LocalizeTemp_en/menu/EN_UI", english,
+        ))
+        assertNull(runtime.translate("Localize/Temp/LocalizeTemp_en/LocalizeTemp_jp/menu/EN_UI.json", english))
+        assertNull(runtime.translate("Localize/Temp/LocalizeTemp_en/LocalizeTemp_en/menu/KR_UI.json", english))
+        assertNull(runtime.translate("Localize/Temp/LocalizeTemp_en/LocalizeTemp_en/unknown/EN_UI.json", english))
+        assertNull(runtime.translate("Localize/Temp/LocalizeTemp_en/LocalizeTemp_en/menu//EN_UI.json", english))
+        assertNull(runtime.translate("Localize/Temp/LocalizeTemp_en/LocalizeTemp_en/../menu/EN_UI.json", english))
+    }
+
     @Test fun duplicateIdsAndUnmatchedLeavesRetainTheOriginal() {
         assertTrue(TranslationJsonPairer.releasedTexts("""{"files":["UI.json"]}""").isEmpty())
         val original = """{"dataList":[{"id":1,"content":"甲"},{"id":1,"content":"乙"},{"id":3,"content":"未翻訳"}]}"""

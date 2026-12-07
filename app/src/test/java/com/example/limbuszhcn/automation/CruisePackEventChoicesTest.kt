@@ -125,4 +125,27 @@ class CruisePackEventChoicesTest {
         assertEquals(event, row.id)
         assertEquals(listOf("凝视浓雾。"), row.options.map { it.message })
     }
+
+    @Test fun enteringNextChoiceOfSameEventGroupRetiresFirstStageTransactionAndSelectsOwnRule() {
+        val first = frame(eventId = 971088, visible = listOf("转动轮盘。" to 1, "停手。" to 0))
+        val second = frame(eventId = 97108801, visible = listOf("继续转动轮盘。" to 0, "停手。" to 1))
+        val choices = listOf(
+            CruisePackEventChoice(pack, 971088, "转动轮盘。"),
+            CruisePackEventChoice(pack, 97108801, "停手。")
+        )
+        val state = JSONObject()
+        fun tick(f: CruiseFrame, generation: Long) = CruiseMirrorScenes.event(state,
+            f.copy(generation = generation, elapsed = 100_000 + generation * 1500), 100_000 + generation * 1500, choices)
+
+        assertNull(tick(first, 1))
+        assertEquals(20, tick(first, 2)?.control?.id)
+        assertNotNull(state.optJSONObject("packEventChoiceTx"))
+        assertNull(tick(second, 3))
+        assertNull(state.optJSONObject("packEventChoiceTx"))
+        assertEquals(21, tick(second, 4)?.control?.id)
+        assertEquals(97108801, state.getJSONObject("packEventChoiceTx").getInt("event"))
+        assertEquals(20, next(second.copy(raw = JSONObject(second.raw.toString()).apply {
+            getJSONArray("models").getJSONObject(0).put("mirrorPack", pack + 1)
+        }), choices)?.control?.id)
+    }
 }

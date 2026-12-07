@@ -35,4 +35,40 @@ class CruisePackEventPickerCatalogTest {
         assertThrows(IllegalArgumentException::class.java) { parse("""{"1402":[0]}""") }
         assertThrows(IllegalArgumentException::class.java) { parse("""{"01402":[901003]}""") }
     }
+
+    @Test fun packagedStageGraphKeepsExplicitBranchesWithTheirOriginalPackOnly() {
+        val base = File("src/main/assets/automation")
+        val membership = CruisePackEventCatalog.parseMembership(JSONObject(File(base, "pack-event-catalog.json").readText()))
+        val links = CruisePackEventCatalog.parseStageLinks(JSONObject(File(base, "pack-event-stages.json").readText()))
+        fun event(id: Int) = CruisePackEventCatalog.Event(id, "$id", listOf(
+            CruisePackEventCatalog.Option("继续"), CruisePackEventCatalog.Option("停手")))
+        val ids = listOf(971088, 97108801, 97108802, 971123, 97112302, 971097, 971098, 971099)
+        val available = ids.associateWith(::event)
+        val roulette = CruisePackEventCatalog.groupsForPack(1402, membership, links, available).single()
+        assertEquals(listOf(971088, 97108801, 97108802), roulette.stages.map { it.event.id })
+        assertEquals(listOf(0, 1, 2), roulette.stages.map { it.depth })
+        assertTrue(roulette.isMultiStage)
+        val wedge = CruisePackEventCatalog.groupsForPack(1129, membership, links, available).single()
+        assertEquals(listOf(971123, 97112302), wedge.stages.map { it.event.id })
+        assertTrue(wedge.isMultiStage)
+        val musicPack = membership.entries.first { 971097 in it.value }.key
+        val music = CruisePackEventCatalog.groupsForPack(musicPack, membership, links, available)
+            .single { it.root.id == 971097 }
+        assertEquals(setOf(971098, 971099), music.stages.drop(1).map { it.event.id }.toSet())
+        assertTrue(music.stages.drop(1).all { it.depth == 1 })
+        assertTrue(CruisePackEventCatalog.groupsForPack(99999, membership, links, available).isEmpty())
+    }
+
+    @Test fun nonChoiceConnectorDoesNotCreateAnotherRowOrIncrementChoiceDepth() {
+        val membership = mapOf(1 to listOf(10))
+        val links = mapOf(10 to listOf(11), 11 to listOf(12, 13), 12 to listOf(10), 13 to listOf(13))
+        val two = listOf(CruisePackEventCatalog.Option("继续"), CruisePackEventCatalog.Option("离开"))
+        val events = listOf(CruisePackEventCatalog.Event(10, "入口", two),
+            CruisePackEventCatalog.Event(11, "判定", listOf(CruisePackEventCatalog.Option("继续"))),
+            CruisePackEventCatalog.Event(12, "分支甲", two), CruisePackEventCatalog.Event(13, "分支乙", two))
+            .associateBy { it.id }
+        val stages = CruisePackEventCatalog.groupsForPack(1, membership, links, events).single().stages
+        assertEquals(listOf(10, 12, 13), stages.map { it.event.id })
+        assertEquals(listOf(0, 1, 1), stages.map { it.depth })
+    }
 }

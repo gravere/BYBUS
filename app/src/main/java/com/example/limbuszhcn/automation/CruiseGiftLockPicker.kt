@@ -1,12 +1,15 @@
 package com.example.limbuszhcn.automation
 
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +29,7 @@ internal fun CruiseGiftLockOption(locked:Set<Int>,editable:Boolean,onChange:(Set
 private const val LOCK_LIMIT=200 // MirrorStrategy's existing persisted protectedGifts limit.
 
 @Composable
-private fun CruiseGiftLockPicker(locked:Set<Int>,onDismiss:()->Unit,onSave:(Set<Int>)->Unit) {
+internal fun CruiseGiftLockPicker(locked:Set<Int>,onDismiss:()->Unit,onSave:(Set<Int>)->Unit) {
     val context=LocalContext.current
     var chosen by remember { mutableStateOf(locked) }
     var query by remember { mutableStateOf("") }
@@ -56,40 +59,44 @@ private fun CruiseGiftLockPicker(locked:Set<Int>,onDismiss:()->Unit,onSave:(Set<
     CruiseFullScreenDialog(onDismiss) {
         Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
             Box(Modifier.fillMaxSize().safeDrawingPadding()) {
-                Column(Modifier.widthIn(max=900.dp).fillMaxSize().align(androidx.compose.ui.Alignment.TopCenter)) {
+                Column(Modifier.widthIn(max=1040.dp).fillMaxSize().align(Alignment.TopCenter)) {
                     Box(Modifier.padding(horizontal=20.dp)) {
                         CruiseHeader("E.G.O 饰品锁定",onDismiss) {
                             TextButton({onSave(chosen)}){Text("保存")}
                         }
                     }
-                    LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(horizontal=20.dp,vertical=12.dp),
-                        verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        item("hint") {
-                            Text("下次启动该队伍的巡航时生效。已锁定的饰品不会被用作合成材料或出售，仍可强化。",style=MaterialTheme.typography.bodyMedium)
+                    CruiseGiftSelectionGrid(Modifier.weight(1f).testTag("gift-lock-grid")) {
+                        item("summary", span = { GridItemSpan(maxLineSpan) }) {
+                            CruisePanel {
+                                Text("下次启动该队伍的巡航时生效。已锁定的饰品不会被用作合成材料或出售，仍可强化。",
+                                    style = MaterialTheme.typography.bodyMedium)
+                                FilterChip(onlyLocked, { onlyLocked = !onlyLocked },
+                                    label = { Text("只看已锁定 · ${chosen.size}") })
+                            }
                         }
-                        item("search") {
-                            OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,
-                                label={Text("搜索名称或编号")})
+                        item("search", span = { GridItemSpan(maxLineSpan) }) {
+                            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().testTag("gift-lock-search"),
+                                singleLine = true, label = { Text("搜索名称或编号") }, shape = RoundedCornerShape(16.dp))
                         }
-                        item("tier") {CruiseGiftTierFilter(tier,{tier=it},includeSpecial=true)}
-                        item("only") {
-                            FilterChip(onlyLocked,{onlyLocked=!onlyLocked},label={Text("只看已锁定 · ${chosen.size}")})
+                        item("tier", span = { GridItemSpan(maxLineSpan) }) {
+                            CruiseGiftTierFilter(tier, { tier = it }, includeSpecial = true)
                         }
-                        if(chosen.size>=LOCK_LIMIT)item("limit"){Text("已达 $LOCK_LIMIT 件上限，解锁后可添加其他饰品。",color=C.Muted)}
-                        if(busy)item("loading"){LinearProgressIndicator(Modifier.fillMaxWidth())}
-                        if(failed)item("failed"){Text("暂时无法加载饰品目录，已保存的锁定仍有效。",color=C.Error)}
-                        if(!busy&&visible.isEmpty())item("empty"){Text("没有符合条件的饰品",color=C.Muted)}
-                        items(visible,key={it.id}){gift->
-                            val selected=gift.id in chosen
-                            val enabled=selected||chosen.size<LOCK_LIMIT
-                            FilterChip(selected,{toggle(gift.id)},modifier=Modifier.fillMaxWidth(),enabled=enabled,
-                                label={
-                                    Column(Modifier.fillMaxWidth().padding(vertical=5.dp)) {
-                                        Text(gift.name,style=MaterialTheme.typography.bodyLarge)
-                                        Text("#${gift.id} · ${gift.tierLabel} · ${if(selected)"已锁定" else "未锁定"}",
-                                            style=MaterialTheme.typography.bodySmall,color=C.Muted)
-                                    }
-                                })
+                        if (chosen.size >= LOCK_LIMIT) item("limit", span = { GridItemSpan(maxLineSpan) }) {
+                            Text("已达 $LOCK_LIMIT 件上限，解锁后可添加其他饰品。", color = C.Muted)
+                        }
+                        if (busy) item("loading", span = { GridItemSpan(maxLineSpan) }) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                        if (failed) item("failed", span = { GridItemSpan(maxLineSpan) }) {
+                            Text("暂时无法加载饰品目录，已保存的锁定仍有效。", color = C.Error)
+                        }
+                        if (!busy && visible.isEmpty()) item("empty", span = { GridItemSpan(maxLineSpan) }) {
+                            Text("没有符合条件的饰品", color = C.Muted)
+                        }
+                        items(visible, key = { it.id }) { gift ->
+                            val selected = gift.id in chosen
+                            CruiseSelectableGiftCard(gift, selected, selected || chosen.size < LOCK_LIMIT, "已锁定",
+                                onClick = { toggle(gift.id) }, modifier = Modifier.testTag("gift-lock-card-${gift.id}"))
                         }
                     }
                 }

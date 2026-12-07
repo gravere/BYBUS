@@ -89,8 +89,7 @@ import kotlinx.coroutines.withContext
                         Text(if(mode==1)"本队巡航会关闭开局饰品观测。" else "保留游戏中的观测开关；观测选择由你完成。",
                             Modifier.padding(24.dp),style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                     } else {
-                        LazyVerticalGrid(GridCells.Adaptive(128.dp),Modifier.weight(1f).testTag("observation-grid"),contentPadding=PaddingValues(20.dp),
-                            verticalArrangement=Arrangement.spacedBy(10.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                        CruiseGiftSelectionGrid(Modifier.weight(1f).testTag("observation-grid")) {
                             item("selection",span={GridItemSpan(maxLineSpan)}) {CruisePanel {
                                 Row(verticalAlignment=Alignment.CenterVertically) {
                                     Text("已选 ${selected.size} / ${knownMaximum?:"—"}",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall,
@@ -135,19 +134,12 @@ import kotlinx.coroutines.withContext
                                 val chosen=gift.id in selected
                                 val nextCost=CruiseStarlight.cost(inventory,selected.size+1)
                                 val enabled=CruiseObservationSelection.canChoose(selected,gift.id,inventory,knownMaximum,unavailable)
-                                Surface(shape=RoundedCornerShape(18.dp),color=if(chosen)C.AccentSoft else C.Panel,
-                                    border=BorderStroke(if(chosen)2.dp else 1.dp,if(chosen)C.Accent else C.Line)) {
-                                    Column(Modifier.clickable(enabled=enabled){selected=if(chosen)selected-gift.id else selected+gift.id}.padding(10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                                        Box(Modifier.fillMaxWidth().heightIn(max=150.dp).aspectRatio(1f),contentAlignment=Alignment.TopEnd) {
-                                            CruiseGiftPicture(gift,Modifier.fillMaxSize().padding(8.dp))
-                                            if(chosen)Surface(color=C.Accent,shape=RoundedCornerShape(8.dp)){Text("已选",Modifier.padding(5.dp),color=C.OnPrimary,style=MaterialTheme.typography.labelSmall)}
-                                        }
-                                        Text(gift.name,Modifier.fillMaxWidth().basicMarquee(iterations=Int.MAX_VALUE),style=MaterialTheme.typography.labelLarge,maxLines=1,softWrap=false)
-                                        Text("${gift.tierLabel} · #${gift.id}",style=MaterialTheme.typography.labelSmall,color=C.Muted)
-                                        if(gift.id in unavailable)Text("当前不可观测",style=MaterialTheme.typography.labelSmall,color=C.Muted)
-                                        else if(!chosen&&selected.size<maximum&&nextCost!=null&&balance!=null&&nextCost>balance)
-                                            Text("星芒不足",style=MaterialTheme.typography.labelSmall,color=C.Error)
-                                    }
+                                CruiseSelectableGiftCard(gift, chosen, enabled, "已选", onClick = {
+                                    selected = if (chosen) selected - gift.id else selected + gift.id
+                                }) {
+                                    if(gift.id in unavailable)Text("当前不可观测",style=MaterialTheme.typography.labelSmall,color=C.Muted)
+                                    else if(!chosen&&selected.size<maximum&&nextCost!=null&&balance!=null&&nextCost>balance)
+                                        Text("星芒不足",style=MaterialTheme.typography.labelSmall,color=C.Error)
                                 }
                             }
                             val missing=selected.filter{id->catalog.none{it.id==id}}

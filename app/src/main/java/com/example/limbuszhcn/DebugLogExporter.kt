@@ -63,6 +63,17 @@ internal class DebugLogExporter(private val context: Context) {
                         .redactedAndBounded(MAX_PERSISTENT_LOG_BYTES)
                     zip.writeText("persistent/${logFile.name}", content)
                 }
+            // Compare the current source tree with its pre-launch receipt. Report only
+            // counts: no filenames beyond this archive entry, source text, or paths.
+            if (containerStatus.gameImported) {
+                zip.writeText("localization-sources.txt", runCatching {
+                    val appData = com.lody.virtual.os.VEnvironment.getExternalStorageAppDataDir(
+                        0, LocalContainerRuntime.GAME_PACKAGE)
+                    val root = appData.resolve("files/Assets/Resources_moved/Localize")
+                    "sample=current_export\n" +
+                        com.example.limbuszhcn.container.containerLocalizeEvidence(root) + "\n"
+                }.getOrDefault("sample=current_export\nsource_state=unavailable\n"))
+            }
             val logcat = collectLogcat()
             val startup = collectGameStartup()
             zip.writeText("logcat.txt", logcat)

@@ -44,6 +44,33 @@ import kotlinx.coroutines.withContext
     }
 }
 
+/** Shared illustrated card: route editing toggles priority; event editing opens a pack. */
+@Composable internal fun CruiseThemeTile(
+    id: Int, name: String, theme: CruiseTheme?, badge: String? = null,
+    highlighted: Boolean = false, subtitle: String = "#$id",
+    modifier: Modifier = Modifier, onClick: () -> Unit
+) {
+    Surface(shape = RoundedCornerShape(18.dp), color = if (highlighted) C.AccentSoft else C.Panel,
+        border = BorderStroke(if (highlighted) 2.dp else 1.dp, if (highlighted) C.Accent else C.Line)) {
+        Column(modifier.clickable(onClick = onClick).padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.fillMaxWidth().heightIn(max = 210.dp).aspectRatio(.72f),
+                contentAlignment = Alignment.TopEnd) {
+                if (theme != null) CruiseThemePicture(theme, Modifier.fillMaxSize())
+                else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CruiseGlyph(CruiseIcon.Maze, C.Accent, Modifier.size(28.dp))
+                }
+                if (badge != null) Surface(color = C.Accent, shape = RoundedCornerShape(8.dp)) {
+                    Text(badge, Modifier.padding(7.dp), color = C.OnPrimary, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            Text(name, Modifier.fillMaxWidth().basicMarquee(iterations = Int.MAX_VALUE),
+                style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = C.Muted, maxLines = 1)
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun CruiseThemePicker(value:MirrorStrategy,onDismiss:()->Unit,onChange:(MirrorStrategy)->Unit) {
     val context=LocalContext.current
@@ -117,17 +144,10 @@ import kotlinx.coroutines.withContext
                         error?.let{message->item("error",span={GridItemSpan(maxLineSpan)}){Text(message,color=C.Error,style=MaterialTheme.typography.bodyMedium)}}
                         items(visible,key={it.id}){theme->
                             val rank=selected.indexOf(theme.id)+1
-                            Surface(shape=RoundedCornerShape(18.dp),color=if(rank>0)C.AccentSoft else C.Panel,
-                                border=BorderStroke(if(rank>0)2.dp else 1.dp,if(rank>0)C.Accent else C.Line)) {
-                                Column(Modifier.clickable{set(if(rank>0)selected-theme.id else selected+theme.id);selectedId=theme.id}.padding(8.dp),
-                                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                                    Box(Modifier.fillMaxWidth().heightIn(max=210.dp).aspectRatio(.72f),contentAlignment=Alignment.TopEnd) {
-                                        CruiseThemePicture(theme,Modifier.fillMaxSize())
-                                        if(rank>0)Surface(color=C.Accent,shape=RoundedCornerShape(8.dp)){Text("$rank",Modifier.padding(7.dp),color=C.OnPrimary,style=MaterialTheme.typography.labelMedium)}
-                                    }
-                                    Text(theme.name,Modifier.fillMaxWidth().basicMarquee(iterations=Int.MAX_VALUE),style=MaterialTheme.typography.labelLarge,maxLines=1,softWrap=false)
-                                    Text("#${theme.id}",style=MaterialTheme.typography.labelSmall,color=C.Muted)
-                                }
+                            CruiseThemeTile(theme.id, theme.name, theme, badge = rank.takeIf { it > 0 }?.toString(),
+                                highlighted = rank > 0) {
+                                set(if (rank > 0) selected - theme.id else selected + theme.id)
+                                selectedId = theme.id
                             }
                         }
                     }

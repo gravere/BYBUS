@@ -232,8 +232,18 @@ internal class LiveResourceTranslator(private val cache: Path, snapshot: LiveTra
             "/Localize/" in resource -> resource.substringAfterLast("/Localize/")
             else -> resource
         }
-        if (!relative.startsWith("$locale/")) return null
-        val subdirectory = relative.removePrefix("$locale/").substringBeforeLast('/', "")
+        // The original downloader can read a localization table directly from its
+        // verified staging layout before promoting the files into the locale directory.
+        // Keep the same language, exact subdirectory and table name in both cases.
+        val permanentPrefix = "$locale/"
+        val stagingPrefix = "Temp/LocalizeTemp_$locale/LocalizeTemp_$locale/"
+        val tablePath = when {
+            relative.startsWith(permanentPrefix) -> relative.removePrefix(permanentPrefix)
+            relative.startsWith(stagingPrefix) -> relative.removePrefix(stagingPrefix)
+            else -> return null
+        }
+        if (tablePath.isBlank() || tablePath.split('/').any { it.isEmpty() }) return null
+        val subdirectory = tablePath.substringBeforeLast('/', "")
         val directory = if (subdirectory.isEmpty()) "jp/" else "jp/$subdirectory/"
         return entries["$directory$releasedName.json"]
     }

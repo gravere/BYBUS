@@ -41,6 +41,55 @@ internal object CruisePackEventCatalog {
             parseMembership(JSONObject(it.readText()))
         }
 
+    data class Stage(val event: Event, val depth: Int)
+    data class Group(val root: Event, val stages: List<Stage>) {
+        val isMultiStage get() = stages.size > 1
+    }
+
+    fun parseStageLinks(data: JSONObject): Map<Int, List<Int>> {
+        require(data.getInt("schema") == 1 && data.getInt("dungeon") == 8)
+        val links = data.getJSONObject("links")
+        require(links.length() <= 500)
+        return links.keys().asSequence().associate { key ->
+            val from = key.toInt()
+            require(from > 0 && from.toString() == key)
+            val row = links.getJSONArray(key)
+            require(row.length() in 1..40)
+            val successors = List(row.length()) { row.getInt(it) }
+            require(successors.all { it > 0 } && successors.toSet().size == successors.size)
+            from to successors
+        }
+    }
+
+    fun loadStageLinks(context: Context): Map<Int, List<Int>> =
+        context.assets.open("automation/pack-event-stages.json").bufferedReader().use {
+            parseStageLinks(JSONObject(it.readText()))
+        }
+
+    /**
+     * Stage relationships come only from explicit game nextEventID edges. A result/coin screen
+     * with no local selectable choices can connect stages but is never offered as a choice itself.
+     * Breadth-first traversal keeps branch alternatives together and ignores cycles/revisits.
+     */
+    fun groupsForPack(pack: Int, membership: Map<Int, List<Int>>, links: Map<Int, List<Int>>,
+        localization: Map<Int, Event>): List<Group> =
+        eventsForPack(pack, membership, localization).map { root ->
+            val seen = mutableSetOf<Int>()
+            val queue = ArrayDeque<Pair<Int, Int>>()
+            val stages = mutableListOf<Stage>()
+            queue.addLast(root.id to 0)
+            while (queue.isNotEmpty()) {
+                val (id, priorDecisions) = queue.removeFirst()
+                if (!seen.add(id)) continue
+                val choice = localization[id]?.takeIf { id == root.id || it.options.size > 1 }
+                choice?.let { stages += Stage(it, priorDecisions) }
+                val next = links[id].orEmpty().filterNot(seen::contains)
+                if (choice == null) next.asReversed().forEach { queue.addFirst(it to priorDecisions) }
+                else next.forEach { queue.addLast(it to (priorDecisions + 1)) }
+            }
+            Group(root, stages)
+        }
+
     /** A localization row is not proof that the event belongs to this pack. */
     fun eventsForPack(pack: Int, membership: Map<Int, List<Int>>, localization: Map<Int, Event>): List<Event> =
         membership[pack].orEmpty().mapNotNull(localization::get)
