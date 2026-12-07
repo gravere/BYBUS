@@ -3,7 +3,7 @@ package com.example.limbuszhcn.automation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -14,7 +14,9 @@ import org.json.JSONObject
 
 /** A review of the frozen next run. Resource consent stays visible and explicit. */
 @Composable internal fun CruiseStartDialog(plan: CruisePlanSettings, profile: AutomationProfile?,
-    inventory: JSONObject?, dismiss: () -> Unit, start: () -> Unit) {
+    inventory: JSONObject?, dismiss: () -> Unit, start: () -> Unit,
+    settlement: ((Int,Boolean) -> Unit)?=null) {
+    var limit by remember {mutableIntStateOf(0)}
     BybusDialog(onDismissRequest = dismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -70,6 +72,15 @@ import org.json.JSONObject
                             if (plan.weeklyBonus == 0) "不使用" else "每轮 ${plan.weeklyBonus} 次")
                     }
                 }
+                if(settlement!=null && plan.mirror) {
+                    HorizontalDivider(color=C.Line)
+                    NumberOption("本次净扣星芒上限",limit,0..CruiseSettlementConsent.MAX,true){limit=it}
+                    Text("只用于本次巡航结算，不增加开局或观测预算。0 保留原有校验，不额外授权。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
+                    if(limit>0&&plan.saveRewards)Text(
+                        if(plan.existingMirror==ExistingMirrorAction.Claim)"授权只适用于明确选择领取的旧探索；新探索仍保留奖励。"
+                        else "当前设置为不结算，上限只用于下方报价核对。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
+                    TextButton({settlement(limit,true)},Modifier.fillMaxWidth()){Text("只核对当前结算报价，不领取")}
+                }
                 profile?.let {
                     val missing = CruiseInventory.missing(CruiseTeams.resolve(it), inventory)
                     if (missing.isNotEmpty()) Text("${missing.size} 个人格未拥有，游戏内将用初始人格替代。保存的队伍不变。",
@@ -77,7 +88,7 @@ import org.json.JSONObject
                 }
             }
         }, confirmButton = {
-            Button(start, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) { Text("开始巡航") }
+            Button({if(settlement==null)start() else settlement(limit,false)}, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) { Text("开始巡航") }
         }, dismissButton = {
             TextButton(dismiss, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) { Text("取消") }
         })

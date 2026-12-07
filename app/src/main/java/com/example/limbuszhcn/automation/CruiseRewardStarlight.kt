@@ -36,12 +36,14 @@ internal object CruiseRewardStarlight {
             legacy.has("quoteStarlightCost")&&legacy.optLong("quoteStarlightCost",1)<=0}
     }
 
-    fun verify(s:JSONObject,f:CruiseFrame,panel:JSONObject):Quote {
+    fun verify(s:JSONObject,f:CruiseFrame,panel:JSONObject,step:AutomationStep?=null):Quote {
         val cost=panel.optLong("starlightCost",Long.MIN_VALUE)
         if(cost !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong())return Quote.Rejected
         if(cost==0L)return Quote.Verified
         var minimumBalance=0L
-        if(cost>0L) {
+        if(cost>0L&&step!=null&&CruiseSettlementConsent.hasLimit(step)) {
+            if(!CruiseSettlementConsent.permits(s,step,cost))return Quote.Rejected
+        } else if(cost>0L) {
             val spent=s.optLong("observationSpent"); val settled=s.optLong("settledObservationSpent")
             if(spent<0||settled !in 0..spent)return Quote.Rejected
             val accepted=spent-settled

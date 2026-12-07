@@ -42,6 +42,25 @@ internal object CruiseMirrorRewards {
         return true
     }
 
+    /** Read-only: no input actions and no claim transaction even with a valid quote. */
+    fun preview(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):CruiseBattle.Action? {
+        val panel=CruisePlanRunner.data(f,TYPE).singleOrNull()
+            ?:return CruisePlanRunner.waitOrPause(s,now,"请打开游戏的结算报价页")
+        val stars=panel.optLong("starlightCost",Long.MIN_VALUE)
+        val modules=panel.optInt("moduleCost",-1)
+        if(modules<0||stars !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong())
+            return CruisePlanRunner.waitOrPause(s,now,"读取本轮星芒和模块报价")
+        val held=CruisePlanRunner.data(f,"Cruise.UserResources").singleOrNull()?.optInt("modules",-1)
+        if(held==null||held<0)return CruisePlanRunner.waitOrPause(s,now,"读取模块余额")
+        val checked=CruiseRewardStarlight.verify(s,f,panel,step)
+        if(checked==CruiseRewardStarlight.Quote.AwaitingBalance)
+            return CruisePlanRunner.waitOrPause(s,now,"刷新结算星芒余额")
+        val result=if(checked==CruiseRewardStarlight.Quote.Verified&&held>=modules&&panel.optBoolean("confirmable"))
+            "报价核对通过" else "报价未通过核对"
+        val change=if(stars>0)"净扣 $stars 星芒" else if(stars<0)"净得 ${-stars} 星芒" else "星芒消耗 0"
+        return CruisePlanRunner.stop(s,"$result：$change、$modules 模块，未领取")
+    }
+
     fun next(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):CruiseBattle.Action? {
         if(!validRestart(s,f,step,now))return null
         val panels=CruisePlanRunner.data(f,TYPE)
@@ -95,7 +114,10 @@ internal object CruiseMirrorRewards {
                 if(now-tx.getLong("clearSince")<3000||f.generation<=tx.optLong("clearGeneration")) {
                     s.put("label","完成奖励收尾");return null
                 }
-                if(!step.options.optBoolean("settleExisting")&&!CruiseStarlight.settleRound(s,f,tx,now))return null
+                val charged=tx.optLong("starlightCost").coerceAtLeast(0)
+                val limited=CruiseSettlementConsent.hasLimit(step)&&charged>0
+                if((!step.options.optBoolean("settleExisting")||limited)&&!CruiseStarlight.settleRound(s,f,tx,now))return null
+                if(limited)s.put(CruiseSettlementConsent.SPENT,s.optLong(CruiseSettlementConsent.SPENT)+charged)
                 s.put("modulesUsed",s.optInt("modulesUsed")+cost).put("mirrorLastCost",cost)
                 s.put("weeklyBonusesUsed",s.optInt("weeklyBonusesUsed")+wanted)
                 s.put("mirrorBonusRemaining",tx.optInt("remainingBonus",wanted)-wanted)
@@ -108,7 +130,7 @@ internal object CruiseMirrorRewards {
             if(tx.optString("phase")=="review"&&panel!=null) {
                 val receive=receiveControl(f,panel)
                 if(receive!=null) {
-                    val stars=CruiseRewardStarlight.verify(s,f,panel)
+                    val stars=CruiseRewardStarlight.verify(s,f,panel,step)
                     if(!matches(panel,wanted,cost)||stars==CruiseRewardStarlight.Quote.Rejected||
                         panel.optLong("starlightCost",Long.MIN_VALUE)!=tx.optLong("starlightCost",0)||
                         resources?.optInt("modules",-1)!=tx.getInt("before"))
@@ -140,7 +162,7 @@ internal object CruiseMirrorRewards {
             else CruisePlanRunner.stop(s,"无法选择指定周常次数，奖励已保留")
         }
         val cost=panel.optInt("moduleCost",-1)
-        val stars=CruiseRewardStarlight.verify(s,f,panel)
+        val stars=CruiseRewardStarlight.verify(s,f,panel,step)
         if(cost>0&&resources?.has("modules")==true&&resources.optInt("modules")<cost) {
             if(stars==CruiseRewardStarlight.Quote.Rejected)return stopUnverifiedStarlight(s,panel)
             if(panel.optInt("selectedBonus",-1)!=wanted||panel.optInt("rewardBonus",-1)!=wanted)
@@ -196,7 +218,7 @@ internal object CruiseMirrorRewards {
     private fun stopUnverifiedStarlight(s:JSONObject,panel:JSONObject):CruiseBattle.Action? {
         val cost=panel.optLong("starlightCost",0)
         return CruisePlanRunner.stop(s,if(cost in 1..Int.MAX_VALUE.toLong())
-            "结算将净扣 $cost 星芒，无法核对授权额度或余额，奖励已保留"
+            "结算将净扣 $cost 星芒，授权不足或余额无法核对；奖励已保留"
             else "无法核对结算星芒，奖励已保留")
     }
     private fun matches(panel:JSONObject,bonus:Int,cost:Int)=panel.optBoolean("confirmable")&&

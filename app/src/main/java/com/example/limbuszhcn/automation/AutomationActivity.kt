@@ -163,9 +163,14 @@ class AutomationActivity : ComponentActivity() {
                 CruisePlanSettings.save(this@AutomationActivity,nextPlan);showPresets=false;confirmPlan=true
             }
         })
-        fun beginCruise() {if(busy)return;scope.launch {
+        var plannedStart by remember {mutableStateOf<AutomationPlan?>(null)}
+        fun beginCruise() {
+            val frozen=plannedStart?:return
+            plannedStart=null
+            if(busy)return
+            scope.launch {
             busy=true
-            runCatching {withContext(Dispatchers.IO){CruiseService.begin(this@AutomationActivity,policy,nextPlan.plan(selected))}}
+            runCatching {withContext(Dispatchers.IO){CruiseService.begin(this@AutomationActivity,policy,frozen)}}
                 .onSuccess {
                     val id=CruiseService.snapshot(this@AutomationActivity)?.optString("id")
                     if(!id.isNullOrBlank()) {
@@ -175,7 +180,7 @@ class AutomationActivity : ComponentActivity() {
             busy=false
         }}
         val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){ granted ->
-            if(granted)beginCruise() else error="允许通知后即可开始，暂停和结束按钮会显示在通知中。"
+            if(granted)beginCruise() else {plannedStart=null;error="允许通知后即可开始，暂停和结束按钮会显示在通知中。"}
         }
         suspend fun refresh() {
             nameCatalog=withContext(Dispatchers.IO){FormationNameCatalog.parse(runtime.read("formation-names.json")?.optJSONObject("catalog"))}
@@ -480,10 +485,14 @@ class AutomationActivity : ComponentActivity() {
             confirmButton={TextButton({exportWarnings=false;preparedExport?.let{exportPicker.launch(it.name)}}){Text("继续导出")}},
             dismissButton={TextButton({exportWarnings=false;preparedExport=null;exportDraft.clear()}){Text("取消")}})
         if(confirmPlan)CruiseStartDialog(nextPlan,profiles.firstOrNull{it.id==selected},inventory,
-            dismiss={confirmPlan=false},start={confirmPlan=false
-                if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
-                    permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                else beginCruise()
+            dismiss={confirmPlan=false},start={},settlement={limit,preview->
+                confirmPlan=false
+                runCatching{CruiseSettlementConsent.freeze(nextPlan.plan(selected),limit,preview)}.onSuccess {
+                    plannedStart=it
+                    if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+                        permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    else beginCruise()
+                }.onFailure{error=it.message?:"无法开始巡航"}
             })
         if(pendingEnd)BybusDialog(onDismissRequest={pendingEnd=false},title={Text("结束本次巡航？")},
             text={Text("游戏会保持当前页面，队伍和配置仍会保留。")},

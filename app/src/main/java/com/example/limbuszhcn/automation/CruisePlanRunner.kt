@@ -81,6 +81,8 @@ internal object CruisePlanRunner {
         val plan=AutomationPlan.parse(s.getJSONObject("plan"))
         val step=plan.steps.getOrNull(s.optInt("planStep"))
         if(step==null) {s.put("status","done").put("label",s.optString("stopReason","本次任务已全部完成"));return null}
+        if(step.job==AutomationJob.Mirror&&step.options.optBoolean(CruiseSettlementConsent.PREVIEW))
+            return CruiseMirrorRewards.preview(s,f,step,now)
         if(CruiseSupply.pending(s))return CruiseSupply.next(s,f,now)
         CruiseProgress.observe(s,f)
         if(CruiseDefeat.present(f))return CruiseDefeat.next(s,f,now)

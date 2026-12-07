@@ -35,6 +35,45 @@ class Cruise239Test {
         assertEquals(0,s.optInt("weeklyBonusesUsed"));assertEquals(3,s.optInt("mirrorBonusRemaining"))
         assertEquals(270,s.optInt("settledObservationSpent"));assertFalse(s.has("mirrorRewardTx"))
     }
+    @Test fun live118PackObservationQuoteRequiresAndHonorsExplicitTaskConsent() {
+        val p=panel(118).put("hard",false).put("observationConsumed",0).put("packStarlightConsumed",140)
+        val normal=cfg.copy(hard=false).plan()
+        fun approved(cap:Int)=CruiseSettlementConsent.freeze(normal,cap,false)
+        fun task(plan:AutomationPlan)=JSONObject().put("status","running").put("plan",plan.json())
+        val plan=approved(118); val mirror=plan.steps.single()
+        assertFalse(normal.steps.single().options.has(CruiseSettlementConsent.LIMIT))
+        for(cap in listOf(0,117)) {
+            val tooLow=approved(cap); val stopped=task(tooLow)
+            assertNull(CruiseMirrorRewards.next(stopped,frame(p,star=3019,modules=81),tooLow.steps.single(),3000))
+            assertFalse(stopped.has("mirrorRewardTx"));assertEquals("paused",stopped.optString("status"))
+        }
+        val s=task(plan)
+        assertNull(CruiseMirrorRewards.next(s,frame(p,star=117,modules=81),mirror,3000))
+        assertFalse(s.has("mirrorRewardTx"))
+        s.put("status","running").remove("planNavigation")
+        assertEquals("plan_mirror_review",CruiseMirrorRewards.next(s,frame(p,4000,3019,81),mirror,4000)?.purpose)
+        assertNull(CruiseMirrorRewards.next(JSONObject(s.toString()),frame(panel(119).put("hard",false).put("receive",2),5000,3019,81),mirror,5000))
+        assertEquals("plan_mirror_receive",CruiseMirrorRewards.next(s,frame(p.put("receive",2),5000,3019,81),mirror,5000)?.purpose)
+        assertNull(CruiseMirrorRewards.next(s,frame(p,5200,3019,81),mirror,5200))
+        assertNull(CruiseMirrorRewards.next(s,frame(null,6000,2901,76),mirror,6000))
+        assertNull(CruiseMirrorRewards.next(s,frame(null,10000,2901,76),mirror,10000))
+        assertEquals(118,s.getInt(CruiseSettlementConsent.SPENT))
+        assertEquals(5,s.getInt("modulesUsed"))
+        assertFalse(CruiseSettlementConsent.permits(s,mirror,1))
+    }
+
+    @Test fun previewFromRealNegativeQuoteCannotSendAnyGameInput() {
+        val configured=cfg.copy(hard=false,saveRewards=true).plan()
+        val plan=CruiseSettlementConsent.freeze(configured,118,true)
+        val s=JSONObject().put("status","running").put("plan",plan.json())
+        assertEquals(0,plan.budget.maxModules)
+        val p=panel(118).put("hard",false).put("packStarlightConsumed",140).put("receive",2)
+        assertNull(CruisePlanRunner.next(s,frame(p,star=3019,modules=81),3000))
+        assertEquals("paused",s.getString("status"))
+        assertFalse(s.has("mirrorRewardTx"));assertFalse(s.has("pending"))
+        assertFalse(s.has(CruiseSettlementConsent.SPENT))
+    }
+
     @Test fun authorizedNetLossWaitsForFreshBalanceAtReviewAndReceive() {
         fun stale(f:CruiseFrame)=f.apply{raw.getJSONObject("inventory").put("sampledAt",1)}
         val s=state()

@@ -147,9 +147,15 @@ class CruiseService : Service() {
         if(frame!=null && state.optBoolean("takeoverRequested") && !frame.raw.optBoolean("touchActive") &&
             state.optString("status")!="paused" && CruiseResume.begin(state,frame,data.read("input-result.json"),now,automatic=true))
             state.remove("takeoverRequested")
-        val teamChangeBlocked=frame!=null&&state.optString("status") in setOf("waiting","running","recovering")&&CruiseTeamChanges.checkTask(state,frame)
+        val quotePreview=CruiseSettlementConsent.previewStep(state)
+        val teamChangeBlocked=quotePreview==null&&frame!=null&&state.optString("status") in setOf("waiting","running","recovering")&&CruiseTeamChanges.checkTask(state,frame)
         if(teamChangeBlocked&&state.optString("status")=="paused")invalidate(this)
-        when (if(teamChangeBlocked)"team_changed" else state.optString("status")) {
+        if(quotePreview!=null) {
+            if(status in setOf("waiting","running","recovering")) {
+                if(frame!=null&&executable(frame))CruiseMirrorRewards.preview(state,frame,quotePreview,now)
+                else CruisePlanRunner.waitOrPause(state,now,"等待当前结算报价")
+            }
+        } else when (if(teamChangeBlocked)"team_changed" else state.optString("status")) {
             "waiting" -> if (frame != null && executable(frame) &&
                 (CruisePopups.present(frame) || CruiseLogin.present(frame) || if(state.optBoolean("inventoryOnly")||state.optBoolean("syncOnly")||state.optBoolean("catalogOnly")||state.optBoolean("teamSyncOnly")||state.optBoolean("prepareTeams")||CruisePlanRunner.hasPlan(state))CruisePlanRunner.ready(frame)
                     else CruiseBattle.readyToBegin(frame, state.optString("policy", "winrate")))) {
@@ -328,6 +334,7 @@ class CruiseService : Service() {
     }
 
     private fun send(state: JSONObject, frame: CruiseFrame, control: CruiseControl, purpose: String, dragY:Double=0.0,dragX:Double=0.0,holdMs:Int=0,battleStartReplan:Boolean=false) {
+        if(CruiseSettlementConsent.previewStep(state)!=null)return
         val now = SystemClock.elapsedRealtime()
         val request = JSONObject().put("schema", 1).put("id", UUID.randomUUID().toString())
             .put("task", state.getString("id")).put("pid", frame.pid).put("generation", frame.generation)
@@ -429,17 +436,18 @@ class CruiseService : Service() {
             require(policy in setOf("winrate", "damage"))
             val profileId = plan?.profileId ?: CruiseSettings(context).selected
             val profile=AutomationStore(File(context.filesDir,"automation")).profiles().firstOrNull{it.id==profileId}
-            require(profile?.configuration?.has(CruiseTeamChanges.SAVED)!=true){"请先确认游戏编队的变动"}
-            val team = CruiseTeams.resolve(profile)
+            val quotePreview=plan?.steps?.singleOrNull()?.options?.optBoolean(CruiseSettlementConsent.PREVIEW)==true
+            require(quotePreview||profile?.configuration?.has(CruiseTeamChanges.SAVED)!=true){"请先确认游戏编队的变动"}
+            val team = if(quotePreview)JSONObject() else CruiseTeams.resolve(profile)
             val current = snapshot(context)
             require(current == null || current.optString("status") in setOf("ended", "done")) { "请先继续或结束当前巡航" }
             val state = JSONObject().put("schema", 1).put("id", UUID.randomUUID().toString()).put("status", "waiting")
                 .put("hostSession", processSession)
                 .put("startedElapsed", SystemClock.elapsedRealtime()).put("profileId", profileId)
-                .put("teamSnapshot", team)
-                .put("checkTeamChange",true)
+                .put("teamSnapshot", if(quotePreview)null else team)
+                .put("checkTeamChange",!quotePreview)
                 .put("policy", policy).put("turns", 0).put("startedAt", System.currentTimeMillis()).put("label", "等待进入游戏")
-            if(profile!=null&&CruiseTeamBinding.pending(profile))state.put("prepareTeams",true)
+            if(!quotePreview&&profile!=null&&CruiseTeamBinding.pending(profile))state.put("prepareTeams",true)
             if(plan!=null)state.put("plan",plan.json()).put("planStep",0).put("completedInStep",0)
                 .put("modulesUsed",0).put("lunacyUsed",0).put("refillsUsed",0)
             state.put("battleOptions",(plan?.battleOptions?:CruiseBattleOptions.fromAalc(team)).json())
