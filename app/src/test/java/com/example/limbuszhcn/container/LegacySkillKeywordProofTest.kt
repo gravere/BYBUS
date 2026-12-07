@@ -105,6 +105,35 @@ class LegacySkillKeywordProofTest {
         assertNull(LegacySkillKeywordProof.restore(nail.copy(source="$hit Inflict 1 [Nail]")))
     }
 
+    @Test fun restoresIshmaelMixedTremorAndTypedFragilityWithoutConfusingDebuffs() {
+        val hit = "[OnSucceedAttack]"
+        val raw = "$hit 使目标震颤引爆 ；对目标施加1层打击易损 "
+        val expected = "$hit 使目标[VibrationExplosion] ；对目标施加1层[HitTakeDamageUp] "
+        val originals = listOf(
+            "$hit Trigger [VibrationExplosion]; Inflict 1 Blunt Fragility",
+            "$hit 振動爆発。打撃脆弱 1を付与",
+            "$hit 진동 폭발. 타격 취약 1 부여"
+        )
+        for (original in originals) {
+            val row = pair(original,raw,1080103,3).single()
+            assertEquals(expected, LegacySkillKeywordProof.restore(row))
+            assertEquals(expected, LegacySkillKeywordProof.proveLiveOriginal(row.stableId!!,original,raw))
+            assertTrue(merge(original,raw,1080103,3)!!.contains(expected))
+        }
+        val blunt = pair(originals.first(),raw,1080103,3).single()
+        assertNull(LegacySkillKeywordProof.restore(blunt.copy(source=blunt.source.replace("Blunt ",""))))
+        assertNull(LegacySkillKeywordProof.restore(blunt.copy(source=blunt.source.replace("Blunt","Slash"))))
+        assertNull(LegacySkillKeywordProof.restore(blunt.copy(source=blunt.source.replace("1 Blunt","2 Blunt"))))
+        for ((english, chinese, tag) in listOf(
+            Triple("Slash Fragility","斩击易损","SlashTakeDamageUp"),
+            Triple("Pierce Fragility","突刺易损","PenetrateTakeDamageUp"),
+            Triple("Blunt Fragility","打击易损","HitTakeDamageUp"))) {
+            val row = pair("$hit Inflict 1 $english","$hit 对目标施加1层${chinese} ",2010211,4).single()
+            assertEquals("$hit 对目标施加1层[$tag] ",LegacySkillKeywordProof.restore(row))
+            assertNull(LegacySkillKeywordProof.restore(row.copy(translation=row.translation.replace(chinese,"易损"))))
+        }
+    }
+
     @Test fun restoresRealOldPersonalityAndEgoAliasesAtTheirTypedLeaves() {
         val rip = pair(id=1030201).single().copy(stableId="@skill:1030201/level:4",
             translation="若自身的充能 层数不低于5层，则使本技能的硬币威力+2")

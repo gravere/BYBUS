@@ -100,6 +100,9 @@ internal object LegacySkillKeywordProof {
         Status("Laceration", "Bleed", "出血", "출혈", "流血", strict = true, explicitOnly = true),
         Status("Combustion", "Burn", "火傷", "화상", "烧伤", strict = true, explicitOnly = true),
         Status("Vulnerable", "Fragile", "脆弱", "취약", "易损", strict = true),
+        Status("SlashTakeDamageUp", "Slash Fragility", "斬撃脆弱", "참격 취약", "斩击易损", strict = true),
+        Status("PenetrateTakeDamageUp", "Pierce Fragility", "貫通脆弱", "관통 취약", "突刺易损", strict = true),
+        Status("HitTakeDamageUp", "Blunt Fragility", "打撃脆弱", "타격 취약", "打击易损", strict = true),
         // The glossary distinguishes the Sinner debuff (NailPersonality) from
         // the separate N Corp's Nails (Nail), and Burst from the Tremor stack.
         Status("NailPersonality", "Nails", "釘", "못", "尖钉", strict = true),
