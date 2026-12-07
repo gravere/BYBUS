@@ -80,6 +80,72 @@ class CruiseBattleReceiptTest {
             CruiseBattleReceipt.next(s,f,3200);assertEquals(kind,4,s.getInt("turns"))
         }
     }
+    private fun stalled(): JSONObject = state().also { state ->
+        state.getJSONObject("pending").put("control", 1).put("path", "Battle/Start")
+        val result = receipt().put("reason", "game_frames_stalled")
+        assertTrue(CruiseBattleReceipt.begin(state, frame(), result, 3000))
+        CruiseReceipts.settle(state, result)
+    }
+
+    private fun readyFrame(generation: Long, at: Long, frames: Long, round: Int = 3): CruiseFrame =
+        frame(generation, round = round).copy(elapsed = at).also { f ->
+            f.raw.put("displayFrames", frames).put("displayLastFrameElapsed", at - 100)
+            f.raw.getJSONObject("battle").put("supported", true).put("selectedAll", true).put("endEnabled", true)
+        }
+
+    @Test fun issue111FrameStallWaitsForFreshRenderingThenReplansSameReadyRoundOnlyOnce() {
+        val state = stalled()
+        assertNull(CruiseBattleReceipt.next(state, readyFrame(22, 3000, 79).also {
+            it.raw.put("displayLastFrameElapsed", 2100)
+        }, 10_000))
+        assertEquals("running", state.optString("status"))
+        val recovered = readyFrame(24, 17_000, 90)
+        assertNull(CruiseBattleReceipt.next(state, recovered, 17_000))
+        assertNull(CruiseBattleReceipt.next(state, recovered, 17_800))
+        val next = CruiseBattleReceipt.next(state, readyFrame(25, 17_900, 93), 17_900)
+        assertEquals("start", next?.purpose)
+        assertEquals("Battle/Start", next?.control?.path)
+        assertEquals(4, state.getInt("turns"))
+        assertFalse(state.has(CruiseBattleReceipt.KEY))
+        state.put(CruiseBattleReceipt.KEY, stalled().getJSONObject(CruiseBattleReceipt.KEY))
+        assertNull(CruiseBattleReceipt.next(state, readyFrame(26, 18_100, 95), 18_100))
+        assertNull(CruiseBattleReceipt.next(state, readyFrame(27, 19_000, 98), 19_000))
+        assertEquals(4, state.getInt("turns"))
+    }
+
+    @Test fun recoveredAdvanceConfirmsWithoutRetryAndUnknownResultStillPauses() {
+        val state = stalled()
+        assertNull(CruiseBattleReceipt.next(state, readyFrame(22, 17_000, 90, round = 4), 17_000))
+        assertEquals(5, state.getInt("turns"))
+        assertEquals("next_round", state.getJSONObject("battleStartEvidence").getString("result"))
+        val unknown = stalled()
+        assertNull(CruiseBattleReceipt.next(unknown, readyFrame(22, 38_001, 91).also {
+            it.raw.getJSONObject("battle").put("turnKnown", false)
+        }, 38_001))
+        assertEquals("paused", unknown.getString("status"))
+        assertEquals(4, unknown.getInt("turns"))
+    }
+
+    @Test fun recoveredButCoveredChangedOrUnknownStartIsNotRetried() {
+        for (kind in listOf("popup", "display", "manual", "round", "target", "draw")) {
+            val state = stalled()
+            assertNull(CruiseBattleReceipt.next(state, readyFrame(22, 17_000, 90), 17_000))
+            var frame = readyFrame(23, 17_900, 93)
+            when (kind) {
+                "popup" -> frame = frame.copy(controls = frame.controls +
+                    CruiseControl(2, "Battle/Popup(Clone)", emptyList(), 3.0, 3.0))
+                "display" -> frame.raw.put("displayEpoch", 2)
+                "manual" -> frame.raw.put("lastUserInput", JSONObject().put("at", 16_000))
+                "round" -> frame.raw.getJSONObject("battle").put("turnKnown", false)
+                "target" -> frame = frame.copy(controls = listOf(frame.controls.first().copy(id = 2)))
+                "draw" -> frame.raw.put("displayFrames", 90)
+            }
+            assertNull(kind, CruiseBattleReceipt.next(state, frame, 17_900))
+            assertEquals(kind, 4, state.getInt("turns"))
+            assertTrue(kind, state.has(CruiseBattleReceipt.KEY))
+        }
+    }
+
     @Test fun purchasesAndUntouchedOrUnrelatedReceiptsNeverEnterBattleReconciliation() {
         for(purpose in listOf("plan_shop_buy","plan_refill","plan_mirror_receive","select")) {
             val s=state();s.getJSONObject("pending").put("purpose",purpose)

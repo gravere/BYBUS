@@ -13,15 +13,15 @@ internal object CruiseBattleReceipt {
             r.optString("reason") !in setOf("touch_cancelled","game_frames_stalled")||
             p.optInt("battleController")==0||!p.has("battleRound")||!sameContext(p,f)||
             now-p.optLong("createdAt") !in 0..10_000)return false
-        s.put(KEY,JSONObject(p.toString()).put("checkedAt",now).put("receiptAt",r.optLong("at")))
+        s.put(KEY,JSONObject(p.toString()).put("checkedAt",now).put("receiptAt",r.optLong("at")).put("reason",r.optString("reason")))
             .put("label","正在核对回合状态")
         return true // Receipt remains cancelled; no operation is replayed or counted yet.
     }
 
-    fun next(s:JSONObject,f:CruiseFrame,now:Long) {
-        val p=s.optJSONObject(KEY)?:return
+    fun next(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
+        val p=s.optJSONObject(KEY)?:return null
         fun pause() {s.put("status","paused").put("label","回合启动结果尚未确认，已暂停")}
-        if(!sameContext(p,f)){pause();return}
+        if(!sameContext(p,f)){pause();return null}
         val fresh=f.generation>p.optLong("generation")&&f.elapsed>=p.optLong("receiptAt")&&!f.raw.optBoolean("truncated")
         if(fresh) {
             val b=f.raw.optJSONObject("battle")
@@ -46,10 +46,49 @@ internal object CruiseBattleReceipt {
                 CruiseDefense.transitioned(s)
                 CruiseEgo.transitioned(s)
                 s.remove(KEY)
-                return
+                return null
+            }
+            if (p.optString("reason") == "game_frames_stalled") {
+                retryReadyRound(s, p, f, sameBattle && b!!.optInt("round") == p.optInt("battleRound"), now)?.let { return it }
             }
         }
-        if(CruiseWaitClock.elapsed(s,p.optLong("checkedAt"),now)>8000)pause() else s.put("label","正在核对回合状态")
+        val recoveredFrameWindow = if (p.optString("reason") == "game_frames_stalled") 35_000L else 8_000L
+        if(CruiseWaitClock.elapsed(s,p.optLong("checkedAt"),now)>recoveredFrameWindow)pause()
+        else s.put("label","正在核对回合状态")
+        return null
+    }
+
+    // Do not replay the interrupted touch. Only replan on two fresh renders
+    // proving the original round is still in selection and the same Start is ready.
+    private fun retryReadyRound(s: JSONObject, p: JSONObject, f: CruiseFrame, sameRound: Boolean, now: Long): CruiseBattle.Action? {
+        val frames = f.raw.optLong("displayFrames")
+        val drawAt = f.raw.optLong("displayLastFrameElapsed")
+        val withinWindow = CruiseWaitClock.elapsed(s, p.optLong("checkedAt"), now) <= 35_000L
+        val start = if (withinWindow && sameRound && frames > 0 && drawAt > p.optLong("receiptAt") &&
+            drawAt in (now - 2_500)..now &&
+            f.controls.none { it.path.contains("Popup(Clone)") || it.role == "battle_description" }) {
+            CruiseNavigation.battleControl(f, s.optString("policy", "winrate"), true)
+                ?.takeIf { it.id == p.optInt("control") && it.path == p.optString("path") }
+        } else null
+        if (start == null) {
+            p.remove("readyFrame")
+            return null
+        }
+        val key = listOf(f.pid, p.optInt("battleController"), p.optInt("battleRound")).joinToString(":")
+        if (s.optString("battleStartReplannedRound") == key) return null
+        val first = p.optJSONObject("readyFrame")
+        if (first == null || now - first.optLong("at") > 4_000) {
+            p.put("readyFrame", JSONObject().put("generation", f.generation).put("frames", frames).put("at", now))
+            return null
+        }
+        if (f.generation <= first.optLong("generation") || frames <= first.optLong("frames") ||
+            now - first.optLong("at") < 700) return null
+        s.put("battleStartReplannedRound", key)
+            .put("battleStartEvidence", JSONObject().put("pid", f.pid).put("generation", f.generation)
+                .put("result", "ready_round_replan"))
+            .put("label", "画面已恢复，重新开始当前回合")
+        s.remove(KEY)
+        return CruiseBattle.Action(start, "start")
     }
 
     private fun sameContext(p:JSONObject,f:CruiseFrame)=f.pid==p.optInt("pid")&&

@@ -376,6 +376,17 @@ public final class LimbusAutomationGuest {
                 if (frame.optInt("hitTestTarget") != request.optInt("control")) return;
                 rejection = "occluded";
                 if (!target.optBoolean("hittable")) return;
+                if (request.optBoolean("battleStartReplan")) {
+                    rejection = "battle_round_changed";
+                    JSONObject battle = frame.optJSONObject("battle");
+                    if (!"start".equals(request.optString("purpose")) ||
+                            !"battle_start".equals(target.optString("role")) ||
+                            !request.has("battleRound") || request.optInt("battleController") == 0 ||
+                            battle == null || !battle.optBoolean("active") || !battle.optBoolean("supported") ||
+                            !battle.optBoolean("turnKnown") || !battle.optBoolean("selectedAll") || !battle.optBoolean("endEnabled") ||
+                            battle.optInt("controllerId") != request.optInt("battleController") ||
+                            battle.optInt("round", -1) != request.optInt("battleRound")) return;
+                }
                 if(codeInput) {
                     rejection="team_code_target_mismatch";
                     JSONObject team=task.optJSONObject("transferTeamSnapshot");if(team==null)team=task.optJSONObject("teamSnapshot");

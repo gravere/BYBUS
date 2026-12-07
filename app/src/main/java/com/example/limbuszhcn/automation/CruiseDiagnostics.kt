@@ -62,7 +62,7 @@ internal object CruiseDiagnostics {
         capture.put("present",frame!=null)
         if(frame?.has("receivedElapsed")==true)capture.put("ageMs",now-frame.optLong("receivedElapsed"))
         capture.put("usable",CruiseFrame.current(frame,now))
-        frame?.optJSONObject("battle")?.let { capture.put("battle",select(it,"slotCount controllerId","supported active selectedAll endEnabled")) }
+        frame?.optJSONObject("battle")?.let { capture.put("battle",select(it,"slotCount controllerId round","supported active selectedAll endEnabled turnKnown")) }
         val controls=frame?.optJSONArray("controls")
         capture.put("controlCount",controls?.length()?:0)
         var enabled=0;var located=0;var centered=0
@@ -78,6 +78,13 @@ internal object CruiseDiagnostics {
         out.put("input",select(receipt,"pid at generation frames","attempted delivered","reason"))
         out.put("lastInput",select(task?.optJSONObject("lastInput"),"pid at generation",
             "attempted delivered","purpose reason"))
+        task?.optJSONObject(CruiseBattleReceipt.KEY)?.let {
+            out.put("battleStartCheck",select(it,"pid battleController battleRound generation checkedAt receiptAt","","reason")
+                .put("readyFrameSeen",it.has("readyFrame")))
+        }
+        task?.optJSONObject("battleStartEvidence")?.let {
+            out.put("battleStartEvidence",select(it,"pid generation","","result"))
+        }
         out.put("observation",select(task?.optJSONObject("observationCheck"),
             "selectedCount wantedCount maximum cost remaining quotedBalance inventoryBalance availableBalance tableCost",
             "fresh canObserve starlightReadable costReadable remainingReadable"))

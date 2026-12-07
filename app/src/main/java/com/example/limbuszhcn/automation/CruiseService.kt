@@ -201,7 +201,7 @@ class CruiseService : Service() {
                 } else if(state.has(CruiseBattleReceipt.KEY)) {
                     // A network modal owns input even while a turn start is
                     // being reconciled. Otherwise it times out without retrying.
-                    CruiseBattleReceipt.next(state,frame,now)
+                    CruiseBattleReceipt.next(state,frame,now)?.let { send(state,frame,it.control,it.purpose,battleStartReplan=true) }
                 } else if (state.optString("status") == "recovering") {
                     recover(state, frame)
                 }
@@ -327,7 +327,7 @@ class CruiseService : Service() {
         }
     }
 
-    private fun send(state: JSONObject, frame: CruiseFrame, control: CruiseControl, purpose: String, dragY:Double=0.0,dragX:Double=0.0,holdMs:Int=0) {
+    private fun send(state: JSONObject, frame: CruiseFrame, control: CruiseControl, purpose: String, dragY:Double=0.0,dragX:Double=0.0,holdMs:Int=0,battleStartReplan:Boolean=false) {
         val now = SystemClock.elapsedRealtime()
         val request = JSONObject().put("schema", 1).put("id", UUID.randomUUID().toString())
             .put("task", state.getString("id")).put("pid", frame.pid).put("generation", frame.generation)
@@ -337,6 +337,10 @@ class CruiseService : Service() {
         if (purpose in setOf("select", "start")||purpose.startsWith("battle_ego_")) frame.raw.optJSONObject("battle")?.let {
             request.put("battleController", it.optInt("controllerId"))
             if (it.optBoolean("turnKnown")) request.put("battleRound", it.optInt("round"))
+        }
+        if (battleStartReplan) {
+            require(purpose == "start" && request.has("battleRound") && request.optInt("battleController") != 0)
+            request.put("battleStartReplan", true)
         }
         if(holdMs>0){require(holdMs in 200..1100&&dragX==0.0&&dragY==0.0&&purpose in setOf("battle_ego_open","battle_ego_select","battle_ego_speed"));request.put("holdMs",holdMs)}
         if(dragY!=0.0) {
