@@ -16,8 +16,8 @@ class CruisePackEventPickerCatalogTest {
         assertEquals(119, membership.values.flatten().toSet().size)
         assertEquals(listOf(901001, 901003, 901009, 901014, 901034, 901103, 971055, 971088, 971085, 971086, 971087), membership[1402])
         assertEquals(listOf(901002, 901005, 901008, 901018, 901020, 901042, 971055, 971088, 971085, 971086, 971087), membership[1404])
-        val flame = CruisePackEventCatalog.Event(901003, "烧伤事件", listOf("选项一", "选项二"))
-        val blood = CruisePackEventCatalog.Event(901005, "流血事件", listOf("选项甲", "选项乙"))
+        val flame = CruisePackEventCatalog.Event(901003, "烧伤事件", listOf(CruisePackEventCatalog.Option("选项一"), CruisePackEventCatalog.Option("选项二")))
+        val blood = CruisePackEventCatalog.Event(901005, "流血事件", listOf(CruisePackEventCatalog.Option("选项甲"), CruisePackEventCatalog.Option("选项乙")))
         val localization = listOf(flame, blood).associateBy { it.id }
         assertEquals(listOf(flame), CruisePackEventCatalog.eventsForPack(1402, membership, localization))
         assertEquals(listOf(blood), CruisePackEventCatalog.eventsForPack(1404, membership, localization))

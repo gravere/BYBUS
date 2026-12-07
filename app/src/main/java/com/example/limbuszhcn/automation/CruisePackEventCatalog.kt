@@ -8,7 +8,17 @@ import java.nio.file.Files
 
 /** Read option captions from the installed localization cache without touching game or account data. */
 internal object CruisePackEventCatalog {
-    data class Event(val id: Int, val title: String, val options: List<String>)
+    /** Keep the unmodified option caption as the rule key; only its presentation is split. */
+    data class Option(val message: String, val detail: String = "") {
+        private val noteStart: Int get() = inlineNoteStart.find(message)?.range?.first ?: -1
+        val label: String get() = CruisePackEventChoices.key(if (noteStart < 0) message else message.substring(0, noteStart))
+        val notes: List<String> get() = listOf(
+            if (noteStart < 0) "" else CruisePackEventChoices.key(message.substring(noteStart)),
+            detail
+        ).filter { it.isNotBlank() }.distinct()
+    }
+    data class Event(val id: Int, val title: String, val options: List<Option>)
+    private val inlineNoteStart = Regex("\n[ \t]*<size=", RegexOption.IGNORE_CASE)
     private val source = Regex("(?:[A-Za-z]{2}_)?ActionEvents(?:[-_].+)?\\.json")
 
     fun parseMembership(data: JSONObject): Map<Int, List<Int>> {
@@ -49,14 +59,17 @@ internal object CruisePackEventCatalog {
             }
             val options = row.optJSONArray("options") ?: return@mapNotNull null
             if (id <= 0 || options.length() !in 1..40) return@mapNotNull null
-            val captions = (0 until options.length()).mapNotNull { i ->
-                options.optJSONObject(i)?.optString("message")?.trim()?.takeIf { caption ->
-                    caption.length in 1..159 && CruisePackEventChoices.usable(caption)
-                }
+            val captions = (0 until options.length()).mapNotNull optionRow@{ i ->
+                val option = options.optJSONObject(i) ?: return@optionRow null
+                val caption = option.optString("message").trim()
+                if (caption.length !in 1..159 || !CruisePackEventChoices.usable(caption)) return@optionRow null
+                val detail = option.optString("messageDesc").trim().takeIf { it.length <= 512 }
+                    ?.takeIf(CruisePackEventChoices::usable)?.let(CruisePackEventChoices::key).orEmpty()
+                Option(caption, detail)
             }
             Event(id, title.ifBlank { "事件 #$id" }, captions.filter {
-                val key = CruisePackEventChoices.key(it)
-                captions.count { other -> CruisePackEventChoices.key(other) == key } == 1
+                val key = CruisePackEventChoices.key(it.message)
+                captions.count { other -> CruisePackEventChoices.key(other.message) == key } == 1
             }).takeIf { it.options.isNotEmpty() }
         }
     }

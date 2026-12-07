@@ -98,7 +98,21 @@ class CruisePackEventChoicesTest {
             .put("options", JSONArray().put(JSONObject().put("message", "踏入浓雾")))))
         val row = CruisePackEventCatalog.rows(data).single()
         assertEquals("浓雾从远方涌来。", row.title)
-        assertEquals(listOf("踏入浓雾"), row.options)
+        assertEquals(listOf("踏入浓雾"), row.options.map { it.message })
+    }
+    @Test fun choiceDescriptionAndInlineConditionAreVisibleWithoutChangingRuntimeCaption() {
+        val caption = "给予泪锋之剑。\n<size=75%><color=#a16a3b>持有泪锋之剑时可选择</color></size>"
+        val row = CruisePackEventCatalog.rows(JSONObject().put("dataList", JSONArray().put(JSONObject()
+            .put("id", 971123).put("name", "绝望骑士").put("options", JSONArray()
+                .put(JSONObject().put("message", caption).put("messageDesc", "<b>选择后，获得1件沉沦饰品</b>")
+                    .put("result", JSONArray().put("事后剧情不可出现在选项中")))
+                .put(JSONObject().put("message", "拒绝加护。")))))).single()
+        val option = row.options.first()
+        assertEquals("给予泪锋之剑。", option.label)
+        assertEquals(listOf("持有泪锋之剑时可选择", "选择后，获得1件沉沦饰品"), option.notes)
+        assertEquals(caption, option.message)
+        assertTrue(row.options.last().notes.isEmpty())
+        assertEquals(caption, CruisePackEventChoice(1129, row.id, option.message).text)
     }
     @Test fun localizedCatalogOnlyExposesIdentifiableOptionCaptions() {
         val data = JSONObject().put("dataList", JSONArray().put(JSONObject().put("id", 901003).put("name", "浓雾")
@@ -109,6 +123,6 @@ class CruisePackEventChoicesTest {
                 .put(JSONObject().put("message", "<b>离开</b>")))))
         val row = CruisePackEventCatalog.rows(data).single()
         assertEquals(event, row.id)
-        assertEquals(listOf("凝视浓雾。"), row.options)
+        assertEquals(listOf("凝视浓雾。"), row.options.map { it.message })
     }
 }

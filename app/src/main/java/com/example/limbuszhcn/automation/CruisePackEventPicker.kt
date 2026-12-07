@@ -144,21 +144,25 @@ import kotlinx.coroutines.withContext
                                             if (configuredRule != null) TextButton({ remove(entry.id) }) { Text("恢复默认") }
                                             else Text("默认", color = C.Muted, style = MaterialTheme.typography.labelMedium)
                                         }
-                                        if (selected != null && entry.options.none { CruisePackEventChoices.key(it) == selected })
+                                        if (selected != null && entry.options.none { CruisePackEventChoices.key(it.message) == selected })
                                             Text("已有规则：$selected", color = C.Muted, style = MaterialTheme.typography.bodySmall)
                                         Column(Modifier.selectableGroup()) {
-                                            entry.options.forEachIndexed { i, caption ->
-                                                val label = CruisePackEventChoices.key(caption)
-                                                val active = selected == label
+                                            entry.options.forEachIndexed { i, option ->
+                                                val active = selected == CruisePackEventChoices.key(option.message)
                                                 val enabled = configuredRule != null || draft.size < CruisePackEventChoices.LIMIT
                                                 Row(Modifier.fillMaxWidth().testTag("pack-event-choice-${entry.id}-$i")
-                                                    .selectable(active, enabled = enabled, role = Role.RadioButton) { choose(entry.id, caption) }
+                                                    .selectable(active, enabled = enabled, role = Role.RadioButton) { choose(entry.id, option.message) }
                                                     .heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 6.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                                     RadioButton(active, onClick = null, enabled = enabled)
-                                                    Text(label, style = MaterialTheme.typography.bodyMedium,
-                                                        color = if (active) C.Accent else if (enabled) C.Ink else C.Muted)
+                                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                        Text(option.label, style = MaterialTheme.typography.bodyMedium,
+                                                            color = if (active) C.Accent else if (enabled) C.Ink else C.Muted)
+                                                        option.notes.forEach { note ->
+                                                            Text(note, style = MaterialTheme.typography.bodySmall, color = C.Muted)
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
