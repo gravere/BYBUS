@@ -11,13 +11,42 @@ internal object CruisePackEventCatalog {
     data class Event(val id: Int, val title: String, val options: List<String>)
     private val source = Regex("(?:[A-Za-z]{2}_)?ActionEvents(?:[-_].+)?\\.json")
 
+    fun parseMembership(data: JSONObject): Map<Int, List<Int>> {
+        require(data.getInt("schema") == 1 && data.getInt("dungeon") == 8)
+        val packs = data.getJSONObject("packs")
+        require(packs.length() in 1..2000)
+        return packs.keys().asSequence().associate { key ->
+            val pack = key.toInt()
+            require(pack > 0 && key == pack.toString())
+            val events = packs.getJSONArray(key)
+            require(events.length() <= 128)
+            val ids = List(events.length()) { events.getInt(it) }
+            require(ids.all { it > 0 } && ids.distinct().size == ids.size)
+            pack to ids
+        }
+    }
+
+    fun loadMembership(context: Context): Map<Int, List<Int>> =
+        context.assets.open("automation/pack-event-catalog.json").bufferedReader().use {
+            parseMembership(JSONObject(it.readText()))
+        }
+
+    /** A localization row is not proof that the event belongs to this pack. */
+    fun eventsForPack(pack: Int, membership: Map<Int, List<Int>>, localization: Map<Int, Event>): List<Event> =
+        membership[pack].orEmpty().mapNotNull(localization::get)
+
     fun rows(data: JSONObject): List<Event> {
         val rows = data.optJSONArray("dataList") ?: JSONArray()
         if (rows.length() > 3000) return emptyList()
         return (0 until rows.length()).mapNotNull {
             val row = rows.optJSONObject(it) ?: return@mapNotNull null
             val id = row.optInt("id")
-            val title = row.optString("name").trim().take(160)
+            val title = CruisePackEventChoices.key(row.optString("name")).take(160).ifBlank {
+                row.optString("desc").lineSequence().map(CruisePackEventChoices::key)
+                    .firstOrNull(CruisePackEventChoices::usable)?.let { line ->
+                        if (line.length <= 54) line else line.take(53).trimEnd() + "…"
+                    }.orEmpty()
+            }
             val options = row.optJSONArray("options") ?: return@mapNotNull null
             if (id <= 0 || options.length() !in 1..40) return@mapNotNull null
             val captions = (0 until options.length()).mapNotNull { i ->

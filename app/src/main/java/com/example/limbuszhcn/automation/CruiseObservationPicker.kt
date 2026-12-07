@@ -70,8 +70,11 @@ import kotlinx.coroutines.withContext
         val list=live?.takeIf{it.optString("session").isNotBlank()&&it.optString("session")==inventory?.optString("session")}?.optJSONArray("gifts")
         (0 until (list?.length()?:0)).mapNotNull{list?.optJSONObject(it)}.filter{it.optBoolean("unobservable")}.map{it.optInt("gift")}.toSet()
     }
-    val visible=remember(catalog,category,query,onlySelected,selected,tier){
-        CruiseGiftCatalog.visibleGifts(catalog,category,query,tier).filter{!onlySelected||it.id in selected}
+    val maximumObservationTier=3
+    val hasUnknownTier=catalog.any{it.tierFilterKey==0}
+    val activeTier=tier?.takeIf{it in 1..maximumObservationTier||(it==0&&hasUnknownTier)}
+    val visible=remember(catalog,category,query,onlySelected,selected,activeTier){
+        CruiseGiftCatalog.visibleGifts(catalog,category,query,activeTier).filter{!onlySelected||it.id in selected}
     }
     val canSave=mode!=2||CruiseObservationSelection.canSave(selected,inventory,knownMaximum,unavailable)
     CruiseFullScreenDialog(onDismiss) {
@@ -122,7 +125,8 @@ import kotlinx.coroutines.withContext
                                 }
                             }
                             item("tiers",span={GridItemSpan(maxLineSpan)}) {
-                                CruiseGiftTierFilter(tier,{tier=it},includeUnknown=catalog.any{it.tierFilterKey==0})
+                                CruiseGiftTierFilter(activeTier,{tier=it},includeUnknown=hasUnknownTier,
+                                    maximumTier=maximumObservationTier)
                             }
                             if(busy)item("loading",span={GridItemSpan(maxLineSpan)}){LinearProgressIndicator(Modifier.fillMaxWidth())}
                             error?.let{item("error",span={GridItemSpan(maxLineSpan)}){Text(it,color=C.Error)}}

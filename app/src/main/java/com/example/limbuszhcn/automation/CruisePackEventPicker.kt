@@ -1,14 +1,21 @@
 package com.example.limbuszhcn.automation
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 import kotlinx.coroutines.Dispatchers
@@ -28,105 +35,143 @@ import kotlinx.coroutines.withContext
 ) {
     val context = LocalContext.current.applicationContext
     var packs by remember { mutableStateOf<List<CruiseTheme>>(emptyList()) }
-    var events by remember { mutableStateOf<List<CruisePackEventCatalog.Event>>(emptyList()) }
+    var events by remember { mutableStateOf<Map<Int, CruisePackEventCatalog.Event>>(emptyMap()) }
+    var membership by remember { mutableStateOf<Map<Int, List<Int>>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
     var pack by remember { mutableIntStateOf(0) }
-    var event by remember { mutableStateOf("") }
-    var caption by remember { mutableStateOf("") }
-    var query by remember { mutableStateOf("") }
+    var draft by remember { mutableStateOf(rules) }
     LaunchedEffect(context) {
-        withContext(Dispatchers.IO) {
-            runCatching { CruiseThemeCatalog.load(context) }.getOrDefault(emptyList()) to
+        val (themes, index, entries) = withContext(Dispatchers.IO) {
+            Triple(
+                runCatching { CruiseThemeCatalog.load(context) }.getOrDefault(emptyList()),
+                runCatching { CruisePackEventCatalog.loadMembership(context) }.getOrDefault(emptyMap()),
                 runCatching { CruisePackEventCatalog.load(context) }.getOrDefault(emptyList())
-        }.let { (themes, entries) -> packs = themes; events = entries }
+            )
+        }
+        packs = themes
+        membership = index
+        events = entries.associateBy { it.id }
         loading = false
     }
-    fun eventName(id: Int) = events.firstOrNull { it.id == id }?.title ?: "事件 #$id"
-    fun packName(id: Int) = packs.firstOrNull { it.id == id }?.name ?: "卡包 #$id"
-    fun openPack(id: Int) { pack = id; event = ""; caption = ""; query = "" }
-    val eventId = event.toIntOrNull()
-    val edited = eventId?.let { id -> runCatching { CruisePackEventChoice(pack, id, caption.trim()) }.getOrNull() }
-    val canSave = edited != null && (rules.size < CruisePackEventChoices.LIMIT || rules.any { it.pack == pack && it.event == eventId })
-    val shownPacks = remember(packs, query) {
-        packs.filter { query.isBlank() || it.name.contains(query, true) || it.english.contains(query, true) || it.id.toString().contains(query) }
+    val packNames = remember(packs) { packs.associate { it.id to it.name } }
+    val counts = remember(draft) { draft.groupingBy { it.pack }.eachCount() }
+    val packIds = remember(packs, counts, membership) {
+        (counts.keys + packs.map { it.id }).distinct().sortedWith(
+            compareBy<Int> { if (it in counts) 0 else if (!membership[it].isNullOrEmpty()) 1 else 2 }
+        )
     }
-    val shownEvents = remember(events, query, eventId) {
-        if (eventId != null) events.filter { it.id == eventId }
-        else if (query.isNotBlank()) events.filter { it.title.contains(query, true) || it.id.toString().contains(query) ||
-            it.options.any { text -> CruisePackEventChoices.key(text).contains(query, true) } }
-        else emptyList()
+    val eventIds = membership[pack]
+    val shown = remember(pack, membership, events) { CruisePackEventCatalog.eventsForPack(pack, membership, events) }
+    val configured = remember(pack, draft) { draft.filter { it.pack == pack }.associateBy { it.event } }
+    val leftover = remember(configured, shown) { configured.values.filter { rule -> shown.none { it.id == rule.event } } }
+    fun remove(event: Int) {
+        draft = draft.filterNot { it.pack == pack && it.event == event }
     }
-    CruiseFullScreenDialog(onDismiss) {
+    fun choose(event: Int, caption: String) {
+        if (draft.size < CruisePackEventChoices.LIMIT || event in configured) {
+            val rule = CruisePackEventChoice(pack, event, caption)
+            draft = draft.filterNot { it.pack == pack && it.event == event } + rule
+        }
+    }
+    fun back() { if (pack != 0) pack = 0 else onDismiss() }
+    CruiseFullScreenDialog(::back) {
+        BackHandler(pack != 0) { pack = 0 }
         Surface(Modifier.fillMaxSize(), color = C.Background, contentColor = C.Ink) {
             Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
                 Column(Modifier.widthIn(max = 820.dp).fillMaxSize()) {
                     Box(Modifier.padding(horizontal = 20.dp)) {
-                        CruiseHeader(if (pack == 0) "卡包事件选项" else packName(pack),
-                            { if (pack != 0) openPack(0) else onDismiss() }) {
-                            TextButton(onDismiss) { Text("完成") }
+                        CruiseHeader(if (pack == 0) "卡包事件选项" else packNames[pack] ?: "卡包 #$pack", ::back) {
+                            TextButton({
+                                if (draft != rules) onChange(draft)
+                                onDismiss()
+                            }, Modifier.testTag("pack-event-save")) { Text("完成") }
                         }
                     }
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(20.dp, 8.dp, 20.dp, 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (loading) item("load") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                        if (pack == 0) {
-                            item("packs") {
-                                Text("先选卡包，再指定事件选项。规则只在该卡包遇到同一事件时生效。")
-                                OutlinedTextField(query, { query = it.take(100) }, Modifier.fillMaxWidth().testTag("pack-event-pack-query"),
-                                    label = { Text("搜索卡包名称或编号") }, singleLine = true)
-                            }
-                            items(rules.map { it.pack }.distinct(), key = { "configured-$it" }) { id ->
-                                FilledTonalButton({ openPack(id) }, Modifier.fillMaxWidth()) {
-                                    Text("${packName(id)} · ${rules.count { it.pack == id }} 条")
+                    key(pack) {
+                        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(20.dp, 8.dp, 20.dp, 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (loading) item("load") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                            if (pack == 0) {
+                                item("intro") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("选择卡包", style = MaterialTheme.typography.titleLarge)
+                                        Text("点开卡包即可看到事件和选项。完成后回队伍配置保存。",
+                                            style = MaterialTheme.typography.bodyMedium, color = C.Muted)
+                                    }
                                 }
-                            }
-                            val manual = query.toIntOrNull()?.takeIf { it > 0 && shownPacks.none { row -> row.id == it } }
-                            if (manual != null) item("manual-pack") {
-                                OutlinedButton({ openPack(manual) }, Modifier.fillMaxWidth()) { Text("按卡包编号 #$manual 添加") }
-                            }
-                            items(shownPacks, key = { "pack-${it.id}" }) { theme ->
-                                TextButton({ openPack(theme.id) }, Modifier.fillMaxWidth()) {
-                                    Text(theme.name, Modifier.weight(1f))
-                                    Text("#${theme.id}")
-                                }
-                            }
-                        } else {
-                            item("editing") {
-                                Text("卡包 #$pack · 没有规则时沿用默认选项；已指定但无法核对时暂停，不代选。")
-                                OutlinedTextField(query, { query = it.take(100); event = ""; caption = "" }, Modifier.fillMaxWidth().testTag("pack-event-event-query"),
-                                    label = { Text("搜索已安装译文中的事件") }, singleLine = true)
-                            }
-                            items(shownEvents, key = { "event-${it.id}" }) { entry ->
-                                if (eventId == entry.id) CruisePanel {
-                                    Text(entry.title)
-                                    entry.options.forEach { text ->
-                                        TextButton({ caption = text }, Modifier.fillMaxWidth()) {
-                                            Text(CruisePackEventChoices.key(text), Modifier.weight(1f))
+                                if (!loading && packIds.isEmpty()) item("no-packs") { Text("卡包目录暂时无法读取。", color = C.Muted) }
+                                items(packIds, key = { "pack-$it" }) { id ->
+                                    val n = membership[id]?.size
+                                    val count = counts[id]
+                                    Surface(shape = RoundedCornerShape(16.dp), color = C.Panel, border = BorderStroke(1.dp, C.Line)) {
+                                        Row(Modifier.fillMaxWidth().testTag("pack-event-pack-$id")
+                                            .clickable(role = Role.Button) { pack = id }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            CruiseGlyph(CruiseIcon.Maze, C.Accent, Modifier.size(22.dp))
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                Text(packNames[id] ?: "卡包 #$id", style = MaterialTheme.typography.titleMedium)
+                                                Text(when (n) { null -> "事件清单未验证"; 0 -> "暂无可列出的事件"; else -> "$n 个已核对事件" },
+                                                    style = MaterialTheme.typography.labelMedium, color = C.Muted)
+                                            }
+                                            if (count != null) Text("已设 $count 条", style = MaterialTheme.typography.labelMedium, color = C.Accent)
+                                            Text("›", color = C.Muted, style = MaterialTheme.typography.titleLarge)
                                         }
                                     }
-                                } else TextButton({ event = entry.id.toString(); caption = rules.firstOrNull { it.pack == pack && it.event == entry.id }?.text.orEmpty() },
-                                    Modifier.fillMaxWidth()) {
-                                    Text(entry.title, Modifier.weight(1f))
-                                    Text("#${entry.id}")
                                 }
-                            }
-                            item("manual") {
-                                CruisePanel {
-                                    if (!loading && events.isEmpty()) Text("没有读到本地事件词条。可直接填写游戏事件编号与完整选项文字。")
-                                    OutlinedTextField(event, { new -> event = new.filter(Char::isDigit).take(10) }, Modifier.fillMaxWidth().testTag("pack-event-id"),
-                                        label = { Text("事件编号") }, singleLine = true)
-                                    OutlinedTextField(caption, { caption = it.take(159) }, Modifier.fillMaxWidth().testTag("pack-event-caption"),
-                                        label = { Text("游戏显示的完整选项文字") }, maxLines = 3)
-                                    FilledTonalButton({
-                                        edited?.let { row -> onChange(rules.filterNot { it.pack == row.pack && it.event == row.event } + row) }
-                                    }, Modifier.testTag("pack-event-save"), enabled = canSave) { Text("保存此事件选项") }
+                            } else {
+                                item("summary") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("事件与选项", style = MaterialTheme.typography.titleLarge)
+                                        Text("只在当前卡包遇到对应事件时生效。未指定则沿用默认。",
+                                            style = MaterialTheme.typography.bodyMedium, color = C.Muted)
+                                        if (draft.size >= CruisePackEventChoices.LIMIT) Text("已达到规则上限；可修改或清除已有选项。",
+                                            style = MaterialTheme.typography.bodyMedium, color = C.Accent)
+                                        if (!loading && eventIds == null) Text("这个卡包的事件清单尚未验证，不会借用其他卡包的事件。",
+                                            style = MaterialTheme.typography.bodyMedium, color = C.Muted)
+                                        else if (!loading && eventIds.isNullOrEmpty()) Text("暂无可列出的卡包事件。",
+                                            style = MaterialTheme.typography.bodyMedium, color = C.Muted)
+                                        else if (!loading && shown.size < (eventIds?.size ?: 0)) Text("部分事件未读到唯一选项，请先确认汉化已更新。",
+                                            style = MaterialTheme.typography.bodyMedium, color = C.Muted)
+                                    }
                                 }
-                            }
-                            items(rules.filter { it.pack == pack }, key = { "rule-${it.event}" }) { row ->
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("${eventName(row.event)} · ${CruisePackEventChoices.key(row.text)}", Modifier.weight(1f))
-                                    TextButton({ event = row.event.toString(); caption = row.text }) { Text("编辑") }
-                                    TextButton({ onChange(rules - row) }) { Text("移除") }
+                                items(shown, key = { "event-${it.id}" }) { entry ->
+                                    val configuredRule = configured[entry.id]
+                                    val selected = configuredRule?.text?.let(CruisePackEventChoices::key)
+                                    CruisePanel {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(entry.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                            if (configuredRule != null) TextButton({ remove(entry.id) }) { Text("恢复默认") }
+                                            else Text("默认", color = C.Muted, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                        if (selected != null && entry.options.none { CruisePackEventChoices.key(it) == selected })
+                                            Text("已有规则：$selected", color = C.Muted, style = MaterialTheme.typography.bodySmall)
+                                        Column(Modifier.selectableGroup()) {
+                                            entry.options.forEachIndexed { i, caption ->
+                                                val label = CruisePackEventChoices.key(caption)
+                                                val active = selected == label
+                                                val enabled = configuredRule != null || draft.size < CruisePackEventChoices.LIMIT
+                                                Row(Modifier.fillMaxWidth().testTag("pack-event-choice-${entry.id}-$i")
+                                                    .selectable(active, enabled = enabled, role = Role.RadioButton) { choose(entry.id, caption) }
+                                                    .heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                    RadioButton(active, onClick = null, enabled = enabled)
+                                                    Text(label, style = MaterialTheme.typography.bodyMedium,
+                                                        color = if (active) C.Accent else if (enabled) C.Ink else C.Muted)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                items(leftover, key = { "legacy-${it.event}" }) { rule ->
+                                    CruisePanel {
+                                        Text(events[rule.event]?.title ?: "事件 #${rule.event}", style = MaterialTheme.typography.titleMedium)
+                                        Text("已有规则：${CruisePackEventChoices.key(rule.text)}", style = MaterialTheme.typography.bodyMedium)
+                                        Text("尚无可核对的选项。可保留规则，或恢复默认。", color = C.Muted,
+                                            style = MaterialTheme.typography.bodySmall)
+                                        TextButton({ remove(rule.event) }) { Text("恢复默认") }
+                                    }
                                 }
                             }
                         }

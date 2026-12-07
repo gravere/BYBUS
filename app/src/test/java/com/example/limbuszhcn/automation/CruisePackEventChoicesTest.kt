@@ -92,6 +92,14 @@ class CruisePackEventChoicesTest {
         assertThrows(IllegalArgumentException::class.java) { MirrorStrategy(eventChoices = listOf(preference, preference)) }
     }
 
+    @Test fun untitledEventUsesTheFirstReadableGameLineAsHeading() {
+        val data = JSONObject().put("dataList", JSONArray().put(JSONObject().put("id", 901003)
+            .put("name", "").put("desc", "\n<b>浓雾从远方涌来。</b>\n描述第二行")
+            .put("options", JSONArray().put(JSONObject().put("message", "踏入浓雾")))))
+        val row = CruisePackEventCatalog.rows(data).single()
+        assertEquals("浓雾从远方涌来。", row.title)
+        assertEquals(listOf("踏入浓雾"), row.options)
+    }
     @Test fun localizedCatalogOnlyExposesIdentifiableOptionCaptions() {
         val data = JSONObject().put("dataList", JSONArray().put(JSONObject().put("id", 901003).put("name", "浓雾")
             .put("options", JSONArray()

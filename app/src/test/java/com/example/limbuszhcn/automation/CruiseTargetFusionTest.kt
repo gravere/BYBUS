@@ -80,6 +80,32 @@ class CruiseTargetFusionTest {
         assertEquals(setOf(9083,9995),CruiseGiftCatalog.visibleGifts(rows,"","",5).map{it.id}.toSet())
         assertTrue(rows.single{it.id==9995}.materialOnly)
     }
+    @Test fun observationTierFilterOmitsHighTierWithoutChangingCatalogFilters() {
+        assertEquals(listOf(null,1,2,3),giftTierFilterOptions(maximumTier=3))
+        assertEquals(listOf(null,1,2,3,0),giftTierFilterOptions(maximumTier=3,includeUnknown=true))
+        assertEquals(listOf(null,1,2,3,4,5,-1),giftTierFilterOptions(includeSpecial=true))
+    }
+    @Test fun highTierSearchSurvivesDifferentLocalizedLabelsAndObservationScope() {
+        val observed=catalog("gift-catalog")
+        val crafting=catalog("gift-crafting-catalog")
+        val translated=mapOf(9045 to "烬")
+        val registry=CruiseGiftCatalog.mergeGifts(observed,crafting,null,emptyMap(),translated,true,true)
+        val shop=CruiseGiftCatalog.mergeGifts(observed,crafting,null,emptyMap(),translated,true,false)
+        val goals=CruiseGiftCatalog.targetFusionGifts(shop)
+        val observation=CruiseGiftCatalog.mergeGifts(observed,crafting,null,emptyMap(),translated,false,false)
+        for(rows in listOf(registry,shop,goals)) {
+            for(query in listOf("炎鳞","9045","Glimpse of Flames","烬"))
+                assertEquals(listOf(9045),CruiseGiftCatalog.visibleGifts(rows,"Combustion",query,4).map{it.id})
+            assertEquals(listOf(9083),CruiseGiftCatalog.visibleGifts(rows,"","9083",5).map{it.id})
+        }
+        for(gift in crafting.filter{it.tier in 4..5}) {
+            assertTrue("registry missing #${gift.id}",CruiseGiftCatalog.visibleGifts(registry,"",gift.id.toString(),gift.tier)
+                .any{it.id==gift.id})
+            assertEquals(!gift.materialOnly,goals.any{it.id==gift.id})
+        }
+        assertTrue(CruiseGiftCatalog.visibleGifts(observation,"","9045",4).isEmpty())
+        assertTrue(observation.none{it.tier in 4..5||it.displayOnly})
+    }
     @Test fun wikiAliasesFindTheSameGiftWithoutReplacingCanonicalNames() {
         val rows=CruiseGiftCatalog.mergeGifts(catalog("gift-catalog"),catalog("gift-crafting-catalog"),null,
             emptyMap(),mapOf(9191 to "选定译名"),true,true)
