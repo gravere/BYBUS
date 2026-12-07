@@ -338,6 +338,14 @@ class CruiseService : Service() {
             request.put("battleController", it.optInt("controllerId"))
             if (it.optBoolean("turnKnown")) request.put("battleRound", it.optInt("round"))
         }
+        if (purpose in setOf("plan_start_buffs_review","plan_start_buffs_confirm")) {
+            state.optJSONObject("startBuffConfirm")?.takeIf{it.optLong("extra")>0}?.let {
+                request.put("paidOpeningGrace",JSONObject().put("points",it.getInt("points")).put("spent",it.getInt("spent"))
+                    .put("extra",it.getInt("extra")).put("selection",it.getString("selection")).apply {
+                        if (purpose=="plan_start_buffs_confirm") put("convertRemainingPoints",it.getBoolean("convertRemainingPoints"))
+                    })
+            }
+        }
         if (battleStartReplan) {
             require(purpose == "start" && request.has("battleRound") && request.optInt("battleController") != 0)
             request.put("battleStartReplan", true)

@@ -376,6 +376,10 @@ public final class LimbusAutomationGuest {
                 if (frame.optInt("hitTestTarget") != request.optInt("control")) return;
                 rejection = "occluded";
                 if (!target.optBoolean("hittable")) return;
+                if (request.has("paidOpeningGrace")) {
+                    rejection = "opening_grace_quote_changed";
+                    if (!LimbusOpeningGraceInput.matches(request, frame)) return;
+                }
                 if (request.optBoolean("battleStartReplan")) {
                     rejection = "battle_round_changed";
                     JSONObject battle = frame.optJSONObject("battle");

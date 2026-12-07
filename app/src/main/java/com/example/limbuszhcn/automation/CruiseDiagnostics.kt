@@ -93,7 +93,7 @@ internal object CruiseDiagnostics {
         out.put("teamTransfer",select(task?.optJSONObject("teamTransferCheck"),"slot nameParts","namesReadable originalCodeMatches requestedCodeMatches"))
         out.put("openingDecision",select(task?.optJSONObject("openingCheck"),"maximum modelMaximum selected wanted","","action"))
         task?.optJSONObject("startBuffObservation")?.let {
-            out.put("openingGrace",select(it,"points spent quotePoints quoteSpent starlightCost quoteStarlightCost configuredCount selectedCount configuredCost",
+            out.put("openingGrace",select(it,"points spent quotePoints quoteSpent starlightCost quoteStarlightCost configuredCount selectedCount configuredCost expectedExtra budget",
                 "charged purchasable","decision"))
         }
         out.put("network",select(task?.optJSONObject("popupNetwork"),"attempts failures since sentAt deliveredAt","halted leftError","phase"))

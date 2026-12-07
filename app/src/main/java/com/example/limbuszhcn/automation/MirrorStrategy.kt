@@ -27,9 +27,20 @@ internal data class MirrorStrategy(
     val purchasePriority:List<Int> = emptyList(),
     val systems:Set<MirrorSystem> = emptySet(),
     val fusionGoals:List<CruiseFusionGoal> = emptyList(),
-    val eventChoices:List<CruisePackEventChoice> = emptyList()
+    val eventChoices:List<CruisePackEventChoice> = emptyList(),
+    val startBuffLevels:Map<Int,Int> = emptyMap(),
+    val spendStartStarlight:Boolean = false,
+    val startStarlightLimit:Int = 0
 ) {
     val selectedSystems:Set<MirrorSystem> get()=systems.ifEmpty{setOf(system)}.filterTo(linkedSetOf()){it!=MirrorSystem.Any}
+    val startStarlightBudget:Int get()=if(spendStartStarlight)startStarlightLimit else 0
+    val hasAdvancedStartBuffs:Boolean get()=startBuffLevels.isNotEmpty()||spendStartStarlight||startStarlightLimit>0
+    fun toggleStartBuff(id:Int)=if(id in startBuffs)copy(startBuffs=startBuffs-id,startBuffLevels=startBuffLevels-id)
+        else copy(startBuffs=startBuffs+id)
+    fun withStartBuffLevel(id:Int,level:Int):MirrorStrategy {
+        require(id in startBuffs && level in 1..3)
+        return copy(startBuffLevels=if(level==1)startBuffLevels-id else startBuffLevels+(id to level))
+    }
     val keywords:Set<String> get()=selectedSystems.mapTo(linkedSetOf()){it.keyword}
     fun accepts(keyword:String)=keyword in keywords || selectedSystems.isEmpty()&&keyword=="None"
     fun withSystem(value:MirrorSystem):MirrorStrategy {
@@ -40,6 +51,8 @@ internal data class MirrorStrategy(
         require(protectedGifts.size<=200 && preferredGifts.size<=200 && themeWeights.size<=500 && themeRules.size<=3000)
         require(themeThreshold in -1000000..1000000&&themeRefreshLimit in 0..99)
         require(startBuffs.size<=10&&startBuffs.distinct()==startBuffs&&startBuffs.all{it in 100..109})
+        require(startBuffLevels.keys.all{it in startBuffs} && startBuffLevels.values.all{it in 2..3})
+        require(startStarlightLimit in 0..100000)
         require(observedGifts.size<=16&&observedGifts.distinct()==observedGifts&&observedGifts.all{it>0})
         require(observationBudget in 0..100000)
         require(purchasePriority.size<=200&&purchasePriority.distinct()==purchasePriority&&purchasePriority.all{it>0})
@@ -59,7 +72,12 @@ internal data class MirrorStrategy(
         .put("convertRemainingPoints",convertRemainingPoints).put("manualStartBuffs",manualStartBuffs)
         .put("purchasePriority",JSONArray(purchasePriority)).put("systems",JSONArray(systems.map{it.name}))
         .put("fusionGoals",JSONArray(fusionGoals.map{it.json()}))
-        .apply { if(eventChoices.isNotEmpty())put("eventChoices",JSONArray(eventChoices.map{it.json()})) }
+        .apply {
+            if(eventChoices.isNotEmpty())put("eventChoices",JSONArray(eventChoices.map{it.json()}))
+            if(startBuffLevels.isNotEmpty())put("startBuffLevels",JSONObject().apply{startBuffLevels.forEach{(id,level)->put(id.toString(),level)}})
+            if(spendStartStarlight)put("spendStartStarlight",true)
+            if(startStarlightLimit>0)put("startStarlightLimit",startStarlightLimit)
+        }
     fun themeScore(id:Int,labels:List<String>,hard:Boolean)=themeWeights[id]?:CruiseThemeRules.score(themeRules,labels,hard)
     companion object {
         fun fromAalc(team:JSONObject):MirrorStrategy = MirrorStrategy(
@@ -91,7 +109,16 @@ internal data class MirrorStrategy(
                 o.optJSONArray("purchasePriority")?.let{a->require(a.length()<=200);(0 until a.length()).map(a::getInt)}.orEmpty(),
                 o.optJSONArray("systems")?.let{a->require(a.length()<=10);(0 until a.length()).map{MirrorSystem.valueOf(a.getString(it))}.toSet()}.orEmpty(),
                 o.optJSONArray("fusionGoals")?.let{a->require(a.length()<=20);(0 until a.length()).map{CruiseFusionGoal.parse(a.getJSONObject(it))}}.orEmpty(),
-                eventChoices=CruisePackEventChoices.parse(o.optJSONArray("eventChoices")))
+                eventChoices=CruisePackEventChoices.parse(o.optJSONArray("eventChoices")),
+                startBuffLevels=o.optJSONObject("startBuffLevels")?.let { levels ->
+                    require(levels.length()<=10)
+                    levels.keys().asSequence().associate{ id ->
+                        require(id.toInt().toString()==id)
+                        id.toInt() to levels.getInt(id)
+                    }
+                }.orEmpty(),
+                spendStartStarlight=o.optBoolean("spendStartStarlight"),
+                startStarlightLimit=if(o.has("startStarlightLimit"))o.getInt("startStarlightLimit") else 0)
         }
     }
 }

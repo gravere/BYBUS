@@ -42,12 +42,27 @@ import com.example.limbuszhcn.DetailDisclosure
         ToggleOption("开局暂停，手动选择",value.manualStartBuffs,editable){onChange(value.copy(manualStartBuffs=it))}
         if(!value.manualStartBuffs) {
             ToggleOption("剩余星光兑换经费",value.convertRemainingPoints,editable){onChange(value.copy(convertRemainingPoints=it))}
-            Text("按选择顺序选齐已配置恩惠。编队点数不足会暂停，不额外消耗星芒。",style=MaterialTheme.typography.bodyMedium)
+            Text("按配置选齐恩惠。默认只用编队免费点数，不够会暂停。",style=MaterialTheme.typography.bodyMedium)
+            ToggleOption("允许库存星芒补差",value.spendStartStarlight,editable){onChange(value.copy(spendStartStarlight=it))}
+            if(value.spendStartStarlight) {
+                NumberOption("每次开局最多补差",value.startStarlightLimit,0..100000,editable){onChange(value.copy(startStarlightLimit=it))}
+                Text("上限为 0 不扣库存。确认前核对游戏报价；不符就暂停。",style=MaterialTheme.typography.bodySmall)
+            }
             FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 CruiseStartBuffs.names.forEach{(id,name)->
                     val at=value.startBuffs.indexOf(id)
-                    FilterChip(at>=0,{onChange(value.copy(startBuffs=if(at>=0)value.startBuffs-id else value.startBuffs+id))},
+                    FilterChip(at>=0,{onChange(value.toggleStartBuff(id))},
                         enabled=editable,label={Text(if(at>=0)"${at+1} $name" else name)})
+                }
+            }
+            value.startBuffs.forEach { id ->
+                val current=value.startBuffLevels[id]?:1
+                Text(CruiseStartBuffs.names.getValue(id),style=MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    listOf("基础","强化 +","强化 ++").forEachIndexed { index,label ->
+                        FilterChip(current==index+1,{onChange(value.withStartBuffLevel(id,index+1))},
+                            enabled=editable,label={Text(label)})
+                    }
                 }
             }
         }

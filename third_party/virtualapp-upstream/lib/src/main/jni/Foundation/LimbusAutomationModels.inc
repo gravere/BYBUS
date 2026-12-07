@@ -570,6 +570,9 @@ std::string capture_models(const std::string &paths) {
             void *charge=model_field(o,"_starlightChargeToggle","MirrorDungeonStarlightChargeToggle");
             if(charge&&owned_by(charge,o))add_button(s,charge,"_button","chargeToggle");
             add_get_bool(s,o,"IsPurchasable","purchasable");
+            add_get_int(s,o,"GetOwnedStarlight","ownedStarlight");
+            void *charge_modal=model_field(o,"_chargeModalUI","MirrorDungeonStartBuffChargeModal");
+            if(charge_modal&&visible(charge_modal)&&owned_by(charge_modal,o))s<<",\"chargeModalVisible\":true";
             void *cost=get_ref(o,"GetCostUIData","MirrorDungeonRestBuffCostUIData");
             add_get_int(s,cost,"GetDefaultConsumablePoint","points");
             add_get_int(s,cost,"GetConsumedPoint","spent");
@@ -586,12 +589,33 @@ std::string capture_models(const std::string &paths) {
                 add_get_int(s,quote,"GetChargedCost","quoteStarlightCost");
             }
         });
-        visible_models(out,"MirrorDungeonStartBuffCardUI",[](std::ostringstream &s,void *o){
+        auto level_class=api.klass("MirrorDungeonStartBuffCardLevelUIButton");
+        auto level_buttons=objects(level_class);Root hold_level_buttons(level_buttons);
+        visible_models(out,"MirrorDungeonStartBuffCardUI",[&](std::ostringstream &s,void *o){
             add_button(s,o,"btn_slot","select");add_get_bool(s,o,"IsSelected","selected");
             void *data=get_ref(o,"GetBuffUIData","MirrorDungeonRestBuffUIBaseData");
             add_get_int(s,data,"GetBuffIdForCurrentLevel","buff");
             add_get_int(s,data,"GetCostForCurrentLevel","cost");
-            add_get_int(s,data,"GetCurrentSelectedBuffLevel","level");
+            int32_t data_level=0,card_level=0;
+            const bool data_level_known=get_int(data,"GetCurrentSelectedBuffLevel",data_level)&&data_level>=1&&data_level<=3;
+            const bool card_level_known=get_int(o,"GetSelectedLevel",card_level)&&card_level>=1&&card_level<=3;
+            if(data_level_known&&(!card_level_known||data_level==card_level))s<<",\"level\":"<<data_level;
+            else if(card_level_known&&!data_level_known)s<<",\"level\":"<<card_level;
+            void *level_ui=model_field(o,"_cardLevelUI","MirrorDungeonStartBuffCardLevelUI");
+            if(level_ui&&level_class&&owned_by(level_ui,o)&&hold_level_buttons.valid()) {
+                const int count=length(level_buttons);
+                int ids[4]={},matches[4]={};
+                if(count>0&&count<=64)for(int i=0;i<count;++i) {
+                    void *button=element(level_buttons,i);
+                    int32_t index=-1,level=0;
+                    if(!button||!visible(button)||!owned_by(button,level_ui)||!get_int(button,"get_Index",index)||index<0||index>3)continue;
+                    void *args[]={&index};
+                    if(!api.value(api.method(level_class,"GetLevelByIndex","System.Int32","System.Int32",true,true),nullptr,level,args)
+                        ||level<1||level>3)continue;
+                    ids[level]=id_of(button);++matches[level];
+                }
+                for(int level=1;level<=3;++level)if(matches[level]==1&&ids[level]!=0)s<<",\"level"<<level<<"\":"<<ids[level];
+            }
             void *info=get_ref(data,"GetStartBuffStaticData","MirrorDungeonStartBuffStaticData");
             void *key=ref_field(info,"localizeId","System.String");
             if(key)s<<",\"key\":"<<managed_json(key,128);
