@@ -162,6 +162,7 @@ limbus_index::Table g_contextual_index;
 thread_local std::string g_ui_text_key;
 thread_local std::string g_story_scene_key;
 void *g_skill_text_class = nullptr;
+void *g_passive_text_class = nullptr;
 void *g_ego_gift_text_class = nullptr;
 void *g_ego_gift_ability_class = nullptr;
 void *g_action_event_text_class = nullptr;
@@ -832,7 +833,7 @@ bool ensure_tmp_font();
 
 std::string prove_live_skill_original(const std::string &id, const char *field,
                                       const std::string &source, std::string_view model) {
-    if (!g_live_resources || !g_skill_proof_bridge_method || id.compare(0,7,"@skill:") != 0 ||
+    if (!g_live_resources || !g_skill_proof_bridge_method || !limbus_legacy_keywords::status_model_scope(id) ||
         id.size() > 256 || !field || strcmp(field,"desc") != 0 ||
         source.empty() || source.size() > 256 || model.empty() || model.size() > 256 ||
         model == source) return {};
@@ -922,7 +923,7 @@ void *translate_managed_string(void *managed_text, const std::string &stable_id 
             limbus_legacy_keywords::is_proved_live_skill(context_id, context_field, source, g_model_fields);
     // Anonymous one-line route samples: each path logs at most once per process.
     if (context_field && strcmp(context_field, "desc") == 0 &&
-            context_id.compare(0, 7, "@skill:") == 0) {
+            limbus_legacy_keywords::status_model_scope(context_id)) {
         static std::atomic<bool> live_seen{false}, paired_seen{false}, witness_only_seen{false};
         if (live_skill_proved) {
             if (!live_seen.exchange(true, std::memory_order_relaxed))
@@ -1307,6 +1308,12 @@ void translate_object_graph_impl(void *instance, int depth,
     if (scope.empty() && g_skill_text_class && g_object_get_class &&
         g_object_get_class(instance) == g_skill_text_class) {
         scope = limbus_text_provenance::skill_root_key(read_text_object_id(instance));
+    }
+    if (scope.empty() && g_passive_text_class && g_object_get_class &&
+        g_object_get_class(instance) == g_passive_text_class) {
+        const auto passive = "@passive:" + read_text_object_id(instance);
+        if (limbus_legacy_keywords::status_model_scope(passive) &&
+            g_model_fields.count(passive + '\x1f' + "desc")) scope = passive;
     }
     const bool gift = g_ego_gift_text_class && g_object_get_class &&
             g_object_get_class(instance) == g_ego_gift_text_class;
@@ -5551,6 +5558,8 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
             ui_text_data_class = class_from_name(image, "", "TextData_UI");
         if (g_skill_text_class == nullptr)
             g_skill_text_class = class_from_name(image, "", "TextData_Skill");
+        if (g_passive_text_class == nullptr)
+            g_passive_text_class = class_from_name(image, "", "TextData_Passive");
         if (g_ego_gift_text_class == nullptr)
             g_ego_gift_text_class = class_from_name(image, "", "TextData_EgoGift");
         if (g_ego_gift_ability_class == nullptr)

@@ -22,6 +22,12 @@ public final class LimbusStoragePaths {
         return translatedRuntime || internalMapped && !internalVisible || externalMapped && !externalVisible;
     }
 
+    /** The caller must create and verify the mapped directory before choosing its Java-facing alias. */
+    public static File javaContextDirectory(boolean mappedContext, File visible, File mapped) {
+        // A package root can pass the probe while a particular files/cache/obb child is unreadable.
+        return mappedContext || !visible.isDirectory() ? mapped : visible;
+    }
+
     public static boolean isGamePath(String path) {
         if (path == null) return false;
         for (String root : GAME_ROOTS) {

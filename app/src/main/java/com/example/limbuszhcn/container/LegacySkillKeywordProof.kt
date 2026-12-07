@@ -32,22 +32,42 @@ internal object LegacySkillKeywordProof {
 
     // These titles are unique across the official EN/JP/KR BattleKeywords
     // glossary. Ambiguous names (Bleed/Burn) still require the exact mechanic
-    // witness above. This rule never runs on gifts, passives, narrative, or UI.
-    private data class Status(val id: String, val en: String, val jp: String, val kr: String, val zh: String) {
+    // witness above. This rule never runs on gifts, narrative, or UI.
+    private data class Status(val id: String, val en: String, val jp: String, val kr: String, val zh: String,
+                              val extraOriginals: List<Regex> = emptyList(), val strict: Boolean = false) {
         val target = Regex("(?<!斩击|突刺|打击|暴怒|色欲|怠惰|暴食|忧郁|傲慢|嫉妒|破裂|过度)" +
             Regex.escape(zh) + "(?=[ \\t\\r\\n\\u00a0])")
         val originals = listOf(
             // Require named status grammar, not a verb ("Charge") or
             // overlapping derived statuses ("Charge Barrier", "Slash Protection").
-            Regex("(?:\\b(?:Gain|Inflict|Apply) [+-]?[0-9]{1,3} " + Regex.escape(en) +
+            Regex("(?:\\b(?:Gains?|Inflicts?|Appl(?:y|ies)) [+-]?[0-9]{1,3} " + Regex.escape(en) +
                 "(?![A-Za-z0-9_]| (?:Barrier|Boost|Burst|Sync|Deluge|Fragility|Protection|[-]))|(?<![A-Za-z0-9_])" +
                 Regex.escape(en) + "(?= (?:Count|Potency)\\b)|\\bAt [0-9]{1,3}\\+ " +
-                Regex.escape(en) + "(?=,)|(?<=[0-9] \\* )" + Regex.escape(en) + "(?= on self\\)))"),
+                Regex.escape(en) + "(?=,)|(?<=[0-9] \\* )" + Regex.escape(en) + "(?= on self\\)))",
+                if (strict) setOf(RegexOption.IGNORE_CASE) else emptySet()),
             Regex("(?<!斬撃|貫通|打撃|憤怒|色欲|怠惰|暴食|憂鬱|傲慢|嫉妬|破裂|過)" +
                 Regex.escape(jp) + "(?= (?:[+-]?[0-9]|回数|威力|が[0-9]|× [0-9]+\\)))"),
             Regex("(?<!참격 |관통 |타격 |분노 |색욕 |나태 |탐식 |우울 |오만 |질투 |파열 |자가 |과)" +
                 Regex.escape(kr) + "(?= (?:[+-]?[0-9]|횟수|위력|이 [0-9]|X [0-9]+\\)))")
+        ) + extraOriginals
+        private val amount = "[+＋]?(?<amount>[0-9]{1,3})(?![0-9])"
+        private val originalAmounts = listOf(
+            Regex("\\b(?:apply|applies|inflict|inflicts|gain|gains) $amount " + Regex.escape(en) +
+                "(?![A-Za-z0-9_])", RegexOption.IGNORE_CASE),
+            Regex(Regex.escape(jp) + "[ \\t]*$amount"),
+            Regex(Regex.escape(kr) + "[ \\t]*$amount")
         )
+        private val targetAmounts = listOf(
+            Regex("(?<amount>[0-9]{1,3})[层级]" + target.pattern),
+            Regex(target.pattern + "[ \\t]*[+]?(?<amount>[0-9]{1,3})(?![0-9])")
+        )
+        fun samePassiveAmount(original: String, translated: String): Boolean {
+            val targetAmounts = targetAmounts.flatMap { it.findAll(translated)
+                .map { match -> match.groups["amount"]!!.value }.toList() }
+            return targetAmounts.size == target.findAll(translated).count() &&
+                originalAmounts.any { it.findAll(original).map { match -> match.groups["amount"]!!.value }
+                    .toList().sorted() == targetAmounts.sorted() }
+        }
     }
     private val statuses = listOf(
         Status("Charge", "Charge", "充電", "충전", "充能"),
@@ -59,9 +79,22 @@ internal object LegacySkillKeywordProof {
         Status("Agility", "Haste", "クイック", "신속", "迅捷"),
         Status("Paralysis", "Paralyze", "麻痺", "마비", "麻痹"),
         Status("DefenseUp", "Defense Level Up", "防御レベル増加", "방어 레벨 증가", "防御等级提升"),
-        Status("Operation", "Surgery", "施術", "시술", "手术")
+        Status("Operation", "Surgery", "施術", "시술", "手术"),
+        // These canonical IDs are corroborated by Bufs and BattleKeywords in all
+        // source languages. The Chinese names are also unique in the release.
+        Status("AttackDown", "Offense Level Down", "攻撃レベル減少", "공격 레벨 감소", "攻击等级降低", strict = true),
+        Status("Reduction", "Attack Power Down", "攻撃威力減少", "공격 위력 감소", "虚弱", strict = true),
+        Status("DefenseDown", "Defense Level Down", "防御レベル減少", "방어 레벨 감소", "防御等级降低", strict = true),
+        Status("AttackUp", "Offense Level Up", "攻撃レベル増加", "공격 레벨 증가", "攻击等级提升", strict = true),
+        Status("Binding", "Bind", "束縛", "속박", "束缚", strict = true),
+        Status("MentalSystemResultIncrease_Typo", "SP Heal Efficiency", "精神力回復効率", "정신력 회복 효율", "理智值恢复效率",
+            listOf(Regex("\\bapply [+-]?[0-9]{1,3} SP Heal Efficiency\\b", RegexOption.IGNORE_CASE),
+                Regex("精神力回復効率[ \\t]*[+＋][0-9]{1,3}"),
+                Regex("정신력 회복 효율[ \\t]*[+＋][0-9]{1,3}")), strict = true)
     )
     private val typedLeaf = Regex("@skill:[0-9]{5,12}/level:[0-9]+(?:/coin:[0-9]+/text:[0-9]+)?")
+    private val passiveLeaf = Regex("@passive:[12][0-9]{6}")
+    private fun typedDescription(id: String) = typedLeaf.matches(id) || passiveLeaf.matches(id)
     private val markup = Regex("\\[[A-Za-z][A-Za-z0-9_]*]")
     private val numberHighlight = Regex("<style=\"highlight\">([0-9+.%−-]{0,24})</style>")
     private val leadingTag = Regex("^\\s*\\[[A-Za-z][A-Za-z0-9_]*]")
@@ -72,7 +105,7 @@ internal object LegacySkillKeywordProof {
         numberHighlight.replace(text) { it.groupValues[1] }.takeUnless { '<' in it || '>' in it }
 
     private fun allowUniqueStatuses(record: TranslationIndexRecord) =
-        record.field == "desc" && record.stableId?.let(typedLeaf::matches) == true &&
+        record.field == "desc" && record.stableId?.let(::typedDescription) == true &&
             record.translation.toByteArray(Charsets.UTF_8).size <= 256 &&
             proofText(record.translation) != null
 
@@ -94,19 +127,27 @@ internal object LegacySkillKeywordProof {
     // unpaired fallback deliberately excludes the mechanical single-coin table:
     // the caller does not know enough of the original coin's list structure.
     fun proveLiveOriginal(stableId: String, original: String, released: String): String? {
-        if (original == released || !typedLeaf.matches(stableId) ||
+        if (original == released || !typedDescription(stableId) ||
             original.length > 256 || released.length > 256) return null
-        val sourceLines = (proofText(original) ?: return null).lines()
-        val targetLines = (proofText(released) ?: return null).lines()
-        if (sourceLines.size != targetLines.size) return null
+        if (!correspondingLines(original, released, passiveLeaf.matches(stableId))) return null
+        return uniqueStatusMarkup(
+            TranslationIndexRecord("", "", "desc", original, released, stableId), true)
+    }
+
+    private fun correspondingLines(original: String, released: String, allowReordering: Boolean): Boolean {
+        fun numbers(line: String) = rawNumbers.findAll(
+            markup.replace(line,"").replace("(1ターン", "(ターン").replace("（1ターン", "（ターン")
+        ).map { it.value }.toList()
+            .let { if (allowReordering) it.sorted() else it }
+        val sourceLines = (proofText(original) ?: return false).lines()
+        val targetLines = (proofText(released) ?: return false).lines()
+        if (sourceLines.size != targetLines.size) return false
         for ((sourceLine,targetLine) in sourceLines.zip(targetLines)) {
             if (leadingTag.find(sourceLine)?.value?.trim() != leadingTag.find(targetLine)?.value?.trim() ||
                 originalNextTurn.containsMatchIn(sourceLine) != releasedNextTurn.containsMatchIn(targetLine) ||
-                rawNumbers.findAll(markup.replace(sourceLine,"")).map { it.value }.toList() !=
-                rawNumbers.findAll(markup.replace(targetLine,"")).map { it.value }.toList()) return null
+                numbers(sourceLine) != numbers(targetLine)) return false
         }
-        return uniqueStatusMarkup(
-            TranslationIndexRecord("", "", "desc", original, released, stableId), true)
+        return true
     }
 
     // This is a private model-file witness to recognize, not create, an already
@@ -121,6 +162,8 @@ internal object LegacySkillKeywordProof {
         val candidates = statuses.filter { it.target.containsMatchIn(target) }
         if (candidates.isEmpty()) return null
         if (verifyOriginal) {
+            val passive = record.stableId?.let(passiveLeaf::matches) == true
+            if ((passive || candidates.any { it.strict }) && !correspondingLines(record.source, target, passive)) return null
             if (record.source.toByteArray(Charsets.UTF_8).size > 256) return null
             val sources = (proofText(record.source) ?: return null).lines()
             val targets = (proofText(target) ?: return null).lines()
@@ -133,7 +176,8 @@ internal object LegacySkillKeywordProof {
                     val tag = "[${status.id}]"
                     val explicit = markup.findAll(sourceLine).count { it.value == tag }
                     val count = rawCount + markup.findAll(targetLine).count { it.value == tag }
-                    status.originals.none { explicit + it.findAll(original).count() == count }
+                    status.originals.none { explicit + it.findAll(original).count() == count } ||
+                        (passive && explicit != count && !status.samePassiveAmount(original, targetLine))
                 }) return null
             }
         }

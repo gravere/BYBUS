@@ -30,6 +30,17 @@
 针对性检查包含首次启动无日文资源、同一读取器收到后续资源、元数据保持、重复身份
 和损坏文件拒绝。云端实际游戏的加载证据单独记录；不连接用户设备。
 
+## 模拟器出现游戏安全提示
+
+[问题 #116](https://github.com/gravere/BYBUS/issues/116) 记录了 MuMu 中出现游戏安全提示
+50048 后退出。这不是可直接归因为存储不足或游戏资源缺失的提示；不要为排查它而清理资源、
+删除应用数据或反复导入游戏。
+
+先在受支持且未修改的 Android 设备上，用官方渠道安装的游戏确认能正常启动。若仅在 MuMu
+出现，记录模拟器版本、Android 版本、游戏版本以及是否也能在容器之外复现。若官方原版也
+出现同一提示，走游戏或模拟器官方支持；不要关闭、拦截或绕过游戏的安全检查。没有同版本
+对照结果前，不将此场景标为已兼容。
+
 ## 上游依据
 
 - [microG AuthSignInActivity](https://github.com/microg/GmsCore/blob/v0.3.17.252432/play-services-core/src/main/kotlin/org/microg/gms/auth/signin/AuthSignInActivity.kt)

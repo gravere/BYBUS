@@ -58,7 +58,7 @@ public final class LimbusAutomationGuest {
         }
     };
     private static boolean injecting;
-    private static volatile boolean manualTouchActive;
+    private static final LimbusGestureOwnership gestures = new LimbusGestureOwnership();
     private static volatile boolean teamCodeEditor;
     private static final LimbusAutomationActivity.ResumeState<Activity> resumedWindow =
             new LimbusAutomationActivity.ResumeState<>();
@@ -103,6 +103,7 @@ public final class LimbusAutomationGuest {
     public static synchronized void paused(Activity activity) {
         resumedWindow.leave(activity);
         if (foreground.get() != activity) return;
+        gestures.endManual();
         // onUserLeaveHint is absent for screen-off and some task switches. Keep the
         // observer alive until the same game's private-display handoff is resolved.
         if(LimbusCruiseDisplay.armed(activity))LimbusCruiseDisplay.leaving(activity);
@@ -229,11 +230,11 @@ public final class LimbusAutomationGuest {
                 json.put("displayEpoch",LimbusCruiseDisplay.epoch());
                 json.put("displayFrames",LimbusCruiseDisplay.frames());
                 json.put("displayLastFrameElapsed",LimbusCruiseDisplay.lastFrameElapsed());
-                json.put("touchActive",manualTouchActive);
+                json.put("touchActive",gestures.manualActive());
                 if (lastUserInput != null) json.put("lastUserInput", lastUserInput);
                 String windowState=json.optBoolean("focused")+":"+teamCodeEditor+":"+json.optBoolean("privateDisplay")+":"+
                     json.optBoolean("displayTransition")+":"+json.optString("displayState")+":"+json.optLong("displayEpoch")+":"+
-                    manualTouchActive+":"+(lastUserInput==null?0:lastUserInput.optLong("at"));
+                    gestures.manualActive()+":"+(lastUserInput==null?0:lastUserInput.optLong("at"));
                 if(changed||!windowState.equals(lastWindowState)) {
                     write(dir,json.toString());lastWindowState=windowState;
                 }
@@ -307,7 +308,7 @@ public final class LimbusAutomationGuest {
     }
 
     private static void processInput(File dir, long activityId, JSONObject frame) {
-        if(manualTouchActive)return;
+        if(gestures.manualActive())return;
         JSONObject request = read(dir, "input.json");
         if (request == null) return;
         // Wait for the render thread's hit test of this exact target, without queuing past expiry.
@@ -331,6 +332,7 @@ public final class LimbusAutomationGuest {
             boolean captureDeferred = false;
             String rejection = "user_input";
             try {
+                if (!gestures.canBeginAutomatic(request.optLong("createdAt"))) return;
                 Activity activity;
                 synchronized (LimbusAutomationGuest.class) {
                     activity = activityId == activityGeneration ? foreground.get() : null;
@@ -486,8 +488,18 @@ public final class LimbusAutomationGuest {
                     accepted = false;
                 } finally { injecting = false; down.recycle(); }
                 final boolean downAccepted = accepted;
-                scheduled = main.postDelayed(new Runnable() {
+                final class PendingGesture implements Runnable {
                     float currentX=x, currentY=y;
+                    final Runnable cancellation = this::yieldToManual;
+                    void yieldToManual() {
+                        main.removeCallbacks(this);
+                        try {
+                            if (downAccepted) cancelTouch(activity,downAt,currentX,currentY);
+                        } finally {
+                            NativeEngine.nativeLimbusAutomationInputFrame(0);
+                            reportInput(dir,id,false,true,"user_input");
+                        }
+                    }
                     @Override public void run() {
                     boolean delivered = false;
                     boolean finished = true;
@@ -536,6 +548,7 @@ public final class LimbusAutomationGuest {
                     } catch (Exception ignored) { }
                     finally {
                         if(finished) {
+                            gestures.endAutomatic(cancellation);
                             if(!released) {cancelTouch(activity,downAt,currentX,currentY);delivered=false;reason="touch_cancelled";}
                             NativeEngine.nativeLimbusAutomationInputFrame(0);
                             reportInput(dir,id,delivered,true,reason,SystemClock.uptimeMillis()-downAt,
@@ -543,8 +556,11 @@ public final class LimbusAutomationGuest {
                         }
                     }
                     }
-                }, 16);
-                if(!scheduled)cancelTouch(activity,downAt,x,y);
+                }
+                PendingGesture pending = new PendingGesture();
+                scheduled = main.postDelayed(pending,16);
+                if(scheduled)gestures.beginAutomatic(pending.cancellation);
+                else cancelTouch(activity,downAt,x,y);
             } catch (Exception ignored) { }
             finally {
                 if (!scheduled) {
@@ -615,9 +631,9 @@ public final class LimbusAutomationGuest {
             if(method.getName().equals("dispatchTouchEvent") && args!=null && args.length==1 && args[0] instanceof MotionEvent) {
                 MotionEvent event=LimbusGameResolution.physicalInput((MotionEvent)args[0]);
                 if(!injecting) {
-                    if(event.getActionMasked()==MotionEvent.ACTION_DOWN)manualTouchActive=true;
-                    else if(event.getActionMasked()==MotionEvent.ACTION_UP) {manualTouchActive=false;recordTouch(activity,event);}
-                    else if(event.getActionMasked()==MotionEvent.ACTION_CANCEL)manualTouchActive=false;
+                    if(event.getActionMasked()==MotionEvent.ACTION_DOWN)gestures.beginManual(SystemClock.elapsedRealtime());
+                    else if(event.getActionMasked()==MotionEvent.ACTION_UP) {gestures.endManual();recordTouch(activity,event);}
+                    else if(event.getActionMasked()==MotionEvent.ACTION_CANCEL)gestures.endManual();
                 }
             }
             try {return method.invoke(original,args);}catch(InvocationTargetException e){throw e.getCause();}

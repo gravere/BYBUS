@@ -100,7 +100,7 @@ class LegacySkillKeywordProofTest {
             "Apply 3 Rupture Protection", "Gain 3 [BurstProtection]")) {
             assertNull(original,LegacySkillKeywordProof.restore(base.copy(source=original)))
         }
-        assertNull(LegacySkillKeywordProof.restore(base.copy(stableId="@passive:2050211",source="Gain 3 Protection")))
+        assertNull(LegacySkillKeywordProof.restore(base.copy(stableId="@passive:3050211",source="Gain 3 Protection")))
         assertNull(LegacySkillKeywordProof.restore(base.copy(source="Gain 3 Protection",translation="获得3层突刺守护 ")))
         assertNull(LegacySkillKeywordProof.restore(base.copy(source="Protection appears here\nSomething else",
             translation="别的内容\n使自身获得3层守护 ")))
@@ -164,5 +164,67 @@ class LegacySkillKeywordProofTest {
         assertNull(LegacySkillKeywordProof.proveLiveOriginal(id,"[OnSucceedAttackHead] Gain 2 Protection this turn",zh))
         assertNull(LegacySkillKeywordProof.proveLiveOriginal("@unscoped:2050111","Gain 2 Protection next turn",zh))
         assertNull(LegacySkillKeywordProof.proveLiveOriginal(scope,en,zero))
+    }
+
+    @Test fun restoresFaustOffenseAndPowerDownInAllOriginalLocales() {
+        val examples = listOf(
+            listOf("@skill:1020102/level:2/coin:1/text:0", "攻击等级降低", "AttackDown", "3",
+                "Inflict 3 Offense Level Down next turn", "次のターンに攻撃レベル減少 3を付与", "다음 턴에 공격 레벨 감소 3 부여"),
+            listOf("@skill:1020103/level:3/coin:1/text:0", "虚弱", "Reduction", "1",
+                "Inflict 1 Attack Power Down next turn", "次のターンに攻撃威力減少 1を付与", "다음 턴에 공격 위력 감소 1 부여")
+        )
+        for (example in examples) {
+            val (scope, alias, id, amount) = example
+            val raw = "[OnSucceedAttack] 下回合对目标施加" + amount + "层" + alias + " "
+            val expected = raw.replace(alias, "[$id]")
+            for (clause in example.drop(4)) {
+                val source = "[OnSucceedAttack] $clause"
+                val row = TranslationIndexRecord("Skills.json", "", "desc", source, raw, scope)
+                assertEquals(expected, LegacySkillKeywordProof.restore(row))
+                assertEquals(expected, LegacySkillKeywordProof.proveLiveOriginal(scope, source, raw))
+                assertNull(LegacySkillKeywordProof.restore(row.copy(source = source.replace(amount, "0"))))
+            }
+        }
+    }
+
+    @Test fun restoresOriginalProvenIdentityAndEgoPassivesInPlayerTables() {
+        val cases = listOf(
+            listOf("Passives.json", "1020121",
+                "1 ally with the highest Max HP inflicts 2 Offense Level Down with attacks at a 25% chance.",
+                "令体力上限最高的1名友方单位的攻击命中时以25%的概率对目标施加2层攻击等级降低 。",
+                "攻击等级降低", "AttackDown"),
+            listOf("Passive_Ego.json", "2050111",
+                "전투 시작 시 자신이 3개 이상의 스킬의 타겟이 되었다면, 보호 3을 얻음",
+                "战斗开始时，若自身被不低于3个技能指定为目标，则使自身获得3层守护 。",
+                "守护", "Protection"),
+            listOf("Passive_Ego.json", "2020111",
+                "When attacking, if the enemy is Staggered, apply +2 SP Heal Efficiency next turn to the 1 ally with the lowest SP (3 times per turn).",
+                "若自身攻击过程中有敌方单位陷入混乱，则使理智值最低的1名友方单位在下回合理智值恢复效率 +2。(每回合最多3次)",
+                "理智值恢复效率", "MentalSystemResultIncrease_Typo"),
+            listOf("Passive_Ego.json", "2020111",
+                "자신의 공격 중 적이 흐트러짐 상태가 되었으면, 정신력이 가장 낮은 아군 1명의 다음 턴 정신력 회복 효율 +2 (턴당 최대 3회)",
+                "若自身攻击过程中有敌方单位陷入混乱，则使理智值最低的1名友方单位在下回合理智值恢复效率 +2。(每回合最多3次)",
+                "理智值恢复效率", "MentalSystemResultIncrease_Typo")
+        )
+        for (parts in cases) {
+            val (table, id, source, raw, alias) = parts
+            val keyword = parts[5]
+            fun json(desc: String) = """{"dataList":[{"id":$id,"desc":"$desc"}]}"""
+            val path = "Localize/en/EN_$table"
+            val scope = "@passive:$id"
+            val expected = raw.replace(alias, "[$keyword]")
+            val proof = LegacyKeywordMarkup(emptyList())
+            val row = TranslationJsonPairer.pair(path, json(source), json(raw)).records.single { it.field == "desc" }
+            assertEquals(scope, row.stableId)
+            assertEquals(expected, LegacySkillKeywordProof.restore(row))
+            assertEquals(expected, LegacySkillKeywordProof.proveLiveOriginal(scope, source, raw))
+            assertTrue(TranslationJsonPairer.merge(path, json(source), json(raw), proof)!!.contains(expected))
+            assertFalse(TranslationJsonPairer.merge("Localize/en/EN_Passives_Enemy.json", json(source), json(raw), proof)!!.contains(expected))
+            val stale = source.replaceFirst(Regex("[0-9]+"), "9")
+            assertNull(LegacySkillKeywordProof.proveLiveOriginal(scope, stale, raw))
+        }
+        val source = "2 allies inflict 1 Offense Level Down at a 25% chance."
+        val raw = "1名友方以25%的概率施加2层攻击等级降低 。"
+        assertNull(LegacySkillKeywordProof.proveLiveOriginal("@passive:1020121", source, raw))
     }
 }

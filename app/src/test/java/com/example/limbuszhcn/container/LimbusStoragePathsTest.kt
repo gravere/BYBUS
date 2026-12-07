@@ -3,9 +3,31 @@ package com.example.limbuszhcn.container
 import com.lody.virtual.helper.compat.LimbusStoragePaths
 import java.io.File
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class LimbusStoragePathsTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    @Test fun javaContextReusesExistingMappedResourcesWhenVisibleDirectoryIsUnreadable() {
+        val visible = File(temp.root, "unreadable")
+        val mapped = temp.newFolder("mapped")
+        val asset = File(mapped, "bundle").apply { writeText("existing resource") }
+        val result = LimbusStoragePaths.javaContextDirectory(false, visible, mapped)
+        assertEquals(mapped, result)
+        assertEquals("existing resource", File(result, "bundle").readText())
+        assertFalse(visible.exists())
+        assertTrue(asset.isFile)
+    }
+
+    @Test fun wrappedContextHonorsProcessFallbackAndKeepsWorkingAliasOtherwise() {
+        val visible = temp.newFolder("visible")
+        val mapped = temp.newFolder("mapped")
+        assertEquals(mapped, LimbusStoragePaths.javaContextDirectory(true, visible, mapped))
+        assertEquals(visible, LimbusStoragePaths.javaContextDirectory(false, visible, mapped))
+    }
+
     @Test fun javaIoMappingIsLimitedToTheExactVirtualGamePackage() {
         assertTrue(LimbusStoragePaths.isGamePath("/data/user/0/com.ProjectMoon.LimbusCompany"))
         assertTrue(LimbusStoragePaths.isGamePath("/storage/emulated/0/Android/data/com.ProjectMoon.LimbusCompany/files/a"))

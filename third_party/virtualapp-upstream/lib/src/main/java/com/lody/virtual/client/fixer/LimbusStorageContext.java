@@ -5,7 +5,6 @@ import android.content.ContextWrapper;
 
 import com.lody.virtual.client.NativeEngine;
 import com.lody.virtual.client.VClient;
-import com.lody.virtual.helper.compat.ContainerAbiCompat;
 import com.lody.virtual.helper.compat.LimbusStoragePaths;
 
 import java.io.File;
@@ -14,20 +13,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Own the guest's external directory creation instead of asking system storage to create a foreign app's path. */
 public final class LimbusStorageContext extends ContextWrapper {
-    private static final String GAME = "com.ProjectMoon.LimbusCompany";
     private static final AtomicBoolean failureReported = new AtomicBoolean();
-    private final boolean physicalPaths;
 
-    private LimbusStorageContext(Context base, boolean physicalPaths) {
+    private LimbusStorageContext(Context base) {
         super(base);
-        this.physicalPaths = physicalPaths;
     }
 
-    public static Context wrap(Context base, String guestPackage, String[] platformAbis) {
-        if (base == null || base instanceof LimbusStorageContext || !GAME.equals(guestPackage)) return base;
+    public static Context wrap(Context base, String guestPackage) {
+        if (base == null || base instanceof LimbusStorageContext || !LimbusStoragePaths.GAME.equals(guestPackage)) return base;
         // Derived ContextImpl instances also need their internal files/preferences paths restored.
-        VClient.get().applyLimbusVisibleContextDirs(base, GAME);
-        return new LimbusStorageContext(base, ContainerAbiCompat.requiresHostContextPaths(platformAbis));
+        VClient.get().applyLimbusVisibleContextDirs(base, guestPackage);
+        return new LimbusStorageContext(base);
     }
 
     private File directory(String area, String child, String type) {
@@ -44,11 +40,13 @@ public final class LimbusStorageContext extends ContextWrapper {
                     throw new IllegalArgumentException("External storage type escapes its directory");
             } catch (IOException e) { return unavailable("path_unavailable"); }
         }
-        if (!directory.isDirectory() && !directory.mkdirs()) return unavailable("create_failed");
-        if (physicalPaths) return directory;
-        // Keep the established game-visible path on ARM; its libc maps reads/writes to the same directory.
+        if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory())
+            return unavailable("create_failed");
+        // Keep ContextImpl and its wrapper on the same route. A visible directory can be
+        // reachable through native stat but not through File.isDirectory on some ROMs.
         File visibleRoot = child == null ? new File(visible) : new File(visible, child);
-        return type == null || type.isEmpty() ? visibleRoot : new File(visibleRoot, type);
+        File visibleDirectory = type == null || type.isEmpty() ? visibleRoot : new File(visibleRoot, type);
+        return LimbusStoragePaths.javaContextDirectory(VClient.isLimbusJavaStorageFallback(), visibleDirectory, directory);
     }
 
     private static File unavailable(String reason) {

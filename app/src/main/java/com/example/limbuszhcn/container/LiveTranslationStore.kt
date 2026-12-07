@@ -89,9 +89,9 @@ internal class LiveTranslationStore(private val cache: Path) {
         require(Files.size(descriptor) in 1..4_000_000 && Files.isRegularFile(fonts))
         val json = JSONObject(descriptor.readText(Charsets.UTF_8))
         val revision = json.getInt("schema")
-        // v10 has exactly the same wire format. It remains usable until its
-        // replacement is ready, but prepare() never treats its proofs as current.
-        require(revision == SCHEMA || revision == COMPATIBLE_PREVIOUS_SCHEMA)
+        // Older catalogues share the wire shape and remain usable until the
+        // current proof catalogue is rebuilt from the same verified release.
+        require(revision in OLDEST_COMPATIBLE_SCHEMA..SCHEMA)
         val array = json.getJSONArray("entries")
         require(array.length() in 1..5000)
         val entries = (0 until array.length()).map { index -> array.getJSONObject(index).let {
@@ -119,8 +119,8 @@ internal class LiveTranslationStore(private val cache: Path) {
     companion object {
         // Covers typed model proof semantics as well as the wire shape. Existing
         // release files otherwise legitimately reuse a catalogue with old proofs.
-        private const val SCHEMA = 11
-        private const val COMPATIBLE_PREVIOUS_SCHEMA = 10
+        private const val SCHEMA = 12
+        private const val OLDEST_COMPATIBLE_SCHEMA = 10
         const val MAX_JSON_BYTES = 16L * 1024 * 1024
         private val SHA = Regex("[0-9a-f]{64}")
         private fun validKey(key: String): Boolean = key.startsWith("jp/") && key.length <= 512 &&

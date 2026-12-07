@@ -11,11 +11,18 @@ inline bool description(const char *field) {
     return f=="desc"||f=="description"||f=="simpleDesc"||f=="rawDesc"||f=="behaveDesc"||
         f=="eventDesc"||f=="subDesc"||f=="successDesc"||f=="failureDesc";
 }
+// A passive can only acquire scope through a verified TextData_Passive model
+// and a matching released record. Reject foreign IDs before entering the proof.
+inline bool status_model_scope(const std::string &id) {
+    if (id.compare(0,7,"@skill:")==0) return true;
+    return id.size()==16 && id.compare(0,9,"@passive:")==0 &&
+        (id[9]=='1'||id[9]=='2') && id.find_first_not_of("0123456789",9)==std::string::npos;
+}
 // The live JVM pairer has already proved this exact enriched leaf against the
 // current original resource. A raw leaf or a different scope is never upgraded here.
 template<class Table>
 bool is_proved_live_skill(const std::string &id,const char *field,const std::string &source,const Table &models) {
-    if (!field || std::string(field)!="desc" || id.compare(0,7,"@skill:")!=0 ||
+    if (!field || std::string(field)!="desc" || !status_model_scope(id) ||
         source.empty() || source.size()>256) return false;
     const auto witness=models.find("@legacy-skill-proof:"+id+'\x1f'+field);
     return witness!=models.end() && witness->second==source;
@@ -26,7 +33,7 @@ bool is_proved_live_skill(const std::string &id,const char *field,const std::str
 template<class Table>
 std::string expected_live_original(const std::string &id, const char *field,
         const std::string &source, const std::string &model, const Table &models) {
-    if (!field || std::string(field)!="desc" || id.compare(0,7,"@skill:")!=0 ||
+    if (!field || std::string(field)!="desc" || !status_model_scope(id) ||
         id.size()>256 || source.empty() || source.size()>256 ||
         model.empty() || model.size()>256 || source==model) return {};
     const auto scope=id+'\x1f'+field;
@@ -46,7 +53,7 @@ inline bool matches_live_original(const std::string &candidate, const std::strin
 template<class Contexts, class Models>
 std::string proved_skill_pair(const std::string &id,const char *field,const std::string &source,
                               const Contexts &contexts,const Models &models,bool live) {
-    if (!field || std::string(field)!="desc" || id.compare(0,7,"@skill:")!=0 ||
+    if (!field || std::string(field)!="desc" || !status_model_scope(id) ||
         source.empty() || source.size()>256) return {};
     const auto scope=id+'\x1f'+field;
     auto exact=contexts.find("@legacy-skill-paired:"+scope+'\x1f'+source);

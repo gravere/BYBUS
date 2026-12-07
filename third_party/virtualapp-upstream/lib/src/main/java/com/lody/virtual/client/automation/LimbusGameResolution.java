@@ -41,7 +41,7 @@ public final class LimbusGameResolution {
     private static volatile long epoch,settleUntil;
     private static Window.Callback inputWrapper,inputOriginal;
     private static final ThreadLocal<MotionEvent> physicalInput=new ThreadLocal<>();
-    private static Matrix gestureMap;
+    private static Matrix manualGestureMap,automaticGestureMap;
     private static long gestureAt,lastGestureReport;
     private static int gestureMoves;
     private static boolean gestureMapped,gestureHandled;
@@ -144,13 +144,16 @@ public final class LimbusGameResolution {
     public static MotionEvent physicalInput(MotionEvent event) {
         MotionEvent original=physicalInput.get();return original==null?event:original;
     }
-    static MotionEvent mapInput(MotionEvent event) {
-        if(physicalInput.get()!=null)return null;
+    private static void setGestureMap(boolean automatic,Matrix matrix) {
+        if(automatic)automaticGestureMap=matrix;
+        else manualGestureMap=matrix;
+    }
+    private static MotionEvent mapInput(MotionEvent event,boolean automatic) {
         final int action=event.getActionMasked();
-        if(action==MotionEvent.ACTION_DOWN)gestureMap=null;
+        if(action==MotionEvent.ACTION_DOWN)setGestureMap(automatic,null);
         else {
-            Matrix mapping=gestureMap;
-            if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)gestureMap=null;
+            Matrix mapping=automatic?automaticGestureMap:manualGestureMap;
+            if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)setGestureMap(automatic,null);
             if(mapping==null)return null;
             MotionEvent copy=MotionEvent.obtain(event);copy.transform(mapping);return copy;
         }
@@ -165,7 +168,7 @@ public final class LimbusGameResolution {
         float sx=LimbusResolutionPolicy.inputScale(frame.width(),baseW),sy=LimbusResolutionPolicy.inputScale(frame.height(),baseH);
         if(sx==1f&&sy==1f)return null;
         Matrix matrix=new Matrix();matrix.setScale(sx,sy,location[0],location[1]);
-        gestureMap=matrix;
+        setGestureMap(automatic,matrix);
         MotionEvent copy=MotionEvent.obtain(event);copy.transform(matrix);return copy;
     }
     private static void recordInput(MotionEvent event,boolean mapped,boolean handled) {
@@ -200,7 +203,8 @@ public final class LimbusGameResolution {
         inputWrapper=(Window.Callback)java.lang.reflect.Proxy.newProxyInstance(Window.Callback.class.getClassLoader(),new Class<?>[]{Window.Callback.class},(proxy,method,args)->{
             MotionEvent mapped=null,physical=null;
             if(method.getName().equals("dispatchTouchEvent")&&args!=null&&args.length==1&&args[0] instanceof MotionEvent) {
-                physical=(MotionEvent)args[0];mapped=mapInput(physical);
+                physical=(MotionEvent)args[0];
+                if(physicalInput.get()==null)mapped=mapInput(physical,false);
                 if(mapped!=null){args=args.clone();args[0]=mapped;physicalInput.set(physical);}
             }
             try{
@@ -214,10 +218,16 @@ public final class LimbusGameResolution {
         activity.getWindow().setCallback(inputWrapper);
     }
     static boolean dispatch(Activity a,android.app.Presentation presentation,MotionEvent event) {
-        MotionEvent mapped=mapInput(event);
-        if(mapped!=null)physicalInput.set(event);
+        // Manual DOWN can cancel cruise reentrantly inside the Window callback.
+        // Preserve the original touch while dispatching cancellation to Unity.
+        MotionEvent previous=physicalInput.get();
+        MotionEvent mapped=mapInput(event,true);
+        physicalInput.set(event);
         try{return presentation!=null?presentation.dispatchTouchEvent(mapped==null?event:mapped):a.dispatchTouchEvent(mapped==null?event:mapped);}
-        finally{if(mapped!=null){physicalInput.remove();mapped.recycle();}}
+        finally{
+            if(previous==null)physicalInput.remove();else physicalInput.set(previous);
+            if(mapped!=null)mapped.recycle();
+        }
     }
     private static void stopDiscovery() {
         MAIN.removeCallbacks(BIND);View v=window.get();
@@ -258,7 +268,7 @@ public final class LimbusGameResolution {
     private static void detach() {
         Activity a=owner.get();if(a!=null&&a.getWindow().getCallback()==inputWrapper)a.getWindow().setCallback(inputOriginal);
         inputWrapper=null;inputOriginal=null;
-        gestureMap=null;
+        manualGestureMap=null;automaticGestureMap=null;
         stopDiscovery();
         MAIN.removeCallbacks(APPLY);SurfaceView v=surface.get();if(v!=null){v.removeOnLayoutChangeListener(LAYOUT);v.getHolder().removeCallback(CALLBACK);}
         surface.clear();overridden=false;baselineKnown=false;background=false;originalW=originalH=originalViewW=originalViewH=0;epoch++;

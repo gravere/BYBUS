@@ -150,11 +150,9 @@ internal object ServiceConnectionProbe {
         redirect.invoke(null, "/data/user/0/$game/", internal.path + "/")
         redirect.invoke(null, "/storage/emulated/0/Android/data/$game/", external.path + "/")
         val base = host.createPackageContext(host.packageName, 0)
-        val isolated = com.lody.virtual.client.fixer.LimbusStorageContext.wrap(base, game, android.os.Build.SUPPORTED_ABIS)
-        check(com.lody.virtual.client.fixer.LimbusStorageContext.wrap(base, "other.package", android.os.Build.SUPPORTED_ABIS) === base)
-        val nativeArm = com.lody.virtual.client.fixer.LimbusStorageContext.wrap(base, game, arrayOf("arm64-v8a"))
-        check(nativeArm.getExternalFilesDir(null)!!.path == "/storage/emulated/0/Android/data/$game/files")
-        check(nativeArm.externalCacheDir!!.path == "/storage/emulated/0/Android/data/$game/cache")
+        val isolated = com.lody.virtual.client.fixer.LimbusStorageContext.wrap(base, game)
+        check(com.lody.virtual.client.fixer.LimbusStorageContext.wrap(base, "other.package") === base)
+        check(com.lody.virtual.client.VClient.isLimbusJavaStorageFallback())
         val dirs = listOf(isolated.filesDir, isolated.cacheDir, isolated.codeCacheDir,
             isolated.noBackupFilesDir, requireNotNull(isolated.getExternalFilesDir(null)),
             requireNotNull(isolated.externalCacheDir))

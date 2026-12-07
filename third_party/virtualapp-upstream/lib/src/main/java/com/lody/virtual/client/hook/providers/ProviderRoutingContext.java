@@ -25,7 +25,7 @@ public final class ProviderRoutingContext extends ContextWrapper {
     ProviderRoutingContext(Context base, Context transport, int physicalUser,
                            RoutedContentResolver.Router router, String guestPackage) {
         super(com.lody.virtual.client.fixer.LimbusStorageContext.wrap(base,
-                guestPackage, android.os.Build.SUPPORTED_ABIS));
+                guestPackage));
         this.transport = transport;
         this.physicalUser = physicalUser;
         this.router = router;

@@ -57,6 +57,26 @@ int main() {
     paired.erase(pairedKey);
     paired.emplace(scope+'\x1f'+"desc"+'\x1f'+original,enriched);
     assert(proved_skill_pair(scope,"desc",original,paired,models,false).empty());
+
+    {
+        const std::string id="@passive:2020111";
+        const auto key=id+'\x1f'+"desc";
+        const std::string source="apply +2 SP Heal Efficiency next turn";
+        const std::string raw="next turn raw";
+        const std::string expected="next turn [MentalSystemResultIncrease_Typo]";
+        models[key]=raw;
+        models["@legacy-skill-proof:"+key]=expected;
+        paired["@legacy-skill-paired:"+key+'\x1f'+source]=expected;
+        assert(expected_live_original(id,"desc",source,raw,models)==expected);
+        assert(is_proved_live_skill(id,"desc",expected,models));
+        assert(!is_proved_live_skill(id,"desc",raw,models));
+        assert(expected_live_original("@passive:3020111","desc",source,raw,models).empty());
+        assert(expected_live_original(id,"name",source,raw,models).empty());
+        assert(expected_live_original(id,"desc",source,expected,models).empty());
+        assert(proved_skill_pair(id,"desc",source,paired,models,true)==expected);
+        models["@legacy-skill-proof:"+key]="stale marker";
+        assert(proved_skill_pair(id,"desc",source,paired,models,true).empty());
+    }
     auto parse=[](const std::u16string &s,bool debit,int32_t &value){return limbus_observation_number::parse(reinterpret_cast<const uint16_t*>(s.data()),s.size(),debit,value);};
     int32_t value;
     assert(parse(u"<sprite name=\"Starlight\"> 2,562",false,value)&&value==2562);
