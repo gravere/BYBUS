@@ -17,6 +17,61 @@ class Cruise194Test {
         JSONObject().put("models",JSONArray(models.toList())))
     private val strategy=MirrorStrategy(startBuffs=listOf(100))
 
+    private fun grace(id:Int,cost:Int?,control:Int,selected:Boolean=false)=JSONObject()
+        .put("type","MirrorDungeonStartBuffCardUI").put("instance",-100-control)
+        .put("key","mirror_dungeon_5_buffs_title_$id").put("select",control).put("selected",selected)
+        .apply{if(cost!=null)put("cost",cost)}
+    private val three=MirrorStrategy(startBuffs=listOf(103,100,105))
+
+    @Test fun affordableThreeAreAllSelectedInConfiguredOrderAndReadBack() {
+        val s=state()
+        val panel=panel().put("points",60).put("spent",0).put("starlightCost",-60).put("confirm",4)
+        val a=grace(100,10,1);val b=grace(103,20,2);val c=grace(105,30,3)
+        fun now(t:Long)=CruiseStartBuffs.next(s,frame(panel,a,b,c),three,t)
+        assertEquals(2,now(3000)?.control?.id)
+        b.put("selected",true);panel.put("spent",20)
+        assertEquals(1,now(4000)?.control?.id)
+        a.put("selected",true);panel.put("spent",30)
+        assertEquals(3,now(5000)?.control?.id)
+        c.put("selected",true);panel.put("spent",60).put("starlightCost",0)
+        assertEquals("plan_start_buffs_review",now(6000)?.purpose)
+        panel.put("purchaseConfirm",5).put("convertRemainingPoints",false)
+            .put("quotePoints",60).put("quoteSpent",60).put("quoteStarlightCost",0)
+        assertEquals("plan_start_buffs_confirm",now(7000)?.purpose)
+        assertEquals(3,s.getJSONObject("startBuffObservation").getInt("configuredCount"))
+    }
+
+    @Test fun notEnoughPointsNeverConfirmsAConfiguredSubsetOrUsesStoredStarlight() {
+        val s=state()
+        val p=panel().put("points",60).put("spent",60).put("starlightCost",0).put("chargeToggle",5)
+        val f=frame(p,grace(100,20,1,true),grace(103,40,2,true),grace(105,40,3))
+        assertNull(CruiseStartBuffs.next(s,f,three,3000))
+        assertEquals("paused",s.getString("status"));assertFalse(s.has("startBuffConfirm"))
+        val quote=s.getJSONObject("startBuffObservation")
+        assertEquals(100,quote.getInt("configuredCost"));assertEquals(2,quote.getInt("selectedCount"))
+        assertEquals("insufficientFreePoints",quote.getString("decision"))
+        val stats=CruiseDiagnostics.snapshot(s,null,null,null,3000).getJSONObject("openingGrace")
+        assertEquals(60,stats.getInt("points"));assertEquals(3,stats.getInt("configuredCount"))
+        assertEquals(100,stats.getInt("configuredCost"));assertFalse(stats.has("instance"))
+    }
+
+    @Test fun zeroCostAndEmptySelectionAreDifferentFromAnUnknownCost() {
+        val p=panel().put("points",0).put("spent",0).put("starlightCost",0).put("confirm",4)
+        val a=grace(103,null,1)
+        val s=state()
+        assertNull(CruiseStartBuffs.next(s,frame(p,a),MirrorStrategy(startBuffs=listOf(103)),3000))
+        assertEquals("running",s.getString("status"));assertFalse(s.has("startBuffConfirm"))
+        assertEquals("awaitingCost",s.getJSONObject("startBuffObservation").getString("decision"))
+        a.put("cost",0)
+        assertEquals(1,CruiseStartBuffs.next(s,frame(p,a),MirrorStrategy(startBuffs=listOf(103)),4000)?.control?.id)
+        a.put("selected",true)
+        assertEquals("plan_start_buffs_review",CruiseStartBuffs.next(s,frame(p,a),MirrorStrategy(startBuffs=listOf(103)),5000)?.purpose)
+        val empty=MirrorStrategy(startBuffs=emptyList())
+        assertEquals(1,CruiseStartBuffs.next(state(),frame(p,a),empty,6000)?.control?.id)
+        a.put("selected",false).remove("cost")
+        assertEquals("plan_start_buffs_review",CruiseStartBuffs.next(state(),frame(p,a),empty,7000)?.purpose)
+    }
+
     @Test fun clearedQuoteDuringExitWaitsThenAdvancesToGiftSelection() {
         val s=state();val p=panel();val c=card()
         assertEquals("plan_start_buffs_review",CruiseStartBuffs.next(s,frame(p,c),strategy,3000)?.purpose)

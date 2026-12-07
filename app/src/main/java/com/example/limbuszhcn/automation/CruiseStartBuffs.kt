@@ -41,23 +41,45 @@ internal object CruiseStartBuffs {
             panel.getInt("starlightCost") !in -points..0)
             return CruisePlanRunner.stop(s,"开局恩惠需要额外星芒，未确认")
         val cards=CruisePlanRunner.data(f,"MirrorDungeonStartBuffCardUI")
-        if(cards.isEmpty()||cards.size>30||cards.any{!it.has("selected")||it.optInt("cost",-1)<0})
+        if(cards.isEmpty()||cards.size>30||cards.any{!it.has("selected")||it.optInt("instance")==0}||
+            cards.map{it.optInt("instance")}.distinct().size!=cards.size)
             return CruisePlanRunner.waitOrPause(s,now,"等待开局恩惠选项")
         val byKey=cards.groupBy{it.optString("key")}
-        val wanted=mutableSetOf<Int>();var budget=points
-        for(id in strategy.startBuffs) {
-            val card=byKey["mirror_dungeon_5_buffs_title_$id"]?.singleOrNull()
+        val wantedCards=strategy.startBuffs.map { id ->
+            byKey["mirror_dungeon_5_buffs_title_$id"]?.singleOrNull()
                 ?:return CruisePlanRunner.stop(s,"当前恩惠目录已变化，请调整开局选择")
-            val cost=card.getInt("cost")
-            if(cost<=budget){wanted+=card.getInt("instance");budget-=cost}
         }
-        val signature=cards.joinToString{ "${it.optInt("instance")}:${it.optBoolean("selected")}:${it.optInt("cost")}" }
+        val evidence=s.getJSONObject("startBuffObservation")
+        evidence.put("configuredCount",wantedCards.size).put("selectedCount",cards.count{it.optBoolean("selected")})
+        val costs=wantedCards.map{it.optInt("cost",-1)}
+        if(costs.any{it<0}) {
+            evidence.put("decision","awaitingCost")
+            return CruisePlanRunner.waitOrPause(s,now,"等待已配置恩惠的点数")
+        }
+        val total=costs.sumOf(Int::toLong)
+        evidence.put("configuredCost",total)
+        // Configured cards are an exact request, not a list to silently truncate.
+        // The roster budget is a hard limit; do not enable the account currency toggle.
+        if(total>points) {
+            evidence.put("decision","insufficientFreePoints")
+            return CruisePlanRunner.stop(s,
+                "配置的 ${wantedCards.size} 项开局恩惠需 $total 点，编队仅有 $points 点，还差 ${total-points} 点。请调整编队或手动选择。")
+        }
+        val wanted=wantedCards.mapTo(HashSet()){it.getInt("instance")}
+        val signature=cards.joinToString{ "${it.optInt("instance")}:${it.optBoolean("selected")}:${it.optInt("cost",-1)}" }
         if(s.optString("startBuffSelection")!=signature){s.put("startBuffSelection",signature);s.remove("planNavigation")}
         val change=cards.firstOrNull{it.getBoolean("selected")&&it.optInt("instance") !in wanted}
-            ?:cards.firstOrNull{!it.getBoolean("selected")&&it.optInt("instance") in wanted}
-        if(change!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,change,"select"),"选择开局恩惠",now)
-        if(spent!=points-budget||!panel.optBoolean("purchasable"))
+            ?:wantedCards.firstOrNull{!it.getBoolean("selected")}
+        if(change!=null) {
+            evidence.put("decision","adjustingSelection")
+            if(confirm!=null)return CruisePlanRunner.stop(s,"开局恩惠选择发生变化，请先取消确认")
+            return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,change,"select"),"选择开局恩惠",now)
+        }
+        if(spent.toLong()!=total||!panel.optBoolean("purchasable")) {
+            evidence.put("decision","awaitingGameQuote")
             return CruisePlanRunner.waitOrPause(s,now,"核对开局恩惠点数")
+        }
+        evidence.put("decision","exactSelection")
         if(confirm!=null) {
             if(!panel.has("convertRemainingPoints"))return CruisePlanRunner.waitOrPause(s,now,"核对星光兑换设置")
             if(panel.getBoolean("convertRemainingPoints")!=strategy.convertRemainingPoints)

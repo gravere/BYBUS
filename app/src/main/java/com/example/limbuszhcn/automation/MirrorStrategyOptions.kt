@@ -42,7 +42,7 @@ import com.example.limbuszhcn.DetailDisclosure
         ToggleOption("开局暂停，手动选择",value.manualStartBuffs,editable){onChange(value.copy(manualStartBuffs=it))}
         if(!value.manualStartBuffs) {
             ToggleOption("剩余星光兑换经费",value.convertRemainingPoints,editable){onChange(value.copy(convertRemainingPoints=it))}
-            Text("按选择顺序使用编队点数，不额外消耗星芒。",style=MaterialTheme.typography.bodyMedium)
+            Text("按选择顺序选齐已配置恩惠。编队点数不足会暂停，不额外消耗星芒。",style=MaterialTheme.typography.bodyMedium)
             FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 CruiseStartBuffs.names.forEach{(id,name)->
                     val at=value.startBuffs.indexOf(id)
