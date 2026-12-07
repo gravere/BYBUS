@@ -5,6 +5,9 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.util.IdentityHashMap
 
+private typealias SkillMergeEvidence = (TranslationIndexRecord, String) -> Unit
+private typealias DisplayEdit = (LegacyKeywordMarkup?, SkillMergeEvidence?) -> Unit
+
 /** Pure pairing policy: no filesystem, Android lifecycle or activation side effects. */
 internal object TranslationJsonPairer {
     data class Result(val records: List<TranslationIndexRecord>, val sourceFields: Int, val matchedFields: Int) {
@@ -25,16 +28,32 @@ internal object TranslationJsonPairer {
     }
 
     /** Merge only the display leaves accepted by the exact same identity policy as the index. */
-    fun merge(path: String, originalJson: String, translationJson: String, keywords: LegacyKeywordMarkup? = null): String? {
+    fun merge(path: String, originalJson: String, translationJson: String, keywords: LegacyKeywordMarkup? = null,
+              onEnrichedSkill: ((TranslationIndexRecord, String) -> Unit)? = null): String? {
         val original = parse(originalJson)
         val decoded = TranslationSnapshot.decode(parse(translationJson))
         val translation = decoded.document
         val records = mutableListOf<TranslationIndexRecord>()
-        val edits = mutableListOf<(LegacyKeywordMarkup?) -> Unit>()
+        val edits = mutableListOf<DisplayEdit>()
         collect(original, translation, path, "$", records, 0, edits = edits,
             snapshots = TranslationSnapshot.bind(originalJson, original, decoded))
-        edits.forEach { it(keywords) }
-        return if (records.any { it.source != it.translation }) original.toString() else null
+        if (records.none { it.source != it.translation }) return null
+        val enriched = mutableListOf<Pair<TranslationIndexRecord, String>>()
+        val capture: SkillMergeEvidence? = if (keywords == null || onEnrichedSkill == null) null else {
+            val scopes = records.asSequence().filter { row ->
+                row.field == "desc" && row.stableId?.let { it.startsWith("@skill:") || it.startsWith("@passive:") } == true
+            }.groupingBy { it.stableId }.eachCount()
+            val evidence: SkillMergeEvidence = { row, output ->
+                // A repeated scope is not proof that we identified one exact model leaf.
+                if (row.field == "desc" && scopes[row.stableId] == 1 && row.source != row.translation &&
+                    output != row.translation && output != row.source) enriched += row to output
+            }
+            evidence
+        }
+        edits.forEach { it(keywords, capture) }
+        val result = original.toString()
+        enriched.forEach { (row, output) -> onEnrichedSkill?.invoke(row, output) }
+        return result
     }
 
     /** Supplement jobs need exact coverage even when a translated name equals the original. */
@@ -45,12 +64,12 @@ internal object TranslationJsonPairer {
     fun mergeWithCoverage(path: String, originalJson: String, translationJson: String): CoveredMerge {
         val original = parse(originalJson)
         val matched = java.util.IdentityHashMap<Any, MutableSet<String>>()
-        val edits = mutableListOf<(LegacyKeywordMarkup?) -> Unit>()
+        val edits = mutableListOf<DisplayEdit>()
         val decoded = TranslationSnapshot.decode(parse(translationJson))
         collect(original, decoded.document, path, "$", mutableListOf(), 0, edits = edits,
             onMatched = { parent, field -> matched.getOrPut(parent) { mutableSetOf() }.add(field) },
             snapshots = TranslationSnapshot.bind(originalJson, original, decoded))
-        edits.forEach { it(null) }
+        edits.forEach { it(null, null) }
         return CoveredMerge(original, matched)
     }
 
@@ -121,7 +140,7 @@ internal object TranslationJsonPairer {
                         records: MutableList<TranslationIndexRecord>, depth: Int,
                         displayArray: String? = null, arrayOwnerId: String? = null,
                         skillContext: String? = null, skillRelation: String? = null,
-                        objectScope: String? = null, edits: MutableList<(LegacyKeywordMarkup?) -> Unit>? = null,
+                        objectScope: String? = null, edits: MutableList<DisplayEdit>? = null,
                         onMatched: ((Any, String) -> Unit)? = null,
                         snapshots: IdentityHashMap<Any, Any>? = null,
                         singleCoinDescription: Boolean = false) {
@@ -182,8 +201,10 @@ internal object TranslationJsonPairer {
                         TranslationTextPolicy.isUsableDisplayText(source) && TranslationTextPolicy.isUsableDisplayText(target)) {
                         val record = TranslationIndexRecord(path, objectContext, field, source, target, stableId, singleCoinDescription)
                         records += record
-                        edits?.add { keywords ->
-                            original.put(field, keywords?.restoreLive(record) ?: target)
+                        edits?.add { keywords, onEnrichedSkill ->
+                            val output = keywords?.restoreLive(record) ?: target
+                            original.put(field, output)
+                            if (output != target) onEnrichedSkill?.invoke(record, output)
                         }
                         onMatched?.invoke(original, field)
                     } else if (source is JSONObject || source is JSONArray) {
@@ -206,7 +227,7 @@ internal object TranslationJsonPairer {
                             TranslationTextPolicy.isUsableDisplayText(target)) {
                             records += TranslationIndexRecord(path, "$context[$index]", displayArray,
                                 source, target, arrayOwnerId)
-                            edits?.add { _ -> original.put(index, target) }
+                            edits?.add { _, _ -> original.put(index, target) }
                             onMatched?.invoke(original, index.toString())
                         }
                     }
@@ -256,7 +277,7 @@ internal object TranslationJsonPairer {
 
     private fun collectGiftAbilities(original: JSONArray, translated: JSONArray, path: String,
                                      context: String, records: MutableList<TranslationIndexRecord>,
-                                     depth: Int, parent: String, edits: MutableList<(LegacyKeywordMarkup?) -> Unit>?,
+                                     depth: Int, parent: String, edits: MutableList<DisplayEdit>?,
                                      onMatched: ((Any, String) -> Unit)?, snapshots: IdentityHashMap<Any, Any>?) {
         fun groups(array: JSONArray) = (0 until array.length()).mapNotNull { index ->
             array.optJSONObject(index)?.let { row ->
@@ -321,7 +342,7 @@ internal object TranslationJsonPairer {
 
     private fun collectTableChildren(original: JSONArray, translated: JSONArray, path: String,
                                      context: String, records: MutableList<TranslationIndexRecord>,
-                                     depth: Int, parent: String, identityField: String?, edits: MutableList<(LegacyKeywordMarkup?) -> Unit>?,
+                                     depth: Int, parent: String, identityField: String?, edits: MutableList<DisplayEdit>?,
                                      onMatched: ((Any, String) -> Unit)?, snapshots: IdentityHashMap<Any, Any>?) {
         if (identityField == null && original.length() != translated.length()) return
         fun identities(array: JSONArray) = (0 until array.length()).mapNotNull { index ->

@@ -47,6 +47,8 @@ public abstract class SettingConfig {
 
     public String proveLimbusSkillOriginal(String scope, String original, String released) { return null; }
 
+    public boolean isFreshLimbusSkillMerge(String scope, String merged, String released) { return false; }
+
     public void onLimbusTextLanguage(String language) { }
 
     /** Null on stable builds. A private host directory, never supplied by the guest app. */

@@ -321,6 +321,10 @@ public class NativeEngine {
         return VirtualCore.getConfig().proveLimbusSkillOriginal(scope, original, released);
     }
 
+    public static boolean isFreshLimbusSkillMerge(String scope, String merged, String released) {
+        return VirtualCore.getConfig().isFreshLimbusSkillMerge(scope, merged, released);
+    }
+
     @Keep
     public static String translateLimbusNotice(String language, String original) {
         if (!"com.ProjectMoon.LimbusCompany".equals(VClient.get().getCurrentPackage())) return null;

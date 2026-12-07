@@ -119,7 +119,7 @@ internal class LiveTranslationStore(private val cache: Path) {
     companion object {
         // Covers typed model proof semantics as well as the wire shape. Existing
         // release files otherwise legitimately reuse a catalogue with old proofs.
-        private const val SCHEMA = 15
+        private const val SCHEMA = 16
         private const val OLDEST_COMPATIBLE_SCHEMA = 10
         const val MAX_JSON_BYTES = 16L * 1024 * 1024
         private val SHA = Regex("[0-9a-f]{64}")
@@ -177,6 +177,7 @@ internal class LiveResourceTranslator(private val cache: Path, snapshot: LiveTra
         .mapNotNull { (name, rows) -> rows.singleOrNull()?.let { name to it } }.toMap()
     private data class Cached(val sourceHash: String, val merged: String?, val bytes: Int)
     private val results = LinkedHashMap<String, Cached>(16, .75f, true)
+    private val skillMerges = FreshSkillMerges()
     private var bytes = 0
     private val keywords by lazy {
         LegacyKeywordMarkup(entries.values.filter {
@@ -202,7 +203,8 @@ internal class LiveResourceTranslator(private val cache: Path, snapshot: LiveTra
         require(file.startsWith(cache.resolve("patch-cache").toRealPath()) && Files.size(file) == entry.size)
         val data = Files.readAllBytes(file)
         require(digest(data) == entry.hash) { "运行时汉化文件校验失败" }
-        val merged = TranslationJsonPairer.merge("Localize/${entry.key}", original, data.toString(Charsets.UTF_8), keywords)
+        val merged = TranslationJsonPairer.merge("Localize/${entry.key}", original, data.toString(Charsets.UTF_8), keywords,
+            skillMerges::remember)
         val cost = (merged?.length ?: 0) * 2 + 256
         results.remove(entry.key)?.let { bytes -= it.bytes }
         if (cost <= CACHE_BYTES) {
@@ -213,6 +215,10 @@ internal class LiveResourceTranslator(private val cache: Path, snapshot: LiveTra
         }
         return merged
     }
+
+    @Synchronized
+    fun isFreshSkillMerge(scope: String, currentModelInput: String, released: String): Boolean =
+        skillMerges.contains(scope, currentModelInput, released)
 
     private fun resolve(resource: String): LiveTranslationStore.Entry? {
         val basename = resource.substringAfterLast('/').removeSuffix(".json")
@@ -250,4 +256,28 @@ internal class LiveResourceTranslator(private val cache: Path, snapshot: LiveTra
 
     private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).toLowerHex()
     companion object { private const val CACHE_BYTES = 4 * 1024 * 1024 }
+}
+
+/** Ephemeral exact evidence from the current live resource snapshot, never persisted or read from an index. */
+internal class FreshSkillMerges(private val capacity: Int = 4096) {
+    private data class Key(val scope: String, val raw: String)
+    private val results = object : LinkedHashMap<Key, String?>(16, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, String?>): Boolean = size > capacity
+    }
+
+    fun remember(row: TranslationIndexRecord, enriched: String) {
+        val scope = row.stableId ?: return
+        if (row.field != "desc" || scope.length !in 1..256 || row.source == row.translation ||
+            row.source == enriched || row.translation == enriched ||
+            row.translation.toByteArray(Charsets.UTF_8).size !in 1..1024 ||
+            enriched.toByteArray(Charsets.UTF_8).size !in 1..1024) return
+        val key = Key(scope, row.translation)
+        val existing = results[key]
+        if (!results.containsKey(key)) results[key] = enriched
+        else if (existing != enriched) results[key] = null
+    }
+
+    fun contains(scope: String, currentModelInput: String, released: String): Boolean =
+        currentModelInput.isNotEmpty() && currentModelInput != released &&
+            results[Key(scope, released)] == currentModelInput
 }

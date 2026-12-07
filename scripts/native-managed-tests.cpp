@@ -65,6 +65,13 @@ bool ensure_tmp_font() { return font_ready; }
 
 // Generated from the current runtime, not a separate implementation of the algorithm.
 void append_native_metadata(const char *, const char *line);
+std::string prove_live_skill_original(const std::string &, const char *, const std::string &, std::string_view) { return {}; }
+std::string fresh_merge_scope, fresh_merge_source, fresh_merge_release;
+bool is_fresh_live_skill_merge(const std::string &scope, const char *field,
+                               const std::string &source, std::string_view released) {
+    return g_live_resources && field && std::string_view(field) == "desc" &&
+        scope == fresh_merge_scope && source == fresh_merge_source && released == fresh_merge_release;
+}
 #include "runtime-translation-under-test.inc"
 using rich_text_one_fn = void *(*)(void *, const void *);
 using rich_text_all_fn = void *(*)(void *, bool, const void *);
@@ -352,6 +359,24 @@ int main() {
     g_live_resources=false;
     assert(text(translate_managed_string(new_managed_string(old_source),old_skill,"desc"))==old_rich);
     assert(legacy_skill_logs.size()==3);
+    // A live proof can legitimately differ from a static witness. Keeping only
+    // the exact Java provenance prevents an unrelated raw/cached model upgrade.
+    g_live_resources=true;
+    fresh_merge_scope=old_skill;
+    fresh_merge_source=old_rich;
+    fresh_merge_release=old_model;
+    g_model_fields[old_key]=old_model;
+    g_model_fields[old_witness]="unrelated witness";
+    auto fresh_input=new_managed_string(old_rich);
+    assert(translate_managed_string(fresh_input,old_skill,"desc")==fresh_input);
+    assert(g_translated_objects.find(fresh_input));
+    assert(text(translate_managed_string(new_managed_string(old_model),old_skill,"desc"))==old_model);
+    assert(text(translate_managed_string(new_managed_string(old_rich+"!"),old_skill,"desc"))==old_model);
+    g_model_fields[old_key]="changed current release";
+    assert(text(translate_managed_string(new_managed_string(old_rich),old_skill,"desc"))=="changed current release");
+    g_model_fields.erase(old_key);
+    g_model_fields.erase(old_witness);
+    g_live_resources=false;
     g_model_fields["@skill-tag:X\x1f" "name"] = "技能特性";
     g_model_fields["@battle-keyword:X\x1f" "name"] = "战斗特性";
     for (const auto source : {"特性", "<color=red>特性</color>", "技能特性"}) {

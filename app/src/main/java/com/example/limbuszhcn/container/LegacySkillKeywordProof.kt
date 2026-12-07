@@ -78,7 +78,8 @@ internal object LegacySkillKeywordProof {
         Status("Breath", "Poise", "呼吸", "호흡", "呼吸法"),
         Status("Agility", "Haste", "クイック", "신속", "迅捷"),
         Status("Paralysis", "Paralyze", "麻痺", "마비", "麻痹"),
-        Status("DefenseUp", "Defense Level Up", "防御レベル増加", "방어 레벨 증가", "防御等级提升"),
+        Status("DefenseUp", "Defense Level Up", "防御レベル増加", "방어 레벨 증가", "防御等级提升",
+            listOf(Regex("""\bgain [1-9][0-9]? Defense Level Up(?=\s*(?:[.,;]|$))"""))),
         Status("Operation", "Surgery", "施術", "시술", "手术"),
         // These canonical IDs are corroborated by Bufs and BattleKeywords in all
         // source languages. The Chinese names are also unique in the release.
@@ -179,8 +180,14 @@ internal object LegacySkillKeywordProof {
             .takeIf { it.toByteArray(Charsets.UTF_8).size <= MAX_STRUCTURAL_BYTES }
     }
 
+    private fun countedClause(record: TranslationIndexRecord, verify: Boolean): String? {
+        val scope=record.stableId?.takeIf(typedLeaf::matches)?:return null
+        if(record.field!="desc")return null
+        return SkillEffectClauseProof.prove(scope,record.source.takeIf{verify},record.translation)
+    }
+
     fun hasScope(record:TranslationIndexRecord) = record.field=="desc" &&
-        (structuralWitness(record,false) != null || record.stableId?.let(entries::containsKey) == true ||
+        (countedClause(record,false) != null || structuralWitness(record,false) != null || record.stableId?.let(entries::containsKey) == true ||
             (allowUniqueStatuses(record) && (statuses.any { it.target.containsMatchIn(record.translation) } ||
                 additionalStatuses.any { it.target.containsMatchIn(record.translation) } ||
                 newStatuses.any { it.target.containsMatchIn(record.translation) })))
@@ -192,19 +199,20 @@ internal object LegacySkillKeywordProof {
     }
 
     fun restore(record:TranslationIndexRecord):String? =
-        matching(record)?.takeIf { it.accepts(record.source) }?.restored ?: structuralWitness(record,true).takeIf { record.singleCoinDescription } ?: uniqueStatusMarkup(record, true)
+        matching(record)?.takeIf { it.accepts(record.source) }?.restored ?: structuralWitness(record,true).takeIf { record.singleCoinDescription } ?: mergeCounted(record,true)
 
     // Live typed models supply the actual original, while their validated release
     // snapshot supplies the raw target and independent expected witness. This
     // unpaired fallback deliberately excludes the mechanical single-coin table:
     // the caller does not know enough of the original coin's list structure.
     fun proveLiveOriginal(stableId: String, original: String, released: String): String? {
-        structuralWitness(TranslationIndexRecord("", "", "desc", original, released, stableId),true)?.let { return it }
+        val current=TranslationIndexRecord("", "", "desc", original, released, stableId)
+        structuralWitness(current,true)?.let { return it }
+        val counted=countedClause(current,true)
         if (original == released || !typedDescription(stableId) ||
-            original.length > 256 || released.length > 256) return null
-        if (!correspondingLines(original, released, passiveLeaf.matches(stableId))) return null
-        return uniqueStatusMarkup(
-            TranslationIndexRecord("", "", "desc", original, released, stableId), true)
+            original.length > 256 || released.length > 256) return counted
+        if (!correspondingLines(original, released, passiveLeaf.matches(stableId))) return counted
+        return mergeCounted(current,true)
     }
 
     private fun correspondingLines(original: String, released: String, allowReordering: Boolean): Boolean {
@@ -225,7 +233,20 @@ internal object LegacySkillKeywordProof {
 
     // This is a private model-file witness to recognize, not create, an already
     // enriched live leaf. Live original resource pairing is the source authority.
-    fun liveWitness(record:TranslationIndexRecord):String? = matching(record)?.restored ?: structuralWitness(record,false) ?: uniqueStatusMarkup(record, false)
+    fun liveWitness(record:TranslationIndexRecord):String? = matching(record)?.restored ?: structuralWitness(record,false) ?: mergeCounted(record,false)
+
+    // Preserve earlier proofs during incremental coverage expansion. The independent
+    // recognizers may only augment lines that the earlier path left untouched.
+    private fun mergeCounted(record: TranslationIndexRecord, verify: Boolean): String? {
+        val old=uniqueStatusMarkup(record,verify)
+        val extra=countedClause(record,verify)?:return old
+        if(old==null)return extra
+        val original=record.translation.split("\n")
+        val before=old.split("\n")
+        val after=extra.split("\n")
+        if(original.size!=before.size||original.size!=after.size)return old
+        return original.indices.joinToString("\n"){i->if(before[i]==original[i])after[i] else before[i]}
+    }
 
     private fun uniqueStatusMarkup(record: TranslationIndexRecord, verifyOriginal: Boolean): String? {
         if (!allowUniqueStatuses(record) ||
@@ -349,7 +370,11 @@ internal object LegacySkillKeywordProof {
     // Chinese. An explicit conflicting mechanic in another source forbids
     // replay, even if another locale had enough evidence to produce a proof.
     fun contradictsCachedWitness(record: TranslationIndexRecord, witnessed: String): Boolean =
-        additionalStatuses.any { "[${it.id}]" in witnessed && conflictingSource(it.id, record.source) }
+        additionalStatuses.any { "[${it.id}]" in witnessed && conflictingSource(it.id, record.source) } ||
+            (countedClause(record,false)?.let { proposed ->
+                markup.findAll(proposed).map{it.value}.toSet().minus(markup.findAll(record.translation).map{it.value}.toSet())
+                    .any{it in witnessed} && countedClause(record,true)!=proposed
+            }==true)
 
     private fun conflictingSource(id: String, original: String): Boolean = when (id) {
         "Laceration" -> "[Bleeding]" in original

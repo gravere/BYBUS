@@ -35,6 +35,51 @@ class CruiseShopServicesTest {
         assertEquals(5,CruiseShopServices.pending(restored,frame(panel(),slot(),generation=7),strategy,p,shop(950,1),receipt,6000).action?.control?.id)
         assertEquals(1,p.getInt("enhanced"));assertEquals("closing",receipt.getString("phase"))
     }
+    @Test fun explicitlySelectedTierFourIsRevealedBeforeAnyVisibleFallback() {
+        val tierFour=slot().put("instance",22).put("gift",9045).put("tier",4).put("allowed",true).put("select",8)
+            .put("centerX",400).put("centerY",950)
+        val fallback=slot().put("tier",2).put("allowed",true).put("select",7).put("centerX",300).put("centerY",250)
+        val upgrade=panel().put("upgradeViewportRequired",true).put("scroll",1)
+            .put("scrollLeft",40).put("scrollRight",900).put("scrollTop",100).put("scrollBottom",650).put("scrollPosition",1.0)
+        val strategy=MirrorStrategy(preferredGifts=setOf(10),shop=CruiseShopOptions(enhance=true,
+            enhancements=listOf(CruiseGiftEnhancement(9045,2))))
+        val tx=enhancement().put("phase","enter").apply{remove("gift")};val s=JSONObject();val p=JSONObject()
+        fun frameHere(visible:Boolean,generation:Long,vararg modals:JSONObject):CruiseFrame {
+            val f=frame(upgrade,fallback,tierFour,*modals,generation=generation)
+            return f.copy(controls=f.controls.filter{visible||it.id!=8}.map{
+                if(it.id==1)it.copy(y=375.0,role="shop_upgrade_scroll") else it
+            })
+        }
+        val swipe=CruiseShopServices.pending(s,frameHere(false,3),strategy,p,shop(1000),tx,2000).action
+        assertEquals(1,swipe?.control?.id);assertEquals("plan_scroll_shop",swipe?.purpose)
+        assertTrue(swipe!!.dragY<0);assertFalse(tx.has("gift"))
+        tierFour.put("centerY",380);upgrade.put("scrollPosition",0.65)
+        val select=CruiseShopServices.pending(s,frameHere(true,4),strategy,p,shop(1000),tx,3000).action
+        assertEquals(8,select?.control?.id);assertEquals(9045,tx.getInt("gift"))
+        assertEquals("selected",tx.getString("phase"))
+        val quote=confirm(2).put("gift",9045).put("afterCost",820)
+        assertEquals(3,CruiseShopServices.pending(s,frameHere(true,5,quote),strategy,p,shop(1000),tx,4000).action?.control?.id)
+        assertEquals("sent",tx.getString("phase"));assertEquals(2,tx.getInt("target"))
+        assertEquals(0,p.optInt("enhanced"))
+        tierFour.put("upgrade",2)
+        assertNull(CruiseShopServices.pending(s,frameHere(true,6),strategy,p,shop(820).apply{remove("inventory")},tx,5000).action)
+        assertEquals(1,p.getInt("enhanced"));assertEquals(180,p.getInt("spent"))
+    }
+
+    @Test fun cancelsUnaffordableFirstGiftThenConsidersLaterExplicitTargetsInSameShop() {
+        val strategy=MirrorStrategy(reserve=980,shop=CruiseShopOptions(enhance=true,
+            enhancements=listOf(CruiseGiftEnhancement(10,2),CruiseGiftEnhancement(9045,1)),onlySelectedEnhancements=true))
+        val high=slot().put("allowed",true).put("select",7)
+        val next=slot().put("gift",9045).put("tier",4).put("allowed",true).put("select",8)
+        val tx=enhancement();val s=JSONObject();val p=JSONObject()
+        assertEquals(6,CruiseShopServices.pending(s,frame(panel(),high,next,confirm()),strategy,p,shop(1000),tx,2000).action?.control?.id)
+        assertEquals("cancel",tx.getString("phase"))
+        assertNull(CruiseShopServices.pending(s,frame(panel(),high,next,generation=4),strategy,p,shop(1000),tx,3000).action)
+        assertEquals("select",tx.getString("phase"));assertFalse(p.optBoolean("enhanceDone"))
+        assertEquals(8,CruiseShopServices.pending(s,frame(panel(),high,next,generation=5),strategy,p,shop(1000),tx,4000).action?.control?.id)
+        assertEquals(9045,tx.getInt("gift"));assertEquals(0,p.optInt("spent"))
+    }
+
     @Test fun explicitLevelOverridesGlobalTargetAtActualPaymentConfirmation() {
         val strategy=MirrorStrategy(shop=CruiseShopOptions(enhance=true,targetLevel=2,
             enhancements=listOf(CruiseGiftEnhancement(10,1)),onlySelectedEnhancements=true))

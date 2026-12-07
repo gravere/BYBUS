@@ -35,6 +35,27 @@ void *shop_product_scroll(void *panel) {
     }
     return found;
 }
+void *shop_upgrade_scroll(void *panel) {
+    auto slots=objects(api.klass("EGOGift.EgoGiftUpgradeSlot"));Root hold_slots(slots);
+    if(!hold_slots.valid()||length(slots)>160)return nullptr;
+    void *slot=nullptr;
+    for(int i=0;i<length(slots);++i) {
+        auto item=element(slots,i);
+        if(item&&visible(item)&&owned_by(item,panel)){slot=item;break;}
+    }
+    if(!slot)return nullptr;
+    auto all=objects(api.klass("UnityEngine.UI.ScrollRect"));Root hold(all);
+    if(!hold.valid()||length(all)>128)return nullptr;
+    void *found=nullptr;
+    for(int i=0;i<length(all);++i) {
+        void *scroll=element(all,i);bool vertical=false;
+        if(!visible(scroll)||!owned_by(scroll,panel)||!get_bool(scroll,"get_vertical",vertical)||!vertical)continue;
+        void *content=get_ref(scroll,"get_content","UnityEngine.RectTransform");
+        if(!content||!owned_by(slot,content))continue;
+        if(found)return nullptr;found=scroll;
+    }
+    return found;
+}
 void add_scroll_viewport(std::ostringstream &s,void *scroll) {
     void *view=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");
     Vector2 low{},high{};bool a=false,b=false;int32_t height=0;float pos=0;
@@ -223,12 +244,15 @@ void capture_shop_services(std::ostringstream &out) {
     });
     visible_models(out,"EGOGift.EgoGiftUpgradePanelUI",[](std::ostringstream &s,void *o){
         add_button(s,o,"btn_close","close");add_button(s,o,"btn_upgrade","upgrade");
+        s<<",\"upgradeViewportRequired\":true";
+        add_scroll_viewport(s,shop_upgrade_scroll(o));
         add_gift(s,model_field(o,"_currentGiftData","EGOGiftStaticData"));add_int(s,o,"_currentGiftUpgradeLevel","upgradeLevel");
     });
     visible_models(out,"EGOGift.EgoGiftUpgradeSlot",[](std::ostringstream &s,void *o){
         void *gift=get_ref(o,"get_Data","EGOGiftStaticData");add_gift(s,gift);
         add_get_int(s,o,"get_UpgradeLevel","upgrade");add_get_int(s,gift,"GetMaxUpgradeLevel","maximum");
         add_get_bool(s,gift,"IsCanUpgrade","allowed");s<<",\"select\":"<<id_of(o);
+        add_fusion_slot_center(s,o);
     });
     visible_models(out,"EGOGift.EgoGiftUpgradeConfirmUI",[](std::ostringstream &s,void *o){
         add_button(s,o,"btn_ok","confirm");add_button(s,o,"btn_close","close");

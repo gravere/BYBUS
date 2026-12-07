@@ -115,6 +115,14 @@ internal object CruiseShopServices {
         if(phase=="cancel") {
             if(confirmation!=null)return if(CruiseWaitClock.elapsed(s,tx.optLong("at"),now)<=20_000)send(s,f,confirmation,"close","保留预算，返回商店",now)
                 else wait(s,tx,now,"等待取消确认")
+            if(kind=="enhance"&&panel!=null) {
+                // A rejected quote is not the end of this shop. Do not revisit the same
+                // unavailable gift at the same budget; let later priorities be considered.
+                val skipped=tx.optJSONArray("skippedEnhancements")?:JSONArray().also{tx.put("skippedEnhancements",it)}
+                skipped.put(tx.getInt("gift"))
+                tx.put("phase","select").put("at",now);tx.remove("gift")
+                s.remove("planNavigation");return Step(null)
+            }
             return finish(s,f,p,tx,panel,now)
         }
         if(kind in setOf("skill","skillSearch"))return skill(s,f,strategy,p,shop,tx,panel,now)
@@ -124,8 +132,16 @@ internal object CruiseShopServices {
             if(confirmation!=null)return Step(CruisePlanRunner.stop(s,"出现未核对的饰品确认，请先关闭"))
             val limit=if(kind=="enhance")p.optInt("enhanced")>=strategy.shop.maxEnhancements else p.optInt("sold")>=strategy.shop.maxSales
             val available=items.filter{CruisePlanRunner.button(f,it,"select")!=null}
-            val chosen=if(limit)null else if(kind=="enhance")enhancement(available,strategy) else sale(available,strategy)
+            val skipped=tx.optJSONArray("skippedEnhancements")
+            val candidates=if(kind=="enhance"&&panel.optBoolean("upgradeViewportRequired"))items else available
+            val chosen=if(limit)null else if(kind=="enhance")enhancement(candidates.filter { slot ->
+                (0 until (skipped?.length()?:0)).none{ skipped?.optInt(it)==slot.optInt("gift") }
+            },strategy) else sale(available,strategy)
             if(chosen==null)return finish(s,f,p,tx,panel,now)
+            if(kind=="enhance") {
+                CruiseShopScroll.reveal(s,f,tx,panel,chosen,now,upgrade=true)?.let{return Step(it.action)}
+                if(CruisePlanRunner.button(f,chosen,"select")==null)return wait(s,tx,now,"等待强化饰品按钮")
+            }
             for(key in listOf("price","target","generation","inspectAfterRestart"))tx.remove(key)
             tx.put("gift",chosen.getInt("gift")).put("phase","selected").put("at",now).put("before",shop.getInt("cost"))
             s.remove("planNavigation");return send(s,f,chosen,"select",if(kind=="enhance")"选择强化饰品" else "选择出售饰品",now)

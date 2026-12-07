@@ -882,6 +882,14 @@ void capture() {
             if(scroll&&viewport)emit(scroll,true,"shop_scroll",viewport);
         }
     }
+    if(visible_paths.find("EgoGiftUpgradePanelUI")!=std::string::npos) {
+        auto panels=objects(api.klass("EGOGift.EgoGiftUpgradePanelUI"));Root hold_panels(panels);
+        if(hold_panels.valid()&&length(panels)<=4)for(int i=0;i<length(panels);++i) {
+            void *panel=element(panels,i);if(!visible(panel))continue;
+            void *scroll=shop_upgrade_scroll(panel),*viewport=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");
+            if(scroll&&viewport)emit(scroll,true,"shop_upgrade_scroll",viewport);
+        }
+    }
     if(visible_paths.find("Combine")!=std::string::npos) {
         auto panels=objects(api.klass("EGOGift.EgoGiftCombinePanelUI"));Root hold_panels(panels);
         if(hold_panels.valid()&&length(panels)<=8)for(int i=0;i<length(panels);++i) {

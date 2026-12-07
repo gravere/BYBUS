@@ -133,6 +133,9 @@ class LimbusZhCNApplication : Application() {
                 com.example.limbuszhcn.container.LegacySkillKeywordProof.proveLiveOriginal(scope, original, released)
             }
 
+        override fun isFreshLimbusSkillMerge(scope: String, merged: String, released: String): Boolean =
+            liveTranslation?.isFreshSkillMerge(scope, merged, released) == true
+
         override fun translateLimbusNotice(language: String, original: String): String? = notices?.translate(language, original)
 
         override fun onLimbusTextLanguage(language: String) {

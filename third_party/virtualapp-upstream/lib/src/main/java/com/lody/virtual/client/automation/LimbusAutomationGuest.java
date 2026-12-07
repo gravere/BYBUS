@@ -455,7 +455,8 @@ public final class LimbusAutomationGuest {
                       purpose.equals("plan_scroll_missions")&&path(target).contains("PassMissionRoot") ||
                       purpose.equals("plan_scroll_formation")&&target.optString("role").equals("formation_team_scroll") ||
                       purpose.equals("plan_scroll_fusion")&&target.optString("role").equals("fusion_scroll") ||
-                      purpose.equals("plan_scroll_shop")&&target.optString("role").equals("shop_scroll") ||
+                      purpose.equals("plan_scroll_shop")&&(target.optString("role").equals("shop_scroll")||
+                          target.optString("role").equals("shop_upgrade_scroll")) ||
                       purpose.equals("plan_scroll_observation")&&target.optString("role").equals("observation_scroll") ||
                       purpose.equals("plan_scroll_name")&&target.optString("role").equals("formation_name_scroll"))))return;
                 if(!Double.isFinite(dragX)||Math.abs(dragX)>.35 || (dragX!=0 &&
@@ -466,7 +467,8 @@ public final class LimbusAutomationGuest {
                 final float endY=y+(float)drag*surface.getHeight();
                 if(endY<location[1]||endY>=location[1]+surface.getHeight())return;
                 if(purpose.equals("plan_scroll_fusion")||purpose.equals("plan_scroll_observation")||purpose.equals("plan_scroll_shop")) {
-                    String panelType=purpose.equals("plan_scroll_shop")?"Dungeon.Shop.MirrorDungeonShopUIController":
+                    String panelType=purpose.equals("plan_scroll_shop")?
+                        (target.optString("role").equals("shop_upgrade_scroll")?"EGOGift.EgoGiftUpgradePanelUI":"Dungeon.Shop.MirrorDungeonShopUIController"):
                         purpose.equals("plan_scroll_observation")?"MainUI.ObservationEgoGiftUI":"EGOGift.EgoGiftCombinePanelUI";
                     JSONArray models=frame.optJSONArray("models");JSONObject panel=null;
                     if(models!=null)for(int i=0;i<models.length();i++) {
