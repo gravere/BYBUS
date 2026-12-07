@@ -138,13 +138,21 @@ internal object CruiseShopServices {
                 (0 until (skipped?.length()?:0)).none{ skipped?.optInt(it)==slot.optInt("gift") }
             },strategy) else sale(available,strategy)
             if(chosen==null)return finish(s,f,p,tx,panel,now)
-            if(kind=="enhance") {
+            // The game can select a gift when opening the panel. Its selected slot
+            // may not expose a selectable control. Require unique matching slot data
+            // and the panel's exact current level before proceeding to the quote.
+            val alreadySelected=kind=="enhance"&&panel.optInt("gift")==chosen.getInt("gift")&&
+                panel.optInt("upgradeLevel",-1)==chosen.getInt("upgrade")&&
+                items.count{it.optInt("gift")==chosen.getInt("gift")}==1
+            if(kind=="enhance"&&!alreadySelected) {
                 CruiseShopScroll.reveal(s,f,tx,panel,chosen,now,upgrade=true)?.let{return Step(it.action)}
                 if(CruisePlanRunner.button(f,chosen,"select")==null)return wait(s,tx,now,"等待强化饰品按钮")
             }
             for(key in listOf("price","target","generation","inspectAfterRestart"))tx.remove(key)
             tx.put("gift",chosen.getInt("gift")).put("phase","selected").put("at",now).put("before",shop.getInt("cost"))
-            s.remove("planNavigation");return send(s,f,chosen,"select",if(kind=="enhance")"选择强化饰品" else "选择出售饰品",now)
+            s.remove("planNavigation")
+            if(alreadySelected)return send(s,f,panel,"upgrade","查看饰品确认",now)
+            return send(s,f,chosen,"select",if(kind=="enhance")"选择强化饰品" else "选择出售饰品",now)
         }
         // A restored selection may predate the current lock set.
         if(kind=="sell"&&(tx.optInt("gift") in strategy.protectedGifts||

@@ -66,6 +66,36 @@ class CruiseShopServicesTest {
         assertEquals(1,p.getInt("enhanced"));assertEquals(180,p.getInt("spent"))
     }
 
+    @Test fun alreadySelectedTierFourDoesNotWaitForASecondSlotTap() {
+        val item=slot().put("gift",9045).put("tier",4).put("allowed",true)
+            .put("select",90).put("centerX",400).put("centerY",250)
+        val upgrade=panel().put("gift",9045).put("upgradeLevel",0)
+            .put("upgradeViewportRequired",true).put("scroll",1)
+            .put("scrollLeft",40).put("scrollRight",900).put("scrollTop",100).put("scrollBottom",650).put("scrollPosition",1.0)
+        val strategy=MirrorStrategy(reserve=100,shop=CruiseShopOptions(enhance=true,
+            enhancements=listOf(CruiseGiftEnhancement(9045,2)),onlySelectedEnhancements=true))
+        val tx=enhancement().put("phase","enter").apply{remove("gift")}
+        val s=JSONObject().put("shopTransaction",tx);val p=JSONObject()
+        fun actual(vararg modals:JSONObject,generation:Long=3):CruiseFrame {
+            val f=frame(upgrade,item,*modals,generation=generation)
+            return f.copy(controls=f.controls.map{if(it.id==1)it.copy(y=375.0,role="shop_upgrade_scroll") else it})
+        }
+        upgrade.put("upgradeLevel",1)
+        assertNull(CruiseShopServices.pending(s,actual(),strategy,p,shop(747),tx,2000).action)
+        assertEquals("enter",tx.getString("phase"))
+        upgrade.put("upgradeLevel",0)
+        assertEquals(2,CruiseShopServices.pending(s,actual(generation=4),strategy,p,shop(747),tx,3000).action?.control?.id)
+        assertEquals(9045,tx.getInt("gift"));assertEquals("selected",tx.getString("phase"))
+        val quote=confirm().put("gift",9045).put("beforeCost",747).put("afterCost",647)
+            .put("levels",JSONArray().put(JSONObject().put("level",2).put("select",4)))
+        assertEquals(4,CruiseShopServices.pending(s,actual(quote,generation=5),strategy,p,shop(747),tx,4000).action?.control?.id)
+        quote.put("target",2).put("afterCost",447)
+        assertEquals(3,CruiseShopServices.pending(s,actual(quote,generation=6),strategy,p,shop(747),tx,5000).action?.control?.id)
+        item.put("upgrade",2)
+        assertNull(CruiseShopServices.pending(s,actual(generation=7),strategy,p,shop(447),tx,6000).action)
+        assertEquals(1,p.getInt("enhanced"));assertEquals(300,p.getInt("spent"))
+    }
+
     @Test fun cancelsUnaffordableFirstGiftThenConsidersLaterExplicitTargetsInSameShop() {
         val strategy=MirrorStrategy(reserve=980,shop=CruiseShopOptions(enhance=true,
             enhancements=listOf(CruiseGiftEnhancement(10,2),CruiseGiftEnhancement(9045,1)),onlySelectedEnhancements=true))
