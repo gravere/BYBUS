@@ -2405,6 +2405,15 @@ public final class VClient extends IVClient.Stub {
         try {
             Context context = mInitialApplication.getBaseContext();
             Context receiverContext = ContextImpl.getReceiverRestrictedContext.call(context);
+            if (receiverContext == null) {
+                ApplicationInfo boundGuest = getCurrentApplicationInfo();
+                receiverContext = LimbusNotificationReceiverContext.resolve(null, context,
+                        mInitialApplication, boundGuest == null ? null : boundGuest.packageName,
+                        data.component);
+                if (receiverContext != null) {
+                    Log.w("LimbusVA", "Restored restricted context for guest Unity notification");
+                }
+            }
             String className = data.component.getClassName();
             ClassLoader classLoader = LoadedApk.getClassLoader.call(mBoundApplication.info);
             BroadcastReceiver receiver = (BroadcastReceiver) classLoader.loadClass(className).newInstance();
