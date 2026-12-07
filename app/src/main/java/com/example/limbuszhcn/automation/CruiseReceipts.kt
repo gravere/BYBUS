@@ -85,6 +85,7 @@ internal object CruiseReceipts {
         if(receipt.optBoolean("delivered")) { state.remove("navigationRetry"); state.remove("battleInputRetry") }
         if (receipt.optBoolean("delivered")) when (pending.optString("purpose")) {
             "plan_login" -> state.put("loginDeliveredAt", pending.optLong("createdAt"))
+            "plan_start_buffs_confirm" -> CruiseRewardStarlight.openingDelivered(state,pending)
             "select" -> state.put("selected", true).put("battlePhase", "selecting")
                 .put("phaseSince", pending.optLong("createdAt"))
             "start" -> state.put("selected", false).put("turns", state.optInt("turns") + 1)

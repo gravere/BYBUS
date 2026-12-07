@@ -111,6 +111,15 @@ internal object LegacySkillKeywordProof {
                 Regex("""振動爆発(?=\s*(?:[。、]|$))"""),
                 Regex("""진동 폭발(?=\s*(?:[.,]|$))""")), strict = true)
     )
+    // Keep the deterministic witness for existing eligible leaves unchanged.
+    private val newStatuses = listOf(
+        Status("Disarming", "Defense Power Down", "守備威力減少", "수비 위력 감소", "破绽", strict = true),
+        Status("DimensionRift", "Dimensional Rift", "次元の亀裂", "차원 균열", "次元裂痕", strict = true, explicitOnly = true),
+        Status("CrimsonDamageUp", "Wrath DMG Up", "憤怒ダメージ量増加", "분노 피해량 증가", "暴怒伤害强化",
+            listOf(Regex("\\b(?:Give|and) [0-9]{1,3} Wrath DMG Up(?= to )")), strict = true),
+        Status("CrimsonTakeDamageUp", "Wrath Fragility", "憤怒脆弱", "분노 취약", "暴怒易损",
+            listOf(Regex("\\bGive [0-9]{1,3} Wrath Fragility(?=,)")), strict = true)
+    )
     private val typedLeaf = Regex("@skill:[0-9]{5,12}/level:[0-9]+(?:/coin:[0-9]+/text:[0-9]+)?")
     private val passiveLeaf = Regex("@passive:[12][0-9]{6}")
     private fun typedDescription(id: String) = typedLeaf.matches(id) || passiveLeaf.matches(id)
@@ -128,10 +137,53 @@ internal object LegacySkillKeywordProof {
             record.translation.toByteArray(Charsets.UTF_8).size <= 256 &&
             proofText(record.translation) != null
 
+    // Long descriptions may consolidate consecutive source clauses into one translated
+    // line. This narrowly profiled mixed case uses the ordered status stream from the
+    // exact scoped leaf (not an unstable line offset or a global alias substitution).
+    private const val MAX_STRUCTURAL_BYTES = 1024
+    private data class StructuralTerm(val id: String, val target: String, val source: String)
+    private val structuralTerms = listOf(
+        StructuralTerm("VibrationExplosion", "震颤引爆", "(?:\\[VibrationExplosion]|Tremor Burst|振動爆発|진동 폭발)"),
+        StructuralTerm("Vibration", "震颤", "(?:\\[Vibration]|Tremor\\b(?! Burst)|振動(?!爆発)|진동(?! 폭발))"),
+        StructuralTerm("Charge", "充能", "(?:\\[Charge]|Charge(?= Count)|充電(?= 回数)|충전(?= 횟수))")
+    )
+    private val structuralSource = Regex(structuralTerms.joinToString("|") { term -> "(?<${term.id}>${term.source})" })
+    private val structuralTarget = Regex(structuralTerms.joinToString("|") { term ->
+        "(?<${term.id}>(?:\\[${term.id}]|${term.target}(?=[ \\t\\r\\n\\u00a0])))"
+    })
+    private val repeatedSourceTrigger = Regex("(?m)^(?:After \\[VibrationExplosion], |振動爆発時、|진동 폭발 시 )")
+    private val targetConsolidated = Regex("第[0-9]+次重复使用时[^\\n]{0,130}震颤引爆 [^\\n]{0,80}震颤 层数减少[0-9]+层")
+    private val supportedTrigger = Regex("^\\[OnSucceedAttack(?:Head|Tail)?]")
+    private fun structuralWitness(record: TranslationIndexRecord, verify: Boolean): String? {
+        if (record.field != "desc" || record.stableId?.let(typedLeaf::matches) != true ||
+            record.stableId.contains("/coin:").not() || (!record.singleCoinDescription && !verify) ||
+            record.translation.toByteArray(Charsets.UTF_8).size !in 257..MAX_STRUCTURAL_BYTES) return null
+        val target = record.translation
+        if (targetConsolidated.findAll(target).count() != 1 || supportedTrigger.find(target) == null ||
+            target.any { it in "<>" }) return null
+        fun tokenId(match: MatchResult): String = structuralTerms.single { match.groups[it.id] != null }.id
+        val targetKinds = structuralTarget.findAll(target).map(::tokenId).toList()
+        if (targetKinds.count { it == "Charge" } != 1 || targetKinds.count { it == "VibrationExplosion" } != 1 ||
+            targetKinds.count { it == "Vibration" } !in 3..6) return null
+        if (verify) {
+            val source = record.source
+            if (source == target || source.toByteArray(Charsets.UTF_8).size > MAX_STRUCTURAL_BYTES || source.any { it in "<>" } ||
+                supportedTrigger.find(source)?.value != supportedTrigger.find(target)?.value ||
+                repeatedSourceTrigger.findAll(source).count() != 1) return null
+            val consolidated = repeatedSourceTrigger.replace(source, "").replace(Regex("\\btwice\\b"), "2")
+            if (structuralSource.findAll(consolidated).map(::tokenId).toList() != targetKinds ||
+                rawNumbers.findAll(consolidated).map { it.value }.toList() != rawNumbers.findAll(target).map { it.value }.toList())
+                return null
+        }
+        return structuralTarget.replace(target) { "[${tokenId(it)}]" }
+            .takeIf { it.toByteArray(Charsets.UTF_8).size <= MAX_STRUCTURAL_BYTES }
+    }
+
     fun hasScope(record:TranslationIndexRecord) = record.field=="desc" &&
-        (record.stableId?.let(entries::containsKey) == true ||
+        (structuralWitness(record,false) != null || record.stableId?.let(entries::containsKey) == true ||
             (allowUniqueStatuses(record) && (statuses.any { it.target.containsMatchIn(record.translation) } ||
-                additionalStatuses.any { it.target.containsMatchIn(record.translation) })))
+                additionalStatuses.any { it.target.containsMatchIn(record.translation) } ||
+                newStatuses.any { it.target.containsMatchIn(record.translation) })))
 
     private fun matching(record:TranslationIndexRecord):Proof? {
         if(record.field!="desc" || !record.singleCoinDescription) return null
@@ -140,13 +192,14 @@ internal object LegacySkillKeywordProof {
     }
 
     fun restore(record:TranslationIndexRecord):String? =
-        matching(record)?.takeIf { it.accepts(record.source) }?.restored ?: uniqueStatusMarkup(record, true)
+        matching(record)?.takeIf { it.accepts(record.source) }?.restored ?: structuralWitness(record,true).takeIf { record.singleCoinDescription } ?: uniqueStatusMarkup(record, true)
 
     // Live typed models supply the actual original, while their validated release
     // snapshot supplies the raw target and independent expected witness. This
     // unpaired fallback deliberately excludes the mechanical single-coin table:
     // the caller does not know enough of the original coin's list structure.
     fun proveLiveOriginal(stableId: String, original: String, released: String): String? {
+        structuralWitness(TranslationIndexRecord("", "", "desc", original, released, stableId),true)?.let { return it }
         if (original == released || !typedDescription(stableId) ||
             original.length > 256 || released.length > 256) return null
         if (!correspondingLines(original, released, passiveLeaf.matches(stableId))) return null
@@ -172,7 +225,7 @@ internal object LegacySkillKeywordProof {
 
     // This is a private model-file witness to recognize, not create, an already
     // enriched live leaf. Live original resource pairing is the source authority.
-    fun liveWitness(record:TranslationIndexRecord):String? = matching(record)?.restored ?: uniqueStatusMarkup(record, false)
+    fun liveWitness(record:TranslationIndexRecord):String? = matching(record)?.restored ?: structuralWitness(record,false) ?: uniqueStatusMarkup(record, false)
 
     private fun uniqueStatusMarkup(record: TranslationIndexRecord, verifyOriginal: Boolean): String? {
         if (!allowUniqueStatuses(record) ||
@@ -182,6 +235,7 @@ internal object LegacySkillKeywordProof {
         // partial enrichment. If any candidate is unproved, leave the leaf alone.
         val candidates = statuses.filter { it.target.containsMatchIn(target) }
             .ifEmpty { additionalStatuses.filter { it.target.containsMatchIn(target) } }
+            .ifEmpty { newStatuses.filter { it.target.containsMatchIn(target) } }
         if (candidates.isEmpty()) return null
         if (verifyOriginal) {
             val passive = record.stableId?.let(passiveLeaf::matches) == true

@@ -20,6 +20,73 @@ class LegacySkillKeywordProofTest {
     private fun merge(source:String=en,target:String=zero,id:Int=1060301,level:Int=2,duplicate:Boolean=false) =
         TranslationJsonPairer.merge(path,document(source,id,level,duplicate),document(target,id,level,duplicate),LegacyKeywordMarkup(emptyList()))
 
+    @Test fun typedNewReportsUseCanonicalIdsAcrossResourceIndexAndCache() {
+        val hit = "[OnSucceedAttack]"
+        val raw = "$hit 对目标施加2层破绽 "
+        val expected = raw.replace("破绽", "[Disarming]")
+        val sources = listOf("$hit Inflict 2 Defense Power Down","$hit 守備威力減少 2を付与","$hit 수비 위력 감소 2 부여")
+        val key = "@skill:2060211/level:3/coin:0/text:0\u001fdesc"
+        val rows = sources.flatMap { pair(it,raw,2060211,3) }
+        for (row in rows) {
+            assertEquals(expected,LegacySkillKeywordProof.restore(row))
+            assertEquals(expected,LegacySkillKeywordProof.proveLiveOriginal(row.stableId!!,row.source,raw))
+            assertTrue(merge(row.source,raw,2060211,3)!!.contains(expected))
+            assertNull(LegacySkillKeywordProof.restore(row.copy(source=row.source.replace("2","3"))))
+        }
+        val compiled=TranslationIndexCompiler().apply { rows.forEach(::add) }.compile("v","test")
+        assertEquals(expected,compiled.contextualEntries[LegacySkillKeywordProof.CACHED_PROOF_PREFIX+"$key\u001f$raw"])
+        val dimensionRaw = "$hit 对目标施加(自身的[Charge]强度-1)层次元裂痕 (最多<style=\"highlight\">2</style>层)"
+        val dimensionSource = "$hit Inflict ([Charge] - 1) [DimensionRift] (max <style=\"highlight\">2</style>)"
+        val dimension = pair(dimensionSource,dimensionRaw,2110711,3).single()
+        assertEquals(dimensionRaw.replace("次元裂痕","[DimensionRift]"),LegacySkillKeywordProof.restore(dimension))
+        assertNull(LegacySkillKeywordProof.restore(dimension.copy(source=dimensionSource.replace("[DimensionRift]","[Burst]"))))
+        val crimson = pair("[EndSkill] Apply 1 Wrath DMG Up to all allies next turn",
+            "[EndSkill] 下回合使全体友方单位获得1层暴怒伤害强化 ",2080411,3).single()
+        assertTrue(LegacySkillKeywordProof.restore(crimson)!!.contains("[CrimsonDamageUp]"))
+    }
+
+    @Test fun restoresLongMergedClausesTogetherWithoutChoosingOneKeywordFamily() {
+        val raw="""[OnSucceedAttack] 使目标增加2级震颤 强度
+若自身的充能 层数不低于3层，且本硬币的朝向为正面，重复使用本硬币(最多重复2次)
+本硬币重复使用时，使目标额外增加2级震颤 强度
+本硬币第2次重复使用时，在使目标增加震颤 强度后震颤引爆 ，并使目标的震颤 层数减少1层"""
+        val originals = listOf(
+            """[OnSucceedAttack] Inflict 2 [Vibration]
+At 3+ Charge Count, reuse this Coin if it lands Heads (Up to 2 times)
+Inflict 2 more [Vibration] each time the Coin is reused
+If the Coin is reused twice, inflict [Vibration], then trigger [VibrationExplosion]
+After [VibrationExplosion], reduce [Vibration] Count by 1""",
+            """[OnSucceedAttack] 振動 2を付与
+自分の充電 回数が3以上なら、表面が出る度にこのコインを再使用(最大2回)
+再使用する度に付与する振動 +2
+このコインが2回再使用された場合、振動 を付与して振動爆発
+振動爆発時、振動 回数が1減少""",
+            """[OnSucceedAttack] 진동 2 부여
+자신의 충전 횟수가 3 이상이면, 앞면이 나올 때마다 이 코인 재사용 (최대 2회)
+재사용 시마다 부여하는 진동 + 2
+이 코인이 2회 재사용된 경우, 진동 부여 후 진동 폭발
+진동 폭발 시 진동 횟수 1 감소""")
+        val expected = raw.replace("震颤引爆","[VibrationExplosion]").replace("震颤","[Vibration]").replace("充能","[Charge]")
+        val rows = originals.flatMap { pair(it,raw,1090502,4) }
+        assertTrue(raw.toByteArray(Charsets.UTF_8).size > 256)
+        for (row in rows) {
+            assertEquals(expected,LegacySkillKeywordProof.restore(row))
+            assertEquals(expected,LegacySkillKeywordProof.proveLiveOriginal(row.stableId!!,row.source,raw))
+            assertNull(LegacySkillKeywordProof.restore(row.copy(source=row.source.replace("3","4"))))
+            assertNull(LegacySkillKeywordProof.restore(row.copy(source=row.source.replace("[OnSucceedAttack]","[EndSkill]"))))
+        }
+        assertNull(LegacySkillKeywordProof.restore(rows.first().copy(singleCoinDescription=false)))
+        assertNull(LegacySkillKeywordProof.restore(rows.first().copy(stableId="@passive:1090502")))
+        val swapped = originals.first().replace("2 [Vibration]","2 [Charge]").replace("3+ Charge Count","3+ [Vibration] Count")
+        assertNull(LegacySkillKeywordProof.restore(rows.first().copy(source=swapped)))
+        assertEquals(expected,LegacySkillKeywordProof.restore(rows.first().copy(translation=raw.replaceFirst("震颤","[Vibration]"))))
+        val compiled=TranslationIndexCompiler().apply { rows.forEach(::add) }.compile("v","test")
+        val key="@skill:1090502/level:4/coin:0/text:0\u001fdesc"
+        assertEquals(expected,compiled.contextualEntries[LegacySkillKeywordProof.CACHED_PROOF_PREFIX+"$key\u001f$raw"])
+        val models=ReleasedModelFields().apply { add(path,document(raw,1090502,4)) }
+        assertEquals(expected,models.fields()[LegacySkillKeywordProof.LIVE_WITNESS_PREFIX+key])
+    }
+
     @Test fun enrichesExactCurrentLeavesForThreeLocalesAndEffectFamilies() {
         assertTrue(merge()!!.contains(rich))
         assertTrue(merge("[OnSucceedAttackHead] 出血 4を付与")!!.contains(rich))

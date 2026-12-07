@@ -47,7 +47,7 @@ internal object CruiseMirror {
         }
         if(CruiseShop.present(f)) {
             val skip=CruiseTeamChoices.skipShop(s.optJSONObject("teamSnapshot")?:JSONObject(),s.optInt("mirrorFloor",-1))
-            return CruiseShop.next(s,f,if(skip)strategy.copy(buy=false,fusion=FusionPolicy.Off,shop=CruiseShopOptions()) else strategy,now)
+            return CruiseShop.next(s,f,if(skip)strategy.copy(buy=false,fusion=FusionPolicy.Off,fusionGoals=emptyList(),shop=CruiseShopOptions()) else strategy,now)
         }
         val entrance=CruisePlanRunner.data(f,"MainUI.MirrorDungeonEntranceScrollUIPanel").singleOrNull()
         val finished=CruisePlanRunner.data(f,"MainUI.MirrorDungeonFinishedPanel").singleOrNull()
@@ -200,11 +200,17 @@ internal object CruiseMirror {
         if(nodes.isNotEmpty()) {
             if(saved==null)return CruisePlanRunner.stop(s,"地图已读取，但无法核对当前镜像迷宫设置")
             val reachable=nodes.filter{it.optBoolean("shown")&&it.optBoolean("next")&&it.optBoolean("interactable")}
-            val node=reachable.sortedWith(compareBy<JSONObject>{it.optInt("sector")}.thenBy{routePriority(it.optString("encounterName"),strategy.route)}.thenBy{it.optInt("room")})
-                .firstOrNull{CruisePlanRunner.button(f,it,"enter")!=null}
+            val candidates=reachable.sortedWith(compareBy<JSONObject>{it.optInt("sector")}.thenBy{routePriority(it.optString("encounterName"),strategy.route)}.thenBy{it.optInt("room")})
+                .filter{CruisePlanRunner.button(f,it,"enter")!=null}
+            val planned=if(!step.options.optBoolean("hard")&&savedRun?.opt("hard")==false&&savedRun.opt("running")==true&&
+                candidates.size==reachable.size&&candidates.distinctBy{it.optInt("enter")}.size==candidates.size) {
+                val skipShops=CruiseTeamChoices.skipShop(s.optJSONObject("teamSnapshot")?:JSONObject(),savedRun.optInt("floor",-1))
+                CruiseNormalRoute.choose(nodes,candidates,strategy.route,skipShops)
+            } else null
+            val node=planned?:candidates.firstOrNull()
             if(node!=null) {
                 s.put("shopVisit","${saved.optInt("floor")}:${node.optInt("sector")}:${node.optInt("room")}:${s.optInt("completedInStep")}")
-                return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,node,"enter"),"前往下一节点",now)
+                return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,node,"enter"),if(planned!=null)"按普通整层路线前进" else "前往下一节点",now)
             }
             return CruisePlanRunner.waitOrPause(s,now,"等待可进入的路线节点")
         }

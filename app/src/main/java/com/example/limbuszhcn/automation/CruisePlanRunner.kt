@@ -68,7 +68,7 @@ internal object CruisePlanRunner {
         s.remove("planWait")
         s.put("label","${step.job.title}已完成")
         if(step.job==AutomationJob.Mirror) {
-            s.remove("startBuffConfirm");s.remove("startBuffSelection")
+            s.remove("startBuffConfirm");s.remove("startBuffSelection");s.remove("openingStarlightReceipt")
             for(k in listOf("observationFilterReset","observationSelection","observationScroll"))s.remove(k)
             s.put("mirrorRoundsDone",s.optInt("mirrorRoundsDone")+count)
             for(k in listOf("mirrorRewardTx","mirrorBonusSelection","verifiedConstraintScore","mirrorEarlyExit"))s.remove(k)

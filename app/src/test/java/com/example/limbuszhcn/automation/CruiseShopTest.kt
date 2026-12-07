@@ -62,6 +62,37 @@ class CruiseShopTest {
         val f=frame(400,popup=true);f.raw.getJSONArray("models").getJSONObject(1).put("price",100)
         assertNull(CruiseShop.next(s,f,strategy,5000));assertEquals("paused",s.optString("status"))
     }
+    @Test fun skippedFloorsLeaveEvenWithTargetFusionAndFifthFloorRunsIt() {
+        val settings=strategy.copy(buy=false,fusionGoals=listOf(CruiseFusionGoal(9088,4,"Combustion")))
+        val step=CruisePlanSettings(mirror=true).plan().steps.single().let {
+            it.copy(options=it.options.put("strategy",settings.json()))
+        }
+        val team=JSONObject().put("ignore_shop",JSONArray(listOf(0,1,1,1,0)))
+        fun visit(floor:Int,confirm:Boolean):CruiseFrame {
+            val f=frame(400).copy(generation=(10+floor*2+if(confirm)1 else 0).toLong())
+            val models=f.raw.getJSONArray("models")
+            val shop=models.getJSONObject(0).put("shopMode",true).put("main",3).put("mainText","Leave")
+            if(confirm)shop.put("confirm",4).put("confirmText","Leave the shop?")
+            models.put(JSONObject().put("type","Dungeon.Mirror.MirrorDungeonUIManager")
+                .put("running",true).put("floor",floor).put("clearedFloor",floor-1))
+            models.put(JSONObject().put("type","Dungeon.Shop.MirrorDungeonShopItemSlot")
+                .put("kind","fusion").put("clickable",true).put("select",5))
+            return f.copy(controls=f.controls+listOf(
+                CruiseControl(3,"Shop/Leave",emptyList(),90.0,120.0),
+                CruiseControl(4,"Shop/ConfirmLeave",emptyList(),120.0,120.0),
+                CruiseControl(5,"Shop/Fusion",emptyList(),150.0,120.0)))
+        }
+        val s=JSONObject().put("status","running").put("teamSnapshot",team)
+        for(floor in 1..3) {
+            s.put("shopVisit","${floor}:5:1:0")
+            val now=3000L*floor*2
+            assertEquals(3,CruiseMirror.next(s,visit(floor,false),step,now)?.control?.id)
+            assertEquals(4,CruiseMirror.next(s,visit(floor,true),step,now+3000L)?.control?.id)
+            assertFalse(s.has("shopTransaction"))
+        }
+        s.put("shopVisit","4:5:1:0")
+        assertEquals(5,CruiseMirror.next(s,visit(4,false),step,24000L)?.control?.id)
+    }
     @Test fun onlyUnsubmittedFusionCanRebuildSelectionAtTheSameSavedShop() {
         val tx=JSONObject().put("kind","fusion").put("phase","select").put("beforeCost",400)
             .put("gifts",JSONArray(listOf(1,2)))

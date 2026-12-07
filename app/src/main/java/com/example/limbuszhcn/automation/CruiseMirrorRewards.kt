@@ -142,7 +142,8 @@ internal object CruiseMirrorRewards {
         val cost=panel.optInt("moduleCost",-1)
         val stars=CruiseRewardStarlight.verify(s,f,panel)
         if(cost>0&&resources?.has("modules")==true&&resources.optInt("modules")<cost) {
-            if(panel.optInt("selectedBonus",-1)!=wanted||panel.optInt("rewardBonus",-1)!=wanted||stars==CruiseRewardStarlight.Quote.Rejected)
+            if(stars==CruiseRewardStarlight.Quote.Rejected)return stopUnverifiedStarlight(s,panel)
+            if(panel.optInt("selectedBonus",-1)!=wanted||panel.optInt("rewardBonus",-1)!=wanted)
                 return CruisePlanRunner.stop(s,"无法核对结算费用，奖励已保留")
             if(stars==CruiseRewardStarlight.Quote.AwaitingBalance)
                 return CruisePlanRunner.waitOrPause(s,now,"刷新结算星芒余额")
@@ -158,8 +159,9 @@ internal object CruiseMirrorRewards {
             s.put("label","核对奖励是否可领取");return null
         }
         s.remove("mirrorIneligible")
-        if(cost<0||!matches(panel,wanted,cost)||stars==CruiseRewardStarlight.Quote.Rejected||resources?.has("modules")!=true)
+        if(cost<0||!matches(panel,wanted,cost)||resources?.has("modules")!=true)
             return CruisePlanRunner.stop(s,"无法核对结算费用，奖励已保留")
+        if(stars==CruiseRewardStarlight.Quote.Rejected)return stopUnverifiedStarlight(s,panel)
         if(stars==CruiseRewardStarlight.Quote.AwaitingBalance)
             return CruisePlanRunner.waitOrPause(s,now,"刷新结算星芒余额")
         val plan=AutomationPlan.parse(s.getJSONObject("plan"))
@@ -190,6 +192,12 @@ internal object CruiseMirrorRewards {
         }
         val popup=matching.singleOrNull()?:return null
         return CruisePlanRunner.button(f,popup,"receive")
+    }
+    private fun stopUnverifiedStarlight(s:JSONObject,panel:JSONObject):CruiseBattle.Action? {
+        val cost=panel.optLong("starlightCost",0)
+        return CruisePlanRunner.stop(s,if(cost in 1..Int.MAX_VALUE.toLong())
+            "结算将净扣 $cost 星芒，无法核对授权额度或余额，奖励已保留"
+            else "无法核对结算星芒，奖励已保留")
     }
     private fun matches(panel:JSONObject,bonus:Int,cost:Int)=panel.optBoolean("confirmable")&&
         panel.optInt("selectedBonus",-1)==bonus&&panel.optInt("rewardBonus",-1)==bonus&&

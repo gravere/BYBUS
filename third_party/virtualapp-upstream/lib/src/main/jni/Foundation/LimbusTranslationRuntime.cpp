@@ -835,7 +835,8 @@ std::string prove_live_skill_original(const std::string &id, const char *field,
                                       const std::string &source, std::string_view model) {
     if (!g_live_resources || !g_skill_proof_bridge_method || !limbus_legacy_keywords::status_model_scope(id) ||
         id.size() > 256 || !field || strcmp(field,"desc") != 0 ||
-        source.empty() || source.size() > 256 || model.empty() || model.size() > 256 ||
+        source.empty() || source.size() > limbus_legacy_keywords::max_skill_proof_bytes ||
+        model.empty() || model.size() > limbus_legacy_keywords::max_skill_proof_bytes ||
         model == source) return {};
     const auto expected = limbus_legacy_keywords::expected_live_original(
         id,field,source,std::string(model),g_model_fields);
@@ -856,7 +857,7 @@ std::string prove_live_skill_original(const std::string &id, const char *field,
         g_skill_proof_bridge_method, scope_arg, original_arg, model_arg));
     if (!result || env->ExceptionCheck()) return {};
     const auto length = env->GetStringLength(result);
-    if (length <= 0 || length > 256) return {};
+    if (length <= 0 || static_cast<std::size_t>(length) > limbus_legacy_keywords::max_skill_proof_bytes) return {};
     const auto *chars = env->GetStringChars(result, nullptr);
     if (!chars) return {};
     std::string candidate;
@@ -864,7 +865,8 @@ std::string prove_live_skill_original(const std::string &id, const char *field,
     env->ReleaseStringChars(result, chars);
     // The runtime must still see the exact current-release witness. Neither
     // a stale/missing witness nor a callback's unverified result can win.
-    return decoded && limbus_legacy_keywords::matches_live_original(candidate,expected) ?
+    return decoded && candidate.size() <= limbus_legacy_keywords::max_skill_proof_bytes &&
+        limbus_legacy_keywords::matches_live_original(candidate,expected) ?
         candidate : std::string{};
 }
 

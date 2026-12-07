@@ -115,6 +115,42 @@ class Cruise239Test {
         assertTrue(CruiseRewardStarlight.verified(s,frame(p),p))
         assertTrue(CruiseRewardStarlight.verified(JSONObject(),frame(panel()),panel(0)))
     }
+    @Test fun normalNegativeRewardWithDeliveredOpeningDebitSettlesOnce() {
+        val normal=cfg.copy(hard=false)
+        val step=normal.plan().steps.single()
+        val s=JSONObject().put("status","running").put("plan",normal.plan().json())
+        val p=panel(10).put("hard",false).put("observationConsumed",0).put("remainingBonus",0)
+        val pending=JSONObject().put("id","grace").put("pid",7).put("purpose","plan_start_buffs_confirm")
+        s.put("pending",pending).put("startBuffConfirm",JSONObject()
+            .put("phase","sent").put("pid",7).put("extra",10).put("starBefore",894))
+        assertEquals(CruiseRewardStarlight.Quote.Rejected,CruiseRewardStarlight.verify(s,frame(p,star=894),p))
+        assertTrue(CruiseReceipts.settle(s,JSONObject().put("id","grace").put("delivered",true)))
+        // Outgoing UI may lose its preview and the navigation code removes the confirmation.
+        s.remove("startBuffConfirm")
+        assertEquals(CruiseRewardStarlight.Quote.Rejected,CruiseRewardStarlight.verify(s,frame(p,star=884),p))
+        assertEquals(CruiseRewardStarlight.Quote.Rejected,CruiseRewardStarlight.verify(s,frame(p,star=894),panel(11).put("observationConsumed",0)))
+        assertEquals("plan_mirror_review",CruiseMirrorRewards.next(s,frame(p,3000,894),step,3000)?.purpose)
+        assertEquals("plan_mirror_receive",CruiseMirrorRewards.next(s,frame(p.put("receive",2),4000,894),step,4000)?.purpose)
+        assertNull(CruiseMirrorRewards.next(s,frame(null,5000,884,57),step,5000))
+        assertNull(CruiseMirrorRewards.next(s,frame(null,9000,884,57),step,9000))
+        assertEquals(1,s.getInt("planStep"));assertEquals(884,s.getInt("latestStarlight"))
+        assertFalse(s.has("openingStarlightReceipt"))
+        assertFalse(s.has("mirrorRewardTx"))
+    }
+
+    @Test fun creditIsNotADebitAndUnprovenOpeningCannotAuthorizeSpending() {
+        val credit=panel(-10).apply {
+            listOf("observationConsumed","packStarlightConsumed","skillStarlightConsumed","refreshStarlightConsumed").forEach { remove(it) }
+        }
+        assertTrue(CruiseRewardStarlight.verified(JSONObject(),frame(credit,star=894),credit))
+        val debit=panel(10).put("observationConsumed",0)
+        val s=JSONObject().put("openingStarlightReceipt",JSONObject().put("extra",10)
+            .put("planStep",0).put("round",1).put("starBefore",894))
+        assertFalse(CruiseRewardStarlight.verified(s,frame(debit,star=894),debit))
+        s.getJSONObject("openingStarlightReceipt").put("round",0).remove("starBefore")
+        assertFalse(CruiseRewardStarlight.verified(s,frame(debit,star=894),debit))
+    }
+
     @Test fun positiveRewardWithZeroConsumptionCompletesUsingTheActualBalance() {
         val p=panel(0).put("observationConsumed",0);val s=state().put("observationSpent",0)
         CruiseMirrorRewards.next(s,frame(p,3000,2460,57),step,3000)

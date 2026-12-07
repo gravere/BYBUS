@@ -1,0 +1,91 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class CruiseNormalRouteTest {
+    private fun node(id:Int,sector:Int,kind:String,vararg next:Int,shown:Boolean=true,floor:Int=2)=JSONObject()
+        .put("type","Dungeon.Mirror.Map.UI.MirrorDungeonNodeUI").put("node",id).put("sector",sector)
+        .put("room",id).put("encounterName",kind).put("shown",shown).put("nodeFloor",floor)
+        .put("routeNext",JSONArray(next.toList()))
+
+    private fun graph()=listOf(node(1,1,"EVENT",3),node(2,1,"BATTLE",4),node(3,2,"HARD_BATTLE",6),
+        node(4,2,"EVENT",5),node(5,3,"MIRROR_SELECT_EVENT",6),node(6,4,"BOSS"))
+
+    @Test fun eventsCountsWholeRouteInsteadOfChoosingTheNextEvent() {
+        val nodes=graph()
+        assertSame(nodes[1],CruiseNormalRoute.choose(nodes,nodes.take(2),CruiseRoute.Events,false))
+    }
+
+    @Test fun shopPreferenceLooksAheadAndIsIgnoredOnSkipFloors() {
+        val nodes=listOf(node(1,1,"EVENT",3),node(2,1,"BATTLE",4),node(3,2,"EVENT",6),
+            node(4,2,"MIRROR_SHOP",6),node(6,3,"BOSS"))
+        assertSame(nodes[1],CruiseNormalRoute.choose(nodes,nodes.take(2),CruiseRoute.Shop,false))
+        assertSame(nodes[0],CruiseNormalRoute.choose(nodes,nodes.take(2),CruiseRoute.Shop,true))
+    }
+
+    @Test fun reachingOneShopIsEnoughAndShortRouteAvoidsHardBattle() {
+        val nodes=listOf(node(1,1,"MIRROR_SHOP",3,4),node(2,1,"EVENT",5),node(3,2,"MIRROR_SHOP",7),
+            node(4,2,"EVENT",8),node(5,3,"MIRROR_SHOP",8),node(7,3,"HARD_BATTLE",8),node(8,4,"BOSS"))
+        assertSame(nodes[0],CruiseNormalRoute.choose(nodes,nodes.take(2),CruiseRoute.Shop,false))
+        val quick=listOf(node(10,1,"EVENT",12),node(11,1,"BATTLE",13),node(12,2,"HARD_BATTLE",14),
+            node(13,2,"EVENT",14),node(14,3,"BOSS"))
+        assertSame(quick[1],CruiseNormalRoute.choose(quick,quick.take(2),CruiseRoute.Short,false))
+    }
+
+    @Test fun replanningDoesNotChaseAnotherShopAlreadyVisitedOnThisFloor() {
+        val visited=node(1,1,"MIRROR_SHOP",2,3).put("visited",true)
+        val nodes=listOf(visited,node(2,2,"BATTLE",4),node(3,2,"EVENT",5),
+            node(4,3,"MIRROR_SHOP",5),node(5,4,"BOSS"))
+        val candidates=nodes.subList(1,3)
+        assertSame(nodes[2],CruiseNormalRoute.choose(nodes,candidates,CruiseRoute.Shop,false))
+        visited.put("nodeFloor",1)
+        assertSame(nodes[1],CruiseNormalRoute.choose(nodes,candidates,CruiseRoute.Shop,false))
+    }
+
+    @Test fun battlePreferenceCountsPlainBattlesAndTieKeepsLegacyOrder() {
+        val nodes=listOf(node(1,1,"BATTLE",3),node(2,1,"EVENT",4),node(3,2,"AB_BATTLE",6),
+            node(4,2,"BATTLE",5),node(5,3,"BATTLE",6),node(6,4,"BOSS"))
+        assertSame(nodes[1],CruiseNormalRoute.choose(nodes,nodes.take(2),CruiseRoute.Battle,false))
+        val equal=listOf(node(1,1,"EVENT",3),node(2,1,"EVENT",3),node(3,2,"BOSS"))
+        assertSame(equal[1],CruiseNormalRoute.choose(equal,equal.take(2).reversed(),CruiseRoute.Events,false))
+    }
+
+    @Test fun incompleteHiddenAndInvalidConnectionDataUsesFallback() {
+        for(change in listOf<(List<JSONObject>)->Unit>(
+            {it[2].remove("routeNext");Unit},
+            {it[2].put("routeNext",JSONArray(listOf(1)));Unit},
+            {it[2].put("routeNext",JSONArray(listOf(6,6)));Unit},
+            {it[2].put("routeNext",JSONArray(listOf("6")));Unit},
+            {it[4].put("shown",false);Unit},
+            {it[4].put("nodeFloor",3);Unit},
+            {it[4].put("encounterName","UNKNOWN");Unit},
+            {it[5].put("encounterName","EVENT");Unit}
+        )) {
+            val nodes=graph()
+            change(nodes)
+            assertNull(CruiseNormalRoute.choose(nodes,nodes.take(2),CruiseRoute.Events,false))
+        }
+        val nodes=graph()
+        assertNull(CruiseNormalRoute.choose(nodes+JSONObject(nodes[2].toString()),nodes.take(2),CruiseRoute.Events,false))
+    }
+
+    @Test fun plannerIsAppliedOnlyForProvenNormalAndNeverClicksFutureOrUnavailableNodes() {
+        fun action(hard:Boolean?,planHard:Boolean=hard==true,canClickTwo:Boolean=true):Int? {
+            val models=graph()
+            val save=JSONObject().put("type","Dungeon.Mirror.MirrorDungeonUIManager").put("running",true).put("floor",2)
+            if(hard!=null)save.put("hard",hard)
+            models.take(2).forEachIndexed {i,node->node.put("next",true).put("interactable",true).put("enter",i+1)}
+            val controls=(1..if(canClickTwo)2 else 1).map{CruiseControl(it,"Map/MirrorDungeonNodeUI/Node$it",emptyList(),40.0,50.0)}
+            val f=CruiseFrame(5,4,3000L,1200,800,controls,"mirror",JSONObject().put("models",JSONArray(listOf(save)+models)))
+            val step=CruisePlanSettings(mirror=true,hard=planHard).plan().steps.single()
+            return CruiseMirror.next(JSONObject().put("status","running"),f,step,3000)?.control?.id
+        }
+        assertEquals(2,action(false))
+        assertEquals(1,action(true))
+        assertNull(action(null,true))
+        assertEquals(1,action(false,canClickTwo=false))
+    }
+}

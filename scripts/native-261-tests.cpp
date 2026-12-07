@@ -88,6 +88,32 @@ int main() {
         models["@legacy-skill-proof:"+key]="stale marker";
         assert(proved_skill_pair(id,"desc",source,paired,models,true).empty());
     }
+    {
+        // A long exact same-leaf witness may cross the former 256-byte cap,
+        // but another scope, changed release or oversized input may not use it.
+        const std::string id="@skill:1090502/level:3/coin:1/text:0";
+        const auto key=id+'\x1f'+"desc";
+        const std::string source=std::string(315,'s')+" 3+ Charge Count";
+        const std::string raw=std::string(315,'r')+" 充能 ";
+        const std::string expected=std::string(315,'r')+" [Charge] ";
+        models[key]=raw;
+        models["@legacy-skill-proof:"+key]=expected;
+        paired["@legacy-skill-paired:"+key+'\x1f'+source]=expected;
+        paired["@legacy-skill-cached:"+key+'\x1f'+raw]=expected;
+        assert(expected_live_original(id,"desc",source,raw,models)==expected);
+        assert(proved_skill_pair(id,"desc",source,paired,models,true)==expected);
+        assert(proved_cached_skill(id,"desc",raw,paired,models)==expected);
+        assert(!is_proved_live_skill(id+"/other","desc",expected,models));
+        assert(expected_live_original(id,"desc",source,raw+" ",models).empty());
+        const std::string tooLong(1025,'x');
+        models["@legacy-skill-proof:"+key]=tooLong;
+        paired["@legacy-skill-paired:"+key+'\x1f'+tooLong]=expected;
+        assert(expected_live_original(id,"desc",source,raw,models).empty());
+        assert(!is_proved_live_skill(id,"desc",tooLong,models));
+        assert(proved_skill_pair(id,"desc",tooLong,paired,models,false).empty());
+        paired["@legacy-skill-paired:"+key+'\x1f'+source]=tooLong;
+        assert(proved_skill_pair(id,"desc",source,paired,models,false).empty());
+    }
     auto parse=[](const std::u16string &s,bool debit,int32_t &value){return limbus_observation_number::parse(reinterpret_cast<const uint16_t*>(s.data()),s.size(),debit,value);};
     int32_t value;
     assert(parse(u"<sprite name=\"Starlight\"> 2,562",false,value)&&value==2562);

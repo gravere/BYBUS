@@ -138,7 +138,11 @@ internal object CruiseStartBuffs {
                 s.put("startBuffConfirm",JSONObject().put("phase","sent").put("pid",f.pid)
                     .put("at",now).put("points",points).put("spent",spent)
                     .put("extra",expectedExtra).put("selection",selection)
-                    .put("convertRemainingPoints",strategy.convertRemainingPoints))
+                    .put("convertRemainingPoints",strategy.convertRemainingPoints).apply {
+                        if(expectedExtra>0&&CruiseStarlight.fresh(f))
+                            CruiseStarlight.balance(f.raw.optJSONObject("inventory"))?.takeIf{it==owned}
+                                ?.let{put("starBefore",it)}
+                    })
             }
         }
         return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,panel,"confirm"),"完成开局恩惠选择",now,"plan_start_buffs_review")?.also {

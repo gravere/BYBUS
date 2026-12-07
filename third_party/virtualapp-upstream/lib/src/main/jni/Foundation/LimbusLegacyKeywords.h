@@ -5,6 +5,7 @@
 #include <algorithm>
 
 namespace limbus_legacy_keywords {
+constexpr std::size_t max_skill_proof_bytes = 1024;
 inline bool description(const char *field) {
     if(!field)return false;
     const std::string f(field);
@@ -23,7 +24,7 @@ inline bool status_model_scope(const std::string &id) {
 template<class Table>
 bool is_proved_live_skill(const std::string &id,const char *field,const std::string &source,const Table &models) {
     if (!field || std::string(field)!="desc" || !status_model_scope(id) ||
-        source.empty() || source.size()>256) return false;
+        id.size()>256 || source.empty() || source.size()>max_skill_proof_bytes) return false;
     const auto witness=models.find("@legacy-skill-proof:"+id+'\x1f'+field);
     return witness!=models.end() && witness->second==source;
 }
@@ -34,13 +35,13 @@ template<class Table>
 std::string expected_live_original(const std::string &id, const char *field,
         const std::string &source, const std::string &model, const Table &models) {
     if (!field || std::string(field)!="desc" || !status_model_scope(id) ||
-        id.size()>256 || source.empty() || source.size()>256 ||
-        model.empty() || model.size()>256 || source==model) return {};
+        id.size()>256 || source.empty() || source.size()>max_skill_proof_bytes ||
+        model.empty() || model.size()>max_skill_proof_bytes || source==model) return {};
     const auto scope=id+'\x1f'+field;
     const auto raw=models.find(scope);
     const auto proof=models.find("@legacy-skill-proof:"+scope);
     if (raw==models.end() || raw->second!=model || proof==models.end() ||
-        proof->second.empty() || proof->second.size()>256 ||
+        proof->second.empty() || proof->second.size()>max_skill_proof_bytes ||
         proof->second==source || proof->second==model) return {};
     return std::string(proof->second);
 }
@@ -54,10 +55,10 @@ template<class Contexts, class Models>
 std::string proved_skill_pair(const std::string &id,const char *field,const std::string &source,
                               const Contexts &contexts,const Models &models,bool live) {
     if (!field || std::string(field)!="desc" || !status_model_scope(id) ||
-        source.empty() || source.size()>256) return {};
+        id.size()>256 || source.empty() || source.size()>max_skill_proof_bytes) return {};
     const auto scope=id+'\x1f'+field;
     auto exact=contexts.find("@legacy-skill-paired:"+scope+'\x1f'+source);
-    if (exact==contexts.end()) return {};
+    if (exact==contexts.end() || exact->second.empty() || exact->second.size()>max_skill_proof_bytes) return {};
     if (live && !is_proved_live_skill(id,field,std::string(exact->second),models)) return {};
     return std::string(exact->second);
 }
@@ -68,7 +69,7 @@ template<class Contexts, class Models>
 std::string proved_cached_skill(const std::string &id,const char *field,const std::string &source,
                                 const Contexts &contexts,const Models &models) {
     if (!field || std::string(field)!="desc" || !status_model_scope(id) ||
-        source.empty() || source.size()>256) return {};
+        id.size()>256 || source.empty() || source.size()>max_skill_proof_bytes) return {};
     const auto scope=id+'\x1f'+field;
     const auto raw=models.find(scope);
     if (raw==models.end() || raw->second!=source) return {};

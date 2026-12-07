@@ -103,6 +103,10 @@ internal object CruiseDiagnostics {
         CruiseMailDiagnostics.capture(task,rows,controls)?.let{out.put("mailbox",it)}
         out.put("dungeonStarlight",select(rows.singleOrNull{it.optString("type")=="Cruise.MirrorSave"},
             "totalStarlight ownedStarlight reservedStarlight observationConsumed","running"))
+        val reward=rows.singleOrNull{it.optString("type")=="MainUI.MirrorDungeonRewardPopup_Season4"}
+        if(reward!=null)out.put("settlement",select(reward,
+            "moduleCost selectedBonus rewardBonus remainingBonus starlightCost observationConsumed packStarlightConsumed skillStarlightConsumed refreshStarlightConsumed","hard confirmable")
+            .put("authorizedOpening",select(task?.optJSONObject("openingStarlightReceipt"),"extra")))
         out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation price before from to currencySwitchAt",
             "","kind phase"))
         rows.singleOrNull{it.optString("type")==CruiseShopServices.SKILL}?.let { panel ->

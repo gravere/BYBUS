@@ -491,13 +491,39 @@ std::string capture_models(const std::string &paths) {
         void *counter=ref_field(o,"_counterUI","MainUI.CounterUI");add_button(s,counter,"btn_front","minimum");
         add_button(s,counter,"btn_add","increase");add_button(s,counter,"btn_minus","decrease");add_button(s,counter,"btn_end","maximum");
     });
-    if(paths.find("MirrorDungeonNodeUI")!=std::string::npos)visible_models(out,"Dungeon.Mirror.Map.UI.MirrorDungeonNodeUI",[](std::ostringstream &s,void *o){
+    const bool map_nodes=paths.find("MirrorDungeonNodeUI")!=std::string::npos;
+    bool normal_map=false;int mirror_managers=0;
+    if(paths.find("MirrorDungeon")!=std::string::npos)visible_models(out,"Dungeon.Mirror.MirrorDungeonUIManager",[&](std::ostringstream &s,void *o){
+        void *save=get_ref(o,"GetSaveData","UserMirrorDungeonSaveData");
+        add_mirror_save(s,save);
+        if(map_nodes) {
+            ++mirror_managers;
+            bool running=false,hard=true,cleared=true;
+            normal_map=get_bool(save,"IsRunnginMirrorDungeon",running)&&running&&
+                get_bool(save,"IsHardModeOrHigher",hard)&&!hard&&get_bool(save,"IsClearDungeon",cleared)&&!cleared;
+        }
+    });
+    if(map_nodes)visible_models(out,"Dungeon.Mirror.Map.UI.MirrorDungeonNodeUI",[&](std::ostringstream &s,void *o){
         void *data=get_ref(o,"GetData","Dungeon.Mirror.Map.UI.MirrorDungeonNodeUIModel");
         add_button(s,o,"btn_node","enter");add_get_int(s,data,"GetNodeId","node");
         add_get_int(s,data,"GetSectorIndex","sector");add_get_int(s,data,"GetRoomIndex","room");
         add_get_bool(s,data,"IsNextable","next");add_get_bool(s,data,"IsShowNode","shown");
         add_get_bool(s,data,"IsInteractable","interactable");
         add_get_bool(s,data,"IsCameBefore","visited");
+        // Read only graph edges for nodes revealed by the normal-mode UI. The
+        // metadata return type is the same List<Int32> as observation gift IDs.
+        bool shown=false;
+        if(normal_map&&mirror_managers==1&&get_bool(data,"IsShowNode",shown)&&shown) {
+            void *node=get_ref(data,"GetNode","MirrorDungeonMapNodeInfo");
+            int32_t floor=-1;
+            if(get_int(node,"get_floorNumber",floor)&&floor>=0) {
+                const auto edges=int_list(formation_list(data,"GetNextNodes","System.Int32"),32);
+                bool no_next=false;
+                // A null collection is not evidence of a terminal unless the game says so.
+                if(edges!="null"||(get_bool(node,"IsNoneOfNextNodes",no_next)&&no_next))
+                    s<<",\"nodeFloor\":"<<floor<<",\"routeNext\":"<<(edges=="null"?"[]":edges);
+            }
+        }
         int32_t encounter=0;auto m=data?api.method(api.object_class(data),"GetEncounterType","","Dungeon.Map.ENCOUNTER"):nullptr;
         if(api.value(m,data,encounter)) {
             s<<",\"encounter\":"<<encounter;
@@ -690,9 +716,6 @@ std::string capture_models(const std::string &paths) {
             }
         });
     }
-    if(paths.find("MirrorDungeon")!=std::string::npos)visible_models(out,"Dungeon.Mirror.MirrorDungeonUIManager",[](std::ostringstream &s,void *o){
-        add_mirror_save(s,get_ref(o,"GetSaveData","UserMirrorDungeonSaveData"));
-    });
     if(paths.find("MirrorDungeonEntranceScrollUIPanel")!=std::string::npos)visible_models(out,"MainUI.MirrorDungeonEntranceScrollUIPanel",[](std::ostringstream &s,void *o){
         add_mirror_save(s,get_ref(o,"GetSaveData","UserMirrorDungeonSaveData"));
         void *entry=model_field(o,"_entranceButton","MainUI.MirrorDungeonEntranceUIObject");
