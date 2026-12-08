@@ -119,7 +119,7 @@ internal class LiveTranslationStore(private val cache: Path) {
     companion object {
         // Covers typed model proof semantics as well as the wire shape. Existing
         // release files otherwise legitimately reuse a catalogue with old proofs.
-        private const val SCHEMA = 16
+        private const val SCHEMA = 19
         private const val OLDEST_COMPATIBLE_SCHEMA = 10
         const val MAX_JSON_BYTES = 16L * 1024 * 1024
         private val SHA = Regex("[0-9a-f]{64}")
@@ -217,8 +217,8 @@ internal class LiveResourceTranslator(private val cache: Path, snapshot: LiveTra
     }
 
     @Synchronized
-    fun isFreshSkillMerge(scope: String, currentModelInput: String, released: String): Boolean =
-        skillMerges.contains(scope, currentModelInput, released)
+    fun isFreshSkillMerge(scope: String, currentModelInput: String, released: String, field: String): Boolean =
+        skillMerges.contains(scope, currentModelInput, released, field)
 
     private fun resolve(resource: String): LiveTranslationStore.Entry? {
         val basename = resource.substringAfterLast('/').removeSuffix(".json")
@@ -260,24 +260,25 @@ internal class LiveResourceTranslator(private val cache: Path, snapshot: LiveTra
 
 /** Ephemeral exact evidence from the current live resource snapshot, never persisted or read from an index. */
 internal class FreshSkillMerges(private val capacity: Int = 4096) {
-    private data class Key(val scope: String, val raw: String)
+    private data class Key(val scope: String, val raw: String, val field: String)
     private val results = object : LinkedHashMap<Key, String?>(16, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, String?>): Boolean = size > capacity
     }
 
     fun remember(row: TranslationIndexRecord, enriched: String) {
         val scope = row.stableId ?: return
-        if (row.field != "desc" || scope.length !in 1..256 || row.source == row.translation ||
+        if ((row.field != "desc" && !(row.field == "summary" && scope.startsWith("@passive:"))) ||
+            scope.length !in 1..256 || row.source == row.translation ||
             row.source == enriched || row.translation == enriched ||
             row.translation.toByteArray(Charsets.UTF_8).size !in 1..1024 ||
             enriched.toByteArray(Charsets.UTF_8).size !in 1..1024) return
-        val key = Key(scope, row.translation)
+        val key = Key(scope, row.translation, row.field)
         val existing = results[key]
         if (!results.containsKey(key)) results[key] = enriched
         else if (existing != enriched) results[key] = null
     }
 
-    fun contains(scope: String, currentModelInput: String, released: String): Boolean =
+    fun contains(scope: String, currentModelInput: String, released: String, field: String = "desc"): Boolean =
         currentModelInput.isNotEmpty() && currentModelInput != released &&
-            results[Key(scope, released)] == currentModelInput
+            results[Key(scope, released, field)] == currentModelInput
 }

@@ -18,6 +18,37 @@ class CruiseShopServicesTest {
     private fun confirm(target:Int=1)=model(CruiseShopServices.UPGRADE_CONFIRM).put("gift",10).put("upgrade",0)
         .put("target",target).put("beforeCost",1000).put("afterCost",950).put("confirm",3).put("close",6)
 
+    @Test fun verifiesTwoDistinctEnhancementsInOneShopBeforeClosing() {
+        val strategy=MirrorStrategy(shop=CruiseShopOptions(enhance=true,maxEnhancements=2,
+            enhancements=listOf(CruiseGiftEnhancement(10,1),CruiseGiftEnhancement(9045,1)),onlySelectedEnhancements=true))
+        val tx=enhancement();val s=JSONObject().put("shopTransaction",tx);val p=JSONObject()
+        val first=slot().put("allowed",true).put("select",7)
+        val second=slot().put("gift",9045).put("allowed",true).put("select",8)
+        val pane=panel()
+        fun step(g:Long,balance:Int,quote:JSONObject?=null):Int? {
+            val ui=listOfNotNull(pane,first,second,quote)
+            val inventory=shop(balance).put("inventory",JSONArray().put(first).put(second))
+            return CruiseShopServices.pending(s,frame(*ui.toTypedArray(),generation=g),strategy,p,inventory,tx,g*1000).action?.control?.id
+        }
+        assertEquals(3,step(3,1000,confirm()))
+        first.put("upgrade",1)
+        assertNull(step(4,950))
+        assertEquals(1,p.getInt("enhanced"))
+        assertEquals(8,step(5,950))
+        assertEquals(9045,tx.getInt("gift"))
+        pane.put("gift",9045)
+        assertEquals(2,step(6,950))
+        val quote=confirm().put("gift",9045).put("beforeCost",950).put("afterCost",875)
+        assertEquals(3,step(7,950,quote))
+        assertEquals(1,p.getInt("enhanced"))
+        second.put("upgrade",1)
+        assertNull(step(8,875))
+        assertEquals(2,p.getInt("enhanced"))
+        assertEquals(125,p.getInt("spent"))
+        assertEquals(5,step(9,875))
+        assertTrue(p.getBoolean("enhanceDone"))
+    }
+
     @Test fun choosesRequestedUpgradeLevelThenConfirmsOnlyTheMatchingReceipt() {
         val strategy=MirrorStrategy(shop=CruiseShopOptions(enhance=true,targetLevel=1,maxEnhancements=1))
         val tx=enhancement();val s=JSONObject().put("shopTransaction",tx);val p=JSONObject()

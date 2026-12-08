@@ -836,8 +836,8 @@ bool is_fresh_live_skill_merge(const std::string &id, const char *field,
                                const std::string &source, std::string_view model) {
     if (!g_live_resources || !g_fresh_skill_merge_bridge_method ||
         !g_live_resource_hits.load(std::memory_order_relaxed) ||
-        !limbus_legacy_keywords::status_model_scope(id) || id.size() > 256 ||
-        !field || strcmp(field, "desc") != 0 || source.find('[') == std::string::npos ||
+        !limbus_legacy_keywords::status_model_field(id, field) || id.size() > 256 ||
+        source.find('[') == std::string::npos ||
         source.size() > limbus_legacy_keywords::max_skill_proof_bytes ||
         model.empty() || model.size() > limbus_legacy_keywords::max_skill_proof_bytes || source == model) return false;
     LimbusResourceJniScope jni;
@@ -851,16 +851,17 @@ bool is_fresh_live_skill_merge(const std::string &id, const char *field,
     auto scope_arg = to_java(id);
     auto source_arg = to_java(source);
     auto model_arg = to_java(model);
-    if (!scope_arg || !source_arg || !model_arg || env->ExceptionCheck()) return false;
+    auto field_arg = to_java(field);
+    if (!scope_arg || !source_arg || !model_arg || !field_arg || env->ExceptionCheck()) return false;
     const auto proved = env->CallStaticBooleanMethod(nativeEngineClass, g_fresh_skill_merge_bridge_method,
-                                                     scope_arg, source_arg, model_arg);
+                                                     scope_arg, source_arg, model_arg, field_arg);
     return !env->ExceptionCheck() && proved == JNI_TRUE;
 }
 
 std::string prove_live_skill_original(const std::string &id, const char *field,
                                       const std::string &source, std::string_view model) {
-    if (!g_live_resources || !g_skill_proof_bridge_method || !limbus_legacy_keywords::status_model_scope(id) ||
-        id.size() > 256 || !field || strcmp(field,"desc") != 0 ||
+    if (!g_live_resources || !g_skill_proof_bridge_method || !limbus_legacy_keywords::status_model_field(id, field) ||
+        id.size() > 256 ||
         source.empty() || source.size() > limbus_legacy_keywords::max_skill_proof_bytes ||
         model.empty() || model.size() > limbus_legacy_keywords::max_skill_proof_bytes ||
         model == source) return {};
@@ -878,9 +879,10 @@ std::string prove_live_skill_original(const std::string &id, const char *field,
     const auto scope_arg = to_java(id);
     const auto original_arg = to_java(source);
     const auto model_arg = to_java(std::string(model));
-    if (!scope_arg || !original_arg || !model_arg || env->ExceptionCheck()) return {};
+    const auto field_arg = to_java(field);
+    if (!scope_arg || !original_arg || !model_arg || !field_arg || env->ExceptionCheck()) return {};
     const auto result = static_cast<jstring>(env->CallStaticObjectMethod(nativeEngineClass,
-        g_skill_proof_bridge_method, scope_arg, original_arg, model_arg));
+        g_skill_proof_bridge_method, scope_arg, original_arg, model_arg, field_arg));
     if (!result || env->ExceptionCheck()) return {};
     const auto length = env->GetStringLength(result);
     if (length <= 0 || static_cast<std::size_t>(length) > limbus_legacy_keywords::max_skill_proof_bytes) return {};
@@ -959,8 +961,7 @@ void *translate_managed_string(void *managed_text, const std::string &stable_id 
     if (model == g_model_fields.end() && context == g_contextual_index.end() &&
         limbus_font_proof::numeric_display(source)) return managed_text;
     // Anonymous one-line route samples: each path logs at most once per process.
-    if (context_field && strcmp(context_field, "desc") == 0 &&
-            limbus_legacy_keywords::status_model_scope(context_id)) {
+    if (limbus_legacy_keywords::status_model_field(context_id, context_field)) {
         static std::atomic<bool> live_seen{false}, paired_seen{false}, witness_only_seen{false};
         if (fresh_skill_merge) {
             static std::atomic<bool> fresh_seen{false};
@@ -1358,7 +1359,8 @@ void translate_object_graph_impl(void *instance, int depth,
         g_object_get_class(instance) == g_passive_text_class) {
         const auto passive = "@passive:" + read_text_object_id(instance);
         if (limbus_legacy_keywords::status_model_scope(passive) &&
-            g_model_fields.count(passive + '\x1f' + "desc")) scope = passive;
+            (g_model_fields.count(passive + '\x1f' + "desc") ||
+             g_model_fields.count(passive + '\x1f' + "summary"))) scope = passive;
     }
     const bool gift = g_ego_gift_text_class && g_object_get_class &&
             g_object_get_class(instance) == g_ego_gift_text_class;
@@ -3386,7 +3388,11 @@ struct TextRowBinding {
     const void *target = nullptr, *counter = nullptr;
 };
 TextRowBinding g_skill_label_owner, g_material_label_owner, g_exp_gain_owner, g_mirror_reward_exp_owner;
-TextRowBinding g_skill_description_owners[4];
+struct SkillDescriptionBinding {
+    TextRowBinding row;
+    bool wrap_before_assignment = false;
+};
+SkillDescriptionBinding g_skill_description_owners[8];
 void *g_mirror_finished_type = nullptr;
 TextRowBinding g_tutorial_label_owner, g_card_title_owner, g_card_upper_title_owner;
 TextRowBinding g_battle_tutorial_body_owner, g_battle_tutorial_popup_owner;
@@ -3421,10 +3427,10 @@ bool is_announcer_name(void *target) {
     return false;
 }
 
-bool is_skill_description(void *target) {
+const SkillDescriptionBinding *skill_description_binding(void *target) {
     for (const auto &binding : g_skill_description_owners)
-        if (text_layout_owner(target, binding)) return true;
-    return false;
+        if (text_layout_owner(target, binding.row)) return &binding;
+    return nullptr;
 }
 
 bool read_text_margin(void *target, float (&margin)[4]) {
@@ -3909,7 +3915,8 @@ void prepare_skill_description_wrap(void *instance, TmpComponentState &state) {
 }
 
 void prepare_skill_description_layout(void *instance) {
-    if (!g_inside_tmp_parse && is_skill_description(instance)) {
+    const auto *binding = !g_inside_tmp_parse ? skill_description_binding(instance) : nullptr;
+    if (binding && binding->wrap_before_assignment) {
         bool measuring = true;
         if (g_tmp_measuring_field && g_field_get_value)
             g_field_get_value(instance, g_tmp_measuring_field, &measuring);
@@ -4107,9 +4114,9 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
     }
     auto state = previous;
     // Preserve the same layout policy for measurement and drawing; running
-    // the generic "body -> Overflow" heuristic here let skill text paint
+    // the generic "body -> Overflow" heuristic here can let skill/passive text paint
     // outside the very area that the game computed for the card.
-    if (is_skill_description(instance)) return;
+    if (skill_description_binding(instance)) return;
     if (text_layout_owner(instance, g_skill_label_owner)) {
         // SkillAndCoinUI calculates width and size repeatedly during clashes.
         // Font replacement must not participate in that size feedback loop.
@@ -6661,19 +6668,48 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                 g_observation_balance_owner.type = type_get_object(class_get_type(observation_class));
             g_skill_label_owner.target = choice_field(skill_label_class, "tmp_skillName", "TMPro.TextMeshProUGUI");
             if (g_skill_label_owner.target) g_skill_label_owner.type = type_get_object(class_get_type(skill_label_class));
-            const char *skill_description_namespaces[] = {"", "", "BattleUI.Information", "BattleUI"};
-            const char *skill_description_classes[] = {"UnitInformationSkillContent", "SkillDetailUI",
-                "UnitInformationUpdatedSkillBox", "SkillInfoCoinTextSlot"};
-            const char *skill_description_fields[] = {"tmp_skillDesc", "tmp_skillDesc", "tmp_skillInfo", "tmp_content"};
-            for (size_t slot = 0; slot < 4; ++slot) {
+            struct DescriptionOwner {
+                const char *space, *klass, *text, *layout_rect, *reflow;
+                bool existing_skill;
+            };
+            constexpr DescriptionOwner descriptions[] = {
+                {"", "UnitInformationSkillContent", "tmp_skillDesc", nullptr, nullptr, true},
+                {"", "SkillDetailUI", "tmp_skillDesc", nullptr, nullptr, true},
+                {"BattleUI.Information", "UnitInformationUpdatedSkillBox", "tmp_skillInfo", nullptr, nullptr, true},
+                {"BattleUI", "SkillInfoCoinTextSlot", "tmp_content", nullptr, nullptr, true},
+                // These exact b506 passive cards own a dynamic height update.
+                {"BattleUI.Information", "UnitInformationPassiveBox", "tmp_skillInfo", "rect_contentLayout", "UpdateLayout", false},
+                {"BattleUI", "UnitSkillInfoPassiveSlot", "tmp_desc", "rect_content", "UpdateSlotHeight", false},
+                // Separate scroll/fixed tooltip owners: preserve their authored
+                // wrapping and size, rather than applying the generic heuristic.
+                {"BattleUI", "PassiveUITooltip", "_descText", nullptr, nullptr, false},
+                {"BattleUI.Passive", "PassiveDetailUI", "_description", nullptr, nullptr, false},
+            };
+            static_assert(sizeof(descriptions) / sizeof(descriptions[0]) ==
+                    sizeof(g_skill_description_owners) / sizeof(g_skill_description_owners[0]));
+            unsigned passive_layout = 0, passive_wrap = 0;
+            for (size_t slot = 0; slot < sizeof(descriptions) / sizeof(descriptions[0]); ++slot) {
+                const auto &desc = descriptions[slot];
                 void *owner = nullptr;
                 for (size_t a = 0; a < assembly_count && !owner; ++a)
-                    owner = class_from_name(assembly_get_image(assemblies[a]),
-                            skill_description_namespaces[slot], skill_description_classes[slot]);
+                    owner = class_from_name(assembly_get_image(assemblies[a]), desc.space, desc.klass);
                 auto &binding = g_skill_description_owners[slot];
-                binding.target = choice_field(owner, skill_description_fields[slot], "TMPro.TextMeshProUGUI");
-                if (binding.target) binding.type = type_get_object(class_get_type(owner));
+                binding.row.target = choice_field(owner, desc.text, "TMPro.TextMeshProUGUI");
+                if (!binding.row.target) continue;
+                binding.row.type = type_get_object(class_get_type(owner));
+                if (!binding.row.type) continue;
+                binding.wrap_before_assignment = desc.existing_skill || (desc.layout_rect && desc.reflow &&
+                        choice_field(owner, desc.layout_rect, "UnityEngine.RectTransform") &&
+                        diagnostic_method(owner, desc.reflow, "", "System.Void", false));
+                if (!desc.existing_skill) {
+                    ++passive_layout;
+                    if (binding.wrap_before_assignment) ++passive_wrap;
+                }
             }
+            char passive_bindings[64];
+            snprintf(passive_bindings, sizeof(passive_bindings), "passive_description_layout=%u wrap=%u",
+                    passive_layout, passive_wrap);
+            append_native_metadata("font-state.log", passive_bindings);
             g_material_label_owner.target = choice_field(material_label_class, "tmp_name", "TMPro.TextMeshProUGUI");
             g_material_label_owner.counter = choice_field(material_label_class, "tmp_count", "TMPro.TextMeshProUGUI");
             if (g_material_label_owner.target && g_material_label_owner.counter)
@@ -7637,9 +7673,9 @@ void configure_limbus_translation_runtime(const char *active_index_pointer, bool
           g_live_resources = jni.valid() && g_resource_bridge_method && load_live_font_catalogue(); }
         if (jni.valid()) {
             g_skill_proof_bridge_method = jni.env->GetStaticMethodID(nativeEngineClass,
-                    "proveLimbusSkillOriginal", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+                    "proveLimbusSkillOriginal", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
             if (!jni.env->ExceptionCheck()) g_fresh_skill_merge_bridge_method = jni.env->GetStaticMethodID(nativeEngineClass,
-                    "isFreshLimbusSkillMerge", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z");
+                    "isFreshLimbusSkillMerge", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z");
             if (jni.env->ExceptionCheck()) jni.env->ExceptionClear();
             g_notice_bridge_method = jni.env->GetStaticMethodID(nativeEngineClass,
                     "translateLimbusNotice", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");

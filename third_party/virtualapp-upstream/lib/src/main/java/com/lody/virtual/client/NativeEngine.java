@@ -317,12 +317,12 @@ public class NativeEngine {
     }
 
     @Keep
-    public static String proveLimbusSkillOriginal(String scope, String original, String released) {
-        return VirtualCore.getConfig().proveLimbusSkillOriginal(scope, original, released);
+    public static String proveLimbusSkillOriginal(String scope, String original, String released, String field) {
+        return VirtualCore.getConfig().proveLimbusSkillOriginal(scope, original, released, field);
     }
 
-    public static boolean isFreshLimbusSkillMerge(String scope, String merged, String released) {
-        return VirtualCore.getConfig().isFreshLimbusSkillMerge(scope, merged, released);
+    public static boolean isFreshLimbusSkillMerge(String scope, String merged, String released, String field) {
+        return VirtualCore.getConfig().isFreshLimbusSkillMerge(scope, merged, released, field);
     }
 
     @Keep

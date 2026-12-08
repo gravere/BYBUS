@@ -13,9 +13,88 @@ internal class LegacyKeywordMarkup(records:List<TranslationIndexRecord>) {
         (it.stableId?.startsWith("@battle-keyword:")==true||it.stableId?.startsWith("@buf:")==true)}
         .groupBy{it.stableId!!.substringAfter(':')}
         .mapValues{(_,rows)->rows.map{it.translation.trim()}.distinct().filter{it.length in 2..80&&it.none{c->c in "<>[]"}}}
+    private val globalAliases by lazy {
+        names.flatMap { (id, aliases) -> aliases.map { it to id } }.groupBy({ it.first }, { it.second })
+    }
+    private val aliasOverlaps=object:LinkedHashMap<String,List<String>>(32,.75f,true) {
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,List<String>>)=size>256
+    }
+    private val highlightTag = Regex("""<style="highlight">|</style>""")
+    private val leadingTag = Regex("""^\s*\[([A-Za-z][A-Za-z0-9_]*)]""")
+    private val number = Regex("[0-9]+")
+    private val nextOriginalTurn = Regex("""\bnext turn\b|次のターン|다음 턴""", RegexOption.IGNORE_CASE)
+    private val nextReleasedTurn = Regex("下(?:一|个)?回合")
+    private val typedSkill = Regex("@skill:[0-9]{5,12}/level:[0-9]+(?:/coin:[0-9]+/text:[0-9]+)?")
+    private val typedPassive = Regex("@passive:[12][0-9]{6}")
 
-    fun restoreLive(record:TranslationIndexRecord):String =
-        LegacySkillKeywordProof.restore(record) ?: restore(record).translation
+    fun restoreLive(record:TranslationIndexRecord):String {
+        val base = LegacySkillKeywordProof.restore(record) ?: restore(record).translation
+        return restoreCanonicalExplicit(record, base)
+    }
+
+    /** Source-bound and line-local. Existing styles/links are never rewritten. */
+    private fun restoreCanonicalExplicit(record: TranslationIndexRecord, base: String): String {
+        if (record.field != "desc" || record.source == record.translation || record.stableId?.let { typedSkill.matches(it) || typedPassive.matches(it) } != true ||
+            record.source.toByteArray(Charsets.UTF_8).size > 1024 || base.toByteArray(Charsets.UTF_8).size > 1024) return base
+        val original=SkillRichKeywordEvidence.normalize(record.source)
+        if ('[' !in original) return base
+        // Accept exact official highlight pairs (including empty pairs) only.
+        // Parsing is restricted to a single line and nonnested; editing still
+        // operates on the original bytes, not on the normalized copy.
+        fun stripped(line: String): String? {
+            var open=false
+            var pos=0
+            val plain=StringBuilder(line.length)
+            for (tag in highlightTag.findAll(line)) {
+                val chunk=line.substring(pos,tag.range.first)
+                if ('<' in chunk || '>' in chunk) return null
+                val opening=tag.value!="</style>"
+                if (opening==open) return null
+                open=opening
+                plain.append(chunk)
+                pos=tag.range.last+1
+            }
+            val rest=line.substring(pos)
+            if (open || '<' in rest || '>' in rest) return null
+            return plain.append(rest).toString()
+        }
+        val source=original.split('\n')
+        val target=base.split('\n')
+        if (source.size!=target.size) return base
+        return target.mapIndexed { index, line ->
+            val src=stripped(source[index]) ?: return@mapIndexed line
+            val dst=stripped(line) ?: return@mapIndexed line
+            if (leadingTag.find(src)?.groupValues?.get(1) != leadingTag.find(dst)?.groupValues?.get(1) ||
+                nextOriginalTurn.containsMatchIn(src) != nextReleasedTurn.containsMatchIn(dst) ||
+                number.findAll(token.replace(src,"")).map { it.value }.toList() !=
+                number.findAll(token.replace(dst,"")).map { it.value }.toList()) return@mapIndexed line
+            val explicit=token.findAll(src).map { it.groupValues[1] }.filter { it in names }
+                .groupingBy { it }.eachCount()
+            if (explicit.isEmpty()) return@mapIndexed line
+            val existing=token.findAll(dst).map { it.groupValues[1] }.groupingBy { it }.eachCount()
+            var output=line
+            for ((id,count) in explicit) {
+                val remaining=count-existing.getOrDefault(id,0)
+                if (remaining<=0) continue
+                val aliases=names[id].orEmpty().filter { globalAliases[it]?.distinct() == listOf(id) }
+                val edits=aliases.flatMap { alias ->
+                    val overlaps=aliasOverlaps.getOrPut(alias) { globalAliases.keys.filter { it.length>alias.length && it.endsWith(alias) } }
+                    Regex(Regex.escape(alias)+"(?=[ \\t\\r\\n\\u00a0])").findAll(output).filter { match ->
+                        // A shorter status cannot consume the suffix of a
+                        // longer released status, even when its ID is absent.
+                        overlaps.none { other ->
+                            match.range.last+1>=other.length &&
+                                output.regionMatches(match.range.last+1-other.length,other,0,other.length)
+                        }
+                    }.toList()
+                }.distinctBy { it.range }
+                if (edits.size!=remaining) continue
+                for (edit in edits.sortedByDescending { it.range.first })
+                    output=output.replaceRange(edit.range,"[$id]")
+            }
+            output
+        }.joinToString("\n").takeIf { it.toByteArray(Charsets.UTF_8).size<=1024 } ?: base
+    }
 
     fun restore(record:TranslationIndexRecord):TranslationIndexRecord {
         if(!TranslationTextPolicy.isStructuredDescriptionField(record.field)||'<' in record.translation)return record

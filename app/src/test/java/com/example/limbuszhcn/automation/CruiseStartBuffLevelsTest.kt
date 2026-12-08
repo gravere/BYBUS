@@ -23,7 +23,7 @@ class CruiseStartBuffLevelsTest {
         pid,4,3000,1200,800,(1..6).map{CruiseControl(it,"UI/Button$it",emptyList(),101.0,101.0)},
         "opening",JSONObject().put("models",JSONArray().put(p).put(c)))
     private val upgraded=MirrorStrategy(startBuffs=listOf(100),startBuffLevels=mapOf(100 to 3))
-    private val paid=upgraded.copy(spendStartStarlight=true,startStarlightLimit=30)
+    private val paid=upgraded.copy(spendStartStarlight=true)
 
     @Test fun selectingEnhancementUsesItsOwnedControlAndReadsLevelBeforeConfirming() {
         val s=state()
@@ -51,7 +51,7 @@ class CruiseStartBuffLevelsTest {
     }
 
     @Test fun unknownOrMismatchedCostAndUnsolicitedPaidModalAreNotConfirmed() {
-        for(mode in listOf("changedQuote","unknownBalance","lowerLimit","disabled","differentPid","noReview","chargeNotice")) {
+        for(mode in listOf("changedQuote","unknownBalance","disabled","differentPid","noReview","chargeNotice")) {
             val s=state()
             val c=card(3,110)
             val p=panel(spent=110,charged=true)
@@ -60,7 +60,6 @@ class CruiseStartBuffLevelsTest {
             if(mode=="unknownBalance")p.remove("ownedStarlight")
             if(mode=="chargeNotice")p.put("chargeModalVisible",true)
             val strategy=when(mode){
-                "lowerLimit"->paid.copy(startStarlightLimit=9)
                 "disabled"->paid.copy(spendStartStarlight=false)
                 else->paid
             }
@@ -69,15 +68,59 @@ class CruiseStartBuffLevelsTest {
         }
     }
 
-    @Test fun legacyAndExplicitZeroBudgetsCannotSpendAndConfigurationRoundTrips() {
+    @Test fun freeModeCannotSpendAndConfigurationRoundTrips() {
         assertEquals(upgraded,MirrorStrategy.parse(upgraded.json()))
         assertEquals(paid,MirrorStrategy.parse(paid.json()))
-        assertEquals(0,MirrorStrategy.parse(JSONObject().put("startBuffs",JSONArray().put(100))).startStarlightBudget)
-        assertEquals(0,paid.copy(spendStartStarlight=false).startStarlightBudget)
+        assertFalse(MirrorStrategy.parse(JSONObject().put("startBuffs",JSONArray().put(100))).spendStartStarlight)
+        assertFalse(paid.copy(spendStartStarlight=false).spendStartStarlight)
         assertFalse(paid.toggleStartBuff(100).startBuffLevels.containsKey(100))
         val s=state()
-        assertNull(CruiseStartBuffs.next(s,frame(panel(spent=100),card(3,110)),paid.copy(startStarlightLimit=0),3000))
+        assertNull(CruiseStartBuffs.next(s,frame(panel(spent=100),card(3,110)),paid.copy(spendStartStarlight=false),3000))
         assertEquals("paused",s.getString("status"))
+    }
+
+    @Test fun spendingModeAuthorizesTheExactDifferenceNotAFlatSpend() {
+        val strategy=upgraded.copy(spendStartStarlight=true)
+        val s=state()
+        val c=card(3,100150)
+        val p=panel(spent=100,owned=120000)
+        assertEquals(strategy,MirrorStrategy.parse(strategy.json()))
+        assertEquals("plan_start_buffs_charge",CruiseStartBuffs.next(s,frame(p,c),strategy,3000)?.purpose)
+        p.put("charged",true).put("spent",100150).put("starlightCost",100050)
+        assertEquals("plan_start_buffs_review",CruiseStartBuffs.next(s,frame(p,c),strategy,4000)?.purpose)
+        assertEquals("plan_start_buffs_confirm",CruiseStartBuffs.next(s,frame(quote(p),c),strategy,5000)?.purpose)
+        assertEquals(100050,s.getJSONObject("startBuffConfirm").getInt("extra"))
+        val request=JSONObject().put("purpose","plan_start_buffs_confirm").put("control",5)
+            .put("paidOpeningGrace",s.getJSONObject("startBuffConfirm"))
+        assertTrue(LimbusOpeningGraceInput.matches(request,frame(p,c).raw))
+        p.put("ownedStarlight",100049)
+        assertFalse(LimbusOpeningGraceInput.matches(request,frame(p,c).raw))
+    }
+
+    @Test fun legacyBudgetDoesNotSilentlyAuthorizeUncappedSpending() {
+        assertFalse(MirrorStrategy.parse(JSONObject().put("spendStartStarlight",true)).spendStartStarlight)
+        val old=JSONObject().put("spendStartStarlight",true).put("startStarlightLimit",25)
+        assertFalse(MirrorStrategy.parse(old).spendStartStarlight)
+        assertFalse(paid.json().has("startStarlightLimit"))
+        assertTrue(MirrorStrategy.parse(paid.json()).spendStartStarlight)
+    }
+
+    @Test fun freeWarningUsesLiveAllowanceAndOnlyAnExactCurrentLevelCost() {
+        val p=panel(points=65,spent=65,owned=900)
+        val c=card(3,85)
+        val frame=frame(p,c)
+        val warning=CruiseStartBuffs.startupWarning(frame,upgraded)
+        assertNotNull(warning)
+        val s=state()
+        assertNull(CruiseStartBuffs.next(s,frame,upgraded,3000))
+        assertEquals(warning,s.getString("label"))
+        assertEquals("paused",s.getString("status"))
+        assertNull(CruiseStartBuffs.startupWarning(frame,paid))
+        assertNull(CruiseStartBuffs.startupWarning(null,upgraded))
+        c.put("level",1)
+        assertNull(CruiseStartBuffs.startupWarning(frame,upgraded))
+        c.put("level",3).put("cost",65)
+        assertNull(CruiseStartBuffs.startupWarning(frame,upgraded))
     }
 
     @Test fun advancedOpeningSettingsRoundTripInBybusButNotInAalc() {

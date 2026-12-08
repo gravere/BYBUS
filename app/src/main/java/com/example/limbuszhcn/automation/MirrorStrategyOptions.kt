@@ -42,12 +42,15 @@ import com.example.limbuszhcn.DetailDisclosure
         ToggleOption("开局暂停，手动选择",value.manualStartBuffs,editable){onChange(value.copy(manualStartBuffs=it))}
         if(!value.manualStartBuffs) {
             ToggleOption("剩余星光兑换经费",value.convertRemainingPoints,editable){onChange(value.copy(convertRemainingPoints=it))}
-            Text("按配置选齐恩惠。默认只用编队免费点数，不够会暂停。",style=MaterialTheme.typography.bodyMedium)
-            ToggleOption("允许库存星芒补差",value.spendStartStarlight,editable){onChange(value.copy(spendStartStarlight=it))}
-            if(value.spendStartStarlight) {
-                NumberOption("每次开局最多补差",value.startStarlightLimit,0..100000,editable){onChange(value.copy(startStarlightLimit=it))}
-                Text("上限为 0 不扣库存。确认前核对游戏报价；不符就暂停。",style=MaterialTheme.typography.bodySmall)
+            Text("星芒补差",style=MaterialTheme.typography.labelMedium)
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                FilterChip(!value.spendStartStarlight,{onChange(value.copy(spendStartStarlight=false))},
+                    enabled=editable,label={Text("不消耗库存星芒")})
+                FilterChip(value.spendStartStarlight,{onChange(value.copy(spendStartStarlight=true))},
+                    enabled=editable,label={Text("消耗库存星芒")})
             }
+            Text(if(value.spendStartStarlight)"只扣实际差额，不受编队免费点数限制。" else
+                "只用本局编队的免费点数，超出时由 BYBUS 提醒。",style=MaterialTheme.typography.bodySmall)
             FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 CruiseStartBuffs.names.forEach{(id,name)->
                     val at=value.startBuffs.indexOf(id)

@@ -181,12 +181,18 @@ internal object LegacySkillKeywordProof {
     }
 
     private fun countedClause(record: TranslationIndexRecord, verify: Boolean): String? {
-        val scope=record.stableId?.takeIf(typedLeaf::matches)?:return null
+        val scope=record.stableId?.takeIf(::typedDescription)?:return null
         if(record.field!="desc")return null
-        return SkillEffectClauseProof.prove(scope,record.source.takeIf{verify},record.translation)
+        val original = record.source.takeIf { verify }
+        if (record.translation.toByteArray(Charsets.UTF_8).size > MAX_STRUCTURAL_BYTES ||
+            original != null && original.toByteArray(Charsets.UTF_8).size > MAX_STRUCTURAL_BYTES) return null
+        return (if (typedLeaf.matches(scope)) SkillEffectClauseProof.prove(scope,original,record.translation) else null)
+            ?: AdditionalSkillEffectProof.prove(scope,original,record.translation)
+                ?.takeIf { it.toByteArray(Charsets.UTF_8).size <= MAX_STRUCTURAL_BYTES }
     }
 
-    fun hasScope(record:TranslationIndexRecord) = record.field=="desc" &&
+    fun hasScope(record:TranslationIndexRecord) = PassiveSummaryKeywordProof.prove(record,false) != null ||
+        CanonicalCachedKeywordProof.prove(record,false) != null || record.field=="desc" &&
         (countedClause(record,false) != null || structuralWitness(record,false) != null || record.stableId?.let(entries::containsKey) == true ||
             (allowUniqueStatuses(record) && (statuses.any { it.target.containsMatchIn(record.translation) } ||
                 additionalStatuses.any { it.target.containsMatchIn(record.translation) } ||
@@ -199,14 +205,16 @@ internal object LegacySkillKeywordProof {
     }
 
     fun restore(record:TranslationIndexRecord):String? =
-        matching(record)?.takeIf { it.accepts(record.source) }?.restored ?: structuralWitness(record,true).takeIf { record.singleCoinDescription } ?: mergeCounted(record,true)
+        PassiveSummaryKeywordProof.prove(record,true) ?: CanonicalCachedKeywordProof.prove(record,true) ?: matching(record)?.takeIf { it.accepts(record.source) }?.restored ?: structuralWitness(record,true).takeIf { record.singleCoinDescription } ?: mergeCounted(record,true)
 
     // Live typed models supply the actual original, while their validated release
     // snapshot supplies the raw target and independent expected witness. This
     // unpaired fallback deliberately excludes the mechanical single-coin table:
     // the caller does not know enough of the original coin's list structure.
-    fun proveLiveOriginal(stableId: String, original: String, released: String): String? {
-        val current=TranslationIndexRecord("", "", "desc", original, released, stableId)
+    fun proveLiveOriginal(stableId: String, original: String, released: String, field: String = "desc"): String? {
+        val current=TranslationIndexRecord("", "", field, original, released, stableId)
+        if (field != "desc") return PassiveSummaryKeywordProof.prove(current,true)
+        CanonicalCachedKeywordProof.prove(current,true)?.let { return it }
         structuralWitness(current,true)?.let { return it }
         val counted=countedClause(current,true)
         if (original == released || !typedDescription(stableId) ||
@@ -233,10 +241,10 @@ internal object LegacySkillKeywordProof {
 
     // This is a private model-file witness to recognize, not create, an already
     // enriched live leaf. Live original resource pairing is the source authority.
-    fun liveWitness(record:TranslationIndexRecord):String? = matching(record)?.restored ?: structuralWitness(record,false) ?: mergeCounted(record,false)
+    fun liveWitness(record:TranslationIndexRecord):String? = PassiveSummaryKeywordProof.prove(record,false) ?: CanonicalCachedKeywordProof.prove(record,false) ?: matching(record)?.restored ?: structuralWitness(record,false) ?: mergeCounted(record,false)
 
-    // Preserve earlier proofs during incremental coverage expansion. The independent
-    // recognizers may only augment lines that the earlier path left untouched.
+    // Preserve every earlier proof. A complete counted clause may supersede a
+    // partial same-line proof only if all of its existing tokens are retained.
     private fun mergeCounted(record: TranslationIndexRecord, verify: Boolean): String? {
         val old=uniqueStatusMarkup(record,verify)
         val extra=countedClause(record,verify)?:return old
@@ -245,7 +253,14 @@ internal object LegacySkillKeywordProof {
         val before=old.split("\n")
         val after=extra.split("\n")
         if(original.size!=before.size||original.size!=after.size)return old
-        return original.indices.joinToString("\n"){i->if(before[i]==original[i])after[i] else before[i]}
+        return original.indices.joinToString("\n") { i ->
+            if (before[i] == original[i]) return@joinToString after[i]
+            if (after[i] == original[i]) return@joinToString before[i]
+            val oldTokens = markup.findAll(before[i]).groupingBy { it.value }.eachCount()
+            val newTokens = markup.findAll(after[i]).groupingBy { it.value }.eachCount()
+            if (oldTokens.all { (token, count) -> newTokens.getOrDefault(token, 0) >= count })
+                after[i] else before[i]
+        }
     }
 
     private fun uniqueStatusMarkup(record: TranslationIndexRecord, verifyOriginal: Boolean): String? {
@@ -370,7 +385,10 @@ internal object LegacySkillKeywordProof {
     // Chinese. An explicit conflicting mechanic in another source forbids
     // replay, even if another locale had enough evidence to produce a proof.
     fun contradictsCachedWitness(record: TranslationIndexRecord, witnessed: String): Boolean =
-        additionalStatuses.any { "[${it.id}]" in witnessed && conflictingSource(it.id, record.source) } ||
+        (record.field == "summary" && PassiveSummaryKeywordProof.prove(record,true) != witnessed) ||
+            (CanonicalCachedKeywordProof.prove(record,false) == witnessed &&
+                CanonicalCachedKeywordProof.prove(record,true) != witnessed) ||
+            additionalStatuses.any { "[${it.id}]" in witnessed && conflictingSource(it.id, record.source) } ||
             (countedClause(record,false)?.let { proposed ->
                 markup.findAll(proposed).map{it.value}.toSet().minus(markup.findAll(record.translation).map{it.value}.toSet())
                     .any{it in witnessed} && countedClause(record,true)!=proposed

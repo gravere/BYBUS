@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 #include <algorithm>
@@ -19,11 +20,16 @@ inline bool status_model_scope(const std::string &id) {
     return id.size()==16 && id.compare(0,9,"@passive:")==0 &&
         (id[9]=='1'||id[9]=='2') && id.find_first_not_of("0123456789",9)==std::string::npos;
 }
+inline bool status_model_field(const std::string &id, const char *field) {
+    if (!field || !status_model_scope(id)) return false;
+    return std::string_view(field) == "desc" ||
+        (std::string_view(field) == "summary" && id.compare(0, 9, "@passive:") == 0);
+}
 // The live JVM pairer has already proved this exact enriched leaf against the
 // current original resource. A raw leaf or a different scope is never upgraded here.
 template<class Table>
 bool is_proved_live_skill(const std::string &id,const char *field,const std::string &source,const Table &models) {
-    if (!field || std::string(field)!="desc" || !status_model_scope(id) ||
+    if (!status_model_field(id,field) ||
         id.size()>256 || source.empty() || source.size()>max_skill_proof_bytes) return false;
     const auto witness=models.find("@legacy-skill-proof:"+id+'\x1f'+field);
     return witness!=models.end() && witness->second==source;
@@ -34,7 +40,7 @@ bool is_proved_live_skill(const std::string &id,const char *field,const std::str
 template<class Table>
 std::string expected_live_original(const std::string &id, const char *field,
         const std::string &source, const std::string &model, const Table &models) {
-    if (!field || std::string(field)!="desc" || !status_model_scope(id) ||
+    if (!status_model_field(id,field) ||
         id.size()>256 || source.empty() || source.size()>max_skill_proof_bytes ||
         model.empty() || model.size()>max_skill_proof_bytes || source==model) return {};
     const auto scope=id+'\x1f'+field;
@@ -54,7 +60,7 @@ inline bool matches_live_original(const std::string &candidate, const std::strin
 template<class Contexts, class Models>
 std::string proved_skill_pair(const std::string &id,const char *field,const std::string &source,
                               const Contexts &contexts,const Models &models,bool live) {
-    if (!field || std::string(field)!="desc" || !status_model_scope(id) ||
+    if (!status_model_field(id,field) ||
         id.size()>256 || source.empty() || source.size()>max_skill_proof_bytes) return {};
     const auto scope=id+'\x1f'+field;
     auto exact=contexts.find("@legacy-skill-paired:"+scope+'\x1f'+source);
@@ -68,7 +74,7 @@ std::string proved_skill_pair(const std::string &id,const char *field,const std:
 template<class Contexts, class Models>
 std::string proved_cached_skill(const std::string &id,const char *field,const std::string &source,
                                 const Contexts &contexts,const Models &models) {
-    if (!field || std::string(field)!="desc" || !status_model_scope(id) ||
+    if (!status_model_field(id,field) ||
         id.size()>256 || source.empty() || source.size()>max_skill_proof_bytes) return {};
     const auto scope=id+'\x1f'+field;
     const auto raw=models.find(scope);

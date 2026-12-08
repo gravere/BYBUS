@@ -41,11 +41,12 @@ internal object TranslationJsonPairer {
         val enriched = mutableListOf<Pair<TranslationIndexRecord, String>>()
         val capture: SkillMergeEvidence? = if (keywords == null || onEnrichedSkill == null) null else {
             val scopes = records.asSequence().filter { row ->
-                row.field == "desc" && row.stableId?.let { it.startsWith("@skill:") || it.startsWith("@passive:") } == true
-            }.groupingBy { it.stableId }.eachCount()
+                row.stableId?.let { id -> row.field == "desc" && (id.startsWith("@skill:") || id.startsWith("@passive:")) ||
+                    row.field == "summary" && id.startsWith("@passive:") } == true
+            }.groupingBy { it.stableId to it.field }.eachCount()
             val evidence: SkillMergeEvidence = { row, output ->
                 // A repeated scope is not proof that we identified one exact model leaf.
-                if (row.field == "desc" && scopes[row.stableId] == 1 && row.source != row.translation &&
+                if (scopes[row.stableId to row.field] == 1 && row.source != row.translation &&
                     output != row.translation && output != row.source) enriched += row to output
             }
             evidence

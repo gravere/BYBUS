@@ -343,9 +343,10 @@ int main() {
     const std::string old_rich="[OnSucceedAttack] 使目标增加2级[Laceration] 强度";
     const auto old_key=old_skill+'\x1f'+"desc";
     const auto old_witness="@legacy-skill-proof:"+old_key;
+    const auto old_paired_key="@legacy-skill-paired:"+old_key+'\x1f'+old_source;
     g_model_fields[old_key]=old_model;
     g_model_fields[old_witness]=old_rich;
-    g_contextual_index["@legacy-skill-paired:"+old_key+'\x1f'+old_source]=old_rich;
+    g_contextual_index[old_paired_key]=old_rich;
     g_live_resources=true;
     assert(text(translate_managed_string(new_managed_string(old_source),old_skill,"desc"))==old_rich);
     auto old_live=new_managed_string(old_rich);

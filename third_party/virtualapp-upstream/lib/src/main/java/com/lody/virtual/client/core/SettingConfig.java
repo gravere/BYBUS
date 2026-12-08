@@ -45,9 +45,9 @@ public abstract class SettingConfig {
 
     public String translateLimbusResource(String resource, String original) { return null; }
 
-    public String proveLimbusSkillOriginal(String scope, String original, String released) { return null; }
+    public String proveLimbusSkillOriginal(String scope, String original, String released, String field) { return null; }
 
-    public boolean isFreshLimbusSkillMerge(String scope, String merged, String released) { return false; }
+    public boolean isFreshLimbusSkillMerge(String scope, String merged, String released, String field) { return false; }
 
     public void onLimbusTextLanguage(String language) { }
 

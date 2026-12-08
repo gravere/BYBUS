@@ -48,6 +48,29 @@ int main() {
     assert(proved_skill_pair(scope,"desc",original,paired,models,true)==enriched);
     assert(proved_skill_pair(scope,"desc",original,paired,models,false)==enriched);
     using limbus_legacy_keywords::proved_cached_skill;
+    {
+        const std::string passive="@passive:1051121";
+        const auto summary=passive+'\x1f'+"summary";
+        const auto desc=passive+'\x1f'+"desc";
+        const std::string src="The fastest ally, on Clash Win, gains 1 [Agility] next turn";
+        const std::string raw="速度值最高的1名友方单位拼点胜利时，下回合使其获得1层迅捷 ";
+        const std::string rich="速度值最高的1名友方单位拼点胜利时，下回合使其获得1层[Agility] ";
+        models[summary]=models[desc]=raw;
+        models["@legacy-skill-proof:"+summary]=rich;
+        paired["@legacy-skill-cached:"+summary+'\x1f'+raw]=rich;
+        paired["@legacy-skill-paired:"+summary+'\x1f'+src]=rich;
+        assert(is_proved_live_skill(passive,"summary",rich,models));
+        assert(proved_skill_pair(passive,"summary",src,paired,models,true)==rich);
+        assert(proved_cached_skill(passive,"summary",raw,paired,models)==rich);
+        assert(expected_live_original(passive,"summary",src,raw,models)==rich);
+        assert(!is_proved_live_skill(passive,"desc",rich,models));
+        assert(proved_skill_pair(passive,"desc",src,paired,models,true).empty());
+        assert(proved_cached_skill(passive,"summary",raw+"!",paired,models).empty());
+        assert(proved_cached_skill(passive,"desc",raw,paired,models).empty());
+        assert(expected_live_original(passive,"desc",src,raw,models).empty());
+        assert(!limbus_legacy_keywords::status_model_field(scope,"summary"));
+        assert(!limbus_legacy_keywords::status_model_field("@passive:3051121","summary"));
+    }
     assert(proved_cached_skill(ego,"desc",egoRaw,paired,models).empty());
     const auto cachedKey="@legacy-skill-cached:"+egoKey+'\x1f'+egoRaw;
     paired[cachedKey]=egoWitness;

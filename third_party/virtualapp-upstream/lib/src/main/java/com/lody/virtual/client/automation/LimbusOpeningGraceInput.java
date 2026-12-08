@@ -17,7 +17,7 @@ public final class LimbusOpeningGraceInput {
         boolean confirming = "plan_start_buffs_confirm".equals(purpose);
         if (!confirming && !"plan_start_buffs_review".equals(purpose)) return false;
         int extra = quote.optInt("extra"), points = quote.optInt("points", -1), spent = quote.optInt("spent", -1);
-        if (points < 0 || points > 10_000 || spent > 100_000 || extra <= 0 || spent - (long) points != extra) return false;
+        if (points < 0 || extra <= 0 || spent - (long) points != extra) return false;
         Set<String> expected = new HashSet<>();
         for (String level : quote.optString("selection").split(",")) {
             if (!level.matches("10[0-9]:[1-3]") || !expected.add(level)) return false;

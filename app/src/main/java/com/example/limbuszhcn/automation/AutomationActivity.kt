@@ -484,8 +484,16 @@ class AutomationActivity : ComponentActivity() {
             text={Column(verticalArrangement=Arrangement.spacedBy(10.dp)){preparedExport?.warnings?.forEach{Text(it,style=MaterialTheme.typography.bodyMedium)}}},
             confirmButton={TextButton({exportWarnings=false;preparedExport?.let{exportPicker.launch(it.name)}}){Text("继续导出")}},
             dismissButton={TextButton({exportWarnings=false;preparedExport=null;exportDraft.clear()}){Text("取消")}})
-        if(confirmPlan)CruiseStartDialog(nextPlan,profiles.firstOrNull{it.id==selected},inventory,
-            dismiss={confirmPlan=false},start={},settlement={limit,preview->
+        if(confirmPlan) {
+            var openingWarning by remember {mutableStateOf<String?>(null)}
+            LaunchedEffect(nextPlan,selected) {
+                openingWarning=if(nextPlan.mirror&&!nextPlan.strategy.spendStartStarlight)withContext(Dispatchers.IO) {
+                    val frame=CruiseFrame.read(runtime.read("snapshot.json"),SystemClock.elapsedRealtime())
+                    CruiseStartBuffs.startupWarning(frame,nextPlan.strategy)
+                } else null
+            }
+            CruiseStartDialog(nextPlan,profiles.firstOrNull{it.id==selected},inventory,
+            dismiss={confirmPlan=false},start={},openingWarning=openingWarning,settlement={limit,preview->
                 confirmPlan=false
                 runCatching{CruiseSettlementConsent.freeze(nextPlan.plan(selected),limit,preview)}.onSuccess {
                     plannedStart=it
@@ -494,6 +502,7 @@ class AutomationActivity : ComponentActivity() {
                     else beginCruise()
                 }.onFailure{error=it.message?:"无法开始巡航"}
             })
+        }
         if(pendingEnd)BybusDialog(onDismissRequest={pendingEnd=false},title={Text("结束本次巡航？")},
             text={Text("游戏会保持当前页面，队伍和配置仍会保留。")},
             confirmButton={TextButton({CruiseService.end(this@AutomationActivity);pendingEnd=false}){Text("结束巡航",color=C.Error)}},

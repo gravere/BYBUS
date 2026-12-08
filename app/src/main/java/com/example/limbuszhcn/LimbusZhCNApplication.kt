@@ -128,13 +128,13 @@ class LimbusZhCNApplication : Application() {
         override fun translateLimbusResource(resource: String, original: String): String? =
             liveTranslation?.translate(resource, original)
 
-        override fun proveLimbusSkillOriginal(scope: String, original: String, released: String): String? =
+        override fun proveLimbusSkillOriginal(scope: String, original: String, released: String, field: String): String? =
             liveTranslation?.let {
-                com.example.limbuszhcn.container.LegacySkillKeywordProof.proveLiveOriginal(scope, original, released)
+                com.example.limbuszhcn.container.LegacySkillKeywordProof.proveLiveOriginal(scope, original, released, field)
             }
 
-        override fun isFreshLimbusSkillMerge(scope: String, merged: String, released: String): Boolean =
-            liveTranslation?.isFreshSkillMerge(scope, merged, released) == true
+        override fun isFreshLimbusSkillMerge(scope: String, merged: String, released: String, field: String): Boolean =
+            liveTranslation?.isFreshSkillMerge(scope, merged, released, field) == true
 
         override fun translateLimbusNotice(language: String, original: String): String? = notices?.translate(language, original)
 

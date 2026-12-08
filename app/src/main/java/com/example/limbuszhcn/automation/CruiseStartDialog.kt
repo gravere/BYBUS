@@ -15,7 +15,7 @@ import org.json.JSONObject
 /** A review of the frozen next run. Resource consent stays visible and explicit. */
 @Composable internal fun CruiseStartDialog(plan: CruisePlanSettings, profile: AutomationProfile?,
     inventory: JSONObject?, dismiss: () -> Unit, start: () -> Unit,
-    settlement: ((Int,Boolean) -> Unit)?=null) {
+    openingWarning:String?=null, settlement: ((Int,Boolean) -> Unit)?=null) {
     var limit by remember {mutableIntStateOf(0)}
     BybusDialog(onDismissRequest = dismiss,
         title = {
@@ -67,6 +67,12 @@ import org.json.JSONObject
                             if(supply.lunacy)ResourceRow("循环补给 · 狂气",if(supply.refillLimit==0)"不限次数" else "最多 ${supply.refillLimit} 次",true)
                         }
                         if (plan.mirror) ResourceRow("镜像迷宫奖励", if (plan.saveRewards) "保留，不结算" else "通关后领取")
+                        if (plan.mirror&&!plan.strategy.manualStartBuffs) {
+                            val spend=plan.strategy.spendStartStarlight
+                            ResourceRow("开局星芒补差",if(spend)"消耗库存星芒（仅补差额）" else "不消耗库存星芒",spend)
+                            if(!spend)Text(openingWarning ?: "按本局编队的免费星芒选恩惠。若点数不够，BYBUS 会在开局提醒，不扣库存。",
+                                style=MaterialTheme.typography.bodySmall,color=if(openingWarning==null)C.Muted else C.Error)
+                        }
                         if (plan.mirror) ResourceRow("已有探索",plan.existingMirror.title,plan.existingMirror==ExistingMirrorAction.Discard)
                         if (plan.mirror && !plan.saveRewards) ResourceRow("每周加成",
                             if (plan.weeklyBonus == 0) "不使用" else "每轮 ${plan.weeklyBonus} 次")

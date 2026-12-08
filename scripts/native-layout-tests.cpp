@@ -52,7 +52,7 @@ int g_tmp_set_overflow_mode_info=Overflow,g_tmp_get_overflow_mode_info=Overflow;
 int g_tmp_get_auto_sizing_info=AutoSize,base_field;
 const void *g_tmp_base_size_field=&base_field;
 int measuring_field,label_field,counter_field,frame_field,body_field,skill_type,material_type,exp_type,tutorial_type,card_type,battle_tutorial_type,announcer_name_type,mirror_finished_type,mirror_reward_type;
-int skill_description_types[4], font_asset, g_tmp_get_font_info=0;
+int skill_description_types[8], font_asset, g_tmp_get_font_info=0;
 void *g_tmp_font_asset=&font_asset;
 void *read_font(void *i,int) {return static_cast<Control *>(i)->translated_font?g_tmp_font_asset:nullptr;}
 auto g_tmp_get_font=read_font;
@@ -286,8 +286,11 @@ int main() {
     apply_translated_tmp_style(&skill,&skill_text,skill.tmp);assert(skill.measurements==0);
     skill_owner.label=&skill;apply_translated_tmp_style(&skill,&skill_text,skill.tmp);
     assert(skill.values[Size]==36 && !skill.tmp.label_size.active);
-    for (int slot=0; slot<4; ++slot) {
-        g_skill_description_owners[slot]={&skill_description_types[slot],&label_field,nullptr};
+    for (int slot=0; slot<8; ++slot) {
+        // Four original skill presenters, two height-fitted passive cards,
+        // then the separately game-owned scroll/fixed passive panels.
+        const bool wrap_before_assignment=slot<6;
+        g_skill_description_owners[slot]={{&skill_description_types[slot],&label_field,nullptr},wrap_before_assignment};
         Control desc_owner,desc,unrelated;
         desc_owner.label=&desc;desc.skill_owner=unrelated.skill_owner=&desc_owner;
         desc.values[Overflow]=unrelated.values[Overflow]=3;
@@ -308,16 +311,29 @@ int main() {
         desc.translated_font=true;
         assert(desc.writes.empty());
         prepare_skill_description_layout(&desc);
-        assert(desc.writes==std::vector<int>{Wrap});
-        assert(desc.values[Wrap]==(slot%2==0?1:2));
-        assert(desc.tmp.wrapping.restore(desc.values[Wrap]) && desc.tmp.wrapping.original==before.at(Wrap));
+        if (wrap_before_assignment) {
+            assert(desc.writes==std::vector<int>{Wrap});
+            assert(desc.values[Wrap]==(slot%2==0?1:2));
+            assert(desc.tmp.wrapping.restore(desc.values[Wrap]) && desc.tmp.wrapping.original==before.at(Wrap));
+        } else {
+            assert(desc.writes.empty() && desc.values==before);
+        }
         apply(desc,long_desc);
         prepare_skill_description_layout(&desc);
-        assert(desc.writes.size()==1 && desc.values[Overflow]==3 && desc.measurements==0);
+        const size_t expected_writes=wrap_before_assignment?1:0;
+        assert(desc.writes.size()==expected_writes && desc.values[Overflow]==3 && desc.measurements==0);
         desc.values[Overflow]=5;desc.values[Wrap]=0;
         prepare_skill_description_layout(&desc);
         apply(desc,long_desc);
-        assert(desc.writes.size()==1 && desc.values[Wrap]==0 && desc.values[Overflow]==5);
+        assert(desc.writes.size()==expected_writes && desc.values[Wrap]==0 && desc.values[Overflow]==5);
+        // Removing the typed binding allows the existing generic path again.
+        // Proof must be the exact field, not a long text or the parent node type.
+        if (slot==7) {
+            desc.values[Overflow]=3;
+            desc_owner.label=nullptr;
+            apply(desc,long_desc);
+            assert(desc.values[Overflow]==0);
+        }
         g_skill_description_owners[slot]={};
     }
     Control measurement;measurement.rect={66,40};measurement.values[Size]=50;
