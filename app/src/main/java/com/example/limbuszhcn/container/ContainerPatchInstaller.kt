@@ -170,8 +170,12 @@ class ContainerPatchInstaller(
                 digest.digest().joinToString("") { "%02x".format(it) }
         }
         val identity = inputIdentity(bundledHints)
+        val expectedOriginalPaths = localizedInputs.map { it.originalPath }
+        fun sourceReader(): (String, Int) -> ByteArray? = (storage as? ContainerWorkspaceStorage)?.indexSourceReader(expectedOriginalPaths)
+            ?: storage::readAtMost
+        val readOriginal = sourceReader()
         val fingerprint = measureStartup("translation_input_validation") {
-            buildCache.fingerprint(identity, localizedInputs, storage, digests::sha256)
+            buildCache.fingerprint(identity, localizedInputs, storage, digests::sha256, readOriginal)
         }
         // Legacy overlays must also be cleared on the fast path.
         Files.deleteIfExists(activeRedirectFile())
@@ -197,7 +201,13 @@ class ContainerPatchInstaller(
         val indexCompiler = TranslationIndexCompiler()
         val startupCompiler = TranslationIndexCompiler()
         val pairCache = TranslationPairCache(cacheRoot.resolve("paired-records"), !forceRebuild)
+        fun reportPairProgress(processed: Int, phase: String) = runCatching {
+            com.example.limbuszhcn.PersistentDiagnosticLog.info(TAG,
+                "translation_pair_progress phase=$phase processed=$processed/$candidateFiles " +
+                    "readable=$readableFiles paired=$pairedFiles available=$availableByLocale")
+        }
         inputs.forEachIndexed { inputNumber, input ->
+            if (inputNumber % 128 == 0) reportPairProgress(inputNumber, "pairing")
             if (inputNumber % 8 == 0) onCount("构建汉化", inputNumber, inputs.size)
             val source = input.translation
             val japaneseSource = input.originalPath
@@ -219,7 +229,7 @@ class ContainerPatchInstaller(
                     runCatching { TranslationJsonPairer.pair(sourcePath, bundled, translation) }
                         .getOrNull()?.records?.let(::addRecords)
                 }
-                val original = storage.readAtMost(sourcePath, LiveTranslationStore.MAX_JSON_BYTES.toInt()) ?: continue
+                val original = readOriginal(sourcePath, LiveTranslationStore.MAX_JSON_BYTES.toInt()) ?: continue
                 readableFiles += 1
                 val text = original.toString(Charsets.UTF_8)
                 var sufficientlyPaired = false
@@ -249,6 +259,7 @@ class ContainerPatchInstaller(
         Files.deleteIfExists(activeRedirectFile())
         Files.deleteIfExists(pendingRedirectFile())
         val availableFiles = availableByLocale.values.maxOrNull() ?: 0
+        reportPairProgress(candidateFiles, "compiling")
         val compiledIndex = indexCompiler.compile(
             version = manifest.requestedVersion,
             archiveSha256 = manifest.archiveSha256,
@@ -264,7 +275,9 @@ class ContainerPatchInstaller(
         val previousIndexAvailable = active != null
         val previousCount = active?.getProperty("sourceRecordCount")?.toIntOrNull() ?: 0
         val recordCountSafe = previousCount == 0 || compiledIndex.sourceRecordCount * 100L >= previousCount * 90L
-        val stableInputs = fingerprint == buildCache.fingerprint(identity, localizedInputs, storage) &&
+        reportPairProgress(candidateFiles, "revalidating")
+        val latestReadOriginal = sourceReader()
+        val stableInputs = fingerprint == buildCache.fingerprint(identity, localizedInputs, storage, readOriginal = latestReadOriginal) &&
             identity == inputIdentity(BundledBattleHints.read(installedApkPaths()))
         val activated = resourcesReady && recordCountSafe && stableInputs && compiledIndex.uniqueEntries.isNotEmpty()
         val activationReason = when {

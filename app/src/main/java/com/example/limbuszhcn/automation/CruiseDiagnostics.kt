@@ -107,8 +107,9 @@ internal object CruiseDiagnostics {
         if(reward!=null)out.put("settlement",select(reward,
             "moduleCost selectedBonus rewardBonus remainingBonus starlightCost observationConsumed packStarlightConsumed skillStarlightConsumed refreshStarlightConsumed","hard confirmable")
             .put("authorizedOpening",select(task?.optJSONObject("openingStarlightReceipt"),"extra")))
-        out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation price before from to currencySwitchAt",
+        out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation gift price before from to currencySwitchAt",
             "","kind phase"))
+        out.put("shopWatchdog",select(task?.optJSONObject(CruiseShopWatchdog.KEY),"since pausedAt idleMs"))
         rows.singleOrNull{it.optString("type")==CruiseShopServices.SKILL}?.let { panel ->
             out.put("skillExchange",select(panel,"selected cost","usesCost confirming purchased")
                 .put("choiceCount",panel.optJSONArray("choices")?.length()?:0)

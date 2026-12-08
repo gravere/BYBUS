@@ -148,7 +148,7 @@ internal object CruiseShopServices {
                 CruiseShopScroll.reveal(s,f,tx,panel,chosen,now,upgrade=true)?.let{return Step(it.action)}
                 if(CruisePlanRunner.button(f,chosen,"select")==null)return wait(s,tx,now,"等待强化饰品按钮")
             }
-            for(key in listOf("price","target","generation","inspectAfterRestart"))tx.remove(key)
+            for(key in listOf("price","target","generation","inspectAfterRestart","saleSelectionRejected"))tx.remove(key)
             tx.put("gift",chosen.getInt("gift")).put("phase","selected").put("at",now).put("before",shop.getInt("cost"))
             s.remove("planNavigation")
             if(alreadySelected)return send(s,f,panel,"upgrade","查看饰品确认",now)

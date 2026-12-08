@@ -136,7 +136,15 @@ internal object CruiseReceipts {
                 "plan_navigate" -> state.optJSONObject("shopTransaction")?.let{tx->
                     when(tx.optString("phase")) {
                         "open","enter" -> state.remove("shopTransaction")
-                        "selected" -> if(CruiseShopServices.handles(tx))tx.put("phase","select")
+                        "selected" -> if(CruiseShopServices.handles(tx)) {
+                            // An undelivered selection must not keep a provisional sale
+                            // gift as though it were a committed or visible selection.
+                            if(tx.optString("kind")=="sell"&&!CruiseShop.saleMayHaveBeenSubmitted(tx)) {
+                                tx.remove("gift")
+                                tx.put("saleSelectionRejected",true)
+                            }
+                            tx.put("phase","select")
+                        }
                     }
                 }
             }

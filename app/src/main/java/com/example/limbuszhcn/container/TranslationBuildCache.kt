@@ -15,7 +15,8 @@ internal class TranslationBuildCache(private val receipt: Path) {
     data class Input(val translation: Path, val originalPath: String)
 
     fun fingerprint(identity: String, inputs: List<Input>, storage: GameStorage,
-                    fileDigest: (Path) -> String = { it.sha256() }): String {
+                    fileDigest: (Path) -> String = { it.sha256() },
+                    readOriginal: (String, Int) -> ByteArray? = storage::readAtMost): String {
         val digest = MessageDigest.getInstance("SHA-256")
         fun field(value: String) { digest.update(value.toByteArray(Charsets.UTF_8)); digest.update(0) }
         // Bump when JSON pairing/text policy changes, independently of the native file format.
@@ -24,7 +25,7 @@ internal class TranslationBuildCache(private val receipt: Path) {
         inputs.sortedBy { it.originalPath }.forEach { input ->
             field(input.originalPath)
             field(translationHashes.getOrPut(input.translation) { fileDigest(input.translation) })
-            val original = storage.readAtMost(input.originalPath, LiveTranslationStore.MAX_JSON_BYTES.toInt())
+            val original = readOriginal(input.originalPath, LiveTranslationStore.MAX_JSON_BYTES.toInt())
             field(if (original == null) "missing" else MessageDigest.getInstance("SHA-256").digest(original).toLowerHex())
         }
         return digest.digest().toLowerHex()

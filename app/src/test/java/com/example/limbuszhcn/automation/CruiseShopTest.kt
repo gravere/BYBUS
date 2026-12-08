@@ -112,4 +112,145 @@ class CruiseShopTest {
         node.put("room",2);assertFalse(CruiseShop.canRestartFusionSelection(s,f,progress,shop,tx));node.put("room",1)
         shop.put("inventory",JSONArray(listOf(item(1))));assertFalse(CruiseShop.canRestartFusionSelection(s,f,progress,shop,tx))
     }
+
+    private fun leavingSaleFrame(prompt:String?=null):CruiseFrame {
+        val f=frame(2064)
+        val shop=f.raw.getJSONArray("models").getJSONObject(0)
+            .put("shopMode",true).put("main",3).put("mainText","Leave")
+        if(prompt!=null)shop.put("confirm",4).put("confirmText",prompt)
+        return f.copy(controls=f.controls+listOf(
+            CruiseControl(3,"Shop/Leave",emptyList(),90.0,120.0),
+            CruiseControl(4,"Shop/ConfirmLeave",emptyList(),120.0,120.0)))
+    }
+
+    private fun saleState(phase:String="select",key:String="5:4:5:1:0:44")=JSONObject()
+        .put("status","running").put("shopVisit","4:5:1:0")
+        .put("shopProgress",JSONObject().put("key",key).put("instance",44).put("spent",71).put("sold",1))
+        .put("shopTransaction",JSONObject().put("kind","sell").put("phase",phase).put("at",1000).put("before",2064))
+
+    @Test fun exactFifthFloorExitIsNotBlockedByAnUnsubmittedSale() {
+        val s=saleState()
+        val action=CruiseShop.next(s,leavingSaleFrame("Leave the shop?"),strategy,3100)
+        assertEquals("plan_leave_shop",action?.purpose)
+        assertEquals(4,action?.control?.id)
+        assertFalse(s.has("shopTransaction"))
+        assertEquals(71,s.getJSONObject("shopProgress").getInt("spent"))
+        assertEquals(1,s.getJSONObject("shopProgress").getInt("sold"))
+    }
+
+    @Test fun confirmedExitAcceptsPrecommitJournalEvenIfOldVisitKeyIsStale() {
+        val s=saleState(key="5:3:5:1:0:43")
+        assertEquals(4,CruiseShop.next(s,leavingSaleFrame("Leave the shop?"),strategy,3100)?.control?.id)
+        assertFalse(s.has("shopTransaction"))
+    }
+
+    @Test fun storefrontRecoveryWaitsAndDoesNotKeepReopeningFailedSale() {
+        val s=saleState()
+        val f=leavingSaleFrame()
+        f.raw.getJSONArray("models").put(JSONObject().put("type","Dungeon.Shop.MirrorDungeonShopItemSlot")
+            .put("kind","sell").put("clickable",true).put("instance",76).put("select",1))
+        val withSales=strategy.copy(buy=false,shop=CruiseShopOptions(sellSpare=true,maxSales=3))
+        assertNull(CruiseShop.next(s,f,withSales,5999));assertTrue(s.has("shopTransaction"))
+        assertEquals(3,CruiseShop.next(s,f,withSales,6000)?.control?.id)
+        assertTrue(s.getJSONObject("shopProgress").getBoolean("sellDone"))
+        assertFalse(s.has("shopTransaction"))
+    }
+
+    @Test fun rejectedUnattemptedSaleSelectionDoesNotRetainTheTentativeGift() {
+        val s=saleState("selected")
+        val tx=s.getJSONObject("shopTransaction").put("gift",731)
+        s.put("pending",JSONObject().put("id","f5-select").put("purpose","plan_navigate"))
+        val rejected=JSONObject().put("id","f5-select").put("reason","occluded")
+            .put("attempted",false).put("delivered",false)
+        assertTrue(CruiseReceipts.settle(s,rejected))
+        assertEquals("select",tx.getString("phase"))
+        assertFalse(tx.has("gift"))
+        val f=leavingSaleFrame()
+        val rules=strategy.copy(buy=false,shop=CruiseShopOptions(sellSpare=true,maxSales=3))
+        assertEquals("plan_leave_shop",CruiseShop.next(s,f,rules,6000)?.purpose)
+        assertTrue(s.getJSONObject("shopProgress").getBoolean("sellDone"))
+        assertEquals(1,s.getJSONObject("shopProgress").getInt("sold"))
+    }
+
+    @Test fun legacyRejectedSaleCanLeaveOnlyWithUnchangedQuoteAndNoConfirmationEvidence() {
+        val s=saleState()
+        s.getJSONObject("shopTransaction").put("gift",731)
+        assertEquals(3,CruiseShop.next(s,leavingSaleFrame(),strategy,6000)?.control?.id)
+        val changed=saleState()
+        changed.getJSONObject("shopTransaction").put("gift",731)
+        val changedFrame=leavingSaleFrame("Leave the shop?")
+        changedFrame.raw.getJSONArray("models").getJSONObject(0).put("cost",2063)
+        assertNull(CruiseShop.next(changed,changedFrame,strategy,6000))
+        assertTrue(changed.has("shopTransaction"))
+        for (evidence in listOf("generation","price","target")) {
+            val uncertain=saleState()
+            uncertain.getJSONObject("shopTransaction").put("gift",731).put(evidence,77)
+            assertNull(CruiseShop.next(uncertain,leavingSaleFrame("Leave the shop?"),strategy,6000))
+            assertTrue(evidence,uncertain.has("shopTransaction"))
+        }
+    }
+
+    @Test fun receiptForAttemptedOrPreviouslySubmittedSalePreservesTheGiftEvidence() {
+        for (attempted in listOf(true,false)) {
+            val s=saleState("selected")
+            val tx=s.getJSONObject("shopTransaction").put("gift",731)
+            if(!attempted)tx.put("generation",42).put("price",74)
+            s.put("pending",JSONObject().put("id","f5-select").put("purpose","plan_navigate"))
+            assertTrue(CruiseReceipts.settle(s,JSONObject().put("id","f5-select")
+                .put("attempted",attempted).put("delivered",false).put("reason","occluded")))
+            assertEquals(731,tx.getInt("gift"))
+        }
+    }
+
+    @Test fun historicalWrongVisitKeyRecoversOnlyExitEvenWhenPurchasesAreEnabled() {
+        val s=saleState(key="5:4:6:1:0:44")
+        assertEquals(3,CruiseShop.next(s,leavingSaleFrame(),strategy,6000)?.control?.id)
+        assertFalse(s.has("shopTransaction"))
+        assertTrue(s.getJSONObject("shopProgress").getBoolean("recoverLeaveOnly"))
+        assertEquals(4,CruiseShop.next(s,leavingSaleFrame("Leave the shop?").copy(generation=5),strategy,9000)?.control?.id)
+    }
+
+    @Test fun uncertainSaleOrOtherConfirmationCannotBeTreatedAsAnExit() {
+        for(phase in listOf("selected","sent","unknown")) {
+            val s=saleState(phase)
+            assertNull(CruiseShop.next(s,leavingSaleFrame("Leave the shop?"),strategy,6000))
+            assertTrue(phase,s.has("shopTransaction"))
+        }
+        val unknown=saleState()
+        assertNull(CruiseShop.next(unknown,leavingSaleFrame("Sell the gift?"),strategy,6000))
+        assertTrue(unknown.has("shopTransaction"))
+        val f=leavingSaleFrame("Leave the shop?")
+        f.raw.getJSONArray("models").put(JSONObject().put("type",CruiseShopServices.SELL_CONFIRM))
+        val occluded=saleState()
+        assertNull(CruiseShop.next(occluded,f,strategy,6000))
+        assertTrue(occluded.has("shopTransaction"))
+        // A verified disappearance can complete the existing cancel route.
+        // Still-visible sale confirmation must block exit during cancellation.
+        val cancelling=saleState("cancel")
+        assertNull(CruiseShop.next(cancelling,f,strategy,6000))
+        assertTrue(cancelling.has("shopTransaction"))
+        val changed=saleState()
+        val storefront=leavingSaleFrame()
+        storefront.raw.getJSONArray("models").getJSONObject(0).put("cost",2114)
+        assertNull(CruiseShop.next(changed,storefront,strategy,6000))
+        assertTrue(changed.has("shopTransaction"))
+    }
+
+    @Test fun battleDispatchNeverOverwritesActualShopVisit() {
+        val s=JSONObject().put("status","running").put("shopVisit","4:5:1:0")
+        val step=CruisePlanSettings(mirror=true,hard=true).plan().steps.single()
+        fun map(kind:String,id:Int,sector:Int):CruiseFrame {
+            val save=JSONObject().put("type","Dungeon.Mirror.MirrorDungeonUIManager")
+                .put("running",true).put("hard",true).put("floor",4).put("clearedFloor",3)
+            val node=JSONObject().put("type","Dungeon.Mirror.Map.UI.MirrorDungeonNodeUI")
+                .put("shown",true).put("next",true).put("interactable",true).put("visited",true)
+                .put("encounterName",kind).put("sector",sector).put("room",1).put("enter",id)
+            return CruiseFrame(5,4,3000L,1200,800,listOf(CruiseControl(id,"Map/Node",emptyList(),40.0,50.0)),
+                "mirror",JSONObject().put("models",JSONArray(listOf(save,node))))
+        }
+        assertEquals(5,CruiseMirror.next(s,map("BATTLE",5,6),step,3000)?.control?.id)
+        assertEquals("4:5:1:0",s.getString("shopVisit"))
+        assertEquals(6,CruiseMirror.next(s,map("MIRROR_SHOP",6,7),step,6000)?.control?.id)
+        assertEquals("4:7:1:0",s.getString("shopVisit"))
+    }
 }

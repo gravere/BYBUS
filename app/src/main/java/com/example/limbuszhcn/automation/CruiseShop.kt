@@ -54,7 +54,16 @@ internal object CruiseShop {
         val items=CruisePlanRunner.data(f,ITEM)
         val key="${f.pid}:${s.optString("shopVisit")}:${shop?.optInt("instance")?:s.optJSONObject("shopProgress")?.optInt("instance")}"
         val previous=s.optJSONObject("shopProgress")
-        val pending=s.optJSONObject("shopTransaction")
+        var pending=s.optJSONObject("shopTransaction")
+        // A dismissed sell panel can strand its unsubmitted selection and mask the
+        // shop exit. A sent sale still owns the flow until its receipt is reconciled.
+        val sameKey=previous?.optString("key")==key
+        val sameVisit=sameKey||(previous!=null&&sameSavedVisit(s,f,previous))
+        val abandonedSale=pending!=null&&shop!=null&&canAbandonSale(f,shop,pending,sameVisit,now)
+        val rejectedSale=pending?.let{it.optBoolean("saleSelectionRejected")||it.has("gift")}==true
+        if(abandonedSale) {
+            s.remove("shopTransaction");s.remove("planNavigation");pending=null
+        }
         CruiseKeywordRefresh.migrateOpening(pending)
         if(previous!=null&&previous.optString("key")!=key&&pending==null&&
             shop?.optBoolean("shopMode")==true&&shop.has("cost")&&sameSavedVisit(s,f,previous)) {
@@ -81,7 +90,14 @@ internal object CruiseShop {
             if(s.has("shopTransaction"))return CruisePlanRunner.stop(s,"商店已变化，上一笔结果需要确认")
             s.put("shopProgress",it)
         }
+        if(abandonedSale) {
+            progress.put("sellDone",true)
+            // After an interrupted sale, or an older task with the wrong visit key,
+            // recover the exit only. Do not risk any other payment on this visit.
+            if(!sameVisit||rejectedSale)progress.put("recoverLeaveOnly",true)
+        }
         val tx=s.optJSONObject("shopTransaction")
+        if(tx==null&&shop!=null&&progress.optBoolean("recoverLeaveOnly"))return leave(s,f,shop,now)
         val excluded=progress.optJSONArray("unavailableGoals")?.let{a->(0 until a.length()).map{a.optInt(it)}.toSet()}.orEmpty()
         val target=if(fusion!=null&&tx==null)CruiseTargetFusion.nextGoal(s,owned(f),strategy,excluded)else null
         val keyword=tx?.optString("targetKeyword")?.takeIf{it.isNotEmpty()}?:target?.let{CruiseTargetFusion.keyword(it)}?:CruiseFusionKeyword.expected(strategy)
@@ -310,15 +326,44 @@ internal object CruiseShop {
         if(CruiseWaitClock.expired(s,tx.optLong("at"),now))return CruisePlanRunner.stop(s,"$label；请核对后继续")
         s.put("label",label);return null
     }
+    private fun leaveQuestion(shop:JSONObject):Boolean {
+        val question=shop.optString("confirmText").replace(Regex("<[^>]+>"),"").trim().trimEnd('？','?')
+        return question in setOf("要离开商店吗","Leave the shop","상점을 나가시겠습니까","ショップを出ますか")&&shop.optBoolean("shopMode")
+    }
+
+    private fun leaveMain(shop:JSONObject):Boolean {
+        val text=shop.optString("mainText").replace(Regex("<[^>]+>"),"").trim()
+        return text in setOf("离开","离开商店","退出商店","Leave","Leave Shop","Exit Shop","退出する","退出","出る","나가기","상점 나가기")
+    }
+
+    internal fun saleMayHaveBeenSubmitted(tx:JSONObject):Boolean =
+        listOf("generation","price","target","inspectAfterRestart").any(tx::has)
+
+    private fun canAbandonSale(f:CruiseFrame,shop:JSONObject,tx:JSONObject,sameVisit:Boolean,now:Long):Boolean {
+        val phase=tx.optString("phase")
+        if(tx.optString("kind")!="sell"||phase !in setOf("enter","select")||
+            !shop.optBoolean("shopMode")||shop.optInt("cost",-1)<0)return false
+        val unchanged=tx.has("before")&&tx.optInt("before")==shop.optInt("cost")
+        // An older build rolled rejected selection back to "select" but kept the
+        // provisional gift. When nothing was submitted and this shop still has the
+        // exact before balance, the journal can be discarded only from a proven exit.
+        if(tx.has("gift")&&(phase!="select"||saleMayHaveBeenSubmitted(tx)||!unchanged))return false
+        if(listOf(FUSION,CONFIRM,CruiseShopServices.UPGRADE,CruiseShopServices.UPGRADE_CONFIRM,
+            CruiseShopServices.SELL,CruiseShopServices.SELL_CONFIRM,CruiseShopServices.SKILL,
+            "Dungeon.Shop.EgoGiftPurchasePopupUI").any{CruisePlanRunner.data(f,it).isNotEmpty()})return false
+        if(shop.has("confirm"))return leaveQuestion(shop)&&CruisePlanRunner.button(f,shop,"confirm")!=null
+        val at=tx.optLong("at",-1)
+        return at>=0&&now-at>=5_000&&leaveMain(shop)&&CruisePlanRunner.button(f,shop,"main")!=null&&
+            (unchanged||(sameVisit&&tx.optString("phase")=="enter"&&!tx.has("before")))
+    }
+
     private fun leave(s:JSONObject,f:CruiseFrame,shop:JSONObject,now:Long):CruiseBattle.Action? {
         if(shop.has("confirm")) {
-            val question=shop.optString("confirmText").replace(Regex("<[^>]+>"),"").trim().trimEnd('？','?')
-            if(question in setOf("要离开商店吗","Leave the shop","상점을 나가시겠습니까","ショップを出ますか")&&shop.optBoolean("shopMode"))
+            if(leaveQuestion(shop))
                 return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,shop,"confirm"),"离开商店",now,"plan_leave_shop")
             return CruisePlanRunner.stop(s,"商店出现了其他确认，请处理后继续")
         }
-        val text=shop.optString("mainText").replace(Regex("<[^>]+>"),"").trim()
-        if(text in setOf("离开","离开商店","退出商店","Leave","Leave Shop","Exit Shop","退出する","退出","出る","나가기","상점 나가기"))
+        if(leaveMain(shop))
             return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,shop,"main"),"离开商店",now,"plan_leave_shop")
         return CruisePlanRunner.waitOrPause(s,now,"等待商店出口")
     }

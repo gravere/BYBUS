@@ -150,7 +150,12 @@ class CruiseService : Service() {
         val quotePreview=CruiseSettlementConsent.previewStep(state)
         val teamChangeBlocked=quotePreview==null&&frame!=null&&state.optString("status") in setOf("waiting","running","recovering")&&CruiseTeamChanges.checkTask(state,frame)
         if(teamChangeBlocked&&state.optString("status")=="paused")invalidate(this)
-        if(quotePreview!=null) {
+        val shopAlarm=quotePreview==null&&!teamChangeBlocked&&frame!=null&&executable(frame)&&
+            CruiseShopWatchdog.observe(state,frame,CruiseShop.present(frame),
+                CruisePopups.networkErrorPresent(frame)||frame.raw.optBoolean("touchActive")||frame.raw.optBoolean("displayTransition"),now)
+        if(shopAlarm) {
+            invalidate(this)
+        } else if(quotePreview!=null) {
             if(status in setOf("waiting","running","recovering")) {
                 if(frame!=null&&executable(frame))CruiseMirrorRewards.preview(state,frame,quotePreview,now)
                 else CruisePlanRunner.waitOrPause(state,now,"等待当前结算报价")
@@ -518,6 +523,7 @@ class CruiseService : Service() {
                 context.startForegroundService(Intent(context,CruiseService::class.java));return@synchronized false
             }
             val accepted = CruiseResume.begin(state, frame, storage(context).read("input-result.json"), SystemClock.elapsedRealtime())
+            if(accepted)state.remove(CruiseShopWatchdog.KEY)
             storage(context).write("cruise.json", state)
             if (!accepted) return@synchronized false
             CruiseAlertNotice.cancel(context)

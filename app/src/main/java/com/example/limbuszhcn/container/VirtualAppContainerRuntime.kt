@@ -118,9 +118,9 @@ class VirtualAppContainerRuntime(
     override fun storage() =
         if (bridge.available) {
             ContainerWorkspaceStorage(bridge.localizeRoot(LocalContainerRuntime.GAME_PACKAGE).toPath(),
-                bridge.resourceMigrationRoots(LocalContainerRuntime.GAME_PACKAGE)) {
-                    GameLanguageStore(context.filesDir.toPath().resolve("translation-cache")).read()
-                }
+                bridge.resourceMigrationRoots(LocalContainerRuntime.GAME_PACKAGE),
+                language = { GameLanguageStore(context.filesDir.toPath().resolve("translation-cache")).read() },
+                indexFallbackRoot = bridge.internalGuestLocalizeRoot(LocalContainerRuntime.GAME_PACKAGE).toPath())
         } else {
             fallback.storage()
         }
@@ -379,6 +379,12 @@ private class VirtualAppBridge(
         requireAvailable()
         val appData = VEnvironment.getExternalStorageAppDataDir(0, packageName)
         return appData.resolve("files/Assets/Resources_moved/Localize")
+    }
+
+    fun internalGuestLocalizeRoot(packageName: String): File {
+        requireAvailable()
+        return VEnvironment.getDataUserPackageDirectory(0, packageName)
+            .resolve("files/Assets/Resources_moved/Localize")
     }
 
     fun resourceMigrationRoots(packageName: String): Map<String, java.nio.file.Path> {

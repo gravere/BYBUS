@@ -209,8 +209,10 @@ internal object CruiseMirror {
             } else null
             val node=planned?:candidates.firstOrNull()
             if(node!=null) {
-                s.put("shopVisit","${saved.optInt("floor")}:${node.optInt("sector")}:${node.optInt("room")}:${s.optInt("completedInStep")}")
-                return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,node,"enter"),if(planned!=null)"按普通整层路线前进" else "前往下一节点",now)
+                val action=CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,node,"enter"),if(planned!=null)"按普通整层路线前进" else "前往下一节点",now)
+                if(action!=null&&node.optString("encounterName")=="MIRROR_SHOP")
+                    s.put("shopVisit","${saved.optInt("floor")}:${node.optInt("sector")}:${node.optInt("room")}:${s.optInt("completedInStep")}")
+                return action
             }
             return CruisePlanRunner.waitOrPause(s,now,"等待可进入的路线节点")
         }

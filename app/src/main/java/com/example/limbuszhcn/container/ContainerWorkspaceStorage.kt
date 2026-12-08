@@ -23,7 +23,8 @@ import kotlin.io.path.outputStream
 class ContainerWorkspaceStorage @JvmOverloads constructor(
     private val localizeRoot: Path,
     private val migrationRoots: Map<String, Path> = mapOf("assets" to localizeRoot.parent.parent),
-    private val language: () -> GameTextLanguageState? = { GameTextLanguageState(GameTextLanguage.Japanese, "jp") }
+    private val language: () -> GameTextLanguageState? = { GameTextLanguageState(GameTextLanguage.Japanese, "jp") },
+    private val indexFallbackRoot: Path? = null
 ) : GameStorage {
     override fun textLanguage() = language()
     override fun resourceMigrationRoots(): Map<String, Path> = migrationRoots
@@ -77,12 +78,42 @@ class ContainerWorkspaceStorage @JvmOverloads constructor(
         }
     }
 
-    override fun readAtMost(path: String, limit: Int): ByteArray? {
-        val target = resolveAbsolute(path)
+    override fun readAtMost(path: String, limit: Int): ByteArray? =
+        readWithin(localizeRoot, resolveAbsolute(path), limit)
+
+    // Choose one extracted guest tree per locale, never mix generations file-by-file.
+    internal fun indexSourceReader(expectedPaths: List<String>): (String, Int) -> ByteArray? {
+        val fallback = indexFallbackRoot ?: return ::readAtMost
+        fun hasLocale(root: Path, locale: String) = Files.isDirectory(
+            root.resolve(locale), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        val absoluteRoot = rootPath()
+        val alternate = SOURCE_TEXT_LOCALES.filterTo(hashSetOf()) { locale ->
+            if (!hasLocale(fallback, locale)) return@filterTo false
+            if (!hasLocale(localizeRoot, locale)) return@filterTo true
+            // A placeholder directory, unrelated JSON, or zero-byte download isn't a source.
+            // Probe only exact manifest paths; the first readable primary original pins the locale.
+            val prefix = "$absoluteRoot/$locale/"
+            expectedPaths.none { path ->
+                path.startsWith(prefix) && readAtMost(path, LiveTranslationStore.MAX_JSON_BYTES.toInt()) != null
+            }
+        }
+        return read@{ path, limit ->
+            val relative = localizeRoot.toAbsolutePath().normalize()
+                .relativize(resolveAbsolute(path).toAbsolutePath().normalize())
+            val locale = relative.getName(0).toString()
+            if (locale !in alternate) return@read readAtMost(path, limit)
+            val name = relative.fileName.toString()
+            if (relative.nameCount < 2 || !name.startsWith(locale.uppercase(java.util.Locale.ROOT) + "_") ||
+                !name.endsWith(".json")) return@read null
+            readWithin(fallback.resolve(locale), fallback.resolve(relative), limit)
+        }
+    }
+
+    private fun readWithin(root: Path, target: Path, limit: Int): ByteArray? {
         if (!Files.isRegularFile(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return null
         return try {
             val file = target.toRealPath()
-            if (!file.startsWith(localizeRoot.toRealPath())) return null
+            if (!file.startsWith(root.toRealPath())) return null
             val size = Files.size(file)
             if (size !in 1L..limit.toLong()) return null
             java.io.DataInputStream(Files.newInputStream(file)).use { stream ->
