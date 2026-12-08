@@ -49,14 +49,14 @@ class AutomationActivity : ComponentActivity() {
     private var requestedTab by mutableIntStateOf(0)
     private var tabRequestSerial by mutableIntStateOf(0)
     private var showPresets by mutableStateOf(false)
+    private var requestedEditProfile by mutableStateOf<String?>(null)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!BuildConfig.CRUISE_AVAILABLE) { finish();return }
         enableEdgeToEdge()
         window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         if(android.os.Build.VERSION.SDK_INT>=29) window.isNavigationBarContrastEnforced=false
-        requestedTab=intent.getIntExtra("tab",0).coerceIn(0,2)
-        showPresets=intent.getBooleanExtra("presets",false)
+        readRoute(intent,0)
         if(BuildConfig.BUILD_TYPE=="debug") {
             val minutes=intent.getIntExtra("observe_minutes",0).coerceIn(0,15)
             if(minutes>0) observe(minutes)
@@ -75,7 +75,14 @@ class AutomationActivity : ComponentActivity() {
             CruiseForeground.restore(this@AutomationActivity)
         }
     }
-    override fun onNewIntent(intent:Intent) { super.onNewIntent(intent);setIntent(intent);requestedTab=intent.getIntExtra("tab",2).coerceIn(0,2);showPresets=intent.getBooleanExtra("presets",false);tabRequestSerial++ }
+    override fun onNewIntent(intent:Intent) {
+        super.onNewIntent(intent);setIntent(intent);readRoute(intent,2);tabRequestSerial++
+    }
+    private fun readRoute(intent:Intent, defaultTab:Int) {
+        requestedEditProfile=intent.getStringExtra("edit_profile")?.takeIf{it.isNotBlank()}
+        requestedTab=if(requestedEditProfile!=null)1 else intent.getIntExtra("tab",defaultTab).coerceIn(0,2)
+        showPresets=requestedEditProfile==null&&intent.getBooleanExtra("presets",false)
+    }
     private fun observe(minutes:Int)=runtime.write("observe.json",JSONObject().put("schema",1)
         .put("untilElapsed",if(minutes>0)SystemClock.elapsedRealtime()+minutes*60_000L else 0))
     private val gameRuntime by lazy {com.example.limbuszhcn.container.AndroidContainerRuntimeFactory.create(applicationContext,filesDir.toPath().resolve("container-workspace"))}
@@ -93,7 +100,21 @@ class AutomationActivity : ComponentActivity() {
         val pager=rememberPagerState(initialPage=if(requestedTab==2)3 else requestedTab){4}
         val enabled=rememberCruiseEnabled()
         var profiles by remember {mutableStateOf(emptyList<AutomationProfile>())}
-        var selected by remember {mutableStateOf(settings.selected)}
+        var profilesLoaded by remember {mutableStateOf(false)}
+        var draft by remember {mutableStateOf(CruisePresetSelection.load(this@AutomationActivity))}
+        val selected=draft.profile
+        val policy=draft.policy
+        val nextPlan=draft.plan
+        DisposableEffect(settings) {
+            val listener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
+                if(CruisePresetSelection.affectsDraft(key))draft=CruisePresetSelection.load(this@AutomationActivity)
+            }
+            settings.preferences.registerOnSharedPreferenceChangeListener(listener)
+            onDispose { settings.preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+        }
+        fun saveDraft(value:CruisePresetSelection.Draft) {
+            draft=CruisePresetSelection.saveDraft(this@AutomationActivity,value)
+        }
         var preview by remember {mutableStateOf<AalcImportResult?>(null)}
         var codeError by remember {mutableStateOf<String?>(null)}
         var inventory by remember {mutableStateOf<JSONObject?>(null)}
@@ -118,11 +139,8 @@ class AutomationActivity : ComponentActivity() {
         var task by remember {mutableStateOf<JSONObject?>(null)}
         var gameRunning by remember {mutableStateOf<Boolean?>(null)}
         var risk by remember {mutableStateOf(false)}
-        var policy by rememberSaveable {mutableStateOf(settings.preferences.getString("battle_policy","winrate")?.takeIf{it in setOf("winrate","damage")}?:"winrate")}
-        LaunchedEffect(policy){settings.preferences.edit().putString("battle_policy",policy).apply()}
         var query by rememberSaveable {mutableStateOf("")}
         var category by rememberSaveable {mutableStateOf("全部")}
-        var nextPlan by remember {mutableStateOf(CruisePlanSettings.load(this@AutomationActivity))}
         var confirmPlan by remember {mutableStateOf(false)}
         var observationTask by remember {mutableStateOf<Pair<String,MirrorStrategy>?>(null)}
         var quickDraft by remember {mutableStateOf(runCatching {
@@ -146,31 +164,39 @@ class AutomationActivity : ComponentActivity() {
             } else {preparedExport=null;exportDraft.clear()}
         }
         fun selectProfile(profile:AutomationProfile) {
-            runCatching{CruiseTeams.selectPlan(profile,nextPlan)}.onSuccess {
-                nextPlan=it;selected=profile.id;settings.selected=profile.id
-                CruisePlanSettings.save(this@AutomationActivity,it);error=null;notice=null
+            runCatching{CruisePresetSelection.withTeam(draft,profile)}.onSuccess {
+                if(it!=draft)saveDraft(it)
+                error=null;notice=null
             }.onFailure {error=it.message?:"无法应用队伍配置"}
         }
         val active=task?.optString("status") in setOf("waiting","running","recovering","paused")
         val presets=remember{CruisePresets(store)}
-        if(showPresets)CruisePresetDialog(presets,profiles,active,{showPresets=false},{name->
-            runCatching{presets.save(name,selected,policy,nextPlan,System.currentTimeMillis())}
-                .fold({showPresets=false;notice="配置已保存";null},{it.message?:"配置未保存，请检查任务设置"})
+        if(showPresets)CruisePresetDialog(presets,profiles,active||busy,draft,{showPresets=false},{name->
+            runCatching {
+                val team=profiles.firstOrNull{it.id==draft.profile&&CruiseTeamBinding.real(it)}
+                requireNotNull(team){"请先选择要绑定的队伍"}
+                CruiseTeams.resolve(team)
+                presets.save(name,team.id,draft.policy,draft.plan,System.currentTimeMillis())
+            }.fold({showPresets=false;notice="任务配置已单独保存";null},{it.message?:"配置未保存，请检查任务设置"})
         },{preset->
-            if(profiles.none{it.id==preset.profile&&CruiseTeamBinding.real(it)}){showPresets=false;error="原队伍已不存在，请先选择队伍"}
-            else {
-                selected=preset.profile;settings.selected=preset.profile;nextPlan=preset.plan;policy=preset.policy
-                CruisePlanSettings.save(this@AutomationActivity,nextPlan);showPresets=false;confirmPlan=true
-            }
+            if(!active&&!busy)runCatching{CruisePresetSelection.apply(this@AutomationActivity,preset,profiles)}.onSuccess {
+                draft=it;showPresets=false;notice="已载入下次任务，尚未开始巡航"
+            }.onFailure {error=it.message?:"无法载入任务配置";showPresets=false}
+        },{preset,team->
+            runCatching {
+                val bound=CruisePresetSelection.withTeam(CruisePresetSelection.Draft(
+                    preset.profile,preset.policy,preset.plan,preset.id),team)
+                presets.save(preset.name,bound.profile,bound.policy,bound.plan,System.currentTimeMillis(),preset.id)
+            }.fold({null},{it.message?:"无法绑定队伍"})
         })
-        var plannedStart by remember {mutableStateOf<AutomationPlan?>(null)}
+        var plannedStart by remember {mutableStateOf<Pair<String,AutomationPlan>?>(null)}
         fun beginCruise() {
-            val frozen=plannedStart?:return
+            val (frozenPolicy,frozen)=plannedStart?:return
             plannedStart=null
             if(busy)return
             scope.launch {
             busy=true
-            runCatching {withContext(Dispatchers.IO){CruiseService.begin(this@AutomationActivity,policy,frozen)}}
+            runCatching {withContext(Dispatchers.IO){CruiseService.begin(this@AutomationActivity,frozenPolicy,frozen)}}
                 .onSuccess {
                     val id=CruiseService.snapshot(this@AutomationActivity)?.optString("id")
                     if(!id.isNullOrBlank()) {
@@ -185,8 +211,11 @@ class AutomationActivity : ComponentActivity() {
         suspend fun refresh() {
             nameCatalog=withContext(Dispatchers.IO){FormationNameCatalog.parse(runtime.read("formation-names.json")?.optJSONObject("catalog"))}
             withContext(Dispatchers.IO){store.recoverNames(nameCatalog)}
-            profiles=withContext(Dispatchers.IO){store.profiles()};selected=settings.selected
-            if(profiles.none{it.id==selected&&CruiseTeamBinding.real(it)}) {selected=null;settings.selected=null}
+            profiles=withContext(Dispatchers.IO){store.profiles()};profilesLoaded=true
+            draft=CruisePresetSelection.load(this@AutomationActivity)
+            if(draft.profile!=null&&profiles.none{it.id==draft.profile&&CruiseTeamBinding.real(it)}) {
+                saveDraft(draft.copy(profile=null))
+            }
             dailyCatalog=withContext(Dispatchers.IO){runtime.read("daily-catalog.json")}
         }
         suspend fun syncSavedTeams():Int=withContext(Dispatchers.IO) {
@@ -222,6 +251,18 @@ class AutomationActivity : ComponentActivity() {
         }
         LaunchedEffect(tabRequestSerial) {if(tabRequestSerial>0)pager.animateScrollToPage(if(requestedTab==2)3 else requestedTab)}
         LaunchedEffect(pager.currentPage){error=null;notice=null}
+        LaunchedEffect(requestedEditProfile,profilesLoaded,pager.currentPage) {
+            val profileId=requestedEditProfile?:return@LaunchedEffect
+            if(!profilesLoaded||pager.currentPage!=1)return@LaunchedEffect
+            requestedEditProfile=null
+            val unfinished=withContext(Dispatchers.IO){CruiseRecovery.unfinished(CruiseService.snapshot(this@AutomationActivity))}
+            val profile=profiles.firstOrNull{it.id==profileId&&CruiseTeamBinding.real(it)}
+            when {
+                unfinished -> error="当前巡航未结束，可以先查看队伍库"
+                profile==null -> error="找不到要编辑的队伍"
+                else -> editProfile=profile
+            }
+        }
         LaunchedEffect(pager.currentPage) {while(true) {
             if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !pager.isScrollInProgress) {
                 val latestInventory=withContext(Dispatchers.IO){CruiseInventory.load(this@AutomationActivity)}
@@ -288,7 +329,7 @@ class AutomationActivity : ComponentActivity() {
                                             val plan=nextPlan.copy(strategy=MirrorThemeImport.apply(nextPlan.strategy,profile.configuration))
                                             store.update(chosen.id,chosen.name,CruiseTeams.resolve(chosen),plan) to plan
                                         }}.onSuccess {(_,plan)->
-                                            nextPlan=plan;CruisePlanSettings.save(this@AutomationActivity,plan)
+                                            saveDraft(draft.copy(plan=plan))
                                             refresh();error=null;notice="卡包优先级已保存到「${chosen.displayName}」"
                                         }.onFailure{error=it.message}
                                         busy=false
@@ -321,13 +362,13 @@ class AutomationActivity : ComponentActivity() {
                                             })
                                     }
                                     cruiseTaskOptions(nextPlan,!active&&!busy,wide,dailyCatalog,{if(enabled)requestDailyRead=true else error="请先启用巡航"}) {
-                                        nextPlan=it;CruisePlanSettings.save(this@AutomationActivity,it)
+                                        saveDraft(draft.copy(plan=it))
                                     }
                                     item("run"){CruisePanel {
                                         SectionTitle(CruiseIcon.Compass,"本次巡航")
                                         val frozen=if(active)task?.optJSONObject("plan")?.let{runCatching{AutomationPlan.parse(it)}.getOrNull()} else null
                                         if(frozen!=null)CruisePlanSummary(frozen) else CruisePlanSummary(nextPlan)
-                                        SourceTabs(listOf("winrate","damage"),if(active)task?.optString("policy",policy)?:policy else policy,{if(it=="winrate")"胜率优先" else "伤害优先"},"战斗方式",{if(!active)policy=it})
+                                        SourceTabs(listOf("winrate","damage"),if(active)task?.optString("policy",policy)?:policy else policy,{if(it=="winrate")"胜率优先" else "伤害优先"},"战斗方式",{if(!active)saveDraft(draft.copy(policy=it))})
                                         if(active) {
                                             Text(task?.optString("label").orEmpty(),color=C.Muted,style=MaterialTheme.typography.bodyMedium)
                                             CruiseActionPair({sizing->FilledTonalButton({returnToGame()},sizing,enabled=gameRunning!=null){Text(CruiseRecovery.gameAction(gameRunning))}},
@@ -422,24 +463,24 @@ class AutomationActivity : ComponentActivity() {
         editProfile?.let {profile->CruiseTeamEditor(profile,CruiseTeams.editorPlan(profile,selected,nextPlan),{editProfile=null},nameCatalog){name,team,plan->scope.launch {
             busy=true
             runCatching {withContext(Dispatchers.IO){store.update(profile.id,name,team,plan,nameCatalog)}}.onSuccess {
-                if(selected==profile.id){nextPlan=plan;CruisePlanSettings.save(this@AutomationActivity,plan)}
+                if(draft.profile==profile.id)saveDraft(draft.copy(plan=plan))
                 editProfile=null;refresh();notice=if(it.configuration.has("_pendingGameNameParts"))"已保存，下次启动游戏时同步名称" else "队伍配置已保存"
             }.onFailure{error=it.message};busy=false
         }}}
         if(quickSetup)CruiseQuickSetup(onDismiss={quickSetup=false;clearQuickDraft()},initial=quickDraft?:nextPlan,catalog=dailyCatalog,
             restored=quickDraft!=null,onReadCatalog=::keepQuickDraft,onApply={plan->
-            nextPlan=plan;CruisePlanSettings.save(this@AutomationActivity,plan);quickSetup=false;clearQuickDraft();error=null;notice=null
+            saveDraft(draft.copy(plan=plan));quickSetup=false;clearQuickDraft();error=null;notice=null
         })
-        importedTasks?.let {draft->CruiseQuickSetup(onDismiss={importedTasks=null},initial=draft,catalog=dailyCatalog,imported=true,
+        importedTasks?.let {importedDraft->CruiseQuickSetup(onDismiss={importedTasks=null},initial=importedDraft,catalog=dailyCatalog,imported=true,
             onReadCatalog=::keepQuickDraft,onApply={plan->
-                nextPlan=plan;CruisePlanSettings.save(this@AutomationActivity,plan);importedTasks=null;error=null;notice="任务设置已载入"
+                saveDraft(draft.copy(plan=plan));importedTasks=null;error=null;notice="任务设置已载入"
             })}
         if(clearTeams)BybusDialog(onDismissRequest={clearTeams=false},title={Text("清空 BYBUS 队伍？")},
             text={Text("只移除 BYBUS 保存的队伍与同步记录。游戏内编队、账号和下载资源会保留。")},
             confirmButton={TextButton({scope.launch {
                 busy=true
                 runCatching {withContext(Dispatchers.IO){runtime.forgetTeams();store.clearTeams()}}.onSuccess {
-                    settings.selected=null;settings.preferences.edit().remove("sync_pending").apply();selected=null
+                    saveDraft(draft.copy(profile=null));settings.preferences.edit().remove("sync_pending").apply()
                     clearTeams=false;refresh();notice="队伍已清空"
                 }.onFailure{error=it.message?:"无法清空队伍，请重试"}
                 busy=false
@@ -496,7 +537,7 @@ class AutomationActivity : ComponentActivity() {
             dismiss={confirmPlan=false},start={},openingWarning=openingWarning,settlement={limit,preview->
                 confirmPlan=false
                 runCatching{CruiseSettlementConsent.freeze(nextPlan.plan(selected),limit,preview)}.onSuccess {
-                    plannedStart=it
+                    plannedStart=policy to it
                     if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
                         permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                     else beginCruise()
@@ -514,9 +555,10 @@ class AutomationActivity : ComponentActivity() {
                     if(it.kind!=AalcImportKind.ThemeWeights) {
                         selectProfile(it)
                         it.configuration.optJSONObject("_bybus_plan")?.let { saved ->
-                            nextPlan=CruiseTeams.selectPlan(it,CruisePlanSettings.parse(saved))
-                            CruisePlanSettings.save(this@AutomationActivity,nextPlan)
-                            policy=it.configuration.optString("_bybus_policy","winrate").takeIf{p->p in setOf("winrate","damage")}?:"winrate"
+                            val plan=CruiseTeams.selectPlan(it,CruisePlanSettings.parse(saved))
+                            val importedPolicy=it.configuration.optString("_bybus_policy","winrate")
+                                .takeIf{p->p in setOf("winrate","damage")}?:"winrate"
+                            saveDraft(draft.copy(profile=it.id,plan=plan,policy=importedPolicy))
                         }
                     }
                     refresh();preview=null
@@ -555,7 +597,7 @@ class AutomationActivity : ComponentActivity() {
             }}){Text(if(busy)"正在读取" else "继续")}},dismissButton={TextButton({codeDialog=false},enabled=!busy){Text("取消")}})
         pendingDelete?.let {profile->BybusDialog(onDismissRequest={pendingDelete=null},title={Text("删除这份配置？")},text={Text(profile.displayName)},
             confirmButton={TextButton({scope.launch {withContext(Dispatchers.IO){store.delete(profile.id)}
-                if(selected==profile.id)settings.selected=null;refresh();pendingDelete=null}}){Text("删除",color=C.Error)}},
+                if(draft.profile==profile.id)saveDraft(draft.copy(profile=null));refresh();pendingDelete=null}}){Text("删除",color=C.Error)}},
             dismissButton={TextButton({pendingDelete=null}){Text("取消")}})}
     }
     }

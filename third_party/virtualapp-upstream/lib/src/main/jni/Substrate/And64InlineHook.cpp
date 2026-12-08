@@ -746,7 +746,52 @@ static void *install_hook(void *symbol, void *replace, void **published, void *p
 }
 } // namespace
 
+static bool contains_executable_range(const CodeMapping &mapping, uintptr_t start, uintptr_t size) {
+    return (mapping.protection & PROT_EXEC) && start >= mapping.start && start < mapping.end
+            && size <= mapping.end - start;
+}
+
 extern "C" {
+A64_JNIEXPORT int A64CopyEntryWords(const void *entry, uint32_t *words, uintptr_t count) {
+    const auto address = reinterpret_cast<uintptr_t>(entry);
+    if (!entry || !words || (address & 3u) || count == 0 || count > 5) return 0;
+    const auto size = count * sizeof(uint32_t);
+    HookLock lock;
+    const auto maps = code_mappings();
+    for (const auto &map : maps) {
+        if (!contains_executable_range(map, address, size)) continue;
+        if (map.protection & PROT_READ) {
+            memcpy(words, entry, size);
+            return 1;
+        }
+        // Some Android 10 vendor builds use execute-only Bionic text. Hold the
+        // same lock as the hook installer and restore the original VM flags
+        // before allowing any preflight result to be used by a caller.
+        int protection = map.protection;
+        runtime_page::Span pages;
+        if (!mapping_protection(address, protection)
+                || !runtime_page::span(address, size, runtime_page::size(), pages)
+                || pages.start < map.start || pages.length > map.end - pages.start
+                || mprotect(reinterpret_cast<void *>(pages.start), pages.length, protection | PROT_READ) != 0)
+            return 0;
+        uint32_t snapshot[5];
+        memcpy(snapshot, entry, size);
+        if (mprotect(reinterpret_cast<void *>(pages.start), pages.length, protection) != 0) return 0;
+        memcpy(words, snapshot, size);
+        return 1;
+    }
+    return 0;
+}
+
+A64_JNIEXPORT int A64ReadableExecutableRange(const void *entry, uintptr_t size) {
+    if (!entry || !size) return 0;
+    const auto address = reinterpret_cast<uintptr_t>(entry);
+    const auto maps = code_mappings();
+    for (const auto &map : maps)
+        if ((map.protection & PROT_READ) && contains_executable_range(map, address, size)) return 1;
+    return 0;
+}
+
 // Replace a resolved, aligned data import atomically. Keep the actual mapping's
 // flags and publish the callable original before another thread sees the slot.
 A64_JNIEXPORT int A64ReplaceImport(void **slot, void *expected, void *replacement, void **original) {

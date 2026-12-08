@@ -50,6 +50,58 @@ class CruiseStartBuffLevelsTest {
         assertEquals("100:3",s.getJSONObject("startBuffConfirm").getString("selection"))
     }
 
+    @Test fun issue111ExactThirtyPointDifferenceOpensTheGamePreviewWithoutAChargeToggle() {
+        val s=state()
+        val p=panel(points=60,spent=90,owned=4175).apply { remove("chargeToggle") }
+        val cards=listOf(card(1,10),card(1,20).put("instance",12).put("key","mirror_dungeon_5_buffs_title_102"),
+            card(1,60).put("instance",13).put("key","mirror_dungeon_5_buffs_title_109"))
+        val f=frame(p,cards.first())
+        cards.drop(1).forEach { f.raw.getJSONArray("models").put(it) }
+        val rule=MirrorStrategy(startBuffs=listOf(100,102,109),spendStartStarlight=true)
+        assertEquals("plan_start_buffs_review",CruiseStartBuffs.next(s,f,rule,3000)?.purpose)
+        val saved=s.getJSONObject("startBuffConfirm")
+        assertEquals("review",saved.getString("phase"))
+        assertEquals(30,saved.getInt("extra"))
+        val request=JSONObject().put("purpose","plan_start_buffs_review").put("control",2).put("paidOpeningGrace",saved)
+        assertTrue(LimbusOpeningGraceInput.matches(request,f.raw))
+        saved.remove("directReview")
+        assertFalse(LimbusOpeningGraceInput.matches(request,f.raw))
+        saved.put("directReview",true)
+        p.put("chargeToggle",6)
+        assertFalse(LimbusOpeningGraceInput.matches(request,f.raw))
+        p.remove("chargeToggle")
+        p.put("ownedStarlight",29)
+        assertFalse(LimbusOpeningGraceInput.matches(request,f.raw))
+        p.put("ownedStarlight",4175)
+        p.put("spent",89)
+        assertFalse(LimbusOpeningGraceInput.matches(request,f.raw))
+        p.put("spent",90)
+        quote(p.put("charged",true))
+        assertFalse(LimbusOpeningGraceInput.matches(request,f.raw)) // a modal already owns the page
+        assertEquals("plan_start_buffs_confirm",CruiseStartBuffs.next(s,f,rule,5000)?.purpose)
+        val confirm=JSONObject().put("purpose","plan_start_buffs_confirm").put("control",5)
+            .put("paidOpeningGrace",s.getJSONObject("startBuffConfirm"))
+        assertTrue(LimbusOpeningGraceInput.matches(confirm,f.raw))
+        p.put("charged",false)
+        assertFalse(LimbusOpeningGraceInput.matches(confirm,f.raw))
+    }
+
+    @Test fun chargeFallbackNeverGuessesAnUnverifiedPreviewOrAutoApprovesAPreexistingModal() {
+        for (mode in listOf("wrongAmount","shortBalance","missingFinish","disabled","existingModal")) {
+            val s=state()
+            val c=card(3,110)
+            val p=panel(spent=110).apply { remove("chargeToggle") }
+            when(mode) {
+                "wrongAmount" -> p.put("starlightCost",11)
+                "shortBalance" -> p.put("ownedStarlight",9)
+                "missingFinish" -> p.remove("confirm")
+                "existingModal" -> quote(p.put("charged",true))
+            }
+            assertNull(mode,CruiseStartBuffs.next(s,frame(p,c),if(mode=="disabled")upgraded else paid,3000))
+            assertFalse(mode,s.has("startBuffConfirm"))
+        }
+    }
+
     @Test fun unknownOrMismatchedCostAndUnsolicitedPaidModalAreNotConfirmed() {
         for(mode in listOf("changedQuote","unknownBalance","disabled","differentPid","noReview","chargeNotice")) {
             val s=state()

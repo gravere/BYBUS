@@ -38,14 +38,20 @@ public final class LimbusOpeningGraceInput {
                         !selected.add(key.substring(prefix.length()) + ":" + row.optInt("level"))) return false;
             }
         }
-        if (!selected.equals(expected) || panel == null || !panel.optBoolean("charged") ||
+        if (!selected.equals(expected) || panel == null || !(panel.opt("charged") instanceof Boolean) ||
                 panel.optBoolean("chargeModalVisible") || !panel.optBoolean("purchasable") ||
                 panel.optInt("ownedStarlight", -1) < extra || panel.optInt("points", -1) != points ||
                 panel.optInt("spent", -1) != spent || panel.optInt("starlightCost", -1) != extra) return false;
         int target = request.optInt("control");
         if (target == 0) return false;
-        if (!confirming) return panel.optInt("purchaseConfirm") == 0 && panel.optInt("confirm") == target;
-        return panel.optInt("purchaseConfirm") == target && panel.optInt("quotePoints", -1) == points &&
+        if (!confirming) {
+            if (panel.has("purchaseConfirm") || panel.has("quotePoints") || panel.has("quoteSpent") ||
+                    panel.has("quoteStarlightCost") || panel.optInt("confirm") != target) return false;
+            // Only opening the preview may use the exact pre-charge quote.
+            return panel.optBoolean("charged") ||
+                    (Boolean.TRUE.equals(quote.opt("directReview")) && panel.optInt("chargeToggle") == 0);
+        }
+        return panel.optBoolean("charged") && panel.optInt("purchaseConfirm") == target && panel.optInt("quotePoints", -1) == points &&
                 panel.optInt("quoteSpent", -1) == spent && panel.optInt("quoteStarlightCost", -1) == extra &&
                 quote.opt("convertRemainingPoints") instanceof Boolean &&
                 quote.opt("convertRemainingPoints").equals(panel.opt("convertRemainingPoints"));

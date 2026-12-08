@@ -28,6 +28,7 @@ public abstract class SettingConfig {
     public int getLimbusGameOrientation() { return ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED; }
 
     public String getLimbusGameDisplayDirectory() { return null; }
+    public int getLimbusGameFrameLimit() { return 0; }
 
     public void onContainerRuntimeEvent(com.lody.virtual.helper.compat.ContainerRuntimeEvent event, int value) { }
 

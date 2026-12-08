@@ -1023,11 +1023,43 @@ void capture() {
     publish(json.str());
     if(diagnostic)__android_log_print(ANDROID_LOG_INFO,"LimbusAutomation","first capture end controls=%d",emitted);
 }
+std::atomic<int> requested_fps{0};
+Method fps_get=nullptr, fps_set=nullptr;
+// Only the Unity player-loop thread owns or writes the effective target.
+int fps_owned=0;
+int32_t fps_previous=-1;
+int64_t fps_checked=0;
+int fps_last_request=-1;
+void apply_frame_limit(int64_t now) {
+    const int request=requested_fps.load();
+    if((request==0&&fps_owned==0)||!fps_get||!fps_set)return;
+    if(request==fps_last_request&&now-fps_checked<500)return;
+    fps_checked=now;
+    fps_last_request=request;
+    int32_t current=0;
+    if(!api.value(fps_get,nullptr,current))return;
+    // Preserve a newer game-selected target, including on the way to restore.
+    if(fps_owned==0||current!=fps_owned)fps_previous=current;
+    int32_t desired=request!=0?request:fps_previous;
+    if(current!=desired) {
+        void *args[]={&desired};void *error=nullptr;
+        api.invoke_boxed(fps_set,nullptr,args,&error);
+        if(error)return;
+        // Retain ownership even if this particular readback fails.
+        fps_owned=request;
+        if(!api.value(fps_get,nullptr,current)||current!=desired)return;
+        __android_log_print(ANDROID_LOG_INFO,"BybusFrameRate","applied requested=%d unityTarget=%d",request,current);
+    } else if(fps_owned!=request) {
+        fps_owned=request;
+        __android_log_print(ANDROID_LOG_INFO,"BybusFrameRate","applied requested=%d unityTarget=%d",request,current);
+    }
+}
 void render(Method method) {
     original_render(method);
     // FMOD belongs to this game's process; Android media volume is untouched.
     const bool mute=background_muted.load();
     const int64_t now=millis();
+    apply_frame_limit(now);
     if(audio_get&&audio_set&&(mute||audio_owned)&&(mute!=audio_owned||now-audio_checked>=500)) {
         audio_checked=now;
         bool current=false;
@@ -1072,6 +1104,14 @@ void configure(bool enabled) {
     if(symbols.ready())initialize(symbols);
     else publish("{\"schema\":1,\"status\":\"engine_symbols_pending\"}");
 }
+void request_frame_limit(int limit) {
+    if(limit!=0&&limit!=30&&limit!=60&&limit!=90&&limit!=120)return;
+    const int previous=requested_fps.exchange(limit);
+    if(limit==0||previous==limit)return;
+    limbus_runtime::Symbols symbols;
+    {std::lock_guard<std::mutex> guard(initialization_lock);symbols=deferred_symbols;}
+    if(symbols.ready())initialize(symbols);
+}
 void background_audio(bool muted) {background_muted.store(muted&&available.load());}
 void battle_feature_flags(int flags,const std::vector<int32_t> &rules) {
     {std::lock_guard<std::mutex> lock(ego_rules_lock);ego_requested_rules=rules.size()<=48?rules:std::vector<int32_t>{};}
@@ -1093,9 +1133,9 @@ std::string snapshot() {std::lock_guard<std::mutex> guard(result_lock);return re
 void initialize(const limbus_runtime::Symbols &symbols) {
     std::lock_guard<std::mutex> guard(initialization_lock);
     deferred_symbols=symbols;
-    if(!available.load()||initialized)return;
-    // Late enable runs on the Android resume thread. Attach only this call, without
-    // resolving game metadata at all while cruise is disabled.
+    if((!available.load()&&requested_fps.load()==0)||initialized)return;
+    // Late requests can come from Android, so attach only for initialization.
+    // With cruise disabled and the game following its default target, skip setup.
     struct ThreadScope {
         void *thread=nullptr;
         void (*detach)(void *)=nullptr;
@@ -1155,6 +1195,8 @@ void initialize(const limbus_runtime::Symbols &symbols) {
         }
     }
     auto method=[](const char *c,const char *n,const char *a,const char *r,bool s=false){return api.method(api.klass(c),n,a,r,s);};
+    fps_get=method("UnityEngine.Application","get_targetFrameRate","","System.Int32",true);
+    fps_set=method("UnityEngine.Application","set_targetFrameRate","System.Int32","System.Void",true);
     audio_get=method("FMODUnity.RuntimeManager","get_IsMuted","","System.Boolean",true);
     audio_set=method("FMODUnity.RuntimeManager","MuteAllEvents","System.Boolean","System.Void",true);
     find_objects=method("UnityEngine.Object","FindObjectsOfType","System.Type,System.Boolean","UnityEngine.Object[]",true);

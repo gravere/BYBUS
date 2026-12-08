@@ -305,10 +305,18 @@ public class NativeEngine {
             limbusAutomationEnabled = automationPath != null;
             nativeConfigureLimbusAutomation(limbusAutomationEnabled);
             if (limbusAutomationEnabled) com.lody.virtual.client.automation.LimbusAutomationGuest.configure(automationPath);
+            refreshLimbusFrameLimit();
             nativeConfigureLimbusTranslationRuntime(activeIndexPointer, VirtualCore.getConfig().prepareLimbusTranslationResources());
         } catch (Throwable e) {
             VLog.e(TAG, VLog.getStackTraceString(e));
         }
+    }
+
+    /** Queue only; the Unity player loop owns the actual target. */
+    public static void refreshLimbusFrameLimit() {
+        if (!"com.ProjectMoon.LimbusCompany".equals(VClient.get().getCurrentPackage())) return;
+        try { nativeRequestLimbusFrameLimit(VirtualCore.getConfig().getLimbusGameFrameLimit()); }
+        catch (Throwable e) { VLog.e(TAG, "Frame limit unavailable: " + e.getClass().getSimpleName()); }
     }
 
     @Keep
@@ -639,6 +647,7 @@ public class NativeEngine {
     private static native void nativeConfigureLimbusTranslationRuntime(String activeIndexPointer, boolean liveResources);
 
     private static native void nativeConfigureLimbusAutomation(boolean enabled);
+    private static native void nativeRequestLimbusFrameLimit(int limit);
 
     @Keep
     public static native String nativeReadLimbusAutomation(int leaseMillis, int targetId);

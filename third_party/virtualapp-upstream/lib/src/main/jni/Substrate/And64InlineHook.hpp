@@ -46,6 +46,9 @@ struct A64HookMetrics {
     uint64_t map_count, relay_pages, reused_slots, candidates, attempts, last_mapping;
 };
 void A64ReadHookMetrics(struct A64HookMetrics *metrics);
+// Bounded preflight for local function entries. Never reads across VM mappings.
+int A64CopyEntryWords(const void *entry, uint32_t *words, uintptr_t count);
+int A64ReadableExecutableRange(const void *address, uintptr_t size);
 int A64ReplaceImport(void **slot, void *expected, void *replacement, void **original);
 
 #ifdef __cplusplus

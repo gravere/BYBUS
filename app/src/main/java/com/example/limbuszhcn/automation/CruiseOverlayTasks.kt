@@ -1,0 +1,328 @@
+package com.example.limbuszhcn.automation
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.io.File
+import java.util.concurrent.Executors
+
+/** Game-overlay surface styled after the 1.2 Mod list. Only edits future runs. */
+internal class CruiseOverlayTasks(
+    context: Context,
+    private val back: () -> Unit,
+    private val openBybus: (Int,String?) -> Unit,
+) : LinearLayout(context) {
+    private val app=context.applicationContext
+    private val store=AutomationStore(File(app.filesDir,"automation"))
+    private val presets=CruisePresets(store)
+    private val main=Handler(Looper.getMainLooper())
+    private val ink=Color.rgb(30,73,60)
+    private val muted=Color.rgb(82,103,94)
+    private val errorColor=Color.rgb(162,59,52)
+    private val rows=LinearLayout(context).apply { orientation=VERTICAL }
+    private val status=label("正在读取快捷任务…",12f,muted)
+    private enum class Page { List, Edit }
+    private enum class Field { Team, Policy, Mirror, Difficulty, Floor, Runs, Rewards, Daily, Exp, Thread, Battle, Missions, Pass, Mail }
+    private var expandedChoice:Field?=null
+    private var numberPage:Int?=null
+    private var mirrorOpen=false
+    private var dailyOpen=false
+    private var page=Page.List
+    private var active=false
+    private var busy=false
+    private var loaded=false
+    private var message:String?=null
+    private var error=false
+    private var teams=emptyList<AutomationProfile>()
+    private var entries=emptyList<CruisePreset>()
+    private var editing:CruisePreset?=null
+    private var draft=CruisePlanSettings()
+    private var teamId:String?=null
+    private var policy="winrate"
+    private fun dp(n:Int)=(n*resources.displayMetrics.density+.5f).toInt()
+    private fun label(value:String,size:Float,color:Int=ink)=TextView(context).apply {
+        text=value;textSize=size;setTextColor(color);includeFontPadding=false;gravity=Gravity.CENTER_VERTICAL
+    }
+    private fun surface(color:Int)=GradientDrawable().apply {cornerRadius=dp(14).toFloat();setColor(color)}
+    init {
+        orientation=VERTICAL
+        val toolbar=LinearLayout(context).apply{orientation=HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+        toolbar.addView(CruiseOverlayButton(context,"left","返回上一层",{
+            if(!busy) when(page){
+                Page.List->back()
+                Page.Edit->{page=Page.List;message=null;render()}
+            }
+        }),LayoutParams(dp(48),dp(48)))
+        toolbar.addView(label("任务设置",15f).apply{typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)},LayoutParams(0,-2,1f))
+        addView(toolbar,LayoutParams(-1,-2))
+        addView(status.apply {setPadding(dp(8),dp(4),dp(8),dp(8));maxLines=3;ellipsize=TextUtils.TruncateAt.END},LayoutParams(-1,-2))
+        addView(rows,LayoutParams(-1,-2))
+    }
+    override fun onAttachedToWindow(){ super.onAttachedToWindow();read() }
+    fun refreshVisibleList(){
+        if(page==Page.List&&!busy){message=null;read()}
+    }
+    fun updateActive(value:Boolean){
+        if(active==value)return
+        active=value;writeStatus()
+    }
+    private fun writeStatus(){
+        status.text=if(busy)"正在保存或读取…" else message?:if(!loaded)"正在读取快捷任务…" else
+            if(active)"只设置下一次任务，不改变当前巡航。" else "选择已保存的快捷任务，或编辑任务和编队。"
+        status.setTextColor(if(error&&!busy)errorColor else muted)
+    }
+    private data class Data(val teams:List<AutomationProfile>,val entries:List<CruisePreset>)
+    private fun snapshots()=Data(store.profiles().filter(CruiseTeamBinding::real),presets.list())
+    private fun read()=runIO({ snapshots() }){data->teams=data.teams;entries=data.entries;loaded=true}
+    private fun <T> runIO(job:()->T,done:(T)->Unit) {
+        if(busy)return
+        busy=true;error=false;writeStatus()
+        executor.execute {
+            val result=runCatching(job)
+            main.post {
+                busy=false
+                if(isAttachedToWindow) {
+                    result.onSuccess(done).onFailure{message=it.message?:"操作失败，请重试";error=true}
+                    render()
+                }
+            }
+        }
+    }
+    private fun teamName(id:String?)=teams.firstOrNull{it.id==id}?.displayName
+    private fun beginEdit(value:CruisePreset?) {
+        val next=CruisePresetSelection.load(app)
+        editing=value;draft=value?.plan?:next.plan
+        teamId=if(value!=null)value.profile else next.profile
+        policy=value?.policy?:next.policy
+        expandedChoice=null;numberPage=null;mirrorOpen=false;dailyOpen=false
+        page=Page.Edit;message=null;error=false;render()
+    }
+    private fun apply(value:CruisePreset){
+        runIO({
+            val current=presets.list().singleOrNull{it.id==value.id}?:error("快捷任务已被删除")
+            applyNext(current)
+        }){message="已设为下一次：${value.name}";error=false}
+    }
+    private fun applyNext(preset:CruisePreset) {
+        CruisePresetSelection.apply(app,preset,store.profiles())
+    }
+    private fun save() {
+        val prior=editing;val plan=draft;val id=teamId;val mode=policy
+        runIO({
+            val team=store.profiles().singleOrNull{it.id==id&&CruiseTeamBinding.real(it)}
+                ?:error("请先选择要一起保存的编队")
+            val name=prior?.name?:("${team.displayName} · ${plan.summary()}").take(40)
+            val saved=presets.save(name,team.id,mode,plan,System.currentTimeMillis(),prior?.id)
+            saved to snapshots()
+        }){(saved,data)->editing=saved;teams=data.teams;entries=data.entries;page=Page.List;message="已保存快捷任务与编队";error=false}
+    }
+    private fun render() {
+        writeStatus()
+        val window=generateSequence(parent){it.parent}.filterIsInstance<ScrollView>().firstOrNull()
+        val oldY=window?.scrollY?:0
+        rows.removeAllViews()
+        when(page) {
+            Page.List->renderList()
+            Page.Edit->renderEdit()
+        }
+        window?.post{if(isAttachedToWindow)window.scrollTo(0,oldY)}
+    }
+    private fun section(value:String) {
+        rows.addView(label(value,13f).apply{typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL);setPadding(dp(8),dp(12),dp(8),dp(6))},LayoutParams(-1,-2))
+    }
+    private fun action(container:LinearLayout,text:String,enabled:Boolean=true,click:()->Unit):TextView=label(text,13f).apply{
+        gravity=Gravity.CENTER;minHeight=dp(44);setPadding(dp(9),dp(5),dp(9),dp(5))
+        maxLines=2;ellipsize=TextUtils.TruncateAt.END;background=surface(0x142B7157)
+        isEnabled=enabled;alpha=if(enabled)1f else .48f;setOnClickListener{if(!busy)click()}
+        container.addView(this,LayoutParams(-1,-2).apply{topMargin=dp(5)})
+    }
+    private fun card():LinearLayout=LinearLayout(context).apply {
+        orientation=VERTICAL;setPadding(dp(11),dp(9),dp(11),dp(9));background=surface(0xFFE8F2EC.toInt())
+        rows.addView(this,LayoutParams(-1,-2).apply{topMargin=dp(6)})
+    }
+    private fun renderList(){
+        action(rows,"队伍配置  ›"){openBybus(1,CruisePresetSelection.load(app).profile)}
+        action(rows,"任务配置  ›"){openBybus(0,null)}
+        section("已保存的快捷任务")
+        if(loaded&&entries.isEmpty())rows.addView(label("暂无保存的快捷任务",13f,muted).apply{setPadding(dp(8),dp(5),0,dp(4))})
+        val next=CruisePresetSelection.load(app)
+        entries.forEach { p ->
+            val item=card()
+            val applied=CruisePresetSelection.isApplied(next,p)
+            item.addView(label(if(applied)"✓  ${p.name}" else p.name,14f).apply{typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL);maxLines=2})
+            item.addView(label(teamName(p.profile)?:if(p.profile==null)"未绑定编队" else "原编队已不存在",12f,muted))
+            item.addView(label(p.plan.summary(),12f,muted).apply{maxLines=2;ellipsize=TextUtils.TruncateAt.END})
+            val row=LinearLayout(context).apply{orientation=HORIZONTAL}
+            two(row,"设为下一次","编辑",{apply(p)},{beginEdit(p)})
+            item.addView(row,LayoutParams(-1,-2))
+        }
+        if(loaded)action(rows,"保存当前任务与编队"){beginEdit(null)}
+        if(!busy&&!loaded)action(rows,"重新读取"){read()}
+    }
+    private fun two(row:LinearLayout,a:String,b:String,first:()->Unit,second:()->Unit){
+        action(row,a,click=first).layoutParams=LayoutParams(0,-2,1f).apply{topMargin=dp(5);marginEnd=dp(4)}
+        action(row,b,click=second).layoutParams=LayoutParams(0,-2,1f).apply{topMargin=dp(5);marginStart=dp(4)}
+    }
+    private fun change(f:(CruisePlanSettings)->CruisePlanSettings){
+        draft=f(draft);message=null;error=false;render()
+    }
+    private fun disclosure(container:LinearLayout,title:String,value:String,open:Boolean,group:Boolean=false,onClick:()->Unit){
+        val header=LinearLayout(context).apply{
+            orientation=HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
+            minimumHeight=dp(if(group)52 else 46)
+            setPadding(dp(10),dp(6),dp(9),dp(6))
+            background=surface(if(open)0x262B7157 else 0x142B7157)
+            isFocusable=true
+            contentDescription="$title，$value，"+if(open)"收起" else "展开"
+            setOnClickListener{if(!busy)onClick()}
+        }
+        val words=LinearLayout(context).apply{orientation=VERTICAL;gravity=Gravity.CENTER_VERTICAL}
+        words.addView(label(title,13f).apply{
+            typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL);maxLines=1;ellipsize=TextUtils.TruncateAt.END
+        })
+        words.addView(label(value,12f,muted).apply{
+            setPadding(0,dp(2),0,0);maxLines=1;ellipsize=TextUtils.TruncateAt.END
+        })
+        header.addView(words,LayoutParams(0,-2,1f))
+        val arrow=object:View(context){
+            private val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{
+                color=ink;style=Paint.Style.STROKE;strokeWidth=dp(2).toFloat()
+                strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND
+            }
+            private val chevron=Path()
+            override fun onDraw(canvas:Canvas){
+                val x=width/2f;val y=height/2f;val half=dp(5).toFloat();val rise=dp(3).toFloat()
+                val shift=if(open)rise else -rise
+                chevron.rewind()
+                chevron.moveTo(x-half,y+shift);chevron.lineTo(x,y-shift);chevron.lineTo(x+half,y+shift)
+                canvas.drawPath(chevron,paint)
+            }
+        }.apply{
+            background=surface(0x252B7157)
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        header.addView(arrow,LayoutParams(dp(30),dp(30)).apply{marginStart=dp(8)})
+        container.addView(header,LayoutParams(-1,-2).apply{topMargin=dp(5)})
+    }
+    private fun choice(container:LinearLayout,key:Field,title:String,value:String,body:(LinearLayout)->Unit){
+        val open=expandedChoice==key
+        disclosure(container,title,value,open){
+            expandedChoice=if(open)null else key
+            numberPage=null
+            render()
+        }
+        if(open)body(LinearLayout(context).apply{
+            orientation=VERTICAL;setPadding(dp(5),0,dp(5),dp(5))
+            container.addView(this,LayoutParams(-1,-2))
+        })
+    }
+    private fun option(container:LinearLayout,text:String,selected:Boolean,compact:Boolean=false,click:()->Unit){
+        action(container,if(selected)"✓ $text" else text){
+            expandedChoice=null;numberPage=null;click()
+        }.apply{
+            isSelected=selected
+            if(selected)background=surface(0x352B7157)
+            if(compact){
+                setPadding(dp(2),dp(5),dp(2),dp(5))
+                layoutParams=LayoutParams(0,-2,1f).apply{topMargin=dp(4);marginStart=dp(2);marginEnd=dp(2)}
+            }
+        }
+    }
+    private fun switchChoice(container:LinearLayout,key:Field,title:String,value:Boolean,on:String="开启",off:String="关闭",click:(Boolean)->Unit){
+        choice(container,key,title,if(value)on else off){options->
+            val row=LinearLayout(context).apply{orientation=HORIZONTAL}
+            option(row,off,!value,true){click(false)}
+            option(row,on,value,true){click(true)}
+            options.addView(row,LayoutParams(-1,-2))
+        }
+    }
+    private fun numberChoice(container:LinearLayout,key:Field,title:String,value:Int,min:Int,max:Int,zeroLabel:String="0",click:(Int)->Unit){
+        fun caption(n:Int)=if(n==0)zeroLabel else if(key==Field.Floor)"$n 层" else n.toString()
+        choice(container,key,title,caption(value)){options->
+            val pages=(min..max).toList().chunked(if(key==Field.Floor)15 else 10)
+            val initial=pages.indexOfFirst{value in it}.coerceAtLeast(0)
+            val pageIndex=(numberPage?:initial).coerceIn(pages.indices)
+            val numbers=pages[pageIndex]
+            if(pages.size>1) {
+                val nav=LinearLayout(context).apply{orientation=HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+                fun step(caption:String,target:Int,description:String){
+                    action(nav,caption,target in pages.indices){numberPage=target;render()}.apply{
+                        contentDescription=description
+                        layoutParams=LayoutParams(dp(44),-2)
+                    }
+                }
+                step("‹",pageIndex-1,"上一组选项")
+                nav.addView(label(numbers.first().toString()+"–"+numbers.last(),13f).apply{gravity=Gravity.CENTER},LayoutParams(0,-2,1f))
+                step("›",pageIndex+1,"下一组选项")
+                options.addView(nav,LayoutParams(-1,-2))
+            }
+            numbers.chunked(3).forEach { line->
+                val row=LinearLayout(context).apply{orientation=HORIZONTAL}
+                line.forEach { n->option(row,caption(n),n==value,true){click(n)} }
+                repeat(3-line.size){row.addView(View(context),LayoutParams(0,1,1f))}
+                options.addView(row,LayoutParams(-1,-2))
+            }
+        }
+    }
+    private fun group(title:String,value:String,open:Boolean,toggle:()->Unit,body:(LinearLayout)->Unit){
+        val box=card()
+        disclosure(box,title,value,open,true,toggle)
+        if(open)body(box)
+    }
+    private fun renderEdit(){
+        section(editing?.name?:"保存新快捷任务")
+        choice(rows,Field.Team,"编队",teamName(teamId)?:"请选择"){options->
+            if(teams.isEmpty())options.addView(label("没有可用编队",13f,muted))
+            teams.forEach { team -> option(options,team.displayName,team.id==teamId){
+                runCatching{if(team.id!=teamId)draft=CruiseTeams.selectPlan(team,draft)}.onSuccess{
+                    teamId=team.id;message=null;error=false
+                }.onFailure{message=it.message?:"无法加载编队";error=true};render()
+            }}
+        }
+        switchChoice(rows,Field.Policy,"战斗策略",policy=="damage","伤害优先","胜率优先"){v->
+            policy=if(v)"damage" else "winrate";message=null;error=false;render()
+        }
+        val mirrorSummary=if(!draft.mirror)"未启用" else {
+            val difficulty=if(draft.hard)"困难" else "普通"
+            val reward=if(draft.saveRewards)"保留奖励" else if(draft.mirrorRuns==0)"不限轮次" else draft.mirrorRuns.toString()+" 轮"
+            "$difficulty · $reward"
+        }
+        group("镜牢设置",mirrorSummary,mirrorOpen,{mirrorOpen=!mirrorOpen;expandedChoice=null;render()}){box->
+            switchChoice(box,Field.Mirror,"镜像迷宫",draft.mirror){v->change{it.copy(mirror=v)}}
+            if(draft.mirror){
+                switchChoice(box,Field.Difficulty,"难度",draft.hard,"困难","普通"){v->change{it.withMirrorFloors(hard=v)}}
+                numberChoice(box,Field.Floor,"结束层数",draft.endFloor,1,CruiseFloorThemes.maximum(draft.hard)){v->change{it.withMirrorFloors(endFloor=v)}}
+                if(!draft.saveRewards)numberChoice(box,Field.Runs,"运行轮次",draft.mirrorRuns,0,99,"不限"){v->change{it.copy(mirrorRuns=v)}}
+                switchChoice(box,Field.Rewards,"结算方式",draft.saveRewards,"保留奖励，不结算","正常结算"){v->
+                    change{it.copy(saveRewards=v,mirrorRuns=if(v)1 else it.mirrorRuns)}
+                }
+            }
+        }
+        val dailySummary=if(draft.daily)"经验 "+draft.exp+" 次 · 纽结 "+draft.thread+" 次" else "未启用"
+        group("每日采光设置",dailySummary,dailyOpen,{dailyOpen=!dailyOpen;expandedChoice=null;render()}){box->
+            switchChoice(box,Field.Daily,"每日采光",draft.daily){v->change{it.copy(daily=v)}}
+            if(draft.daily){
+                numberChoice(box,Field.Exp,"经验采光次数",draft.exp,0,99){v->change{it.copy(exp=v)}}
+                numberChoice(box,Field.Thread,"纽结采光次数",draft.thread,0,99){v->change{it.copy(thread=v)}}
+            }
+        }
+        switchChoice(rows,Field.Battle,"当前战斗",draft.battle){v->change{it.copy(battle=v)}}
+        switchChoice(rows,Field.Missions,"任务领奖",draft.missions){v->change{it.copy(missions=v)}}
+        switchChoice(rows,Field.Pass,"通行证领奖",draft.pass){v->change{it.copy(pass=v)}}
+        switchChoice(rows,Field.Mail,"邮箱领奖",draft.mail){v->change{it.copy(mail=v)}}
+        action(rows,if(editing==null)"保存任务与编队" else "保存修改",teamName(teamId)!=null){save()}
+    }
+    private companion object { val executor=Executors.newSingleThreadExecutor() }
+}

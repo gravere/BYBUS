@@ -86,3 +86,11 @@ its original flags on success and refusal. Header/data reads still require reada
 segments. `native-hook-xom-tests.cpp` covers execute-only installation, failure
 restoration, landing instructions, function tails and adjacent page permissions;
 software fixtures do not establish compatibility with every vendor firmware.
+
+For the Android 10 container startup path (#125), Bionic's renameat, renameat2
+and execve entry preflight first copies a bounded instruction window and only
+classifies that snapshot. Executable pages regain their previous flags before
+the snapshot is used. Bulk exec discovery requires the actual live mapping to
+be readable, and never changes a segment's permissions to scan it. The report
+showed repeated microG access violations during startup; a tombstone was not
+available to identify the exact native frame on that device.

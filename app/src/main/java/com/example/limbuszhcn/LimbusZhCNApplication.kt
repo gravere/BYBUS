@@ -96,6 +96,9 @@ class LimbusZhCNApplication : Application() {
 
         override fun getLimbusGameOrientation(): Int = gameOrientation
 
+        override fun getLimbusGameFrameLimit(): Int =
+            com.example.limbuszhcn.container.GameFrameRateStore(VirtualCore.get().context.filesDir.toPath()).read()
+
         override fun getLimbusGameDisplayDirectory(): String =
             com.example.limbuszhcn.container.GameResolutionStore(VirtualCore.get().context.filesDir.toPath()).directory.toString()
 

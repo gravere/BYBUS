@@ -7,6 +7,7 @@
 namespace limbus_automation {
 // Configured only for the authorized Limbus guest; observation is opt-in and has a lease.
 void configure(bool available);
+void request_frame_limit(int limit);
 void background_audio(bool muted);
 void battle_feature_flags(int flags,const std::vector<int32_t> &rules);
 void initialize(const limbus_runtime::Symbols &symbols);

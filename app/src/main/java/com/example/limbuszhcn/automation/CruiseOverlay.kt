@@ -28,6 +28,8 @@ internal class CruiseOverlay(private val context:Context) {
     private var windowVisible=false
     private var details=false
     private var resolutionMenu=false
+    private var tasksMenu=false
+    private var tasksView:CruiseOverlayTasks?=null
     private var detailList:LinearLayout?=null
     private var detailKey=""
     private var screenW=1
@@ -45,7 +47,7 @@ internal class CruiseOverlay(private val context:Context) {
         val edge=prefs.getString("overlay_dock","auto")?:"auto"
         val horizontal=CruiseOverlayPlacement.horizontal(edge,screenW,screenH)
         val active=CruiseRecovery.unfinished(state)
-        val key="$screenW/$screenH/$collapsed/$edge/$details/$active/$resolutionMenu"
+        val key="$screenW/$screenH/$collapsed/$edge/$details/$active/$resolutionMenu/$tasksMenu"
         if(root==null||layoutKey!=key) {layoutKey=key;create(collapsed,horizontal)}
         setVisible(true)
         val headline=if(collapsed) "巡航" else if(!active)"巡航待命" else if(state.optString("status")=="paused")"巡航已暂停"
@@ -55,6 +57,7 @@ internal class CruiseOverlay(private val context:Context) {
         badge?.update(state)
         subtitle?.setChangedText(if(active)state.optString("label","准备中") else "选择配置，开始下一次任务")
         updateDetails(state)
+        tasksView?.updateActive(active)
         toggle?.apply {
             action=if(state.optString("status")=="paused")"play" else "pause"
             contentDescription=if(action=="play")"继续巡航" else "暂停巡航"
@@ -70,6 +73,7 @@ internal class CruiseOverlay(private val context:Context) {
         if(windowVisible==show)return
         windowVisible=show
         view.visibility=if(show)View.VISIBLE else View.INVISIBLE
+        if(show)tasksView?.refreshVisibleList()
         p.flags=if(show)p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             else p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         p.alpha=if(show)prefs.getFloat("overlay_opacity",.92f).coerceIn(.35f,1f) else 0f
@@ -109,7 +113,7 @@ internal class CruiseOverlay(private val context:Context) {
         info.setOnClickListener {
             savePosition()
             details=if(collapsed)!CruiseRecovery.unfinished(task) else !details
-            if(!details)resolutionMenu=false
+            if(!details){resolutionMenu=false;tasksMenu=false}
             prefs.edit().putBoolean("overlay_collapsed",false).apply()
             task?.let{update(it)}
         }
@@ -139,17 +143,18 @@ internal class CruiseOverlay(private val context:Context) {
             actions.addView(toggle)
             actions.addView(button("stop","结束巡航"){CruiseService.end(context) })
             }
-            actions.addView(button(CruiseOverlayPlacement.arrow(prefs.getString("overlay_dock","auto")?:"auto",false),"收起巡航状态条"){savePosition();details=false;prefs.edit().putBoolean("overlay_collapsed",true).apply();task?.let{update(it)}})
+            actions.addView(button(CruiseOverlayPlacement.arrow(prefs.getString("overlay_dock","auto")?:"auto",false),"收起巡航状态条"){savePosition();details=false;resolutionMenu=false;tasksMenu=false;prefs.edit().putBoolean("overlay_collapsed",true).apply();task?.let{update(it)}})
             bar.addView(actions)
         }
-        detailList=null;detailKey=""
+        detailList=null;detailKey="";tasksView=null
         if(details&&!collapsed) {
             val list=LinearLayout(context).apply {orientation=LinearLayout.VERTICAL;setPadding(dp(4),dp(8),dp(4),dp(4))}
             val content=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;addView(list)}
             val scroll=ScrollView(context).apply {isFillViewport=false;addView(content);isVerticalScrollBarEnabled=false}
             val count=task?.let{CruiseProgress.tasks(it).size}?:1
-            box.addView(scroll,LinearLayout.LayoutParams(-1,minOf(dp(count*56+220),(screenH-dp(110)).coerceAtLeast(dp(100)))))
-            detailList=if(resolutionMenu)null else list
+            val contentHeight=when { tasksMenu->dp(500);resolutionMenu->dp(480);else->dp(count*56+220) }
+            box.addView(scroll,LinearLayout.LayoutParams(-1,minOf(contentHeight,(screenH-dp(110)).coerceAtLeast(dp(100)))))
+            detailList=if(resolutionMenu||tasksMenu)null else list
             fun menu(label:String,danger:Boolean=false,action:()->Unit) {
                 val row=text(label,14f).apply {
                     gravity=Gravity.CENTER;setTextColor(if(danger)0xFFB33D38.toInt() else ink)
@@ -158,7 +163,11 @@ internal class CruiseOverlay(private val context:Context) {
                 }
                 content.addView(row,LinearLayout.LayoutParams(-1,dp(46)).apply{topMargin=dp(6)})
             }
-            if(resolutionMenu) {
+            if(tasksMenu) {
+                val pane=CruiseOverlayTasks(context,{tasksMenu=false;task?.let{update(it)}},::openTasks)
+                tasksView=pane
+                content.addView(pane,LinearLayout.LayoutParams(-1,-2))
+            } else if(resolutionMenu) {
                 val store=com.example.limbuszhcn.container.GameResolutionStore(context.filesDir.toPath())
                 val selected=store.read()
                 listOf(100 to "原始",75 to "均衡",50 to "低分辨率").forEach{(percent,label)->
@@ -168,12 +177,23 @@ internal class CruiseOverlay(private val context:Context) {
                         }.onFailure{Toast.makeText(context,"保存失败，请重试",Toast.LENGTH_SHORT).show()}
                     }
                 }
+                val rateStore=com.example.limbuszhcn.container.GameFrameRateStore(context.filesDir.toPath())
+                val rate=rateStore.read()
+                com.example.limbuszhcn.container.GameFrameRateStore.choices.forEach { fps ->
+                    menu("${if(rate==fps)"✓  " else ""}${if(fps==0)"帧率 · 跟随游戏" else "帧率 · $fps FPS"}") {
+                        runCatching{rateStore.write(fps)}.onSuccess{layoutKey="";task?.let{update(it)}}
+                            .onFailure{Toast.makeText(context,"保存帧率失败，请重试",Toast.LENGTH_SHORT).show()}
+                    }
+                }
                 menu("返回任务") {resolutionMenu=false;task?.let{update(it)}}
             } else {
-                menu("选择任务配置") {openTasks(true)}
-                menu("任务设置") {openTasks(false)}
-                menu("游戏分辨率") {resolutionMenu=true;task?.let{update(it)}}
-                menu("隐藏悬浮窗") {prefs.edit().putBoolean("overlay_enabled",false).apply();close()}
+                menu("任务设置") {tasksMenu=true;task?.let{update(it)}}
+                menu("游戏画面") {resolutionMenu=true;task?.let{update(it)}}
+                menu("关闭悬浮窗") {
+                    savePosition();details=false;tasksMenu=false;resolutionMenu=false
+                    prefs.edit().putBoolean("overlay_enabled",false).apply();close()
+                    (context as? CruiseService)?.onOverlayHiddenByUser()
+                }
                 menu("关闭巡航",true) {CruiseSettings(context).enabled=false;close()}
             }
         }
@@ -196,9 +216,10 @@ internal class CruiseOverlay(private val context:Context) {
             runCatching{wm.updateViewLayout(box,p)}
         }}
     }
-    private fun openTasks(presets:Boolean) {
-        context.startActivity(Intent(context,AutomationActivity::class.java).putExtra("tab",0).putExtra("presets",presets)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    private fun openTasks(tab:Int,profile:String?) {
+        runCatching { context.startActivity(Intent(context,AutomationActivity::class.java).putExtra("tab",tab).apply{profile?.let{putExtra("edit_profile",it)}}
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)) }
+            .onFailure { Toast.makeText(context,"无法打开 BYBUS 设置",Toast.LENGTH_SHORT).show() }
     }
     private fun updateDetails(state:JSONObject) {
         val list=detailList?:return
@@ -218,5 +239,5 @@ internal class CruiseOverlay(private val context:Context) {
         prefs.edit().putFloat("overlay_x",p.x.toFloat()/(screenW-v.width).coerceAtLeast(1))
             .putFloat("overlay_y",p.y.toFloat()/(screenH-v.height).coerceAtLeast(1)).apply()
     }
-    fun close(){root?.let{runCatching{wm.removeView(it)}};root=null;params=null;title=null;subtitle=null;toggle=null;badge=null;detailList=null;detailKey="";windowVisible=false}
+    fun close(){root?.let{runCatching{wm.removeView(it)}};root=null;params=null;title=null;subtitle=null;toggle=null;badge=null;detailList=null;tasksView=null;detailKey="";windowVisible=false}
 }

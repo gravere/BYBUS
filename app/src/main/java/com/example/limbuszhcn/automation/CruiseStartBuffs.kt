@@ -126,13 +126,21 @@ internal object CruiseStartBuffs {
             return CruisePlanRunner.send(s,f,upgrade,"调整开局恩惠等级",now)
         }
         val expectedExtra=maxOf(0L,total-points)
-        if(expectedExtra>0&&!charged&&confirm==null&&canTopUp&&expectedExtra<=owned)
+        // MD8 can show the exact deficit on the main panel with no separate
+        // charge control. Its Finish opens the game-owned purchase review;
+        // only the subsequent, independently verified modal can be confirmed.
+        val directReview=expectedExtra>0&&canTopUp&&owned>=expectedExtra&&
+            panel.opt("charged")==false&&panel.optInt("chargeToggle")==0&&
+            !listOf("purchaseConfirm","quotePoints","quoteSpent","quoteStarlightCost").any(panel::has)&&
+            spent.toLong()==total&&displayedCost.toLong()==expectedExtra&&panel.optBoolean("purchasable")&&
+            CruisePlanRunner.button(f,panel,"confirm")!=null
+        if(expectedExtra>0&&!charged&&!directReview&&confirm==null&&canTopUp&&expectedExtra<=owned)
             return allowCharge()
         if(expectedExtra>0&&!canTopUp) {
             evidence.put("decision","insufficientFreePoints")
             return CruisePlanRunner.stop(s,freePointsWarning(total,points))
         }
-        if(expectedExtra>0&&(!charged||owned<expectedExtra)) {
+        if(expectedExtra>0&&(!charged&&!directReview||owned<expectedExtra)) {
             evidence.put("decision","starlightUnavailable")
             return CruisePlanRunner.stop(s,"开局恩惠需补 $expectedExtra 星芒，但游戏报价或库存未就绪，未确认")
         }
@@ -174,7 +182,8 @@ internal object CruiseStartBuffs {
         return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,panel,"confirm"),"完成开局恩惠选择",now,"plan_start_buffs_review")?.also {
             s.put("startBuffConfirm",JSONObject().put("phase","review").put("pid",f.pid)
                 .put("at",now).put("points",points).put("spent",spent)
-                .put("extra",expectedExtra).put("selection",selection))
+                .put("extra",expectedExtra).put("selection",selection)
+                .put("directReview",directReview))
         }
     }
 }

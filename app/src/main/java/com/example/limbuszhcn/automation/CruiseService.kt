@@ -20,7 +20,7 @@ class CruiseService : Service() {
     private var lastFrame: CruiseFrame? = null
     private var lastWindow: JSONObject? = null
     private var userInputAt = 0L
-    private var lastNotice = ""
+    @Volatile private var lastNotice = ""
     private var leaseAt = 0L
     private var returning=false
     private var completedId=""
@@ -35,6 +35,16 @@ class CruiseService : Service() {
     @Volatile private var overlayUpdate:Pair<JSONObject,Boolean>?=null
     private val renderOverlay=Runnable {
         overlayUpdate?.takeIf{loop?.isActive==true}?.let{overlay.update(it.first,it.second)}
+    }
+
+    internal fun onOverlayHiddenByUser() {
+        val state=runCatching{data.read("cruise.json")}.getOrNull()?:idleState()
+        runCatching {
+            channel(this)
+            getSystemService(NotificationManager::class.java).notify(ID,notice(this,state))
+            lastNotice=noticeKey(this,state)
+        }
+        CruiseOverlayNotice.hintHidden(this,CHANNEL)
     }
 
     private fun keepAwake(active:Boolean,now:Long) {
@@ -61,9 +71,19 @@ class CruiseService : Service() {
         // Android may restart an active foreground service with a null Intent.
         // Explicit pause/end/disable never become an automatic Continue.
         if(intent==null&&!CruiseRecovery.unfinished(state)) {stopSelf();return START_NOT_STICKY}
+        val restoringOverlay=intent?.action==CruiseOverlayNotice.RESTORE
+        val restoredOverlay=restoringOverlay&&CruiseOverlayNotice.restorePreference(this)
         channel(this)
         if (Build.VERSION.SDK_INT >= 34) startForeground(ID, notice(this, state), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(ID, notice(this, state))
+        lastNotice=noticeKey(this,state)
+        if(restoringOverlay) {
+            if(restoredOverlay) {
+                val visible=CruiseProgress.showOverlay(data.read("window.json"),SystemClock.elapsedRealtime())
+                overlay.update(CruiseProgress.uiSnapshot(state),visible)
+                if(!visible)CruiseOverlayNotice.hintReturnToGame(this)
+            } else CruiseOverlayNotice.hintPermission(this)
+        }
         restoredAlert?.let{CruiseAlertNotice.post(this,it)}
         if (loop == null) loop = scope.launch { while (isActive) {
             runCatching { tick() }.onFailure {
@@ -91,7 +111,8 @@ class CruiseService : Service() {
             lastWindow=data.read("window.json")
             overlayUpdate=JSONObject(state.toString()) to CruiseProgress.showOverlay(lastWindow,now)
             main.removeCallbacks(renderOverlay);main.post(renderOverlay)
-            if(lastNotice!="idle") {getSystemService(NotificationManager::class.java).notify(ID,notice(this,state));lastNotice="idle"}
+            val summary=noticeKey(this,state)
+            if(lastNotice!=summary) {getSystemService(NotificationManager::class.java).notify(ID,notice(this,state));lastNotice=summary}
             return@synchronized
         }
         returning=false
@@ -277,7 +298,7 @@ class CruiseService : Service() {
             return@synchronized
         }
         tickInterval=CruisePacing.interval(state,now)
-        val summary = CruiseProgress.notificationKey(state)
+        val summary = noticeKey(this,state)
         val overlayState=CruiseProgress.uiSnapshot(state)
         data.read("window.json")?.let{lastWindow=it}
         // The guest may publish a heartbeat while this tick evaluates game state.
@@ -355,6 +376,7 @@ class CruiseService : Service() {
                 request.put("paidOpeningGrace",JSONObject().put("points",it.getInt("points")).put("spent",it.getInt("spent"))
                     .put("extra",it.getInt("extra")).put("selection",it.getString("selection")).apply {
                         if (purpose=="plan_start_buffs_confirm") put("convertRemainingPoints",it.getBoolean("convertRemainingPoints"))
+                        else if(it.optBoolean("directReview")) put("directReview",true)
                     })
             }
         }
@@ -564,17 +586,25 @@ class CruiseService : Service() {
         }
         private fun channel(context: Context) { context.getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL, "巡航任务", NotificationManager.IMPORTANCE_LOW)) }
-        private fun notice(context: Context, state: JSONObject): Notification {
+        private fun noticeKey(context:Context,state:JSONObject)=CruiseOverlayNotice.visiblePreference(context).toString()+":"+
+            if(CruiseRecovery.unfinished(state))CruiseProgress.notificationKey(state) else "idle"
+
+        internal fun notice(context: Context, state: JSONObject): Notification {
             val active=CruiseRecovery.unfinished(state)
             val paused = state.optString("status") == "paused"
+            val overlayHidden=!CruiseOverlayNotice.visiblePreference(context)
+            val restore=if(overlayHidden)CruiseOverlayNotice.restoreAction(context) else null
             val open = PendingIntent.getActivity(context, ID, Intent(context, AutomationActivity::class.java).putExtra("tab", if(active)2 else 0).putExtra("presets",!active)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             fun action(name: String) = PendingIntent.getBroadcast(context, name.hashCode(), Intent(context, ControlReceiver::class.java)
                 .setAction(name).putExtra("task", state.optString("id")), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val builder=Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_notification_bus)
-                .setContentTitle(if(active)CruiseProgress.notificationTitle(state) else "巡航待命").setContentText(if(active)CruiseProgress.mainProgress(state) else "点按配置下一次任务")
-                .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false).setContentIntent(open)
-            if(active)builder.setStyle(Notification.BigTextStyle().bigText(CruiseProgress.mainProgress(state)+"\n"+state.optString("label")))
+                .setContentTitle(if(active)CruiseProgress.notificationTitle(state) else "巡航待命")
+                .setContentText(if(overlayHidden)CruiseOverlayNotice.OPEN else if(active)CruiseProgress.mainProgress(state) else "点按配置下一次任务")
+                .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false).setContentIntent(restore?:open)
+            if(restore!=null)builder.addAction(Notification.Action.Builder(null,CruiseOverlayNotice.OPEN,restore).build())
+            if(active)builder.setStyle(Notification.BigTextStyle().bigText(
+                (if(overlayHidden)CruiseOverlayNotice.OPEN+"\n" else "")+CruiseProgress.mainProgress(state)+"\n"+state.optString("label")))
                 .setProgress(CruiseProgress.tasks(state).size,CruiseProgress.tasks(state).count{it.state=="done"},false)
                 .addAction(Notification.Action.Builder(null, if (paused) "继续" else "暂停", action(if (paused) RESUME else PAUSE)).build())
                 .addAction(Notification.Action.Builder(null, "结束", action(END)).build())

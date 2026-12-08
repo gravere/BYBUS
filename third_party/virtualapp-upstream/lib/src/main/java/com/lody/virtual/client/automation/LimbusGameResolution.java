@@ -15,6 +15,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.MotionEvent;
 import android.view.Window;
+import com.lody.virtual.client.NativeEngine;
 import com.lody.virtual.client.core.VirtualCore;
 import java.io.File;
 import java.lang.ref.WeakReference;
@@ -33,7 +34,7 @@ public final class LimbusGameResolution {
     private static WeakReference<Activity> owner=new WeakReference<>(null);
     private static WeakReference<SurfaceView> surface=new WeakReference<>(null);
     private static WeakReference<View> window=new WeakReference<>(null);
-    private static File directory;
+    private static volatile File directory;
     private static FileObserver observer;
     private static int front=100,back=0,originalW,originalH,originalViewW,originalViewH;
     private static int targetW,targetH,appliedPercent=100;
@@ -77,7 +78,10 @@ public final class LimbusGameResolution {
                 if(path==null)return;
                 directory=new File(path);if(!directory.isDirectory()&&!directory.mkdirs())return;
                 observer=new FileObserver(directory.getAbsolutePath(),FileObserver.CLOSE_WRITE|FileObserver.MOVED_TO|FileObserver.DELETE) {
-                    public void onEvent(int event,String name){if("resolution".equals(name))readSettings();}
+                    public void onEvent(int event,String name){
+                        if("resolution".equals(name))readSettings();
+                        else if("frame-limit".equals(name))readFrameLimit();
+                    }
                 };
                 observer.startWatching();
             }
@@ -85,8 +89,12 @@ public final class LimbusGameResolution {
                 View decor=activity.getWindow().getDecorView();window=new WeakReference<>(decor);
                 decor.getViewTreeObserver().addOnGlobalLayoutListener(DISCOVER);
             }
-            readSettings();bind(activity,0);
+            readSettings();readFrameLimit();bind(activity,0);
         }catch(RuntimeException e){Log.w("BybusResolution","Attach failed: "+e.getClass().getSimpleName());}
+    }
+    private static void readFrameLimit() {
+        final File dir=directory;if(dir==null)return;
+        IO.execute(()->{if(directory==dir) NativeEngine.refreshLimbusFrameLimit();});
     }
     private static void readSettings() {
         final File dir=directory;if(dir==null)return;

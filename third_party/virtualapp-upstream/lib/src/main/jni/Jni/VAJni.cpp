@@ -67,6 +67,9 @@ static void jni_nativeConfigureLimbusTranslationRuntime(JNIEnv *env, jclass claz
 static void jni_nativeConfigureLimbusAutomation(JNIEnv *, jclass, jboolean enabled) {
     limbus_automation::configure(enabled == JNI_TRUE);
 }
+static void jni_nativeRequestLimbusFrameLimit(JNIEnv *, jclass, jint limit) {
+    limbus_automation::request_frame_limit(limit);
+}
 static void jni_nativeLimbusBackgroundAudio(JNIEnv *, jclass, jboolean muted) {
     limbus_automation::background_audio(muted == JNI_TRUE);
 }
@@ -230,6 +233,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *_vm, void *) {
             {"nativeScanLimbusNativeSyscalls",         "(Ljava/lang/String;)V",                                       (void *) jni_nativeScanLimbusNativeSyscalls},
             {"nativeMaintainLimbusAppSealingPatches",  "()I",                                                        (void *) jni_nativeMaintainLimbusAppSealingPatches},
             {"nativeConfigureLimbusTranslationRuntime", "(Ljava/lang/String;Z)V",                                     (void *) jni_nativeConfigureLimbusTranslationRuntime},
+            {"nativeRequestLimbusFrameLimit", "(I)V", (void *) jni_nativeRequestLimbusFrameLimit},
             {"nativeConfigureLimbusAutomation", "(Z)V", (void *) jni_nativeConfigureLimbusAutomation},
             {"nativeLimbusBackgroundAudio", "(Z)V", (void *) jni_nativeLimbusBackgroundAudio},
             {"nativeReadLimbusAutomation", "(II)Ljava/lang/String;", (void *) jni_nativeReadLimbusAutomation},

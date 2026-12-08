@@ -58,6 +58,7 @@ limbus_network::Trace limbus_network::trace;
 #include "IORelocator.h"
 #include "RuntimePage.h"
 #include "Arm64Entry.h"
+#include <Substrate/And64InlineHook.hpp>
 #include "LimbusTranslationRuntime.h"
 #include "LimbusCodeIntegrityCompat.h"
 #include "MapsRedirector.h"
@@ -5045,6 +5046,8 @@ static int find_libc_exec_entry(dl_phdr_info *info, size_t, void *opaque) {
         if (segment.p_type != PT_LOAD || (segment.p_flags & (PF_R | PF_X)) != (PF_R | PF_X)
                 || segment.p_memsz < 24 || segment.p_memsz > 32u * 1024u * 1024u) continue;
         const auto *code = reinterpret_cast<const uint32_t *>(info->dlpi_addr + segment.p_vaddr);
+        // ELF flags describe the segment, not the OEM's current page permissions.
+        if (!A64ReadableExecutableRange(code, segment.p_memsz)) continue;
         const size_t words = segment.p_memsz / sizeof(*code);
         for (size_t n = 0; n + 6 <= words; ++n) {
             if (!container_exec::isExecSyscallEntry(code + n, words - n)) continue;
@@ -5053,6 +5056,13 @@ static int find_libc_exec_entry(dl_phdr_info *info, size_t, void *opaque) {
         }
     }
     return 1;
+}
+
+static bool readable_arm64_wrapper(const void *entry) {
+    const size_t required = (reinterpret_cast<uintptr_t>(entry) & 7u) ? 5 : 4;
+    uint32_t snapshot[5]{};
+    return A64CopyEntryWords(entry, snapshot, required)
+            && arm64_entry_has_room(snapshot, required, required);
 }
 
 static void hook_exec_family(void *handle) {
@@ -5071,8 +5081,7 @@ static void hook_exec_family(void *handle) {
     if (internal && search.entry == exported) {
         orig_execve = reinterpret_cast<decltype(orig_execve)>(internal_original);
     } else if (exported) {
-        const size_t required = (reinterpret_cast<uintptr_t>(exported) & 7u) ? 5 : 4;
-        if (arm64_entry_has_room(static_cast<const uint32_t *>(exported), 5, required))
+        if (readable_arm64_wrapper(exported))
             hook_io_address(exported, "execve", reinterpret_cast<void *>(new_execve),
                     reinterpret_cast<void **>(&orig_execve));
     }
@@ -5096,14 +5105,12 @@ void startIOHook(int api_level) {
         // Bionic short wrappers can also be backported by an OEM. Choose from
         // the actual entry instructions instead of the Android version number.
         void *rename_entry = dlsym(handle, "renameat");
-        const size_t rename_words = (reinterpret_cast<uintptr_t>(rename_entry) & 7u) ? 5 : 4;
-        if (arm64_entry_has_room(static_cast<const uint32_t *>(rename_entry), 5, rename_words)) {
+        if (readable_arm64_wrapper(rename_entry)) {
             MSHookFunction(rename_entry, reinterpret_cast<void *>(new_renameat),
                            reinterpret_cast<void **>(&orig_renameat));
         } else {
             void *entry2 = dlsym(handle, "renameat2");
-            const size_t words2 = (reinterpret_cast<uintptr_t>(entry2) & 7u) ? 5 : 4;
-            if (arm64_entry_has_room(static_cast<const uint32_t *>(entry2), 5, words2)) {
+            if (readable_arm64_wrapper(entry2)) {
                 MSHookFunction(entry2, reinterpret_cast<void *>(new_renameat2),
                                reinterpret_cast<void **>(&orig_renameat2));
             } else {
