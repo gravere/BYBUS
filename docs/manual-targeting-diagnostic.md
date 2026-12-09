@@ -7,3 +7,9 @@
 ## 平板复验：经验采光第 3 关
 
 1.1 本地测试版，巡航待命，保持原画面设置；只进入经验采光第 3 关一次。首波 5 个小怪。直接拖向另一只敌人的槽位不能指定目标；沿底部技能槽连线可正常选中技能，重复拖向另一只敌人未改变原版分配的目标。未启动回合，放弃战斗后模块仍是 87，未领取奖励。未测试 8-28；该结果不覆盖集中战斗或报告者未注明的其他采光关卡。
+
+## 原版对照：经验采光第 3 关
+
+原版数据镜像的 [采光入口表](https://github.com/PGGB/limbus-company-data/blob/b0f287a930a9db24c036d438347dd5e353d24563/Assets/Resources_moved/StaticData/static-data/exp-dungeon/exp-dungeon-01.json) 将经验采光第 3 关映射到战斗编号 3、费用 2 模块。[战斗表](https://github.com/PGGB/limbus-company-data/blob/b0f287a930a9db24c036d438347dd5e353d24563/Assets/Resources_moved/StaticData/static-data/battle-exp-dungeon/battle-exp-dungeon-01.json) 标为 Normal、Lv.28、首波 5 个单位，对得上平板的关卡编号、等级、费用和首波数量。[原版教程文本](https://github.com/PGGB/limbus-company-data/blob/b0f287a930a9db24c036d438347dd5e353d24563/Assets/Resources_moved/Localize/en/EN_TutorialDesc.json) 分别在 tutorial_101_02 教底部连线、在 tutorial_1001_03 教拖到异想体技能槽。
+
+因此不能把普通采光的自动分配目标当作 BYBUS 手势回归，不改游戏战斗规则。#110 报告未提供具体采光编号/波次；另一场集中战斗中合法技能槽若在相同布局下只在 BYBUS 无法选中，应单独复现并排查。手势诊断的 handled 只表示游戏窗口处理了事件，不是最终锁定目标的凭证。
