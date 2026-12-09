@@ -60,4 +60,4 @@ def render_release_notes(manifest: dict, source: str) -> str:
         expected = f'BYBUS-update-{previous}-to-{code}.delta'
         if delta['name'] != expected:
             raise ValueError('Delta filename does not match APK versions')
-    return f"{public_release_sections(source)}\n\n[下载完整安装包（首次安装或手动更新）]({url})\n"
+    return f"{public_release_sections(source)}\n\n[下载完整安装包]({url})\n"

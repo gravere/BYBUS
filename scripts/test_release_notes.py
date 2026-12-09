@@ -13,6 +13,8 @@ class ReleaseNotesTest(unittest.TestCase):
         result = render_release_notes({"versionName": "v1.1.9", "versionCode": 271}, source)
         self.assertTrue(result.startswith("## 新增\n\n- 饰品锁定。\n\n## 修复\n\n- 技能说明换行。\n- 目录缺项。"))
         self.assertIn("/v1.1.9-build.271/BYBUS-Android.apk", result)
+        self.assertIn("[下载完整安装包](", result)
+        self.assertNotIn("（", result)
         self.assertNotIn("## 优化", result)
 
     def test_public_format_rejects_uncategorized_or_wordy_changes(self):
