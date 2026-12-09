@@ -78,3 +78,16 @@ ARM64 execve 短函数，唯一匹配后复用同一执行路径；未知指令�
 拆分出的页面占满全局名额。启动前 30 秒每五秒检查一次，之后恢复每分钟检查；只在
 内容变化时写入。仅记录库名、地址范围与文件偏移，不导出完整路径、游戏文本或账号。
 缺少故障地址对应模块或退出堆栈时，应保留原因未明，不能根据系统版本推断根因。
+
+## Android 10/11 startup SIGSEGV comparison
+
+The following cases are still open. The two reports have a common sequence worth comparing, not a proven common fault or a reason to change sandbox behavior.
+
+| Report | Actual archived build / Android | Repeatable native finding | Immediately preceding evidence |
+| --- | --- | --- | --- |
+| [#125](https://github.com/gravere/BYBUS/issues/125#issuecomment-7546028711) | 1.1.20 b295, game b506, Android 10 | All three fresh crashes and three older retained traces resolve PC to `libc.so+0x6acf0`, 3.8–4.3 seconds after native trace initialization. | In all three fresh traces, the same thread records `uid_lookup outcome=absent role=launcher branch=default`, then the `getPackageUid` result is absent 1 ms before the fault. Earlier traces confirm the timing but do not identify the target role. |
+| [#127](https://github.com/gravere/BYBUS/issues/127) | Attachment is 1.1.19 **b294** despite the issue description saying 1.1.20; game b506, Android 11 | Six retained traces resolve PC to `libc.so+0x86340`, 2.2–2.8 seconds after native trace initialization. One captured return address maps to `libunity.so+0x8e9d88`; the others are not mapped by the snapshots. | An absent `getPackageUid` result on the same thread is 0–1 ms before each recorded fault; this b294 build does not capture the target role. The container-service `DeadObjectException` documented in the latest trace is 81 ms after the main-process fault. |
+
+The offsets are file-relative within the captured module mappings and are not matched symbols across vendors or platform builds. The signal record's `target=1` is the signal code, not the fault address. This comparison does not establish which instruction/caller created the invalid value, whether the launcher lookup causes the native failure, or whether #127 queries the same target. The newer #125 traces do not implicate microG as the lookup target. Android's package manager treats a negative Binder UID as not found on [Android 10](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-10.0.0_r47/core/java/android/app/ApplicationPackageManager.java) and [Android 11](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-11.0.0_r48/core/java/android/app/ApplicationPackageManager.java); do not return a fabricated UID or expose an isolated package as a workaround.
+
+Next discriminators are a new #127 capture using b295 or later to compare the fixed lookup category, same-device comparison with the unmodified game at the same version if available, and a bounded native backtrace with build IDs from an authorized reproduction on the corresponding firmware. Retain only module names and offsets, fixed package roles, the signal class, and the outcome; do not include package inventories, account information, or raw process memory. No startup, package isolation, or signal handling behavior is changed by this comparison.
