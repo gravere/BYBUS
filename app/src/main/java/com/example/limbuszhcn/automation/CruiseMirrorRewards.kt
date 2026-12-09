@@ -128,7 +128,7 @@ internal object CruiseMirrorRewards {
             }
             if(CruiseWaitClock.expired(s,tx.optLong("at"),now))return CruisePlanRunner.stop(s,"等待镜像迷宫结算结果，未重复领取")
             if(tx.optString("phase")=="review"&&panel!=null) {
-                val receive=receiveControl(f,panel)
+                val receive=receiveControl(f,panel)?:reviewPopupControl(s,f,panel,tx)
                 if(receive!=null) {
                     val stars=CruiseRewardStarlight.verify(s,f,panel,step)
                     if(!matches(panel,wanted,cost)||stars==CruiseRewardStarlight.Quote.Rejected||
@@ -139,9 +139,12 @@ internal object CruiseMirrorRewards {
                         return CruisePlanRunner.waitOrPause(s,now,"刷新结算星芒余额")
                     if(tx.has("starBefore")&&CruiseStarlight.balance(f.raw.optJSONObject("inventory"))!=tx.getInt("starBefore"))
                         return CruisePlanRunner.stop(s,"结算信息已变化，未确认领取")
-                    tx.put("phase","sent")
-                    return CruisePlanRunner.send(s,f,receive,"领取镜像迷宫奖励",now,"plan_mirror_receive")
+                    return CruisePlanRunner.send(s,f,receive,"领取镜像迷宫奖励",now,"plan_mirror_receive")?.also {
+                        tx.put("phase","sent").put("at",now)
+                    }
                 }
+                if(CruisePlanRunner.data(f,"MainUI.TextOkUIPopup").isNotEmpty())
+                    return CruisePlanRunner.waitOrPause(s,now,"无法核对领奖确认框，奖励已保留")
             }
             s.put("label","等待镜像迷宫奖励到账");return null
         }
@@ -199,10 +202,15 @@ internal object CruiseMirrorRewards {
         }
         s.put("mirrorRewardTx",JSONObject().put("pid",f.pid).put("at",now).put("cost",cost)
             .put("before",resources.getInt("modules")).put("bonus",wanted).put("remainingBonus",panel.getInt("remainingBonus")).put("phase","review")
-            .put("starlightCost",panel.getInt("starlightCost")).apply {
+            .put("starlightCost",panel.getInt("starlightCost"))
+            .put("reviewPanel",panel.optInt("instance")).put("reviewGeneration",f.generation)
+            .put("reviewLastTouch",f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L)
+            .put("reviewWithoutPopup",CruisePlanRunner.data(f,"MainUI.TextOkUIPopup").isEmpty()).apply {
                 if(CruiseStarlight.fresh(f))CruiseStarlight.balance(f.raw.optJSONObject("inventory"))?.let{put("starBefore",it)}
             })
-        return CruisePlanRunner.send(s,f,confirm,"核对镜像迷宫结算",now,"plan_mirror_review")
+        return CruisePlanRunner.send(s,f,confirm,"核对镜像迷宫结算",now,"plan_mirror_review").also {
+            if(it==null)s.remove("mirrorRewardTx")
+        }
     }
     internal fun receiveControl(f:CruiseFrame,panel:JSONObject):CruiseControl? {
         CruisePlanRunner.button(f,panel,"receive")?.let{return it}
@@ -215,6 +223,54 @@ internal object CruiseMirrorRewards {
         val popup=matching.singleOrNull()?:return null
         return CruisePlanRunner.button(f,popup,"receive")
     }
+    /**
+     * Some versions wrap the confirmation callback without exposing the reward owner's instance.
+     * In that case attribute it to a proven, just-delivered review and the exact live offer text.
+     * Never use a caption alone, a known different owner, or a resumed/stale review.
+     */
+    private fun reviewPopupControl(s:JSONObject,f:CruiseFrame,panel:JSONObject,tx:JSONObject):CruiseControl? {
+        if(!reviewContext(s,f,panel,tx)||panel.optInt("remainingBonus",-1)!=tx.optInt("remainingBonus",-2))return null
+        val popup=CruisePlanRunner.data(f,"MainUI.TextOkUIPopup").singleOrNull()?:return null
+        val expected=panel.optString("receiveExpectedText")
+        if(expected.isBlank()||expected.length>1024||popup.optString("description")!=expected||
+            popup.optInt("confirmationOwner")!=0||!popup.optBoolean("hasConfirmAction")||
+            !popup.optBoolean("confirmReachable")||!popup.optBoolean("cancelReachable")||
+            popup.optInt("confirm")==0||popup.optInt("cancel")==0||
+            popup.optInt("receive")!=popup.optInt("confirm")||popup.optInt("confirm")==popup.optInt("cancel"))return null
+        val ok=CruisePlanRunner.button(f,popup,"confirm")?:return null
+        val cancel=CruisePlanRunner.button(f,popup,"cancel")?:return null
+        if(!ok.path.endsWith("/[Button]Ok")||!cancel.path.endsWith("/[Button]Cancel"))return null
+        val root=ok.path.substringBeforeLast('/')
+        if(cancel.path.substringBeforeLast('/')!=root || !root.contains("/TextOkPopup") ||
+            !(root.startsWith("[Canvas]RatioMainUI/[Rect]PopupRoot/")||root.startsWith("[Canvas]MirrorDungeonPanels/")))return null
+        return ok
+    }
+
+    private fun reviewContext(s:JSONObject,f:CruiseFrame,panel:JSONObject,tx:JSONObject):Boolean {
+        val sent=s.optJSONObject("lastInput")?:return false
+        val at=sent.optLong("at",-1)
+        val review=tx.optLong("reviewGeneration",-1)
+        return tx.optString("phase")=="review"&&tx.optBoolean("reviewWithoutPopup")&&
+            tx.optInt("pid")==f.pid&&tx.optInt("reviewPanel")!=0&&tx.optInt("reviewPanel")==panel.optInt("instance")&&
+            review>0&&sent.optLong("generation",-2)==review&&f.generation>review&&
+            sent.optInt("pid")==f.pid&&sent.optString("purpose")=="plan_mirror_review"&&sent.optBoolean("delivered")&&
+            at>=tx.optLong("at")&&f.elapsed-at in 0..CruiseWaitClock.RESPONSE_LIMIT&&
+            (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L)<=tx.optLong("reviewLastTouch",0)
+    }
+
+    /** Don't let the generic popup worker cancel the review before the reward worker checks it. */
+    fun reservesReviewPopup(s:JSONObject,f:CruiseFrame,popup:JSONObject):Boolean {
+        val tx=s.optJSONObject("mirrorRewardTx")?:return false
+        val panel=CruisePlanRunner.data(f,TYPE).singleOrNull()?:return false
+        if(!reviewContext(s,f,panel,tx)||CruisePlanRunner.data(f,"MainUI.TextOkUIPopup").size!=1||
+            !popup.optBoolean("hasConfirmAction")||popup.optInt("confirmationOwner")!=0)return false
+        val expected=panel.optString("receiveExpectedText")
+        val described=popup.optString("description")
+        // A verified mismatch remains an ordinary interruption. If either read is missing,
+        // wait safely in the review path instead of treating it as an unowned cancel.
+        return expected.isBlank()||described.isBlank()||described==expected
+    }
+
     private fun stopUnverifiedStarlight(s:JSONObject,panel:JSONObject):CruiseBattle.Action? {
         val cost=panel.optLong("starlightCost",0)
         return CruisePlanRunner.stop(s,if(cost in 1..Int.MAX_VALUE.toLong())

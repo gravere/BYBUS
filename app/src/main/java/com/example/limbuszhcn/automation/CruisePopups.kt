@@ -92,6 +92,7 @@ internal object CruisePopups {
 
     private fun ownedByTask(s: JSONObject, f: CruiseFrame, m: JSONObject): Boolean {
         if (m.optString("type") != "MainUI.TextOkUIPopup") return false
+        if(CruiseMirrorRewards.reservesReviewPopup(s,f,m))return true
         val id = m.optInt("confirm", m.optInt("receive"))
         if (id == 0) return false
         val owner = m.optInt("confirmationOwner")

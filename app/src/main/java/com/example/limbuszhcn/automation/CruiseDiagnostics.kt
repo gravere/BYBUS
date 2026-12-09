@@ -106,7 +106,18 @@ internal object CruiseDiagnostics {
         val reward=rows.singleOrNull{it.optString("type")=="MainUI.MirrorDungeonRewardPopup_Season4"}
         if(reward!=null)out.put("settlement",select(reward,
             "moduleCost selectedBonus rewardBonus remainingBonus starlightCost observationConsumed packStarlightConsumed skillStarlightConsumed refreshStarlightConsumed","hard confirmable")
-            .put("authorizedOpening",select(task?.optJSONObject("openingStarlightReceipt"),"extra")))
+            .put("authorizedOpening",select(task?.optJSONObject("openingStarlightReceipt"),"extra"))
+            .put("review",select(task?.optJSONObject("mirrorRewardTx"),"pid at reviewPanel reviewGeneration","observed","phase"))
+            .put("expectedTextReadable",reward.optString("receiveExpectedText").isNotBlank())
+            .put("directReceiveBound",reward.optInt("receive")!=0)
+            .put("confirmation",org.json.JSONArray(rows.filter{it.optString("type")=="MainUI.TextOkUIPopup"}.take(4).map{
+                val expected=reward.optString("receiveExpectedText")
+                JSONObject().put("textMatches",expected.isNotBlank()&&it.optString("description")==expected)
+                    .put("ownerMatches",it.optInt("confirmationOwner")!=0&&it.optInt("confirmationOwner")==reward.optInt("instance"))
+                    .put("ownerReadable",it.optInt("confirmationOwner")!=0)
+                    .put("descriptionReadable",it.optString("description").isNotBlank())
+                    .put("receiveBound",it.optInt("receive")!=0)
+            })))
         out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation gift price before from to currencySwitchAt",
             "","kind phase"))
         out.put("shopWatchdog",select(task?.optJSONObject(CruiseShopWatchdog.KEY),"since pausedAt idleMs"))
