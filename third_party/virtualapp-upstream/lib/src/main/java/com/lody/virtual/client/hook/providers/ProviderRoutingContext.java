@@ -5,9 +5,13 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.ContextParams;
 import android.content.ContextWrapper;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.view.Display;
+
+import com.lody.virtual.helper.compat.LimbusStoragePaths;
+import com.lody.virtual.helper.compat.ProviderRoutePolicy;
 
 /** Keeps guest resources/business identity while supplying a host-identity resolver. */
 public final class ProviderRoutingContext extends ContextWrapper {
@@ -50,10 +54,23 @@ public final class ProviderRoutingContext extends ContextWrapper {
     }
 
     private Context derived(Context context) {
+        return derived(context, false);
+    }
+
+    private Context derived(Context context, boolean explicitPackageRequest) {
+        if (context == null || context instanceof ProviderRoutingContext) return context;
+        // Context labels may follow the host's operation attribution. Check the
+        // derived context's own ApplicationInfo before keeping the game's route.
+        if (LimbusStoragePaths.GAME.equals(guestPackage)) {
+            ApplicationInfo app;
+            try { app = context.getApplicationInfo(); }
+            catch (RuntimeException e) { return context; }
+            if (!ProviderRoutePolicy.ownsGameDerivedContext(context.getPackageName(),
+                    app == null ? null : app.packageName, explicitPackageRequest)) return context;
+        } else if (!getPackageName().equals(context.getPackageName())) {
+            return context;
+        }
         if (context == getBaseContext()) return this;
-        if (context instanceof ProviderRoutingContext) return context;
-        // Explicit foreign-package contexts keep their own access boundary.
-        if (!getPackageName().equals(context.getPackageName())) return context;
         return new ProviderRoutingContext(context, transport, physicalUser, router, guestPackage);
     }
 
@@ -78,7 +95,10 @@ public final class ProviderRoutingContext extends ContextWrapper {
         }
     }
     @Override public Context createPackageContext(String pkg, int flags) throws PackageManager.NameNotFoundException {
-        return derived(super.createPackageContext(pkg, flags));
+        Context result = super.createPackageContext(pkg, flags);
+        if (LimbusStoragePaths.GAME.equals(guestPackage)
+                && !ProviderRoutePolicy.isExplicitGameContextRequest(pkg)) return result;
+        return derived(result, true);
     }
     @TargetApi(26) @Override public Context createContextForSplit(String split) throws PackageManager.NameNotFoundException {
         return derived(super.createContextForSplit(split));

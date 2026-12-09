@@ -24,6 +24,16 @@ class PackageQueryTraceTest {
         assertNull(trace.missingUid("com.google.android.gms", host, b, -1))
         assertEquals("calls=0 totals= recent=", trace.snapshot())
     }
+    @Test fun launcherUidOriginIsAFixedBoundedStorageCategory() {
+        val exact = StackTraceElement("android.os.storage.StorageManager", "getVolumeList", "file", 1)
+        val other = StackTraceElement("android.os.storage.StorageManager", "other", "private/path", 42)
+        val spoofed = StackTraceElement("example.android.os.storage.StorageManager", "getVolumeList", null, -1)
+        assertEquals("framework_volume_list", PackageQueryTrace.classifyLauncherUidCaller(arrayOf(other, exact)))
+        assertEquals("unclassified", PackageQueryTrace.classifyLauncherUidCaller(arrayOf(other, spoofed)))
+        assertEquals("unclassified", PackageQueryTrace.classifyLauncherUidCaller(Array(25) { if (it == 24) exact else other }))
+        assertEquals("unclassified", PackageQueryTrace.classifyLauncherUidCaller(null))
+    }
+
     @Test fun failedComponentWritesAreRetainedWithoutArguments() {
         val trace = PackageQueryTrace()
         val event = trace.begin("setComponentEnabledSetting", true, 0)!!

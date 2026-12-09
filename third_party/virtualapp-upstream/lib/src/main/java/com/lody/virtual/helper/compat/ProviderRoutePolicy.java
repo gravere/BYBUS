@@ -9,6 +9,16 @@ public final class ProviderRoutePolicy {
                 || MicrogBillingIdentityPolicy.isGoogleComponent(pkg);
     }
 
+    /** Context labels can be aliases; application metadata confirms the actual owner. */
+    public static boolean ownsGameDerivedContext(String label, String appPackage, boolean explicitPackageRequest) {
+        return LimbusStoragePaths.GAME.equals(!explicitPackageRequest && appPackage == null ? label : appPackage);
+    }
+
+    /** A caller asking for a different package must not acquire the game storage route. */
+    public static boolean isExplicitGameContextRequest(String requestedPackage) {
+        return LimbusStoragePaths.GAME.equals(requestedPackage);
+    }
+
     /** Return a same-physical-user authority; leave explicit cross-user access to Android. */
     public static String localAuthority(String raw, int physicalUser) {
         if (raw == null || raw.isEmpty() || physicalUser < 0) return null;

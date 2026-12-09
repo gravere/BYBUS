@@ -30,6 +30,17 @@ public final class PackageQueryTrace {
         return "uid_lookup outcome=absent role=" + role + " branch=" + branch.label;
     }
 
+    /** The archive gets only a fixed category, not a package or a stack frame. */
+    public static String classifyLauncherUidCaller(StackTraceElement[] stack) {
+        if (stack == null) return "unclassified";
+        for (int i = 0; i < Math.min(stack.length, 24); i++) {
+            StackTraceElement frame = stack[i];
+            if (frame != null && "android.os.storage.StorageManager".equals(frame.getClassName())
+                    && "getVolumeList".equals(frame.getMethodName())) return "framework_volume_list";
+        }
+        return "unclassified";
+    }
+
     public enum UidBranch {
         OWN("own"), HOST("host"), VIRTUAL("virtual"), VISIBLE("visible"), DEFAULT("default");
         private final String label;
