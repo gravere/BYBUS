@@ -126,8 +126,11 @@ internal object CruiseShop {
             if(CruiseShopServices.handles(tx))return CruiseShopServices.pending(s,f,strategy,progress,shop,tx,now).action
             if(tx.optString("kind")=="buy") {
                 if(shop==null||!shop.has("cost"))return CruisePlanRunner.waitOrPause(s,now,"等待购买结果")
-                val product=items.singleOrNull{it.optInt("gift")==tx.optInt("gift")}
-                val popup=CruisePlanRunner.data(f,"Dungeon.Shop.EgoGiftPurchasePopupUI").singleOrNull()
+                val products=items.filter{it.optString("kind")=="gift"&&it.optInt("gift")==tx.optInt("gift")&&
+                    (!tx.has("entry")||it.optInt("instance")==tx.optInt("entry"))}
+                val product=products.singleOrNull()
+                val popups=CruisePlanRunner.data(f,"Dungeon.Shop.EgoGiftPurchasePopupUI")
+                val popup=popups.singleOrNull()
                 if(tx.optString("phase")=="open") {
                     if(popup==null)return wait(s,tx,now,"等待商品确认")
                     if(!popup.has("gift")||!popup.has("beforeCost")||!popup.has("afterCost")||product==null||!product.has("price"))
@@ -137,10 +140,13 @@ internal object CruiseShop {
                         product.optBoolean("sold",true)||!product.optBoolean("clickable"))
                         return CruisePlanRunner.stop(s,"商品或价格已改变，未付款")
                     val button=CruisePlanRunner.button(f,popup,"confirm")?:return wait(s,tx,now,"等待购买按钮")
+                    CruisePurchaseReceipt.capture(tx,shop,f.generation)
                     tx.put("phase","sent").put("at",now);s.remove("planNavigation")
                     return CruisePlanRunner.send(s,f,button,"购买体系饰品",now,"plan_shop_buy")
                 }
-                if(popup==null&&product?.optBoolean("sold")==true&&shop.getInt("cost")==tx.getInt("before")-tx.getInt("price")) {
+                if(tx.optString("phase")=="sent"&&popups.isEmpty()&&shop.getInt("cost")==tx.getInt("before")-tx.getInt("price")&&
+                    (product?.optBoolean("sold")==true||
+                        products.isEmpty()&&CruisePurchaseReceipt.added(tx,shop,f.generation))) {
                     progress.put("spent",progress.optInt("spent")+tx.getInt("price")).put("bought",progress.optInt("bought")+1)
                     s.remove("shopTransaction");s.remove("planNavigation");s.put("label","饰品购买完成");return null
                 }
@@ -194,6 +200,7 @@ internal object CruiseShop {
                     ?:return CruisePlanRunner.waitOrPause(s,now,"等待商品按钮就绪")
                 s.put("shopTransaction",JSONObject().put("kind","buy").put("phase","open").put("gift",candidate.getInt("gift"))
                     .put("price",candidate.getInt("price")).put("before",shop.getInt("cost")).put("at",now))
+                candidate.optInt("instance").takeIf{it>0}?.let{s.getJSONObject("shopTransaction").put("entry",it)}
                 return CruisePlanRunner.send(s,f,select,"查看体系饰品",now)
             }
         }
@@ -347,7 +354,8 @@ internal object CruiseShop {
             val gift=row.optInt("gift",-1)
             val grade=row.optInt("upgrade",-1)
             if(row.optInt("slot",-1)!=i||gift<=0||grade !in 0..10)return false
-            if(gift !in strategy.protectedGifts&&(!strategy.protectUpgraded||grade==0))possible++
+            val forbidden=row.opt("noCombine")==true||row.opt("constraint")==true||row.opt("hardship")==true
+            if(!forbidden&&gift !in strategy.protectedGifts&&(!strategy.protectUpgraded||grade==0))possible++
         }
         return possible<2
     }

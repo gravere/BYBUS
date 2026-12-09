@@ -52,7 +52,21 @@ internal object CruiseShopWatchdog {
         if (idle < LIMIT || task.has("pending")) return false
         // Keep the payment/confirmation journal and stop before another dispatch.
         watch.put("pausedAt", now).put("idleMs", idle)
-        task.put("status", "paused").put("label", "商店超过 2 分钟没有确认进展，巡航已暂停；请检查商店界面")
+        val reason = when (tx?.optString("kind")) {
+            "buy" -> if (tx.optString("phase") == "sent") "等待购买到账" else "等待商品确认"
+            "fusion" -> if (tx.optString("phase") == "sent") "等待合成到账" else "等待合成材料"
+            "enhance" -> "等待强化"
+            "sell" -> "等待出售"
+            "skill", "skillSearch" -> "等待技能替换"
+            "refresh", "keywordRefresh" -> "等待刷新"
+            "heal" -> "等待治疗"
+            else -> when {
+                shown.any { it.startsWith("EGOGift.EgoGiftCombine") } -> "合成台未退出"
+                progress?.has("productScroll") == true -> "商品列表未到位"
+                else -> "未确认商店进展"
+            }
+        }
+        task.put("status", "paused").put("label", "商店超时：${reason}（2 分钟）")
         task.remove("takeoverRequested")
         return true
     }

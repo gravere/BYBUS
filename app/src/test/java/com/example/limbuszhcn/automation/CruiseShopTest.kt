@@ -167,6 +167,59 @@ class CruiseShopTest {
         assertFalse(s.has("shopTransaction"))
     }
 
+    private fun specialPurchaseFrame(cost:Int,inventory:JSONArray,phase:String,generation:Long):CruiseFrame {
+        val f=frame(cost,popup=phase=="popup").copy(generation=generation)
+        val m=f.raw.getJSONArray("models")
+        m.getJSONObject(0).put("shopMode",true).put("title","特殊商店")
+            .put("refreshCount",1).put("inventory",inventory)
+        m.getJSONObject(1).put("gift",9013).put("price",144).put("keyword","Burst")
+        if(phase=="popup")m.getJSONObject(2).put("gift",9013).put("afterCost",cost-144)
+        if(phase=="restocked")m.getJSONObject(1).put("instance",55).put("gift",9920)
+        return f
+    }
+
+    private val rupturePlan=MirrorStrategy(system=MirrorSystem.Rupture,buy=true,spendLimit=5000,
+        purchasePriority=listOf(9013,9023),fusion=FusionPolicy.Off,
+        fusionGoals=listOf(CruiseFusionGoal(9060,4,"Burst"),CruiseFusionGoal(9023,3,"Burst"),CruiseFusionGoal(9033,3,"Burst")))
+
+    @Test fun targetedFusionSkipsExplicitlyIneligibleStockEvenWhenGenericFusionIsOff() {
+        val s=JSONObject().put("status","running")
+        val rows=stock(9013,9061,9062)
+        rows.getJSONObject(1).put("noCombine",true)
+        rows.getJSONObject(2).put("constraint",true)
+        assertEquals(3,CruiseShop.next(s,lowStockFrame(rows),rupturePlan.copy(buy=false),3000)?.control?.id)
+        assertTrue(s.getJSONObject("shopProgress").getBoolean("fusionDone"))
+        assertFalse(s.has("shopTransaction"))
+    }
+
+    @Test fun specialShopRebuiltProductSlotUsesExactInventoryAndCostReceipt() {
+        val s=JSONObject().put("status","running")
+        assertEquals(1,CruiseShop.next(s,specialPurchaseFrame(2017,stock(9013),"browse",2),rupturePlan,3000)?.control?.id)
+        assertEquals("plan_shop_buy",CruiseShop.next(s,specialPurchaseFrame(2017,stock(9013),"popup",3),rupturePlan,5000)?.purpose)
+        val restored=JSONObject(s.toString())
+        assertNull(CruiseShop.next(restored,specialPurchaseFrame(1873,stock(9013,9013),"restocked",4),rupturePlan,7000))
+        assertFalse(restored.has("shopTransaction"))
+        assertEquals(1,restored.getJSONObject("shopProgress").getInt("bought"))
+        assertEquals(144,restored.getJSONObject("shopProgress").getInt("spent"))
+    }
+
+    @Test fun hiddenProductMayNotBeCreditedByBalanceAloneOrAcrossRefresh() {
+        val s=JSONObject().put("status","running")
+        CruiseShop.next(s,specialPurchaseFrame(2017,stock(9013),"browse",2),rupturePlan,3000)
+        CruiseShop.next(s,specialPurchaseFrame(2017,stock(9013),"popup",3),rupturePlan,5000)
+        val wrongRefresh=specialPurchaseFrame(1873,stock(9013,9013),"restocked",4)
+        wrongRefresh.raw.getJSONArray("models").getJSONObject(0).put("refreshCount",2)
+        val duplicatePopup=specialPurchaseFrame(1873,stock(9013,9013),"popup",4)
+        duplicatePopup.raw.getJSONArray("models").let{it.put(JSONObject(it.getJSONObject(2).toString()))}
+        for(f in listOf(specialPurchaseFrame(1873,stock(9013,9014),"restocked",4),
+            specialPurchaseFrame(1873,stock(9013,9013,9014),"restocked",4),
+            specialPurchaseFrame(1873,stock(9013,9013),"restocked",3),wrongRefresh,duplicatePopup)) {
+            assertNull(CruiseShop.next(s,f,rupturePlan,7000))
+            assertEquals("sent",s.getJSONObject("shopTransaction").getString("phase"))
+            assertEquals(0,s.getJSONObject("shopProgress").optInt("bought"))
+        }
+    }
+
     private fun saleState(phase:String="select",key:String="5:4:5:1:0:44")=JSONObject()
         .put("status","running").put("shopVisit","4:5:1:0")
         .put("shopProgress",JSONObject().put("key",key).put("instance",44).put("spent",71).put("sold",1))

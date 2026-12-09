@@ -29,6 +29,7 @@ class CruiseShopWatchdogTest {
         assertTrue(tick(122_000))
         assertSame(journal, s.getJSONObject("shopTransaction"))
         assertEquals("paused", s.optString("status"))
+        assertEquals("商店超时：等待出售（2 分钟）", s.optString("label"))
         assertEquals(CruiseAlertPolicy.Kind.Paused, CruiseAlertPolicy.observe("running", s, false, 122_000)?.kind)
         assertNull(CruiseAlertPolicy.observe("paused", s, false, 123_000))
     }
