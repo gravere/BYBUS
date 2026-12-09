@@ -5,6 +5,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PackageQueryTraceTest {
+    @Test fun missingUidSideRecordUsesOnlyFixedCategoriesAndIsBounded() {
+        val trace = PackageQueryTrace()
+        val b = PackageQueryTrace.UidBranch.DEFAULT
+        val host = "private.launcher.package"
+        assertNull(trace.missingUid("unknown.private.pkg", host, b, 10091))
+        assertNull(trace.missingUid("unknown.private.pkg", host, b, "-1"))
+        val samples = listOf(
+            "com.ProjectMoon.LimbusCompany" to "game", host to "launcher",
+            "com.google.android.gms" to "gms", "com.android.vending" to "play_store",
+            "com.google.android.gsf" to "gsf", "android" to "platform",
+            "unknown.private.pkg" to "other", null to "other"
+        )
+        for ((pkg, role) in samples) {
+            assertEquals("uid_lookup outcome=absent role=$role branch=default",
+                trace.missingUid(pkg, host, b, -1))
+        }
+        assertNull(trace.missingUid("com.google.android.gms", host, b, -1))
+        assertEquals("calls=0 totals= recent=", trace.snapshot())
+    }
     @Test fun failedComponentWritesAreRetainedWithoutArguments() {
         val trace = PackageQueryTrace()
         val event = trace.begin("setComponentEnabledSetting", true, 0)!!

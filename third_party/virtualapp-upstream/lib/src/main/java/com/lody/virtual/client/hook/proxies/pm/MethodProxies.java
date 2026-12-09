@@ -477,16 +477,22 @@ class MethodProxies {
             if (LIMBUS_PACKAGE.equals(MethodProxy.getAppPkg()) && LIMBUS_PACKAGE.equals(pkgName)) {
                 return VirtualCore.get().myUid();
             }
-            if (pkgName.equals(getHostPkg()) && !shouldHidePackageFromCurrentApp(pkgName)) {
-                return method.invoke(who, args);
+            String host = getHostPkg();
+            if (pkgName.equals(host) && !shouldHidePackageFromCurrentApp(pkgName)) {
+                return PackageManagerStub.observeUidResult(pkgName, host,
+                        com.lody.virtual.helper.compat.PackageQueryTrace.UidBranch.HOST, method.invoke(who, args));
             }
             if (isAppPkg(pkgName)) {
-                return VPackageManager.get().getPackageUid(pkgName, VUserHandle.myUserId());
+                return PackageManagerStub.observeUidResult(pkgName, host,
+                        com.lody.virtual.helper.compat.PackageQueryTrace.UidBranch.VIRTUAL,
+                        VPackageManager.get().getPackageUid(pkgName, VUserHandle.myUserId()));
             }
             if (isVisiblePackageForCurrentApp(pkgName)) {
-                return method.invoke(who, args);
+                return PackageManagerStub.observeUidResult(pkgName, host,
+                        com.lody.virtual.helper.compat.PackageQueryTrace.UidBranch.VISIBLE, method.invoke(who, args));
             }
-            return -1;
+            return PackageManagerStub.observeUidResult(pkgName, host,
+                    com.lody.virtual.helper.compat.PackageQueryTrace.UidBranch.DEFAULT, -1);
         }
 
         @Override

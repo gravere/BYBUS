@@ -67,6 +67,21 @@ public final class PackageManagerStub extends MethodInvocationProxy<MethodInvoca
     private static final java.util.concurrent.atomic.AtomicInteger COMPONENT_QUERY_REPORTS = new java.util.concurrent.atomic.AtomicInteger();
     private static final java.util.concurrent.atomic.AtomicInteger LATE_ERRORS = new java.util.concurrent.atomic.AtomicInteger();
 
+    /** Passive side record, emitted before the original result observer on the same thread. */
+    static Object observeUidResult(String target, String host, PackageQueryTrace.UidBranch branch, Object result) {
+        if (!(result instanceof Integer) || (Integer) result >= 0) return result;
+        try {
+            ApplicationInfo current = VClient.get().getCurrentApplicationInfo();
+            if (current != null && GAME.equals(current.packageName)) {
+                String sample = TRACE.missingUid(target, host, branch, result);
+                if (sample != null) VirtualCore.getConfig().onLimbusPackageQueries(sample);
+            }
+        } catch (Throwable ignored) {
+            // Never change the original result or add a second package lookup.
+        }
+        return result;
+    }
+
     private static Object beginQuery(Method method, boolean proxied) {
         ApplicationInfo current = VClient.get().getCurrentApplicationInfo();
         if (current == null || !GAME.equals(current.packageName)) return null;

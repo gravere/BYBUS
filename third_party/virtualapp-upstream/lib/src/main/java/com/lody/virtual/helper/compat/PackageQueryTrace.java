@@ -12,6 +12,29 @@ public final class PackageQueryTrace {
     private final Map<String, Integer> counts = new LinkedHashMap<>();
     private long timelineStart = -1;
     private int timelineCount;
+    private int missingUidSamples;
+
+    /** Fixed labels only; no records for success, other return types or past the small cap. */
+    public synchronized String missingUid(String target, String host, UidBranch branch, Object result) {
+        if (!(result instanceof Integer) || (Integer) result >= 0 || branch == null
+                || missingUidSamples >= 8) return null;
+        missingUidSamples++;
+        String role;
+        if ("com.ProjectMoon.LimbusCompany".equals(target)) role = "game";
+        else if (target != null && target.equals(host)) role = "launcher";
+        else if ("com.google.android.gms".equals(target)) role = "gms";
+        else if ("com.android.vending".equals(target)) role = "play_store";
+        else if ("com.google.android.gsf".equals(target)) role = "gsf";
+        else if ("android".equals(target)) role = "platform";
+        else role = "other";
+        return "uid_lookup outcome=absent role=" + role + " branch=" + branch.label;
+    }
+
+    public enum UidBranch {
+        OWN("own"), HOST("host"), VIRTUAL("virtual"), VISIBLE("visible"), DEFAULT("default");
+        private final String label;
+        UidBranch(String label) { this.label = label; }
+    }
 
     public static final class PendingQuery {
         public final int sequence;
