@@ -290,6 +290,7 @@ void *initialized_user_data() {
 #include "LimbusAutomationStarlight.inc"
 #include "LimbusAutomationInventory.inc"
 #include "LimbusAutomationShop.inc"
+#include "LimbusOpeningCategory.inc"
 #include "LimbusAutomationPopups.inc"
 #include "LimbusAutomationObservation.inc"
 #include "LimbusAutomationGiftRegistry.inc"
@@ -650,6 +651,20 @@ std::string capture_models(const std::string &paths) {
     if(paths.find("SelectEgoGift")!=std::string::npos) {
         visible_models(out,"MainUI.SelectEgoGiftCategorySetUIPanel",[](std::ostringstream &s,void *o){
             add_button(s,o,"btn_select","confirm");add_int(s,o,"_selectedableCount","maximum");
+            auto category=opening_category_view(o);
+            // Capture off-screen active rows, including their projected centres, without
+            // treating activeInHierarchy as proof that a clipped Selectable can be clicked.
+            add_scroll_viewport(s,category.scroll);
+            s<<",\"categories\":[";
+            for(size_t i=0;i<category.rows.size();++i) {
+                if(i)s<<',';
+                void *row=category.rows[i];
+                s<<"{\"select\":"<<id_of(row);
+                add_pool_keyword(s,get_ref(row,"get_RegisteredData","MirrorDungeonEgoGiftPoolSetInfo"));
+                add_fusion_slot_center(s,row);
+                s<<'}';
+            }
+            s<<']';
             void *counter=model_field(o,"tmp_currentSelected","TMPro.TMP_Text");
             void *countText=counter&&visible(counter)?api.call(tmp_text,counter):nullptr;
             int32_t selectedCount=0,displayMaximum=0;

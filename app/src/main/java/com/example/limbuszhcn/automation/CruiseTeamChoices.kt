@@ -29,6 +29,7 @@ internal object CruiseTeamChoices {
         // Do not select the next card through a foreground keyword explanation.
         CruiseMirrorScenes.startingGiftKeywordClose(f)?.let {
             return CruisePlanRunner.send(s,f,it,"关闭开局饰品关键词说明",now,"plan_notice")
+                ?.also{s.remove("openingCategoryScroll")}
         }
         if(!CruiseStarlight.beforeRound(s,f,strategy,now))return null
         if(strategy.skipGiftObservation||strategy.observedGifts.isNotEmpty()) {
@@ -42,10 +43,9 @@ internal object CruiseTeamChoices {
             else strategy.system
         val keyword=wanted?.keyword?.takeIf{it.isNotEmpty()}
         if(keyword!=null && panel.optString("keyword")!=keyword) {
-            val category=CruisePlanRunner.data(f,"MainUI.EgoGiftCategorySetUIToggleButton").singleOrNull{it.optString("keyword")==keyword}
-                ?:return CruisePlanRunner.stop(s,"当前没有${wanted.title}开局饰品，未改选其他体系")
-            return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,category,"select"),"选择${wanted.title}开局饰品",now)
+            return CruiseOpeningCategory.select(s,f,panel,keyword,wanted.title,now)
         }
+        s.remove("openingCategoryScroll")
         if(!panel.has("keyword"))return CruisePlanRunner.stop(s,"请先选择开局饰品体系")
         val items=panel.optJSONArray("gifts")?.let{a->(0 until a.length()).mapNotNull(a::optJSONObject)}.orEmpty()
         val modelMaximum=panel.optInt("maximum",-1)

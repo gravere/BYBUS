@@ -387,7 +387,7 @@ class CruiseService : Service() {
         if(holdMs>0){require(holdMs in 200..1100&&dragX==0.0&&dragY==0.0&&purpose in setOf("battle_ego_open","battle_ego_select","battle_ego_speed"));request.put("holdMs",holdMs)}
         if(dragY!=0.0) {
             val limit=if(purpose=="plan_theme"&&control.role=="mirror_theme") .70 else .35
-            require(dragY.isFinite()&&kotlin.math.abs(dragY)<=limit&&purpose in setOf("plan_theme","plan_scroll_missions","plan_scroll_name","plan_scroll_formation","plan_scroll_fusion","plan_scroll_observation","plan_scroll_shop"))
+            require(dragY.isFinite()&&kotlin.math.abs(dragY)<=limit&&purpose in setOf("plan_theme","plan_scroll_missions","plan_scroll_name","plan_scroll_formation","plan_scroll_fusion","plan_scroll_observation","plan_scroll_shop","plan_scroll_opening_category"))
             request.put("dragY",dragY)
         }
         if(dragX!=0.0) {

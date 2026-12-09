@@ -458,6 +458,7 @@ public final class LimbusAutomationGuest {
                       purpose.equals("plan_scroll_shop")&&(target.optString("role").equals("shop_scroll")||
                           target.optString("role").equals("shop_upgrade_scroll")) ||
                       purpose.equals("plan_scroll_observation")&&target.optString("role").equals("observation_scroll") ||
+                      purpose.equals("plan_scroll_opening_category")&&target.optString("role").equals("opening_category_scroll") ||
                       purpose.equals("plan_scroll_name")&&target.optString("role").equals("formation_name_scroll"))))return;
                 if(!Double.isFinite(dragX)||Math.abs(dragX)>.35 || (dragX!=0 &&
                     (drag!=0 || !purpose.equals("plan_scroll_daily") || !target.optString("role").equals("daily_scroll"))))return;
@@ -466,10 +467,12 @@ public final class LimbusAutomationGuest {
                 if(endX<location[0]||endX>=location[0]+surface.getWidth())return;
                 final float endY=y+(float)drag*surface.getHeight();
                 if(endY<location[1]||endY>=location[1]+surface.getHeight())return;
-                if(purpose.equals("plan_scroll_fusion")||purpose.equals("plan_scroll_observation")||purpose.equals("plan_scroll_shop")) {
+                if(purpose.equals("plan_scroll_fusion")||purpose.equals("plan_scroll_observation")||purpose.equals("plan_scroll_shop")||
+                    purpose.equals("plan_scroll_opening_category")) {
                     String panelType=purpose.equals("plan_scroll_shop")?
                         (target.optString("role").equals("shop_upgrade_scroll")?"EGOGift.EgoGiftUpgradePanelUI":"Dungeon.Shop.MirrorDungeonShopUIController"):
-                        purpose.equals("plan_scroll_observation")?"MainUI.ObservationEgoGiftUI":"EGOGift.EgoGiftCombinePanelUI";
+                        purpose.equals("plan_scroll_observation")?"MainUI.ObservationEgoGiftUI":
+                        purpose.equals("plan_scroll_opening_category")?"MainUI.SelectEgoGiftCategorySetUIPanel":"EGOGift.EgoGiftCombinePanelUI";
                     JSONArray models=frame.optJSONArray("models");JSONObject panel=null;
                     if(models!=null)for(int i=0;i<models.length();i++) {
                         JSONObject m=models.optJSONObject(i);
@@ -480,8 +483,12 @@ public final class LimbusAutomationGuest {
                     if(panel==null||drag==0||dragX!=0)return;
                     final double destination=target.optDouble("y")+drag*height;
                     double top=panel.optDouble("scrollTop"),bottom=panel.optDouble("scrollBottom");
+                    double left=panel.optDouble("scrollLeft"), right=panel.optDouble("scrollRight");
                     if(!Double.isFinite(top)||!Double.isFinite(bottom)||destination<=top||destination>=bottom||
-                        target.optDouble("x")<=panel.optDouble("scrollLeft")||target.optDouble("x")>=panel.optDouble("scrollRight"))return;
+                        target.optDouble("x")<=left||target.optDouble("x")>=right)return;
+                    if(purpose.equals("plan_scroll_opening_category")&&
+                        (!Double.isFinite(left)||!Double.isFinite(right)||left<0||right>width||top<0||bottom>height||
+                         target.optDouble("y")<=top||target.optDouble("y")>=bottom))return;
                 }
                 final int originalWidth=surface.getWidth(), originalHeight=surface.getHeight();
                 rejection = "expired";

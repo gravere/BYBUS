@@ -769,6 +769,12 @@ void capture() {
     const auto walk_elapsed=millis()-walk_budget_started-(hit_test_ms-initial_hit_test_ms);
     control_walk_budget.completed(walk_elapsed,walk_timed_out);
     if(visible_paths.find("SelectEgoGift")!=std::string::npos) {
+        auto panels=objects(api.klass("MainUI.SelectEgoGiftCategorySetUIPanel"));Root hold_panels(panels);
+        if(hold_panels.valid()&&length(panels)<=4)for(int i=0;i<length(panels);++i) {
+            auto view=opening_category_view(element(panels,i));
+            auto viewport=get_ref(view.scroll,"get_viewport","UnityEngine.RectTransform");
+            if(view.scroll&&viewport)emit(view.scroll,true,"opening_category_scroll",viewport);
+        }
         // The shipped keyword popup dismisses through its inner EventTrigger,
         // not an ordinary close button enumerated by the selectable walk.
         auto popups=objects(api.klass("MainUI.BuffKeywordToolTipUIPopup"));Root hold(popups);
