@@ -13,6 +13,25 @@ class ProviderRoutePolicyTest {
             assertFalse(ProviderRoutePolicy.supportedCaller(it))
         }
     }
+    @Test fun gameDerivedContextUsesVerifiedOwnershipInsteadOfAttributionAlias() {
+        val game = "com.ProjectMoon.LimbusCompany"
+        val host = "io.github.gravere.bybus"
+        assertTrue(ProviderRoutePolicy.ownsGameDerivedContext(host, game, false))
+        assertTrue(ProviderRoutePolicy.ownsGameDerivedContext(game, game, false))
+        assertTrue(ProviderRoutePolicy.ownsGameDerivedContext(game, null, false))
+        assertFalse(ProviderRoutePolicy.ownsGameDerivedContext(game, host, false))
+        assertFalse(ProviderRoutePolicy.ownsGameDerivedContext(game, "other.guest", false))
+        assertFalse(ProviderRoutePolicy.ownsGameDerivedContext(host, null, false))
+        assertFalse(ProviderRoutePolicy.ownsGameDerivedContext(null, null, false))
+        assertTrue(ProviderRoutePolicy.ownsGameDerivedContext(host, game, true))
+        assertFalse(ProviderRoutePolicy.ownsGameDerivedContext(game, null, true))
+        assertFalse(ProviderRoutePolicy.ownsGameDerivedContext(host, host, true))
+        assertTrue(ProviderRoutePolicy.isExplicitGameContextRequest(game))
+        listOf(host, "other.guest", null).forEach {
+            assertFalse(ProviderRoutePolicy.isExplicitGameContextRequest(it))
+        }
+    }
+
     @Test fun physicalUserIsNotConfusedWithVirtualUser() {
         assertEquals("gms.settings", ProviderRoutePolicy.localAuthority("gms.settings", 10))
         assertEquals("gms.settings", ProviderRoutePolicy.localAuthority("10@gms.settings", 10))

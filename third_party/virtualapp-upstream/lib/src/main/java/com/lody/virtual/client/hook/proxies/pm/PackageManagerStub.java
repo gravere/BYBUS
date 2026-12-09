@@ -74,7 +74,15 @@ public final class PackageManagerStub extends MethodInvocationProxy<MethodInvoca
             ApplicationInfo current = VClient.get().getCurrentApplicationInfo();
             if (current != null && GAME.equals(current.packageName)) {
                 String sample = TRACE.missingUid(target, host, branch, result);
-                if (sample != null) VirtualCore.getConfig().onLimbusPackageQueries(sample);
+                if (sample != null) {
+                    // This is an observation only. The ordinary missing UID is still returned
+                    // unmodified, even for Framework storage queries and even if logging fails.
+                    if (target != null && target.equals(host)) {
+                        sample += " caller=" + PackageQueryTrace.classifyLauncherUidCaller(
+                                Thread.currentThread().getStackTrace());
+                    }
+                    VirtualCore.getConfig().onLimbusPackageQueries(sample);
+                }
             }
         } catch (Throwable ignored) {
             // Never change the original result or add a second package lookup.
