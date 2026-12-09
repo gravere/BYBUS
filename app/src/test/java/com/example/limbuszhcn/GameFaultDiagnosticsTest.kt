@@ -19,6 +19,18 @@ class GameFaultDiagnosticsTest {
         assertFalse(result.contains("account"))
     }
 
+    @Test fun executableGuestApkRangesKeepOffsetsNotInstallationPaths() {
+        val maps = sequenceOf(
+            "1000-2000 r-xp 1000 00:00 1 /private/com.ProjectMoon.LimbusCompany-aB_4=/base.apk",
+            "2000-3000 r-xp 3000 00:00 2 /private/com.ProjectMoon.LimbusCompany/split_config.arm64_v8a.apk (deleted)",
+            "3000-4000 r--p 4000 00:00 2 /private/com.ProjectMoon.LimbusCompany/split_config.arm64_v8a.apk",
+            "4000-5000 r-xp 0 00:00 3 /private/com.ProjectMoon.LimbusCompanyOther/base.apk",
+            "5000-6000 r-xp 10 00:00 4 /private/libmain.so",
+            "6000-7000 r-xp 0 00:00 0 [anon:private]")
+        assertEquals("guest-base.apk@1000-2000+1000,guest-arm64.apk@2000-3000+3000,libmain.so@5000-6000+10",
+            nativeModuleSummary(maps))
+    }
+
     @Test fun sparseNativeTraceRetainsFirstAndLastSlotsWithoutPaddingOrPayload() {
         val file = File.createTempFile("native-evidence", ".log")
         try {

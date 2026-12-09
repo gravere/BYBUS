@@ -59,14 +59,26 @@ internal class GameFaultDiagnostics(
 
 /** Keep each module represented when hooks split one ELF into many executable pages. */
 internal fun nativeModuleSummary(lines: Sequence<String>): String {
-    val allowed = setOf("libil2cpp.so", "libunity.so", "libcovault-appsec.so", "libv++_64.so", "libc.so")
+    val allowed = setOf("libil2cpp.so", "libunity.so", "libcovault-appsec.so", "libv++_64.so", "libc.so",
+        "libmain.so", "libc++_shared.so", "libdl.so", "linker64", "libandroid.so", "libart.so")
+    val fields = Regex("\\s+")
+    val gameDirectory = Regex("""com\.ProjectMoon\.LimbusCompany(?:-[A-Za-z0-9_+=.-]+)?""")
     data class Mapping(val start: Long, var end: Long, val offset: Long)
     val groups = linkedMapOf<String, MutableList<Mapping>>()
     for (line in lines.take(32768)) {
-        val parts = line.trim().split(Regex("\\s+"), limit = 6)
+        val parts = line.trim().split(fields, limit = 6)
         if (parts.size != 6 || 'x' !in parts[1]) continue
-        val name = parts[5].removeSuffix(" (deleted)").substringAfterLast('/')
-        if (name !in allowed) continue
+        val path = parts[5].removeSuffix(" (deleted)")
+        val basename = path.substringAfterLast('/')
+        val name = when {
+            basename in allowed -> basename
+            // Android may map executable ELF pages straight out of the original APK.
+            // Keep a fixed identifier and file offset, not the installation path.
+            basename in setOf("base.apk", "split_config.arm64_v8a.apk") &&
+                path.startsWith('/') && path.substringBeforeLast('/').split('/').any(gameDirectory::matches) ->
+                if (basename == "base.apk") "guest-base.apk" else "guest-arm64.apk"
+            else -> continue
+        }
         val range = parts[0].split('-')
         if (range.size != 2) continue
         val start = range[0].toLongOrNull(16) ?: continue
