@@ -98,6 +98,18 @@ internal object CruiseShop {
         }
         val tx=s.optJSONObject("shopTransaction")
         if(tx==null&&shop!=null&&progress.optBoolean("recoverLeaveOnly"))return leave(s,f,shop,now)
+        if(fusion!=null&&tx==null&&confirm==null&&fusion.optInt("selectedCount",-1)==0&&
+            owned(f).none{it.optBoolean("selected")}&&definitelyTooFewMaterials(shop,strategy)) {
+            // The keyword dialog blocks the workbench close button. Dismiss only
+            // its own cancel control; never confirm a keyword just to leave.
+            val dialogs=CruisePlanRunner.data(f,"EGOGift.EgoGiftCombineKeywordSelectUI")
+            if(dialogs.isNotEmpty()) {
+                val cancel=CruisePlanRunner.button(f,dialogs.singleOrNull(),"close")
+                    ?:return CruisePlanRunner.waitOrPause(s,now,"等待关闭合成关键词弹窗")
+                return CruisePlanRunner.send(s,f,cancel,"材料不足，关闭合成关键词弹窗",now)
+            }
+            return closeFusion(s,f,fusion,progress,now)
+        }
         val excluded=progress.optJSONArray("unavailableGoals")?.let{a->(0 until a.length()).map{a.optInt(it)}.toSet()}.orEmpty()
         val target=if(fusion!=null&&tx==null)CruiseTargetFusion.nextGoal(s,owned(f),strategy,excluded)else null
         val keyword=tx?.optString("targetKeyword")?.takeIf{it.isNotEmpty()}?:target?.let{CruiseTargetFusion.keyword(it)}?:CruiseFusionKeyword.expected(strategy)
@@ -190,9 +202,13 @@ internal object CruiseShop {
         CruiseShopServices.begin(s,f,strategy,progress,shop,items,now,CruiseShopServices.Stage.Restock)?.let{return it.action}
         if((strategy.fusion!=FusionPolicy.Off||strategy.fusionGoals.isNotEmpty())&&!progress.optBoolean("fusionDone")) {
             val entry=items.singleOrNull{it.optString("kind")=="fusion"&&it.optBoolean("clickable")}
-            if(entry!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,entry,"select"),"整理合成材料",now)
-            // An unsupported entry is not treated as a successful synthesis.
-            s.put("label","此商店没有可用的合成入口")
+            if(definitelyTooFewMaterials(shop,strategy)) {
+                progress.put("fusionDone",true)
+            } else {
+                if(entry!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,entry,"select"),"整理合成材料",now)
+                // An unsupported entry is not treated as a successful synthesis.
+                s.put("label","此商店没有可用的合成入口")
+            }
         }
         CruiseShopServices.begin(s,f,strategy,progress,shop,items,now)?.let{return it.action}
         return leave(s,f,shop,now)
@@ -318,6 +334,22 @@ internal object CruiseShop {
         if(!tx.has("fusionGoal")&&tx.has("expectedResult")&&strategy.selectedSystems.isNotEmpty()&&panel.optString("resultKeyword") !in strategy.keywords)
             return CruisePlanRunner.stop(s,"固定配方结果与所选体系不符，材料已保留")
         return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,panel,"combine"),"查看合成确认",now)
+    }
+    // GetEgoGifts supplies a complete inventory, unlike the virtualized material
+    // list. Missing or malformed snapshots never establish a shortage.
+    private fun definitelyTooFewMaterials(shop:JSONObject?,strategy:MirrorStrategy):Boolean {
+        if(shop?.optBoolean("shopMode")!=true)return false
+        val inventory=shop.optJSONArray("inventory")?:return false
+        if(inventory.length()>300)return false
+        var possible=0
+        for(i in 0 until inventory.length()) {
+            val row=inventory.optJSONObject(i)?:return false
+            val gift=row.optInt("gift",-1)
+            val grade=row.optInt("upgrade",-1)
+            if(row.optInt("slot",-1)!=i||gift<=0||grade !in 0..10)return false
+            if(gift !in strategy.protectedGifts&&(!strategy.protectUpgraded||grade==0))possible++
+        }
+        return possible<2
     }
     private fun closeFusion(s:JSONObject,f:CruiseFrame,m:JSONObject,p:JSONObject,now:Long):CruiseBattle.Action? {
         p.put("fusionDone",true);return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,m,"close"),"返回商店",now)

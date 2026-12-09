@@ -123,6 +123,50 @@ class CruiseShopTest {
             CruiseControl(4,"Shop/ConfirmLeave",emptyList(),120.0,120.0)))
     }
 
+    private val fixedOnly=strategy.copy(buy=false,fusion=FusionPolicy.Fixed)
+    private fun lowStockFrame(inventory:JSONArray?,panel:Boolean=false,keywordDialog:Boolean=false):CruiseFrame {
+        val f=leavingSaleFrame()
+        val models=f.raw.getJSONArray("models")
+        if(inventory!=null)models.getJSONObject(0).put("inventory",inventory)
+        models.put(JSONObject().put("type","Dungeon.Shop.MirrorDungeonShopItemSlot")
+            .put("kind","fusion").put("clickable",true).put("select",5))
+        if(panel)models.put(JSONObject().put("type","EGOGift.EgoGiftCombinePanelUI")
+            .put("instance",6).put("keywordRequired",true).put("selectedCount",0).put("close",6))
+        if(keywordDialog)models.put(JSONObject().put("type","EGOGift.EgoGiftCombineKeywordSelectUI")
+            .put("instance",7).put("close",7).put("confirm",8))
+        return f.copy(controls=f.controls+listOf(
+            CruiseControl(5,"Shop/Fusion",emptyList(),150.0,120.0),
+            CruiseControl(6,"Shop/Combine/Close",emptyList(),160.0,120.0),
+            CruiseControl(7,"Shop/Combine/Keyword/Close",emptyList(),170.0,120.0),
+            CruiseControl(8,"Shop/Combine/Keyword/Confirm",emptyList(),180.0,120.0)))
+    }
+    private fun stock(vararg ids:Int)=JSONArray(ids.mapIndexed{i,id->item(id).put("slot",i)})
+    @Test fun knownShortageSkipsWorkbenchWithoutSpending() {
+        for(inventory in listOf(stock(),stock(1))) {
+            val s=JSONObject().put("status","running")
+            assertEquals(3,CruiseShop.next(s,lowStockFrame(inventory),fixedOnly,3000)?.control?.id)
+            assertTrue(s.getJSONObject("shopProgress").optBoolean("fusionDone"))
+            assertFalse(s.has("shopTransaction"))
+        }
+    }
+    @Test fun missingOrMalformedInventoryIsNotAShortageAndTwoCopiesRemainEligible() {
+        for(inventory in listOf(null,JSONArray().put(item()),stock(1,1))) {
+            val s=JSONObject().put("status","running")
+            assertEquals(5,CruiseShop.next(s,lowStockFrame(inventory),fixedOnly,3000)?.control?.id)
+            assertFalse(s.getJSONObject("shopProgress").optBoolean("fusionDone"))
+        }
+    }
+    @Test fun workbenchWithLockedGiftClosesKeywordBeforeClosingWorkbench() {
+        val s=JSONObject().put("status","running")
+        val rule=fixedOnly.copy(protectedGifts=setOf(1))
+        val inventory=stock(1,2)
+        assertEquals(7,CruiseShop.next(s,lowStockFrame(inventory,true,true),rule,3000)?.control?.id)
+        assertFalse(s.getJSONObject("shopProgress").optBoolean("fusionDone"))
+        assertEquals(6,CruiseShop.next(s,lowStockFrame(inventory,true,false),rule,4000)?.control?.id)
+        assertEquals(3,CruiseShop.next(s,lowStockFrame(inventory),rule,5000)?.control?.id)
+        assertFalse(s.has("shopTransaction"))
+    }
+
     private fun saleState(phase:String="select",key:String="5:4:5:1:0:44")=JSONObject()
         .put("status","running").put("shopVisit","4:5:1:0")
         .put("shopProgress",JSONObject().put("key",key).put("instance",44).put("spent",71).put("sold",1))
