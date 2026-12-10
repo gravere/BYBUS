@@ -4532,6 +4532,56 @@ void prepare_numeric_counter_layout(void *instance, const std::string &text) {
     }
 }
 
+
+struct MirrorConfirmTextBinding {
+    void *owner = nullptr;
+    const void *runtime_type = nullptr, *caption = nullptr, *description = nullptr;
+};
+MirrorConfirmTextBinding g_mirror_confirm_text[2];
+
+void *translate_mirror_confirm_caption(void *instance, void *source, const std::string &text) {
+    if (text != "Confirm" || !g_model_fields.count("@mirror-confirm:mainui_ok\x1f" "content") ||
+            !g_component_get_component_info || !g_component_get_transform_info ||
+            !g_transform_get_parent_info || !g_tmp_get_text_info || !g_object_get_class ||
+            !g_field_get_value || !g_runtime_invoke || !is_unity_main_thread()) return source;
+    auto label_root = limbus_managed::retain(g_gc, instance);
+    auto source_root = limbus_managed::retain(g_gc, source);
+    if (!label_root || !source_root) return source;
+    void *node = invoke_object_getter(g_component_get_transform_info, label_root->get());
+    for (int depth = 0; node && depth < 10; ++depth) {
+        for (const auto &binding : g_mirror_confirm_text) {
+            if (!binding.runtime_type || !binding.caption || !binding.description) continue;
+            void *args[] = {const_cast<void *>(binding.runtime_type)}, *exception = nullptr;
+            void *owner = g_runtime_invoke(g_component_get_component_info, node, args, &exception);
+            if (exception || !owner || g_object_get_class(owner) != binding.owner) continue;
+            auto popup = limbus_managed::retain(g_gc, owner);
+            if (!popup) return source_root->get();
+            void *caption = nullptr, *description = nullptr;
+            g_field_get_value(popup->get(), binding.caption, &caption);
+            if (caption != label_root->get()) return source_root->get();
+            g_field_get_value(popup->get(), binding.description, &description);
+            auto body = limbus_managed::retain(g_gc, description);
+            if (!body) return source_root->get();
+            void *actual = invoke_object_getter(g_tmp_get_text_info, body->get());
+            std::string displayed;
+            if (!actual || g_string_length(actual) <= 0 || g_string_length(actual) > 256 ||
+                    !utf16_to_utf8(g_string_chars(actual), g_string_length(actual), &displayed) ||
+                    !limbus_ui_labels::mirror_confirm_caption(text, displayed, [](const char *id) {
+                        const auto value = g_model_fields.find(std::string("@mirror-confirm:") + id + '\x1f' + "content");
+                        return value == g_model_fields.end() ? std::string() : std::string(value->second);
+                    })) return source_root->get();
+            void *result = translate_managed_string(source_root->get(), "@mirror-confirm:mainui_ok", "content");
+            if (result != source_root->get()) {
+                static std::atomic<bool> observed{false};
+                if (!observed.exchange(true)) append_native_metadata("font-state.log", "mirror_confirm_caption=scoped");
+            }
+            return result;
+        }
+        node = invoke_object_getter(g_transform_get_parent_info, node);
+    }
+    return source_root->get();
+}
+
 void *prepare_tmp_text(void *instance, void *managed_text, bool restore_untranslated = true) {
     void *replacement = managed_text;
     if (instance != nullptr && managed_text != nullptr && g_string_length != nullptr &&
@@ -4555,6 +4605,8 @@ void *prepare_tmp_text(void *instance, void *managed_text, bool restore_untransl
             const bool notice = is_notice_text(instance);
             const bool choice_proof = is_choice_text(instance, managed_text);
             replacement = notice ? translate_notice_component(instance, managed_text) : choice_proof ? managed_text : translate_managed_string(managed_text);
+            if (!notice && !choice_proof && replacement == managed_text && g_ui_text_key.empty())
+                replacement = translate_mirror_confirm_caption(instance, managed_text, source);
             const bool notice_proof = notice && is_notice_text(instance, replacement, true);
             if (!notice && replacement == managed_text) {
                 const std::string status = limbus_ui_labels::translate_status(source);
@@ -5513,6 +5565,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
     void *title_size_checker_class = nullptr;
     void *observation_class = nullptr;
     void *exp_gauge_class = nullptr, *mirror_finished_class = nullptr, *mirror_reward_popup_class = nullptr;
+    void *mirror_confirm_classes[2] = {};
     const char *localized_layout_names[] = {"TextSizeByLocalize", "TextMarginByLocalize"};
     const char *localized_layout_item_names[] = {"TextChangeInfoByLocalize", "TextMarginInfoByLocalize"};
     void *announcer_ui_class = nullptr;
@@ -5691,6 +5744,8 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
         if (!notice_extra_classes[3]) notice_extra_classes[3] = class_from_name(image, "MainUI", "MailWaitingItem");
         if (!notice_extra_classes[4]) notice_extra_classes[4] = class_from_name(image, "", "MailHistoryDetailView");
         if (!notice_extra_classes[5]) notice_extra_classes[5] = class_from_name(image, "MainUI.MailUI", "MailHistoryItem");
+        if (!mirror_confirm_classes[0]) mirror_confirm_classes[0] = class_from_name(image, "MainUI", "TextOkUIPopup");
+        if (!mirror_confirm_classes[1]) mirror_confirm_classes[1] = class_from_name(image, "MainUI", "MinimalTextOkUIPopup");
         if (!content_fitter_class)
             content_fitter_class = class_from_name(image, "UnityEngine.UI", "ContentSizeFitter");
         if (!tmp_wrapping_class)
@@ -6297,6 +6352,29 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
         auto class_get_type = resolver.resolve<const void *(*)(void *)>("il2cpp_class_get_type");
         auto type_get_object = resolver.resolve<void *(*)(const void *)>("il2cpp_type_get_object");
         if (class_get_type && type_get_object && tmp_text_class) g_tmp_runtime_type = type_get_object(class_get_type(tmp_text_class));
+        if (class_get_type && type_get_object && class_get_field_from_name && field_get_type &&
+                field_get_flags && class_from_type && class_get_parent && tmp_text_class) {
+            auto tmp_field = [&](void *owner, const char *name) -> const void * {
+                const auto field = class_get_field_from_name(owner, name);
+                if (!field || (field_get_flags(field) & 0x0010u)) return nullptr;
+                for (void *klass = class_from_type(field_get_type(field)); klass; klass = class_get_parent(klass))
+                    if (klass == tmp_text_class) return field;
+                return nullptr;
+            };
+            for (int i = 0; i < 2; ++i) {
+                void *owner = mirror_confirm_classes[i];
+                if (!owner) continue;
+                const auto caption = tmp_field(owner, i == 0 ? "tmp_okText" : "tmp_ok");
+                const auto description = tmp_field(owner, "tmp_description");
+                if (caption && description) {
+                    auto &binding = g_mirror_confirm_text[i];
+                    binding.owner = owner;
+                    binding.runtime_type = type_get_object(class_get_type(owner));
+                    binding.caption = caption;
+                    binding.description = description;
+                }
+            }
+        }
         if (class_get_type && type_get_object && content_fitter_class)
             g_content_fitter_runtime_type = type_get_object(class_get_type(content_fitter_class));
         if (class_get_type && type_get_object && click_handler_class) {

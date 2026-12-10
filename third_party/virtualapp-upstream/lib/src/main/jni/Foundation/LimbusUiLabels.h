@@ -2,6 +2,20 @@
 #include <string>
 
 namespace limbus_ui_labels {
+
+// Exact released resource IDs for the two Mirror Dungeon confirmation flows.
+// The same English label is also the source for mainui_buy; never map it globally.
+template<class Lookup>
+bool mirror_confirm_caption(const std::string &source, const std::string &description, Lookup released_content) {
+    if (source != "Confirm" || description.empty()) return false;
+    for (const char *id : {"mainui_mirror_entrance_quit", "mainui_mirror_entrance_quit_former",
+                           "mirrordungeon_acquire_rewards_no_chance_desc",
+                           "mirrordungeon_acquire_rewards_no_hard_chance_no_chance_desc"}) {
+        const auto value = released_content(id);
+        if (!value.empty() && description == value) return true;
+    }
+    return false;
+}
 // The translation archive contains game prose, but these prefab status constants
 // are not Localize records. Only complete, enumerated UI labels are eligible.
 inline std::string translate_status(const std::string &source) {

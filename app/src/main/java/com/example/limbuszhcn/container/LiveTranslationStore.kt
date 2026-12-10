@@ -119,7 +119,7 @@ internal class LiveTranslationStore(private val cache: Path) {
     companion object {
         // Covers typed model proof semantics as well as the wire shape. Existing
         // release files otherwise legitimately reuse a catalogue with old proofs.
-        private const val SCHEMA = 21
+        private const val SCHEMA = 22
         private const val OLDEST_COMPATIBLE_SCHEMA = 10
         const val MAX_JSON_BYTES = 16L * 1024 * 1024
         private val SHA = Regex("[0-9a-f]{64}")
@@ -132,14 +132,28 @@ internal class LiveTranslationStore(private val cache: Path) {
 
 /** Mirrors typed localization tables; never selects by display text or load order. */
 internal class ReleasedModelFields {
+    private companion object {
+        val MIRROR_CONFIRM_MAIN_FIELDS = setOf("mainui_ok", "mainui_mirror_entrance_quit", "mainui_mirror_entrance_quit_former")
+        val MIRROR_CONFIRM_REWARD_FIELDS = setOf("mirrordungeon_acquire_rewards_no_chance_desc",
+            "mirrordungeon_acquire_rewards_no_hard_chance_no_chance_desc")
+    }
+
     private val values = sortedMapOf<String, String>()
     private val conflicts = mutableSetOf<String>()
     private val witnesses = mutableMapOf<String, String>()
     private val blockedWitnesses = mutableSetOf<String>()
 
     fun add(path: String, json: String) {
+        val file = sourceTableName(path)
         TranslationJsonPairer.releasedModelRecords(path, json).forEach { row ->
-            val id = row.stableId ?: return@forEach
+            val rawId = row.stableId ?: return@forEach
+            // At the render boundary the scoped Mirror popup may have kept a prefab's
+            // English caption. Import only the release rows needed to prove its role.
+            val id = if (row.field == "content" && when (file) {
+                "MainUIText.json" -> rawId in MIRROR_CONFIRM_MAIN_FIELDS
+                "MirrorDungeonUI_2.json" -> rawId in MIRROR_CONFIRM_REWARD_FIELDS
+                else -> false
+            }) "@mirror-confirm:$rawId" else rawId
             // Bare IDs occur in unrelated UI tables. Only a model namespace is usable.
             if (!id.startsWith('@') || id.length > 256 || '\u001f' in id) return@forEach
             if (row.field in TranslationTextPolicy.STRING_ARRAY_FIELDS) return@forEach

@@ -7,6 +7,27 @@
 
 int main() {
     using limbus_ui_labels::translate_status;
+
+    using limbus_ui_labels::mirror_confirm_caption;
+    auto released = [](const std::string &id) -> std::string {
+        if (id == "mainui_mirror_entrance_quit") return "要终止迷宫探索吗？";
+        if (id == "mainui_mirror_entrance_quit_former") return "要终止进行中的迷宫探索吗？";
+        if (id == "mirrordungeon_acquire_rewards_no_chance_desc") return "是否领取奖励？";
+        if (id == "mirrordungeon_acquire_rewards_no_hard_chance_no_chance_desc") return "是否领取奖励?";
+        if (id == "mainui_buy") return "购买";
+        return {};
+    };
+    assert(mirror_confirm_caption("Confirm", "要终止迷宫探索吗？", released));
+    assert(mirror_confirm_caption("Confirm", "要终止进行中的迷宫探索吗？", released));
+    assert(mirror_confirm_caption("Confirm", "是否领取奖励？", released));
+    assert(mirror_confirm_caption("Confirm", "是否领取奖励?", released));
+    assert(!mirror_confirm_caption("Confirm", "购买", released));
+    assert(!mirror_confirm_caption("Confirm", "确认购买？", released));
+    assert(!mirror_confirm_caption("Confirm", "是否领取奖励？额外文字", released));
+    assert(!mirror_confirm_caption("Confirm", "", released));
+    assert(!mirror_confirm_caption("Cancel", "是否领取奖励？", released));
+    assert(!mirror_confirm_caption("确认", "是否领取奖励？", released));
+    assert(!mirror_confirm_caption("Confirm", "是否领取奖励？", [](const char*) { return std::string(); }));
     assert(translate_status("Loading") == "加载中");
     assert(translate_status("LOADING...") == "加载中…");
     assert(translate_status("NOW LOADING...") == "加载中…");

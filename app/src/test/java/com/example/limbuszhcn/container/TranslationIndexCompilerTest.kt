@@ -14,6 +14,36 @@ import kotlin.io.path.inputStream
 import kotlin.io.path.readText
 
 class TranslationIndexCompilerTest {
+
+    @Test fun mirrorConfirmationKeepsOkAndPurchaseLabelsDistinct() {
+        val base = """{"dataList":[{"id":"mainui_ok","content":"Confirm"},{"id":"mainui_buy","content":"Confirm"},{"id":"mainui_mirror_entrance_quit","content":"Quit exploring the dungeon?"}]}"""
+        val translated = """{"dataList":[{"id":"mainui_ok","content":"确认"},{"id":"mainui_buy","content":"购买"},{"id":"mainui_mirror_entrance_quit","content":"要终止迷宫探索吗？"}]}"""
+        val rewards = """{"dataList":[{"id":"mirrordungeon_acquire_rewards_no_chance_desc","content":"Claim the rewards?"}]}"""
+        val rewardsZh = """{"dataList":[{"id":"mirrordungeon_acquire_rewards_no_chance_desc","content":"是否领取奖励？"}]}"""
+        val index = TranslationIndexCompiler().apply {
+            TranslationJsonPairer.pair("en/EN_MainUIText.json", base, translated).records.forEach(::add)
+            TranslationJsonPairer.pair("en/EN_MirrorDungeonUI_2.json", rewards, rewardsZh).records.forEach(::add)
+        }.compile("v", "archive")
+        assertNull(index.uniqueEntries["Confirm"])
+        assertNull(index.termEntries["Confirm"])
+        fun output(id: String, source: String) =
+            index.contextualEntries[TranslationIndexCompiler.contextKey(id, "content", source)]
+        assertEquals("确认", output("mainui_ok", "Confirm"))
+        assertEquals("购买", output("mainui_buy", "Confirm"))
+        assertEquals("要终止迷宫探索吗？", index.uniqueEntries["Quit exploring the dungeon?"])
+        assertEquals("是否领取奖励？", index.uniqueEntries["Claim the rewards?"])
+
+        val catalogue = ReleasedModelFields().apply {
+            add("jp/JP_MainUIText.json", translated)
+            add("jp/JP_MirrorDungeonUI_2.json", rewardsZh)
+            add("jp/JP_LoginUIText.json", translated.replace("确认", "其他界面"))
+        }.fields()
+        fun released(id: String) = catalogue["@mirror-confirm:$id\u001fcontent"]
+        assertEquals("确认", released("mainui_ok"))
+        assertEquals("要终止迷宫探索吗？", released("mainui_mirror_entrance_quit"))
+        assertEquals("是否领取奖励？", released("mirrordungeon_acquire_rewards_no_chance_desc"))
+        assertNull(released("mainui_buy"))
+    }
     @Test fun modeRatingsCannotRewriteDescriptionsInOtherTables() {
         val index = TranslationIndexCompiler().apply {
             add(record("JP_ProjectGS.json", "project_gs_condition_highest", "content", "最高", "绝佳"))
