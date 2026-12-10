@@ -213,8 +213,8 @@ internal object LegacySkillKeywordProof {
     // the caller does not know enough of the original coin's list structure.
     fun proveLiveOriginal(stableId: String, original: String, released: String, field: String = "desc"): String? {
         val current=TranslationIndexRecord("", "", field, original, released, stableId)
-        if (field != "desc") return PassiveSummaryKeywordProof.prove(current,true)
         CanonicalCachedKeywordProof.prove(current,true)?.let { return it }
+        if (field != "desc") return PassiveSummaryKeywordProof.prove(current,true)
         structuralWitness(current,true)?.let { return it }
         val counted=countedClause(current,true)
         if (original == released || !typedDescription(stableId) ||
@@ -385,7 +385,8 @@ internal object LegacySkillKeywordProof {
     // Chinese. An explicit conflicting mechanic in another source forbids
     // replay, even if another locale had enough evidence to produce a proof.
     fun contradictsCachedWitness(record: TranslationIndexRecord, witnessed: String): Boolean =
-        (record.field == "summary" && PassiveSummaryKeywordProof.prove(record,true) != witnessed) ||
+        (record.field == "summary" && !KeywordModelScope.isSkillCoinSummary(record.stableId, record.field) &&
+            PassiveSummaryKeywordProof.prove(record,true) != witnessed) ||
             (CanonicalCachedKeywordProof.prove(record,false) == witnessed &&
                 CanonicalCachedKeywordProof.prove(record,true) != witnessed) ||
             additionalStatuses.any { "[${it.id}]" in witnessed && conflictingSource(it.id, record.source) } ||

@@ -119,7 +119,7 @@ internal class LiveTranslationStore(private val cache: Path) {
     companion object {
         // Covers typed model proof semantics as well as the wire shape. Existing
         // release files otherwise legitimately reuse a catalogue with old proofs.
-        private const val SCHEMA = 22
+        private const val SCHEMA = 23
         private const val OLDEST_COMPATIBLE_SCHEMA = 10
         const val MAX_JSON_BYTES = 16L * 1024 * 1024
         private val SHA = Regex("[0-9a-f]{64}")
@@ -281,7 +281,7 @@ internal class FreshSkillMerges(private val capacity: Int = 4096) {
 
     fun remember(row: TranslationIndexRecord, enriched: String) {
         val scope = row.stableId ?: return
-        if ((row.field != "desc" && !(row.field == "summary" && scope.startsWith("@passive:"))) ||
+        if (!KeywordModelScope.isPairedStatusField(scope, row.field) ||
             scope.length !in 1..256 || row.source == row.translation ||
             row.source == enriched || row.translation == enriched ||
             row.translation.toByteArray(Charsets.UTF_8).size !in 1..1024 ||
@@ -293,6 +293,7 @@ internal class FreshSkillMerges(private val capacity: Int = 4096) {
     }
 
     fun contains(scope: String, currentModelInput: String, released: String, field: String = "desc"): Boolean =
-        currentModelInput.isNotEmpty() && currentModelInput != released &&
+        KeywordModelScope.isPairedStatusField(scope, field) &&
+            currentModelInput.isNotEmpty() && currentModelInput != released &&
             results[Key(scope, released, field)] == currentModelInput
 }

@@ -17,9 +17,13 @@ internal object CanonicalCachedKeywordProof {
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
 
     fun prove(row: TranslationIndexRecord, verifyOriginal: Boolean): String? {
-        if (row.field != "desc" || row.translation.toByteArray(Charsets.UTF_8).size !in 1..1024 ||
+        if (row.translation.toByteArray(Charsets.UTF_8).size !in 1..1024 ||
             (verifyOriginal && row.source.toByteArray(Charsets.UTF_8).size !in 1..1024)) return null
-        val list = entries[row.stableId] ?: return null
+        val list = when {
+            row.field == "desc" -> entries[row.stableId]
+            KeywordModelScope.isSkillCoinSummary(row.stableId, row.field) -> summaries[row.stableId]
+            else -> null
+        } ?: return null
         val raw = hash(row.translation)
         val proof = list.singleOrNull { it.raw == raw } ?: return null
         if (verifyOriginal && hash(row.source) !in proof.originals) return null
@@ -31,8 +35,11 @@ internal object CanonicalCachedKeywordProof {
         return output.toString().takeIf { it.toByteArray(Charsets.UTF_8).size <= 1024 }
     }
 
-    private val entries by lazy {
-        records.lineSequence().filter(String::isNotBlank).map { line ->
+    private val entries by lazy { parse(records) }
+    private val summaries by lazy { parse(summaryRecords) }
+
+    private fun parse(input: String) =
+        input.lineSequence().filter(String::isNotBlank).map { line ->
             val parts = line.split(' ')
             require(parts.size >= 4)
             val edits = parts.drop(3).map {
@@ -42,7 +49,16 @@ internal object CanonicalCachedKeywordProof {
             require(edits.zipWithNext().all { (a, b) -> a.end <= b.start })
             parts[0] to Entry(parts[1], parts[2].split(',').toSet(), edits)
         }.groupBy({ it.first }, { it.second })
-    }
+    // EN/JP/KR confirm the actual b506 coin-summary order and the distinct
+    // Tremor Burst, Potency/Count and Charge Count effects. The source and
+    // release fingerprints are deliberately independent of the full desc.
+    private val summaryRecords = """
+@skill:1050503/level:3/coin:3/text:0 423a88d46f08e732758d7f80751743ab92848fc00fc55537acc15317a991424e 00519bb1e1e84ce843d1948ae365ea3e103ae44b96fcf45c0ca08c088b6cb79b,218b63a65c0b366a3dac534623e516595f44a848452e56a2f5e968fd0e0e770f,eed1a0cc6ace378cb0e1b7a84a769f7132638910d67bcd4b8cbfd57dab073b33 47:49:Vibration 59:61:Charge
+@skill:1050503/level:4/coin:3/text:0 423a88d46f08e732758d7f80751743ab92848fc00fc55537acc15317a991424e 00519bb1e1e84ce843d1948ae365ea3e103ae44b96fcf45c0ca08c088b6cb79b,218b63a65c0b366a3dac534623e516595f44a848452e56a2f5e968fd0e0e770f,eed1a0cc6ace378cb0e1b7a84a769f7132638910d67bcd4b8cbfd57dab073b33 47:49:Vibration 59:61:Charge
+@skill:1090502/level:1/coin:1/text:0 49a745345f483e9a5648d58092468b554bd38cfa83a11f13b315454fd7e34322 1656791e38be41011b12c1252bc683922a173e10f8b2495b1335b15cc7614eca,3e10a9e4e26a05a9253b2e0745758a169d56c6c75a0dfb13a55134e3ff52b834,bab9fcb241c2b78b4f0be2984089df7296f0fe63907041a90640a24d0f6c2b0b 21:25:VibrationExplosion 56:58:Vibration 75:79:VibrationExplosion 86:88:Vibration
+@skill:1090502/level:2/coin:1/text:0 49a745345f483e9a5648d58092468b554bd38cfa83a11f13b315454fd7e34322 1656791e38be41011b12c1252bc683922a173e10f8b2495b1335b15cc7614eca,3e10a9e4e26a05a9253b2e0745758a169d56c6c75a0dfb13a55134e3ff52b834,bab9fcb241c2b78b4f0be2984089df7296f0fe63907041a90640a24d0f6c2b0b 21:25:VibrationExplosion 56:58:Vibration 75:79:VibrationExplosion 86:88:Vibration
+@skill:1090502/level:4/coin:1/text:0 49a745345f483e9a5648d58092468b554bd38cfa83a11f13b315454fd7e34322 1656791e38be41011b12c1252bc683922a173e10f8b2495b1335b15cc7614eca,3e10a9e4e26a05a9253b2e0745758a169d56c6c75a0dfb13a55134e3ff52b834,df45d9c110ce9bdbaf7364fa4a0d44f1d4af38638ae0c74f22c4644e960421b4 21:25:VibrationExplosion 56:58:Vibration 75:79:VibrationExplosion 86:88:Vibration
+    """.trimIndent()
     private val records = """
 @passive:1010101 5944cfdc1eadde8035182da5d32ac611e17e57f44478c16969baa601ce33009e 6c11882162ee253675d1837e75ff7c2c099ef3d526efa7b1811d38e62effa3ec,b2de5693b568c8a91c76e22e858b2b074f095ccaf96d8a4a70f7c994a931da53,f94e91b68b8aaa3bef5852e8f16574e675ee9d4c400c708e000f16ef443f3d19 22:26:AttackDmgUp
 @passive:1010721 083d41eaf6125372a829f52ab1f2e955d00973387566e4cdd510d1bb94ff1930 0bc17bb7d1d152711be1648569d3f0115bf2985338099ce0e430f0deb055143a,78da0c039fa70c5604a43dad09e57241633f4c6e000531618e0db0607d18161c,a58363a8468bba0b60d7cecfd8f9c8c542c7320f70e9211d4370a5d9e6b13163 35:37:Laceration

@@ -68,8 +68,34 @@ int main() {
         assert(proved_cached_skill(passive,"summary",raw+"!",paired,models).empty());
         assert(proved_cached_skill(passive,"desc",raw,paired,models).empty());
         assert(expected_live_original(passive,"desc",src,raw,models).empty());
-        assert(!limbus_legacy_keywords::status_model_field(scope,"summary"));
+        assert(!limbus_legacy_keywords::status_model_field("@skill:1060301/level:2","summary"));
         assert(!limbus_legacy_keywords::status_model_field("@passive:3051121","summary"));
+    }
+    {
+        const std::string coin="@skill:1090502/level:1/coin:1/text:0";
+        const auto key=coin+'\x1f'+"summary";
+        const std::string raw="matched short text";
+        const std::string source="same source [Vibration]";
+        const std::string linked="matched short [Vibration]";
+        models[key]=raw;
+        models["@legacy-skill-proof:"+key]=linked;
+        paired["@legacy-skill-cached:"+key+'\x1f'+raw]=linked;
+        paired["@legacy-skill-paired:"+key+'\x1f'+source]=linked;
+        assert(is_proved_live_skill(coin,"summary",linked,models));
+        assert(proved_skill_pair(coin,"summary",source,paired,models,true)==linked);
+        assert(expected_live_original(coin,"summary",source,raw,models)==linked);
+        assert(proved_cached_skill(coin,"summary",raw,paired,models)==linked);
+        assert(proved_cached_skill(coin,"desc",raw,paired,models).empty());
+        assert(proved_cached_skill(coin,"summary",raw+"!",paired,models).empty());
+        assert(proved_cached_skill(coin+"0","summary",raw,paired,models).empty());
+        assert(proved_skill_pair(coin,"summary",source+"!",paired,models,true).empty());
+        models[key]=raw+" newer release";
+        assert(proved_cached_skill(coin,"summary",raw,paired,models).empty());
+        for(const std::string foreign:{"@skill:1090502","@skill:1090502/level:1",
+                    "@skill:bad/level:1/coin:1/text:0","@skill:1090502/level:1/coin:1/text:0/extra",
+                    "@skill:1090502/level:1/coin:1000/text:0","@ego-gift:1090502"}) {
+            assert(!limbus_legacy_keywords::status_model_field(foreign,"summary"));
+        }
     }
     assert(proved_cached_skill(ego,"desc",egoRaw,paired,models).empty());
     const auto cachedKey="@legacy-skill-cached:"+egoKey+'\x1f'+egoRaw;

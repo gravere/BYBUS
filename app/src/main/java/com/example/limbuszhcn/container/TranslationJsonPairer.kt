@@ -41,8 +41,7 @@ internal object TranslationJsonPairer {
         val enriched = mutableListOf<Pair<TranslationIndexRecord, String>>()
         val capture: SkillMergeEvidence? = if (keywords == null || onEnrichedSkill == null) null else {
             val scopes = records.asSequence().filter { row ->
-                row.stableId?.let { id -> row.field == "desc" && (id.startsWith("@skill:") || id.startsWith("@passive:")) ||
-                    row.field == "summary" && id.startsWith("@passive:") } == true
+                KeywordModelScope.isPairedStatusField(row.stableId, row.field)
             }.groupingBy { it.stableId to it.field }.eachCount()
             val evidence: SkillMergeEvidence = { row, output ->
                 // A repeated scope is not proof that we identified one exact model leaf.

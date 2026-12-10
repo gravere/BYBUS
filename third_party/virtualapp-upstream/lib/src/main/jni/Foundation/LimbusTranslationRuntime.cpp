@@ -998,6 +998,10 @@ void *translate_managed_string(void *managed_text, const std::string &stable_id 
         if (hits == 1 || hits % 100 == 0) {
             LT_LOGI("Contextual translation hits=%llu", static_cast<unsigned long long>(hits));
         }
+    } else if (limbus_legacy_keywords::skill_coin_summary(context_id, context_field)) {
+        // Missing scoped summary evidence cannot borrow an unrelated glossary
+        // value or summary with equal text.
+        return managed_text;
     } else if (match != g_index.end()) {
         translated = match->second;
     } else {

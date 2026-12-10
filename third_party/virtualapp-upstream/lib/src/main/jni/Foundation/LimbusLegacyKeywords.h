@@ -20,9 +20,28 @@ inline bool status_model_scope(const std::string &id) {
     return id.size()==16 && id.compare(0,9,"@passive:")==0 &&
         (id[9]=='1'||id[9]=='2') && id.find_first_not_of("0123456789",9)==std::string::npos;
 }
+inline bool skill_coin_summary(const std::string &id, const char *field) {
+    if (!field || std::string_view(field) != "summary" || id.compare(0,7,"@skill:") != 0)
+        return false;
+    const std::string_view scope(id);
+    size_t pos=7;
+    auto digits=[&](size_t min,size_t max) {
+        const size_t start=pos;
+        while (pos<scope.size() && scope[pos]>='0' && scope[pos]<='9') ++pos;
+        return pos-start>=min && pos-start<=max;
+    };
+    auto field_key=[&](std::string_view key) {
+        if (scope.substr(pos,key.size())!=key) return false;
+        pos+=key.size();
+        return true;
+    };
+    return digits(5,12) && field_key("/level:") && digits(1,18) &&
+        field_key("/coin:") && digits(1,3) && field_key("/text:") &&
+        digits(1,3) && pos==scope.size();
+}
 inline bool status_model_field(const std::string &id, const char *field) {
     if (!field || !status_model_scope(id)) return false;
-    return std::string_view(field) == "desc" ||
+    return std::string_view(field) == "desc" || skill_coin_summary(id,field) ||
         (std::string_view(field) == "summary" && id.compare(0, 9, "@passive:") == 0);
 }
 // The live JVM pairer has already proved this exact enriched leaf against the

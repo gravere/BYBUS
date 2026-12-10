@@ -20,7 +20,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.outputStream
 import kotlin.io.path.writeText
 
-internal const val TRANSLATION_COMPILER_REVISION = "full-locales-37"
+internal const val TRANSLATION_COMPILER_REVISION = "full-locales-38"
 internal val SOURCE_TEXT_LOCALES = listOf("jp", "en", "kr")
 
 /**
@@ -139,20 +139,25 @@ internal class TranslationIndexCompiler {
             for (i in indices) if (kept == 0 || this[i] != this[kept - 1]) this[kept++] = this[i]
             subList(kept, size).clear()
         }
+        // A player skill summary is relative to its exact coin-description model.
+        // Neither a raw release summary nor its proved links belong in a global lookup.
+        val (skillSummaries, globalRecords) = sorted.partition {
+            KeywordModelScope.isSkillCoinSummary(it.stableId, it.field)
+        }
         val sourceNames = hashSetOf<String>()
         val unchangedSources = hashSetOf<String>()
         val translatedOutputs = hashSetOf<String>()
-        sorted.forEach {
+        globalRecords.forEach {
             sourceNames += it.source
             if (it.source == it.translation) unchangedSources += it.source else translatedOutputs += it.translation
         }
         // Visit contiguous source groups instead of retaining hundreds of thousands of lists.
         fun eachSource(action: (String, List<TranslationIndexRecord>) -> Unit) {
             var first = 0
-            while (first < sorted.size) {
+            while (first < globalRecords.size) {
                 var end = first + 1
-                while (end < sorted.size && sorted[end].source == sorted[first].source) end++
-                action(sorted[first].source, sorted.subList(first, end))
+                while (end < globalRecords.size && globalRecords[end].source == globalRecords[first].source) end++
+                action(globalRecords[first].source, globalRecords.subList(first, end))
                 first = end
             }
         }
@@ -176,7 +181,7 @@ internal class TranslationIndexCompiler {
             }
         }
         val termCandidates = mutableListOf<TermCandidate>()
-        sorted.forEach { record ->
+        globalRecords.forEach { record ->
             if (record.source == record.translation) return@forEach
             val priority = termSourcePriority(record.path)
             // A short UI value is not a glossary entry. For example, a mode's
@@ -242,9 +247,18 @@ internal class TranslationIndexCompiler {
                 }
             }
         }
+        skillSummaries.groupBy { row -> contextKey(row.stableId!!, row.field, row.source) }
+            .forEach { (key, rows) ->
+                val target = rows.map { it.translation }.distinct().singleOrNull()
+                if (key != null && target != null) contextual[key] = target
+            }
         // Scope synthesized syntax to the exact paired field. Plain lines may
         // recur in unrelated skills, so never feed this output to unique/terms.
-        val skillProofs = records.asSequence().filter(LegacySkillKeywordProof::hasScope)
+        val skillProofs = records.asSequence().filter {
+            // An unproved candidate with the same summary identity must be
+            // present in the consensus check rather than silently filtered out.
+            KeywordModelScope.isSkillCoinSummary(it.stableId, it.field) || LegacySkillKeywordProof.hasScope(it)
+        }
             .map { row -> row to LegacySkillKeywordProof.restore(row) }.toList()
         skillProofs.groupBy { (row,_) -> row.stableId?.let { contextKey(it,row.field,row.source) } }
             .forEach { (key, proofs) ->
