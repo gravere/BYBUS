@@ -45,3 +45,17 @@ Count. All three spans refer to the same canonical Vibration effect, not
 Tremor Burst. Preserve the threshold, shared increment, actors and
 punctuation; changed source or target text invalidates the recipe. No
 renderer, dispatch action or globally translated label is changed.
+
+Molar Office Yi Sang's combat and support passives and Molar Office Outis's
+combat passive describe triggering Tremor Burst on the enemy. Link that
+operation to VibrationExplosion, not Vibration, and retain the two existing
+DefenseDown applications and their distinct turn conditions. The same action
+is explicitly tagged in Yi Sang's English source and plain in the Japanese
+and Korean equivalents; Outis uses the identical named operation in all three.
+Molar Boatworks Fixer Sinclair's support passive instead increases Tremor
+Potency and links to Vibration. These are exact role-checked clauses, not an
+expansion of generic plaintext matching.
+Molar Boatworks Fixer Ishmael's combat passive keeps the existing Tremor
+condition and links the added Sinking Count. Her support passive links both
+the Tremor Count application condition and the added Sinking Count. The
+English wording and the original keyword tables distinguish these two effects.

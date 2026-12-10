@@ -10,6 +10,30 @@ class ReportedPassiveKeywordTest {
 
     @Test fun reportedPassiveLeavesKeepTheirTypedKeywordsAcrossResourceRoutes() {
         val cases = listOf(
+            Case(1080701, "攻击命中带有[Vibration]的单位时，对其施加1层沉沦 。", "攻击命中带有[Vibration]的单位时，对其施加1层[Sinking] 。", listOf(
+                "On Hit against a target that has [Vibration], inflict +1 Sinking Count",
+                "[Vibration]がある対象に攻撃的中時、[Sinking]回数が1増加",
+                "[Vibration]이 있는 대상에게 공격 적중 시 침잠 횟수 1 증가")),
+            Case(1080721, "体力上限最低的1名友方单位攻击正面命中时，令其通过硬币效果对目标施加震颤 层数时额外施加1层沉沦 。", "体力上限最低的1名友方单位攻击正面命中时，令其通过硬币效果对目标施加[Vibration] 层数时额外施加1层[Sinking] 。", listOf(
+                "When an ally that has the lowest Max HP hits with Heads Coins, they inflict +1 Sinking Count when inflicting Tremor Count on their target with Coin effects.",
+                "体力最大値が最も低い味方が攻撃的中時に表面が出た場合、コイン効果で振動 回数を敵に付与するときに沈潜 回数1を付与",
+                "최대 체력이 가장 낮은 아군이 공격 적중 시 앞면이 나온 경우, 코인 효과로 진동 횟수를 적에게 부여할 때 침잠 횟수 1 부여")),
+            Case(1010501, "使敌方单位震颤引爆 时，每前移4点混乱阈值，对其施加1层[DefenseDown](每名敌方单位，每回合最多5层)", "使敌方单位[VibrationExplosion] 时，每前移4点混乱阈值，对其施加1层[DefenseDown](每名敌方单位，每回合最多5层)", listOf(
+                "Upon triggering [VibrationExplosion] on an enemy, inflict 1 [DefenseDown] for every 4 Stagger Threshold raised (max 5 [DefenseDown] per enemy per turn)",
+                "敵へ振動爆発 時に与える混乱区間前進4につき、[DefenseDown]1を付与 (ターンごとに、敵1名につき最大5)",
+                "적에게 진동 폭발 시 입히는 흐트러짐 손상 4 당 [DefenseDown] 1 부여 (턴마다 적 1명당 최대 5)")),
+            Case(1010521, "体力上限最低的1名友方单位使敌方单位震颤引爆 时，每前移4点混乱阈值，下回合对其施加1层[DefenseDown](每名敌方单位，每个回合最多3层)", "体力上限最低的1名友方单位使敌方单位[VibrationExplosion] 时，每前移4点混乱阈值，下回合对其施加1层[DefenseDown](每名敌方单位，每个回合最多3层)", listOf(
+                "1 ally that has the lowest max HP: For every 4 Stagger Threshold raised by triggering [VibrationExplosion] on an enemy, inflict 1 [DefenseDown] next turn (max 3 [DefenseDown] per enemy per turn)",
+                "体力最大値が最も低い味方1名が敵へ振動爆発 時に与える混乱区間前進4につき、次のターンに[DefenseDown]1を付与(1ターン につき、敵1名あたり最大3)",
+                "최대 체력이 가장 낮은 아군 1명이 적에게 진동 폭발 시 입히는 흐트러짐 손상 4 당 다음 턴에 [DefenseDown] 1 부여 (턴마다 적 1명당 최대 3)")),
+            Case(1110501, "使敌方单位震颤引爆 时，对其造成混乱阈值前移量30%的怠惰伤害(最多20。向下取整)", "使敌方单位[VibrationExplosion] 时，对其造成混乱阈值前移量30%的怠惰伤害(最多20。向下取整)", listOf(
+                "Upon triggering Tremor Burst on an enemy, inflict 30% of Raised Stagger Threshold as Sloth damage (Max 20; rounded down)",
+                "敵に振動爆発 時、混乱区間前進量の30%だけ怠惰属性ダメージを与える(最大20, 小数点切り捨て)",
+                "적에게 진동 폭발 시 흐트러짐 손상의 30%만큼 나태 속성 피해를 입힘 (최대 20. 소수점 버림)")),
+            Case(1100721, "令体力上限最高的1名友方单位通过攻击技能的技能或硬币效果使目标增加的震颤 强度额外+1级。", "令体力上限最高的1名友方单位通过攻击技能的技能或硬币效果使目标增加的[Vibration] 强度额外+1级。", listOf(
+                "1 ally that has the most Max HP inflicts +1 Tremor with the effects of their Attack Skills/Coins",
+                "体力最大値が最も高い味方1名が、攻撃スキルのスキル・コイン効果で敵に付与する振動 +1",
+                "최대 체력이 가장 높은 아군 1명이 공격 스킬의 스킬, 코인 효과로 적에게 부여하는 진동 +1")),
             Case(1010101, "使仪表盘上位于自身之后的2名友方单位获得1层伤害强化 。", "使仪表盘上位于自身之后的2名友方单位获得1层[AttackDmgUp] 。", listOf(
                 "Apply 1 [AttackDmgUp] to 2 allies placed after this unit on the Dashboard",
                 "操作パネルにて、自分より後ろの味方2名にダメージ量増加 1を付与",
@@ -53,10 +77,16 @@ class ReportedPassiveKeywordTest {
                 assertEquals(sample.rich, LegacySkillKeywordProof.restore(row))
                 assertEquals(sample.rich, LegacySkillKeywordProof.proveLiveOriginal(scope, source, sample.raw))
                 assertEquals(sample.rich, LegacySkillKeywordProof.liveWitness(row.copy(source = sample.raw)))
+                val merged = requireNotNull(TranslationJsonPairer.merge(path, packet(source),
+                    packet(sample.raw), LegacyKeywordMarkup(emptyList())))
+                val mergedLeaf = JSONObject(merged).getJSONArray("dataList").getJSONObject(0)
+                assertEquals("$scope $locale", sample.rich, mergedLeaf.getString("desc"))
+                assertEquals(sample.raw, mergedLeaf.getString("summary"))
                 assertNull(CanonicalCachedKeywordProof.prove(row.copy(source = "$source\u0000"), true))
                 assertNull(CanonicalCachedKeywordProof.prove(row.copy(translation = sample.raw + "。"), false))
                 assertNull(CanonicalCachedKeywordProof.prove(row.copy(field = "summary"), false))
                 assertNull(CanonicalCachedKeywordProof.prove(row.copy(stableId = "@passive:1999999"), false))
+                assertNull(CanonicalCachedKeywordProof.prove(row.copy(stableId = "@skill:${sample.id}"), true))
                 assertTrue(LegacySkillKeywordProof.contradictsCachedWitness(row.copy(source = "$source!"), sample.rich))
                 rows.forEach(compiler::add)
             }

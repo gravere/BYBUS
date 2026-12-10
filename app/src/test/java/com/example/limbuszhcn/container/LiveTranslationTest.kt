@@ -172,7 +172,7 @@ class LiveTranslationTest {
         val descriptor = cache.resolve("translation-index/live-resources.json")
         val fonts = cache.resolve("translation-index/live-fonts.bin")
         val oldHash = fonts.sha256()
-        for (previous in listOf(19, 20, 21, 22, 23)) {
+        for (previous in listOf(19, 20, 21, 22, 23, 24)) {
             descriptor.writeText(JSONObject(descriptor.readText()).put("schema", previous).toString())
             assertEquals(previous, store.read()?.catalogueRevision)
             assertNotNull(store.open())
@@ -191,7 +191,7 @@ class LiveTranslationTest {
         assertEquals(10,store.read()?.catalogueRevision)
         assertNotNull(store.open())
         val rebuilt = prepare(names,skill)
-        assertEquals(24,rebuilt.read()?.catalogueRevision)
+        assertEquals(25,rebuilt.read()?.catalogueRevision)
         assertTrue(Files.readAllBytes(fonts).toString(Charsets.UTF_8)
             .contains("@legacy-skill-proof:@skill:2050111/level:3\u001fdesc"))
     }
