@@ -38,7 +38,10 @@ potency on critical hits, and repeated Tremor Count references. Laceration
 is not the same as Bleeding, even if their translated names coincide.
 AttackDmgUp is not a damage-type-specific or offense-level effect. An
 existing DefenseUp or Breath token stays distinct from a counter or added
-effect in the same sentence. Counter-only proof does not cover a mixed
-Count/Potency leaf such as Unstable Power Output, which is withheld from
-this recipe batch. No renderer, dispatch action or globally translated label
-is changed.
+effect in the same sentence. Counter-only proof does not cover mixed Count/Potency. For Unstable Power
+Output the full three-locale clause proves three distinct roles: self
+Tremor Count threshold, added enemy Tremor Potency, and added enemy Tremor
+Count. All three spans refer to the same canonical Vibration effect, not
+Tremor Burst. Preserve the threshold, shared increment, actors and
+punctuation; changed source or target text invalidates the recipe. No
+renderer, dispatch action or globally translated label is changed.

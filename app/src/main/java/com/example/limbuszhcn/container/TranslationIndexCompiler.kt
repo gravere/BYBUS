@@ -20,7 +20,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.outputStream
 import kotlin.io.path.writeText
 
-internal const val TRANSLATION_COMPILER_REVISION = "full-locales-39"
+internal const val TRANSLATION_COMPILER_REVISION = "full-locales-40"
 internal val SOURCE_TEXT_LOCALES = listOf("jp", "en", "kr")
 
 /**

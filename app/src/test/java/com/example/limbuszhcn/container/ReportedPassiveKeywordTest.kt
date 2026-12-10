@@ -26,6 +26,10 @@ class ReportedPassiveKeywordTest {
                 "On Crit, this unit inflicts +2 more [Laceration] Potency using its Skills (6 times per turn)",
                 "クリティカル的中時、スキルで付与する出血 威力+2(1ターンにつき最大6回)",
                 "크리티컬 적중 시 스킬로 부여하는 출혈 위력 +2 (턴 당 최대 6회)"), "Passives"),
+            Case(1100701, "攻击正面命中时，若自身的震颤 层数不低于10层，则通过硬币效果使敌方单位增加的震颤 强度与对敌方单位施加的震颤 层数额外+1", "攻击正面命中时，若自身的[Vibration] 层数不低于10层，则通过硬币效果使敌方单位增加的[Vibration] 强度与对敌方单位施加的[Vibration] 层数额外+1", listOf(
+                "On hit with Heads Coins at 10+ Tremor Count on self, Inflict +1 Tremor and Tremor Count with Coin effects.",
+                "自分の振動 回数が10以上のとき、攻撃的中時に表面が出た場合、コイン効果で敵に付与する振動 と振動 回数 +1",
+                "자신의 진동 횟수가 10 이상일 때 공격 적중 시 앞면이 나온 경우, 코인 효과로 적에게 부여하는 진동 과 진동 횟수 +1")),
             Case(1101001, "战斗开始时，使自身获得层数相当于自身震颤 层数的[DefenseUp](最多5层)", "战斗开始时，使自身获得层数相当于自身[Vibration] 层数的[DefenseUp](最多5层)", listOf(
                 "At Combat Start, gain [DefenseUp] equal to [Vibration] Count on self (max 5)",
                 "戦闘開始時、自分の[Vibration]回数だけ[DefenseUp]を得る(最大5)",
