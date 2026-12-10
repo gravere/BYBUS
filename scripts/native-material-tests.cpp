@@ -240,6 +240,8 @@ void prepare_numeric_counter_layout(void *, const std::string &) {}
 void prepare_tmp_line_spacing(void *) {}
 void prepare_skill_description_layout(void *) {}
 void prepare_card_title_soft_wrap(void *, void *) {}
+thread_local std::string g_ui_text_key;
+void *translate_mirror_confirm_caption(void *, void *source, const std::string &) { return source; }
 #include "runtime-prepare-text-under-test.inc"
 #include "runtime-font-refresh-under-test.inc"
 
