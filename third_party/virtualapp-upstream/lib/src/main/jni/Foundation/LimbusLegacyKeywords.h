@@ -7,6 +7,7 @@
 
 namespace limbus_legacy_keywords {
 constexpr std::size_t max_skill_proof_bytes = 1024;
+constexpr std::size_t max_fresh_status_proof_bytes = 2048;
 inline bool description(const char *field) {
     if(!field)return false;
     const std::string f(field);
@@ -40,7 +41,20 @@ inline bool skill_coin_summary(const std::string &id, const char *field) {
         digits(1,3) && pos==scope.size();
 }
 inline bool status_model_field(const std::string &id, const char *field) {
-    if (!field || !status_model_scope(id)) return false;
+    if (!field) return false;
+    if (id.compare(0, 10, "@ego-gift:") == 0) {
+        const std::string_view scope(id), name(field);
+        if (name != "desc" && name != "simpleDesc") return false;
+        auto digits=[](std::string_view value) {
+            return !value.empty() && value.size() <= 18 &&
+                value.find_first_not_of("0123456789") == std::string_view::npos;
+        };
+        const auto body=scope.substr(10);
+        const auto sep=body.find("/ability:");
+        return sep==std::string_view::npos ? digits(body) :
+            digits(body.substr(0,sep)) && digits(body.substr(sep+9));
+    }
+    if (!status_model_scope(id)) return false;
     return std::string_view(field) == "desc" || skill_coin_summary(id,field) ||
         (std::string_view(field) == "summary" && id.compare(0, 9, "@passive:") == 0);
 }
@@ -80,12 +94,30 @@ template<class Contexts, class Models>
 std::string proved_skill_pair(const std::string &id,const char *field,const std::string &source,
                               const Contexts &contexts,const Models &models,bool live) {
     if (!status_model_field(id,field) ||
-        id.size()>256 || source.empty() || source.size()>max_skill_proof_bytes) return {};
+        id.size()>256 || source.empty() || source.size()>max_fresh_status_proof_bytes) return {};
     const auto scope=id+'\x1f'+field;
     auto exact=contexts.find("@legacy-skill-paired:"+scope+'\x1f'+source);
-    if (exact==contexts.end() || exact->second.empty() || exact->second.size()>max_skill_proof_bytes) return {};
-    if (live && !is_proved_live_skill(id,field,std::string(exact->second),models)) return {};
+    if (exact==contexts.end() || exact->second.empty() || exact->second.size()>max_fresh_status_proof_bytes) return {};
+    if (source.size()>max_skill_proof_bytes || exact->second.size()>max_skill_proof_bytes ||
+        (live && !is_proved_live_skill(id,field,std::string(exact->second),models))) {
+        const auto proof=contexts.find("@status-pair-raw:"+scope+'\x1f'+source);
+        const auto raw=models.find(scope);
+        if (proof==contexts.end() || proof->second.empty() ||
+            proof->second.size()>max_fresh_status_proof_bytes || proof->second==exact->second ||
+            (live && (raw==models.end() || raw->second!=proof->second))) return {};
+    }
     return std::string(exact->second);
+}
+template<class Contexts, class Models>
+bool is_proved_indexed_status_output(const std::string &id,const char *field,const std::string &source,
+                                      const Contexts &contexts,const Models &models) {
+    if (!status_model_field(id,field) || id.size()>256 || source.empty() ||
+        source.size()>max_fresh_status_proof_bytes) return false;
+    const auto scope=id+'\x1f'+field;
+    const auto proof=contexts.find("@status-pair-output:"+scope+'\x1f'+source);
+    const auto raw=models.find(scope);
+    return proof!=contexts.end() && raw!=models.end() && !proof->second.empty() &&
+        proof->second.size()<=max_fresh_status_proof_bytes && proof->second!=source && raw->second==proof->second;
 }
 // A data model can receive the exact untranslated-by-BYBUS release wording
 // from an already translated resource. Trust only a compiled original pairing

@@ -838,8 +838,8 @@ bool is_fresh_live_skill_merge(const std::string &id, const char *field,
         !g_live_resource_hits.load(std::memory_order_relaxed) ||
         !limbus_legacy_keywords::status_model_field(id, field) || id.size() > 256 ||
         source.find('[') == std::string::npos ||
-        source.size() > limbus_legacy_keywords::max_skill_proof_bytes ||
-        model.empty() || model.size() > limbus_legacy_keywords::max_skill_proof_bytes || source == model) return false;
+        source.size() > limbus_legacy_keywords::max_fresh_status_proof_bytes ||
+        model.empty() || model.size() > limbus_legacy_keywords::max_fresh_status_proof_bytes || source == model) return false;
     LimbusResourceJniScope jni;
     if (!jni.valid()) return false;
     auto *env = jni.env;
@@ -930,7 +930,9 @@ void *translate_managed_string(void *managed_text, const std::string &stable_id 
         cached_skill_proved = !paired_skill.empty();
     }
     const bool current_live_witness = g_live_resources && model != g_model_fields.end() &&
-            limbus_legacy_keywords::is_proved_live_skill(context_id, context_field, source, g_model_fields);
+            (limbus_legacy_keywords::is_proved_live_skill(context_id, context_field, source, g_model_fields) ||
+             limbus_legacy_keywords::is_proved_indexed_status_output(context_id, context_field, source,
+                 g_contextual_index, g_model_fields));
     const bool fresh_skill_merge = paired_skill.empty() && !current_live_witness &&
             model != g_model_fields.end() && is_fresh_live_skill_merge(context_id, context_field, source, model->second);
     bool live_original_proved = false;

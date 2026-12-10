@@ -97,6 +97,28 @@ int main() {
             assert(!limbus_legacy_keywords::status_model_field(foreign,"summary"));
         }
     }
+    {
+        const std::string gift="@ego-gift:29195", raw="styled text", source="gain [Breath]";
+        const std::string linked="<style=\"upgradeHighlight\">2</style> [Breath]";
+        const auto key=gift+'\x1f'+"desc";
+        models[key]=raw;
+        paired["@legacy-skill-paired:"+key+'\x1f'+source]=linked;
+        assert(proved_skill_pair(gift,"desc",source,paired,models,false)==linked);
+        assert(proved_skill_pair(gift,"desc",source,paired,models,true).empty());
+        paired["@status-pair-raw:"+key+'\x1f'+source]=raw;
+        paired["@status-pair-output:"+key+'\x1f'+linked]=raw;
+        assert(proved_skill_pair(gift,"desc",source,paired,models,true)==linked);
+        assert(limbus_legacy_keywords::is_proved_indexed_status_output(gift,"desc",linked,paired,models));
+        assert(!limbus_legacy_keywords::is_proved_indexed_status_output(gift,"desc",raw,paired,models));
+        models[key]=raw+" updated";
+        assert(proved_skill_pair(gift,"desc",source,paired,models,true).empty());
+        assert(!limbus_legacy_keywords::is_proved_indexed_status_output(gift,"desc",linked,paired,models));
+        assert(proved_skill_pair(gift,"simpleDesc",source,paired,models,false).empty());
+        assert(proved_skill_pair("@ego-gift:29196","desc",source,paired,models,false).empty());
+        assert(limbus_legacy_keywords::status_model_field("@ego-gift:29195/ability:987","simpleDesc"));
+        assert(!limbus_legacy_keywords::status_model_field("@ego-gift:29195/ability:987/extra","simpleDesc"));
+        assert(!limbus_legacy_keywords::status_model_field(gift,"name"));
+    }
     assert(proved_cached_skill(ego,"desc",egoRaw,paired,models).empty());
     const auto cachedKey="@legacy-skill-cached:"+egoKey+'\x1f'+egoRaw;
     paired[cachedKey]=egoWitness;

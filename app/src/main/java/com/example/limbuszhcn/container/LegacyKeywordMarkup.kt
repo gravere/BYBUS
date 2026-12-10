@@ -16,6 +16,9 @@ internal class LegacyKeywordMarkup(records:List<TranslationIndexRecord>) {
     private val globalAliases by lazy {
         names.flatMap { (id, aliases) -> aliases.map { it to id } }.groupBy({ it.first }, { it.second })
     }
+    private val statusIds = records.asSequence().filter { it.field == "name" }
+        .mapNotNull { row -> row.stableId?.takeIf { it.startsWith("@buf:") }?.substringAfter(':') }
+        .toSet()
     private val aliasOverlaps=object:LinkedHashMap<String,List<String>>(32,.75f,true) {
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,List<String>>)=size>256
     }
@@ -29,7 +32,18 @@ internal class LegacyKeywordMarkup(records:List<TranslationIndexRecord>) {
 
     fun restoreLive(record:TranslationIndexRecord):String {
         val base = LegacySkillKeywordProof.restore(record) ?: restore(record).translation
-        return restoreCanonicalExplicit(record, base)
+        val canonical = restoreCanonicalExplicit(record, base)
+        return StatusLinkConservation.restore(record, canonical, names, globalAliases, statusIds, ::longerSuffixes)
+    }
+
+    /** Index fallback needs an exact witness, not just a difference caused by
+     * the historical unscoped keyword substitution. */
+    fun conservedPair(record: TranslationIndexRecord): String? =
+        StatusLinkConservation.restore(record, record.translation, names, globalAliases, statusIds, ::longerSuffixes)
+            .takeUnless { it == record.translation }
+
+    private fun longerSuffixes(alias: String): List<String> = aliasOverlaps.getOrPut(alias) {
+        globalAliases.keys.filter { it.length > alias.length && it.endsWith(alias) }
     }
 
     /** Source-bound and line-local. Existing styles/links are never rewritten. */
@@ -78,7 +92,7 @@ internal class LegacyKeywordMarkup(records:List<TranslationIndexRecord>) {
                 if (remaining<=0) continue
                 val aliases=names[id].orEmpty().filter { globalAliases[it]?.distinct() == listOf(id) }
                 val edits=aliases.flatMap { alias ->
-                    val overlaps=aliasOverlaps.getOrPut(alias) { globalAliases.keys.filter { it.length>alias.length && it.endsWith(alias) } }
+                    val overlaps=longerSuffixes(alias)
                     Regex(Regex.escape(alias)+"(?=[ \\t\\r\\n\\u00a0])").findAll(output).filter { match ->
                         // A shorter status cannot consume the suffix of a
                         // longer released status, even when its ID is absent.

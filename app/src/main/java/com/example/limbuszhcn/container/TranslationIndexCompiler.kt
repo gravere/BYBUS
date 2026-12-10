@@ -20,7 +20,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.outputStream
 import kotlin.io.path.writeText
 
-internal const val TRANSLATION_COMPILER_REVISION = "full-locales-38"
+internal const val TRANSLATION_COMPILER_REVISION = "full-locales-39"
 internal val SOURCE_TEXT_LOCALES = listOf("jp", "en", "kr")
 
 /**
@@ -257,14 +257,33 @@ internal class TranslationIndexCompiler {
         val skillProofs = records.asSequence().filter {
             // An unproved candidate with the same summary identity must be
             // present in the consensus check rather than silently filtered out.
-            KeywordModelScope.isSkillCoinSummary(it.stableId, it.field) || LegacySkillKeywordProof.hasScope(it)
+            KeywordModelScope.isPairedStatusField(it.stableId, it.field)
         }
-            .map { row -> row to LegacySkillKeywordProof.restore(row) }.toList()
+            .map { row -> row to (LegacySkillKeywordProof.restore(row) ?: legacyKeywords.conservedPair(row)) }.toList()
+        val pairedStatusOutputs = mutableMapOf<String, MutableSet<String>>()
         skillProofs.groupBy { (row,_) -> row.stableId?.let { contextKey(it,row.field,row.source) } }
             .forEach { (key, proofs) ->
                 val output = proofs.map { it.second }.distinct().singleOrNull()
-                if (key != null && output != null) contextual[LegacySkillKeywordProof.INDEX_PROOF_PREFIX + key] = output
+                if (key != null && output != null) {
+                    contextual[LegacySkillKeywordProof.INDEX_PROOF_PREFIX + key] = output
+                    // If the live loader sees the exact current original,
+                    // bind this indexed result to the *current* raw model
+                    // bytes; no global lookup or old cache can substitute.
+                    val raw = proofs.map { it.first.translation }.distinct().singleOrNull()
+                    if (raw != null && raw != output && proofs.all { (row, _) ->
+                        legacyKeywords.conservedPair(row) == output
+                    }) {
+                        contextual["@status-pair-raw:" + key] = raw
+                        val row = proofs.first().first
+                        contextKey(row.stableId, row.field, output)?.let {
+                            pairedStatusOutputs.getOrPut(it) { mutableSetOf() }.add(raw)
+                        }
+                    }
+                }
             }
+        pairedStatusOutputs.forEach { (key, rawTexts) ->
+            rawTexts.singleOrNull()?.let { contextual["@status-pair-output:" + key] = it }
+        }
         // Some typed display models receive the exact released wording after
         // an earlier translation. This is not a global Chinese substitution.
         skillProofs.groupBy { (row,_) -> row.stableId?.let { contextKey(it,row.field,row.translation) } }

@@ -284,8 +284,8 @@ internal class FreshSkillMerges(private val capacity: Int = 4096) {
         if (!KeywordModelScope.isPairedStatusField(scope, row.field) ||
             scope.length !in 1..256 || row.source == row.translation ||
             row.source == enriched || row.translation == enriched ||
-            row.translation.toByteArray(Charsets.UTF_8).size !in 1..1024 ||
-            enriched.toByteArray(Charsets.UTF_8).size !in 1..1024) return
+            row.translation.toByteArray(Charsets.UTF_8).size !in 1..KeywordModelScope.MAX_FRESH_BYTES ||
+            enriched.toByteArray(Charsets.UTF_8).size !in 1..KeywordModelScope.MAX_FRESH_BYTES) return
         val key = Key(scope, row.translation, row.field)
         val existing = results[key]
         if (!results.containsKey(key)) results[key] = enriched
