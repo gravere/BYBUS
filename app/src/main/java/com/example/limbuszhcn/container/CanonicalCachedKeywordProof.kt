@@ -4,7 +4,9 @@ import java.security.MessageDigest
 
 /**
  * Frozen evidence from the exact b506 EN/JP/KR and CN 2026120302 paired corpus.
- * These are only consensus additions by the canonical explicit-link parser.
+ * Includes explicit-link consensus and independently checked passive clauses.
+ * Passive 1010101/1010721 have explicit EN IDs; 1110521 repeats the same
+ * Tremor Count effect in EN/JP/KR and the battle keyword catalogue.
  * Each recipe is tied to the typed field, complete released bytes and all
  * observed original fingerprints; no localized word is treated as evidence.
  */
@@ -42,6 +44,9 @@ internal object CanonicalCachedKeywordProof {
         }.groupBy({ it.first }, { it.second })
     }
     private val records = """
+@passive:1010101 5944cfdc1eadde8035182da5d32ac611e17e57f44478c16969baa601ce33009e 6c11882162ee253675d1837e75ff7c2c099ef3d526efa7b1811d38e62effa3ec,b2de5693b568c8a91c76e22e858b2b074f095ccaf96d8a4a70f7c994a931da53,f94e91b68b8aaa3bef5852e8f16574e675ee9d4c400c708e000f16ef443f3d19 22:26:AttackDmgUp
+@passive:1010721 083d41eaf6125372a829f52ab1f2e955d00973387566e4cdd510d1bb94ff1930 0bc17bb7d1d152711be1648569d3f0115bf2985338099ce0e430f0deb055143a,78da0c039fa70c5604a43dad09e57241633f4c6e000531618e0db0607d18161c,a58363a8468bba0b60d7cecfd8f9c8c542c7320f70e9211d4370a5d9e6b13163 35:37:Laceration
+@passive:1110521 e5f2cf97b9fb98660f18196cf29ddb8422fd89755c17fa72ff6fd0077338267d 388d18ff4d3a6deb0c77639a3c6bf025ef2dad2fca31d7390025cf4bce8b91e4,696621048ebe661b65862849d60fab8458cda736194765e909a9c1ee98b9d592,92e8f0c42a9f0f355a80ff6f99f2cae73258cf2b0fd81eb48c0def3fc6b6acd6 1:3:Vibration 27:29:Vibration
 @passive:1040601 4f69d8839bbdd5dd362e1a8596263fae10ce71363b48b492ab93a6d76fc4c486 36e1a2597c724b457a8466f0c1e3ef13dbf7bd199b970ff6b903e45a1acb4a74,9caf4adf1b6ed236d99bf8dec6be3385a86fa34e52407ce00ebea36cc0930fe0,f18877e4d4042e03bc3de058bcd2e1394e7476fb2e7ae9049eef55b6e33fc214 10:13:Breath
 @passive:1040602 d169879b49fc85d9b0878bff54deb100e6b206d3818b8afa00b57f473cda9fd0 0d6aa15cb23c7b9b629ae51f647183714e0d607a385b32d67a5fd8c21dc8535c,b022476258c1d7718c57e9205217459bd8c9bb79b4b77238475129fef8b4db9c,f7da5101e2a5a88f4d9e43bf243c2853c8b44ba197a630fa0a4d65ee563d79f5 58:61:Breath
 @passive:1040611 e252a0b590f2a3af2f99dfad21337571e49949ca97854ba6729ae059d0f95250 532dabfea19dc681e5851853c6a8981a995d29308d39bd2202861112d2a419cc,63156209b9b9ece60c40e623d32f656400439502a9c28767f7fb1108bf97f4a5,cf25e5f084e5bb6aa4005daacbf87cda49b010cfb7c28879c9ab4b31e83e7cdf 33:36:Breath
