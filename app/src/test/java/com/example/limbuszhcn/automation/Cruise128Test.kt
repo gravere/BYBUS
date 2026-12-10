@@ -71,6 +71,25 @@ class Cruise128Test {
         assertNull(CruiseMirrorRewards.next(noReceipt,standard,step,4000))
     }
 
+    @Test fun englishCaptionNeitherBlocksRewardNorAuthorizesTerminateExploration() {
+        val s = reviewed()
+        val reward = reward()
+        val valid = frame(3746, 4000, reward, prompt())
+        val mixedLabels = valid.controls.map {
+            when (it.id) {
+                3 -> it.copy(labels = listOf("Confirm"))
+                4 -> it.copy(labels = listOf("取消"))
+                else -> it
+            }
+        }
+        val unrelated = frame(3746, 4000, reward, prompt().put("description", "要终止迷宫探索吗?"))
+            .copy(controls = mixedLabels)
+        assertNull(CruiseMirrorRewards.next(reviewed(), unrelated, step, 4000))
+        assertEquals("plan_mirror_receive", CruiseMirrorRewards.next(
+            s, valid.copy(controls = mixedLabels), step, 4000
+        )?.purpose)
+    }
+
     @Test fun duplicateNavigationDoesNotMarkConfirmationSubmitted() {
         val s=reviewed()
         s.put("planNavigation",JSONObject().put("scene","settlement").put("id",3).put("at",3900))
