@@ -3989,6 +3989,43 @@ void fit_fixed_tmp_label(void *instance, void *managed_text, const std::string &
     state.label_size.record(desired);
 }
 
+// The portrait picker's TMP may wrap inside an authored title line,
+// including after the game splits its upper/lower fields. Let that label's
+// existing auto-sizer fit each hard line instead. Change the wrapping mode
+// only at assignment, never while measuring or drawing the fitted card.
+void prepare_card_title_soft_wrap(void *instance, void *managed_text) {
+    if (!instance || g_inside_tmp_parse || !g_tmp_measuring_field || !g_field_get_value ||
+            !g_tmp_get_font || !g_tmp_font_asset ||
+            g_tmp_get_font(instance, g_tmp_get_font_info) != g_tmp_font_asset) return;
+    TmpComponentState state;
+    if (!find_tmp_component_state(instance, &state) ||
+            (!text_layout_owner(instance, g_card_title_owner) &&
+             !text_layout_owner(instance, g_card_upper_title_owner))) return;
+    bool measuring = true;
+    g_field_get_value(instance, g_tmp_measuring_field, &measuring);
+    if (measuring) return;
+    int32_t wrap = 0, overflow = -1;
+    if (!read_tmp_wrapping(instance, &wrap)) return;
+    bool automatic = false, han = false, plain = true;
+    const int32_t count = managed_text && g_string_length ? g_string_length(managed_text) : 0;
+    const auto *chars = count > 0 && count <= 128 && g_string_chars ? g_string_chars(managed_text) : nullptr;
+    for (int32_t i = 0; chars && i < count; ++i) {
+        const uint16_t c = chars[i];
+        han |= (c >= 0x3400 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff);
+        plain &= c != '<' && c != '>';
+    }
+    const bool fit_title = han && plain &&
+            invoke_bool_getter(g_tmp_get_auto_sizing_info, instance, &automatic) && automatic &&
+            invoke_int_getter(g_tmp_get_overflow_mode_info, instance, &overflow) &&
+            overflow >= 0 && overflow < 4;
+    if (!fit_title && !state.wrapping.active) return;
+    const int32_t original = state.wrapping.observe(wrap);
+    const int32_t desired = fit_title ? tmp_wrapping_mode(original, false) : original;
+    if (desired != wrap) write_tmp_wrapping(instance, desired);
+    state.wrapping.record(desired);
+    save_tmp_layout_state(instance, state);
+}
+
 void apply_translated_tmp_style(void *instance, void *managed_text,
                                 const TmpComponentState &previous) {
     if (g_fitting_fixed_label) return;
@@ -4072,8 +4109,11 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
     const bool title = !managed_flow && (text_layout_owner(instance, g_card_title_owner) ||
             text_layout_owner(instance, g_card_upper_title_owner));
     const bool body = tutorial || material_body || fitted || explicit_break || visible > 48 || rect.height > size * 1.8f || original_wrap;
-    if (has_wrap) {
-        const int32_t desired = (managed_flow || title) && !announcer_name ? original_mode : tmp_wrapping_mode(original_mode, !single && body);
+    // Card wrapping belongs to the assignment boundary; do not restore the
+    // original mode here during TMP's later render/measurement passes.
+    if (has_wrap && !title) {
+        const int32_t desired = managed_flow && !announcer_name ? original_mode :
+                tmp_wrapping_mode(original_mode, !single && body);
         if (current_wrap != desired) write_tmp_wrapping(instance, desired);
         state.wrapping.record(desired);
     }
@@ -4573,6 +4613,7 @@ void *prepare_tmp_text(void *instance, void *managed_text, bool restore_untransl
         }
     }
     refresh_localized_layout(instance, replacement);
+    prepare_card_title_soft_wrap(instance, replacement);
     prepare_tmp_line_spacing(instance);
     prepare_skill_description_layout(instance);
     return replacement;

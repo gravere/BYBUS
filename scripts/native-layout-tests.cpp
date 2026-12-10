@@ -596,6 +596,52 @@ int main() {
         // Recycling for a short identity keeps the game's new line spacing.
         c->values[Spacing]=-5;apply(*c,"LCB\n罪人");assert(c->values[Spacing]==-5);
     }
+    // Actual b509 phone: despite the authored newline, the fitted portrait
+    // picker soft-wrapped the second row inside its rank. Allow auto-size to
+    // fit that row whole, even when the presenter passes the row separately.
+    const auto split_title = codec.from_bytes("瓦吉特 先锋三队 队长");
+    auto prepared_title = split_title;
+    auto latin_title = codec.from_bytes("LCA");
+    for (auto *c : {&title, &upper}) {
+        c->rect = {240, 0}; // a game ContentSizeFitter has not measured yet
+        c->values[AutoSize] = 1;
+        c->values[Overflow] = 0;
+        for (int original : {1, 2}) {
+            c->tmp.wrapping = {};
+            c->values[Wrap] = original; c->writes.clear();
+            c->measuring = true;
+            prepare_card_title_soft_wrap(c, &prepared_title);
+            c->measuring = false;
+            g_inside_tmp_parse = true;
+            prepare_card_title_soft_wrap(c, &prepared_title);
+            g_inside_tmp_parse = false;
+            assert(c->writes.empty());
+            prepare_card_title_soft_wrap(c, &prepared_title);
+            assert(c->values[Wrap] == (original == 1 ? 0 : 3));
+            assert(c->writes == std::vector<int>{Wrap});
+            prepare_card_title_soft_wrap(c, &prepared_title);
+            c->rect.height = 75;
+            apply_translated_tmp_style(c, &prepared_title, c->tmp);
+            assert(c->writes == std::vector<int>{Wrap}); // no render feedback
+            assert(prepared_title == split_title);
+            prepare_card_title_soft_wrap(c, &latin_title);
+            assert(c->values[Wrap] == original);
+            assert((c->writes == std::vector<int>{Wrap, Wrap}));
+            c->rect.height = 0;
+        }
+        c->values[Wrap] = 1; c->values[AutoSize] = 0; c->writes.clear();
+        prepare_card_title_soft_wrap(c, &prepared_title);
+        c->values[AutoSize] = 1; c->values[Overflow] = 5;
+        prepare_card_title_soft_wrap(c, &prepared_title);
+        assert(c->writes.empty()); // fixed-size or managed-flow titles are untouched
+        c->values[Overflow] = 0;
+        c->values[Wrap] = 0;
+    }
+    Control unrelated_card;
+    unrelated_card.card_owner = &title_owner;
+    unrelated_card.values[Wrap] = 1;
+    prepare_card_title_soft_wrap(&unrelated_card, &prepared_title);
+    assert(unrelated_card.writes.empty());
     title.values[Spacing]=4;title.values[Size]=30;title.values[Base]=30;
     for(const auto *name:{"黎明事务所\n收尾人","高级定制::\n黑派\n品牌经理","<line-height=110%>保留\n原排版", "<LINE-HEIGHT=110%>保留\n原排版"}) {
         auto value=codec.from_bytes(name);
