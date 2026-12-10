@@ -1,0 +1,35 @@
+package com.lody.virtual.client.stub;
+
+/** Presentation only: a completed page may still be an error page. Never controls navigation. */
+final class LimbusApplePageFeedback {
+    enum Failure {
+        NONE,
+        PAGE_LOAD,
+        HTTP,
+        RENDERER
+    }
+
+    private Failure failure;
+
+    LimbusApplePageFeedback(String savedFailure) {
+        try {
+            failure = savedFailure == null ? Failure.NONE : Failure.valueOf(savedFailure);
+        } catch (IllegalArgumentException unknown) {
+            failure = Failure.NONE;
+        }
+    }
+
+    boolean canShowPageHost() {
+        return failure == Failure.NONE;
+    }
+
+    Failure failure() {
+        return failure;
+    }
+
+    void fail(Failure next) {
+        if (next != Failure.NONE && (failure == Failure.NONE || next == Failure.RENDERER)) {
+            failure = next;
+        }
+    }
+}

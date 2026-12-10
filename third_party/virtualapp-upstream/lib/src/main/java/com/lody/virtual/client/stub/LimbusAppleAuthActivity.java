@@ -31,6 +31,7 @@ public final class LimbusAppleAuthActivity extends Activity {
     private String event, initialHost;
     private boolean delivered;
     private LimbusAppleNavigation navigation;
+    private LimbusApplePageFeedback pageFeedback;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -41,6 +42,7 @@ public final class LimbusAppleAuthActivity extends Activity {
         navigation = new LimbusAppleNavigation(initialHost);
         delivered = saved != null && saved.getBoolean("resultDelivered", false);
         if (delivered) { finish(); return; }
+        pageFeedback = new LimbusApplePageFeedback(saved == null ? null : saved.getString("pageFailure"));
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.rgb(248, 248, 242));
@@ -56,6 +58,7 @@ public final class LimbusAppleAuthActivity extends Activity {
         header.addView(back);
         status = new TextView(this);
         status.setText("Apple 账号登录"); status.setTextSize(16);
+        showPageFailure();
         status.setTextColor(Color.rgb(31, 67, 56));
         header.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(header);
@@ -95,21 +98,21 @@ public final class LimbusAppleAuthActivity extends Activity {
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, String target) { return navigate(view, target); }
             @Override public void onPageFinished(WebView view, String target) {
-                if (!delivered && LimbusAppleAuthPolicy.navigation(target, initialHost))
+                if (!delivered && pageFeedback.canShowPageHost() && LimbusAppleAuthPolicy.navigation(target, initialHost))
                     status.setText("Apple 账号登录 · " + Uri.parse(target).getHost());
             }
             @Override public void onPageStarted(WebView view, String target, android.graphics.Bitmap icon) {
                 navigation.requested(target);
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) status.setText("登录页面未能加载，请返回后重试");
+                if (request.isForMainFrame()) pageFailed(LimbusApplePageFeedback.Failure.PAGE_LOAD);
             }
             @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, android.webkit.WebResourceResponse response) {
-                if (request.isForMainFrame()) status.setText("登录服务暂时不可用，请返回后重试");
+                if (request.isForMainFrame()) pageFailed(LimbusApplePageFeedback.Failure.HTTP);
             }
             @Override public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
                 root.removeView(view); view.destroy(); browser = null;
-                status.setText("登录窗口已关闭，请返回后重试"); return true;
+                pageFailed(LimbusApplePageFeedback.Failure.RENDERER); return true;
             }
         });
         root.addView(browser, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -157,8 +160,23 @@ public final class LimbusAppleAuthActivity extends Activity {
         return true;
     }
 
+    private void pageFailed(LimbusApplePageFeedback.Failure failure) {
+        pageFeedback.fail(failure);
+        showPageFailure();
+    }
+
+    private void showPageFailure() {
+        switch (pageFeedback.failure()) {
+            case PAGE_LOAD: status.setText("登录页未能加载，请返回后重试"); break;
+            case HTTP: status.setText("登录服务暂时不可用，请返回后重试"); break;
+            case RENDERER: status.setText("登录窗口已关闭，请返回后重试"); break;
+            default: break;
+        }
+    }
+
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean("resultDelivered", delivered);
+        if (pageFeedback != null) state.putString("pageFailure", pageFeedback.failure().name());
         if (browser != null) browser.saveState(state);
         super.onSaveInstanceState(state);
     }
