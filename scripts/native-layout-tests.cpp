@@ -606,6 +606,29 @@ int main() {
     auto collapsed=codec.from_bytes("黎明事务所 收尾人");
     auto *restored=static_cast<std::u16string *>(apply_tmp_component_layout_markup(&title,&collapsed));
     assert(codec.to_bytes(*restored)=="黎明事务所\n收尾人");
+    // b506 Personalities.title #11114. The former 8.4-em heuristic
+    // inserted a third line inside the authored organization/rank line.
+    const std::string authored = "LCA\n瓦吉特 先锋三队 队长";
+    const std::string flattened = "LCA 瓦吉特 先锋三队 队长";
+    g_package_line_breaks[flattened] = authored;
+    for (auto *c : {&title, &upper}) {
+        for (float width : {160.f, 240.f, 350.f}) {
+            c->rect.width = width;
+            auto original = codec.from_bytes(authored);
+            assert(apply_tmp_component_layout_markup(c, &original) == &original);
+            auto flat = codec.from_bytes(flattened);
+            auto *once = static_cast<std::u16string *>(apply_tmp_component_layout_markup(c, &flat));
+            assert(codec.to_bytes(*once) == authored);
+            assert(apply_tmp_component_layout_markup(c, once) == once);
+            // A pre-split field must not invent or migrate separators.
+            auto lower = codec.from_bytes("瓦吉特 先锋三队 队长");
+            assert(apply_tmp_component_layout_markup(c, &lower) == &lower);
+        }
+        for (const auto *other : {"夜锥组\n队长", "流浪乐队\n老大", "脑叶公司E.G.O::\n泪锋之剑"}) {
+            auto value = codec.from_bytes(other);
+            assert(apply_tmp_component_layout_markup(c, &value) == &value);
+        }
+    }
     title.name="ordinary";title.card_owner=nullptr;apply(title,"中文正文");assert(title.values[Spacing]==4);
     assert(apply_tmp_component_layout_markup(&title,&collapsed)==&collapsed);
     for(int mode:{0,1,2,3,4,5,6}) {

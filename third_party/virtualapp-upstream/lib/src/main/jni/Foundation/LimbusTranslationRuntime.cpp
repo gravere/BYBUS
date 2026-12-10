@@ -724,112 +724,6 @@ std::string apply_dante_line_height(const std::string &translation) {
     return output;
 }
 
-float personality_title_character_width(uint32_t codepoint) {
-    // 拉丁字母、数字与标点在当前中文字体中的实际宽度明显小于一个汉字；
-    // 用近似字宽而不是字节数计算，避免把 LCA、E.G.O 等缩写过度拆行。
-    if (codepoint == ' ') return 0.35f;
-    if (codepoint <= 0x7f) return 0.55f;
-    return 1.0f;
-}
-
-std::vector<std::string> split_utf8_codepoints(const std::string &text) {
-    std::vector<std::string> codepoints;
-    for (size_t offset = 0; offset < text.size();) {
-        unsigned char lead = static_cast<unsigned char>(text[offset]);
-        size_t length = 1;
-        if ((lead & 0xe0) == 0xc0) length = 2;
-        else if ((lead & 0xf0) == 0xe0) length = 3;
-        else if ((lead & 0xf8) == 0xf0) length = 4;
-        if (offset + length > text.size()) length = 1;
-        codepoints.emplace_back(text.substr(offset, length));
-        offset += length;
-    }
-    return codepoints;
-}
-
-uint32_t first_utf8_codepoint(const std::string &text) {
-    if (text.empty()) return 0;
-    const unsigned char *bytes = reinterpret_cast<const unsigned char *>(text.data());
-    if ((bytes[0] & 0x80) == 0) return bytes[0];
-    if ((bytes[0] & 0xe0) == 0xc0 && text.size() >= 2) {
-        return ((bytes[0] & 0x1f) << 6) | (bytes[1] & 0x3f);
-    }
-    if ((bytes[0] & 0xf0) == 0xe0 && text.size() >= 3) {
-        return ((bytes[0] & 0x0f) << 12) | ((bytes[1] & 0x3f) << 6) |
-               (bytes[2] & 0x3f);
-    }
-    if ((bytes[0] & 0xf8) == 0xf0 && text.size() >= 4) {
-        return ((bytes[0] & 0x07) << 18) | ((bytes[1] & 0x3f) << 12) |
-               ((bytes[2] & 0x3f) << 6) | (bytes[3] & 0x3f);
-    }
-    return bytes[0];
-}
-
-std::vector<std::string> wrap_personality_title_line(const std::string &line,
-                                                     float maximum_width) {
-    float total_width = 0.0f;
-    for (const std::string &codepoint : split_utf8_codepoints(line)) {
-        total_width += personality_title_character_width(first_utf8_codepoint(codepoint));
-    }
-    // 汉化包分行拥有最高优先级：未超宽的原始行原样保留；超宽但没有空格的行
-    // 也不按汉字硬拆，避免运行时自行改变译者确定的名称结构。
-    if (total_width <= maximum_width || line.find(' ') == std::string::npos) {
-        return {line};
-    }
-    std::vector<std::string> result;
-    std::vector<std::string> codepoints = split_utf8_codepoints(line);
-    size_t start = 0;
-    while (start < codepoints.size()) {
-        float width = 0.0f;
-        size_t end = start;
-        size_t last_space = std::string::npos;
-        while (end < codepoints.size()) {
-            uint32_t codepoint = first_utf8_codepoint(codepoints[end]);
-            float next_width = personality_title_character_width(codepoint);
-            if (end > start && width + next_width > maximum_width) break;
-            width += next_width;
-            if (codepoint == ' ') last_space = end;
-            ++end;
-        }
-        if (end < codepoints.size() && last_space != std::string::npos && last_space > start) {
-            end = last_space;
-        } else if (end < codepoints.size()) {
-            // 当前剩余片段找不到可用空格时保留整段，不在汉字中间制造新换行。
-            end = codepoints.size();
-        }
-        std::string wrapped;
-        for (size_t index = start; index < end; ++index) wrapped += codepoints[index];
-        while (!wrapped.empty() && wrapped.back() == ' ') wrapped.pop_back();
-        if (!wrapped.empty()) result.push_back(wrapped);
-        start = end;
-        while (start < codepoints.size() && codepoints[start] == " ") ++start;
-    }
-    if (result.empty()) result.push_back(line);
-    return result;
-}
-
-std::string reflow_personality_title(const std::string &text, size_t *line_count) {
-    std::vector<std::string> lines;
-    size_t start = 0;
-    while (start <= text.size()) {
-        size_t end = text.find('\n', start);
-        std::string line = text.substr(start, end == std::string::npos ?
-                std::string::npos : end - start);
-        // 230 宽、35 字号的人格卡可稳定容纳约 8.4 个等宽汉字；优先在包内空格处断行。
-        std::vector<std::string> wrapped = wrap_personality_title_line(line, 8.4f);
-        lines.insert(lines.end(), wrapped.begin(), wrapped.end());
-        if (end == std::string::npos) break;
-        start = end + 1;
-    }
-    if (line_count != nullptr) *line_count = lines.size();
-    std::string output;
-    for (size_t index = 0; index < lines.size(); ++index) {
-        if (index > 0) output.push_back('\n');
-        output += lines[index];
-    }
-    return output;
-}
-
 bool ensure_tmp_font();
 
 bool is_fresh_live_skill_merge(const std::string &id, const char *field,
@@ -4234,25 +4128,17 @@ void *apply_tmp_component_layout_markup(void *instance, void *managed_text) {
         return retained ? replacement : managed_text;
     }
     if (markup.find("<line-height=") != std::string::npos) return managed_text;
-    std::string component_name = read_unity_object_name(instance);
     if (!text_layout_owner(instance, g_card_title_owner) && !text_layout_owner(instance, g_card_upper_title_owner)) {
         return managed_text;
     }
-    const std::string original_text = text;
-    // 某些页面会把包内换行压成空格或直接去掉。通过当前汉化包自动生成的兼容索引
-    // 恢复原始分行，确保任意人格标题都遵循包内排版，而不是只修复已知个例。
-    auto package_layout = g_package_line_breaks.find(text);
-    if (package_layout != g_package_line_breaks.end()) {
-        text = package_layout->second;
-    }
-    if (text.find('\n') == std::string::npos) {
-        return managed_text;
-    }
-    // Preserve the package's line breaks without inflating the font's native baseline distance.
-    // A 150% rich-text override made compact roster cards much looser than the same identity elsewhere.
-    size_t line_count = 0;
-    std::string formatted = reflow_personality_title(text, &line_count);
-    if (formatted == original_text) return managed_text;
+    // A title may already carry its authored breaks, or the presenter may
+    // have passed a flattened variant. Restore only the exact package form.
+    // Never add character-count breaks: both TMP fields have their own
+    // measured width and auto-sizing, including when reused in a new card.
+    if (text.find('\n') != std::string::npos) return managed_text;
+    const auto package_layout = g_package_line_breaks.find(text);
+    if (package_layout == g_package_line_breaks.end()) return managed_text;
+    const std::string &formatted = package_layout->second;
     void *replacement = new_managed_string(formatted);
     if (replacement == nullptr) return managed_text;
     pthread_mutex_lock(&g_font_state_lock);
