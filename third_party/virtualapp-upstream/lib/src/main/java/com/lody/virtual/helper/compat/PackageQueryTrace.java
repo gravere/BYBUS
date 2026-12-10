@@ -49,6 +49,8 @@ public final class PackageQueryTrace {
         if (stack == null) return "unknown";
         boolean seenVolumeList = false;
         String builder = null;
+        boolean seenExternalRoots = false;
+        String staticQuery = null;
         int end = Math.min(stack.length, 24);
         for (int i = 0; i < end; i++) {
             StackTraceElement frame = stack[i];
@@ -61,6 +63,16 @@ public final class PackageQueryTrace {
             }
             if (!seenVolumeList) continue;
             if ("android.os.Environment".equals(owner) || "android.os.Environment$UserEnvironment".equals(owner)) {
+                if ("android.os.Environment$UserEnvironment".equals(owner) && "getExternalDirs".equals(method)) {
+                    seenExternalRoots = true;
+                } else if (seenExternalRoots && "android.os.Environment".equals(owner)) {
+                    String query = "getExternalStorageDirectory".equals(method) ? "environment_storage_directory"
+                            : "getExternalStorageState".equals(method) ? "environment_storage_state" : null;
+                    if (query != null) {
+                        if (staticQuery != null && !staticQuery.equals(query)) return "unknown";
+                        staticQuery = query;
+                    }
+                }
                 String next = volumeBuilder(method);
                 if (next != null) {
                     if (builder != null && !builder.equals(next)) return "unknown";
@@ -78,7 +90,9 @@ public final class PackageQueryTrace {
                 return contextPath.equals(builder) ? "context_" + contextPath : "unknown";
             }
         }
-        return builder != null && stack.length <= end ? "environment_no_context_frame" : "unknown";
+        if (stack.length > end) return "unknown";
+        if (builder != null) return staticQuery == null ? "environment_no_context_frame" : "unknown";
+        return staticQuery == null ? "unknown" : staticQuery;
     }
 
     private static String volumeBuilder(String method) {

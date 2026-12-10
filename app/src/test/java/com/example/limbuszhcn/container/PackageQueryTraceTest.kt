@@ -67,6 +67,24 @@ class PackageQueryTraceTest {
         )))
     }
 
+    @Test fun classifiesDirectExternalRootAndStateOnlyForCompleteOrderedAospStacks() {
+        fun frame(owner: String, method: String) = StackTraceElement(owner, method, "private/path", 1)
+        val volume = frame("android.os.storage.StorageManager", "getVolumeList")
+        val roots = frame("android.os.Environment\$UserEnvironment", "getExternalDirs")
+        val directory = frame("android.os.Environment", "getExternalStorageDirectory")
+        val state = frame("android.os.Environment", "getExternalStorageState")
+        val unrelated = frame("private.Environment", "getExternalStorageState")
+        assertEquals("environment_storage_directory", PackageQueryTrace.classifyVolumeDirectoryPath(arrayOf(volume, roots, directory)))
+        assertEquals("environment_storage_state", PackageQueryTrace.classifyVolumeDirectoryPath(arrayOf(volume, roots, state)))
+        assertEquals("unknown", PackageQueryTrace.classifyVolumeDirectoryPath(arrayOf(volume, state)))
+        assertEquals("unknown", PackageQueryTrace.classifyVolumeDirectoryPath(arrayOf(volume, state, roots)))
+        assertEquals("unknown", PackageQueryTrace.classifyVolumeDirectoryPath(arrayOf(volume, roots, unrelated)))
+        assertEquals("unknown", PackageQueryTrace.classifyVolumeDirectoryPath(arrayOf(volume, roots, state, directory)))
+        assertEquals("unknown", PackageQueryTrace.classifyVolumeDirectoryPath(Array(25) {
+            when (it) { 0 -> volume; 1 -> roots; 2 -> state; else -> unrelated }
+        }))
+    }
+
     @Test fun failedComponentWritesAreRetainedWithoutArguments() {
         val trace = PackageQueryTrace()
         val event = trace.begin("setComponentEnabledSetting", true, 0)!!
