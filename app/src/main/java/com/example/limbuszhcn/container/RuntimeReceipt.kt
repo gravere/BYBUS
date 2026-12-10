@@ -204,26 +204,37 @@ internal class RuntimeReceipt(private val indexRoot: Path) {
             "hooks_failed" -> "加载失败"
             else -> "尚未收到确认"
         }
-        val alert = currentSafetyAlert()
+        fun sameAttemptAlert(): Properties? = currentSafetyAlert()
+            ?.takeIf { it.getProperty("request") == request && currentRequest() == request }
+        var alert = sameAttemptAlert()
         val pid = receipt?.getProperty("pid")?.toIntOrNull()
         // Keep the legacy early-exit window for old, unidentified slot records.
         // New GAME_BOUND checkpoints identify an actual game process, including late battle exits.
         val launchCode = launchVersion(request)
-        val exit = if (alert == null && time != null && pid != null && pid > 0) {
-            findExit?.invoke(pid)?.takeIf {
+        var checkedExit = false
+        val exit = if (alert == null && time != null && pid != null && pid > 0 && findExit != null) {
+            checkedExit = true
+            findExit(pid)?.takeIf {
                 it.pid == pid && it.timestamp >= time &&
                     (launchCode == null || it.versionCode == null || launchCode == it.versionCode) &&
                     (it.gameCheckpoint || it.timestamp - time <= 30_000L)
             }
         } else null
+        // The game can record its own alert while the host queries Android exit history.
+        // Keep precedence within this display sample without borrowing another attempt's alert.
+        if (exit != null && !matchesRuntime(request, exit.pid)) return status()
+        if (checkedExit) alert = sameAttemptAlert()
+        var checkedExitCodes = false
         val codes = if (alert == null && pid != null && pid > 0 && time != null) {
             savedExitCodes(request, pid).ifEmpty {
                 if (exit != null && readGameExitCodes != null && System.currentTimeMillis() - exit.timestamp in 0..300_000L) {
+                    checkedExitCodes = true
                     saveExitCodes(request, pid, readGameExitCodes(pid, maxOf(time, exit.timestamp - 60_000L), exit.timestamp))
                 } else ""
             }
         } else ""
         if (exit != null && !matchesRuntime(request, exit.pid)) return status()
+        if (checkedExitCodes) alert = sameAttemptAlert()
         val issue = alert?.let(::safetyMessage)
             ?: codes.takeIf { it.isNotEmpty() }?.let { "游戏报告了退出错误码 ${it.replace(",", "、")}。" }
             ?: exit?.detail
