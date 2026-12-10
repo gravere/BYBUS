@@ -41,6 +41,56 @@ public final class PackageQueryTrace {
         return "unclassified";
     }
 
+    /**
+     * Distinguish framework context access from Environment-only evidence.
+     * A cropped stack is never evidence that the ContextImpl caller is absent.
+     */
+    public static String classifyVolumeDirectoryPath(StackTraceElement[] stack) {
+        if (stack == null) return "unknown";
+        boolean seenVolumeList = false;
+        String builder = null;
+        int end = Math.min(stack.length, 24);
+        for (int i = 0; i < end; i++) {
+            StackTraceElement frame = stack[i];
+            if (frame == null) continue;
+            String owner = frame.getClassName();
+            String method = frame.getMethodName();
+            if ("android.os.storage.StorageManager".equals(owner) && "getVolumeList".equals(method)) {
+                seenVolumeList = true;
+                continue;
+            }
+            if (!seenVolumeList) continue;
+            if ("android.os.Environment".equals(owner) || "android.os.Environment$UserEnvironment".equals(owner)) {
+                String next = volumeBuilder(method);
+                if (next != null) {
+                    if (builder != null && !builder.equals(next)) return "unknown";
+                    builder = next;
+                }
+            } else if ("android.app.ContextImpl".equals(owner)) {
+                String contextPath;
+                switch (method) {
+                    case "getExternalFilesDirs": contextPath = "files"; break;
+                    case "getExternalCacheDirs": contextPath = "cache"; break;
+                    case "getObbDirs": contextPath = "obb"; break;
+                    case "getExternalMediaDirs": contextPath = "media"; break;
+                    default: continue;
+                }
+                return contextPath.equals(builder) ? "context_" + contextPath : "unknown";
+            }
+        }
+        return builder != null && stack.length <= end ? "environment_no_context_frame" : "unknown";
+    }
+
+    private static String volumeBuilder(String method) {
+        switch (method) {
+            case "buildExternalStorageAppFilesDirs": return "files";
+            case "buildExternalStorageAppCacheDirs": return "cache";
+            case "buildExternalStorageAppObbDirs": return "obb";
+            case "buildExternalStorageAppMediaDirs": return "media";
+            default: return null;
+        }
+    }
+
     public enum UidBranch {
         OWN("own"), HOST("host"), VIRTUAL("virtual"), VISIBLE("visible"), DEFAULT("default");
         private final String label;

@@ -78,8 +78,12 @@ public final class PackageManagerStub extends MethodInvocationProxy<MethodInvoca
                     // This is an observation only. The ordinary missing UID is still returned
                     // unmodified, even for Framework storage queries and even if logging fails.
                     if (target != null && target.equals(host)) {
-                        sample += " caller=" + PackageQueryTrace.classifyLauncherUidCaller(
-                                Thread.currentThread().getStackTrace());
+                        StackTraceElement[] stack = Thread.currentThread().getStackTrace();
+                        String caller = PackageQueryTrace.classifyLauncherUidCaller(stack);
+                        sample += " caller=" + caller;
+                        if ("framework_volume_list".equals(caller)) {
+                            sample += " storagePath=" + PackageQueryTrace.classifyVolumeDirectoryPath(stack);
+                        }
                     }
                     VirtualCore.getConfig().onLimbusPackageQueries(sample);
                 }

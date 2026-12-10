@@ -34,6 +34,39 @@ class PackageQueryTraceTest {
         assertEquals("unclassified", PackageQueryTrace.classifyLauncherUidCaller(null))
     }
 
+    @Test fun volumeDirectoryPathRequiresAnOrderedMatchingFrameworkRoute() {
+        fun frame(owner: String, method: String) = StackTraceElement(owner, method, "private/path", 1)
+        val volume = frame("android.os.storage.StorageManager", "getVolumeList")
+        val unrelated = frame("developer.private.Name", "doSomething")
+        val routes = listOf(
+            Triple("Files", "getExternalFilesDirs", "files"),
+            Triple("Cache", "getExternalCacheDirs", "cache"),
+            Triple("Obb", "getObbDirs", "obb"),
+            Triple("Media", "getExternalMediaDirs", "media")
+        )
+        for ((name, contextMethod, expected) in routes) {
+            val env = frame("android.os.Environment", "buildExternalStorageApp${name}Dirs")
+            val userEnv = frame("android.os.Environment\$UserEnvironment", "buildExternalStorageApp${name}Dirs")
+            val context = frame("android.app.ContextImpl", contextMethod)
+            assertEquals("context_$expected", PackageQueryTrace.classifyVolumeDirectoryPath(arrayOf(unrelated, volume, userEnv, env, context)))
+            assertEquals("environment_no_context_frame", PackageQueryTrace.classifyVolumeDirectoryPath(arrayOf(volume, env, unrelated)))
+            assertEquals("unknown", PackageQueryTrace.classifyVolumeDirectoryPath(arrayOf(env, volume, context)))
+            assertEquals("unknown", PackageQueryTrace.classifyVolumeDirectoryPath(arrayOf(volume, context, env)))
+            assertEquals("unknown", PackageQueryTrace.classifyVolumeDirectoryPath(arrayOf(
+                volume, frame("developer.private.Environment", "buildExternalStorageApp${name}Dirs"), context
+            )))
+            assertEquals("unknown", PackageQueryTrace.classifyVolumeDirectoryPath(Array(25) {
+                when (it) { 0 -> volume; 1 -> env; 24 -> context; else -> unrelated }
+            }))
+        }
+        assertEquals("unknown", PackageQueryTrace.classifyVolumeDirectoryPath(null))
+        assertEquals("unknown", PackageQueryTrace.classifyVolumeDirectoryPath(arrayOf(volume, null)))
+        assertEquals("unknown", PackageQueryTrace.classifyVolumeDirectoryPath(arrayOf(
+            volume, frame("android.os.Environment", "buildExternalStorageAppObbDirs"),
+            frame("android.app.ContextImpl", "getExternalFilesDirs")
+        )))
+    }
+
     @Test fun failedComponentWritesAreRetainedWithoutArguments() {
         val trace = PackageQueryTrace()
         val event = trace.begin("setComponentEnabledSetting", true, 0)!!
