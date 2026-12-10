@@ -1,0 +1,44 @@
+# Player passive keyword proof
+
+A translated description may retain the name of an effect but omit the
+game's keyword token. Passives.json and Passive_Ego.json already produce
+typed player-passive description leaves. A missing token on these leaves can
+affect both the fresh resource merge and a later read of a cached Chinese model.
+
+The old proof intentionally declines ambiguous plaintext. It can also decline
+valid cases when the status is not in its list, appears as a condition rather
+than a numeric application, or appears as a leading status tag in just one
+locale. Do not solve those omissions by matching translated words globally
+or making the generic checks less strict.
+
+## Review new recipes by effect and clause
+
+1. Pair the unchanged player-passive ID and field with the released Chinese
+   resource and all three original locale resources for the same game build.
+   Require a unique pair per table and locale. Never use a screenshot alone
+   as source provenance.
+2. Identify the canonical effect in the game's buff/keyword tables. For
+   an applied effect, require an explicit canonical token in one locale and
+   agreement across the other locales on effect, direction and amount. For a
+   counter reference, require the same counter role in every locale; a
+   comparison of one's own counter is not an application to a target.
+3. Check the same numerical facts, targets and effect occurrences. Assess only
+   complete, non-overlapping plain-text spans with the expected role, and
+   preserve every existing token and delimiter. Reject ambiguous competing
+   effects, mismatched counts, foreign IDs or role/target reversals. A heuristic
+   screen suggests recipes; it cannot approve them.
+4. Record the typed scope, SHA-256 of the full released field, the accepted
+   full original field fingerprints and the exact character spans. Replay both
+   compilation and live source validation. Check old results are unchanged;
+   check wrong IDs, fields, altered text and conflicting originals are rejected.
+   Rebuild the compiled index and live catalogue when recipes change.
+
+The corroborated player cases include all-damage-up applications, extra Bleed
+potency on critical hits, and repeated Tremor Count references. Laceration
+is not the same as Bleeding, even if their translated names coincide.
+AttackDmgUp is not a damage-type-specific or offense-level effect. An
+existing DefenseUp or Breath token stays distinct from a counter or added
+effect in the same sentence. Counter-only proof does not cover a mixed
+Count/Potency leaf such as Unstable Power Output, which is withheld from
+this recipe batch. No renderer, dispatch action or globally translated label
+is changed.
