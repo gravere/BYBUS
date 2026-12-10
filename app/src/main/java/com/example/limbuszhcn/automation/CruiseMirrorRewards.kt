@@ -94,18 +94,21 @@ internal object CruiseMirrorRewards {
                 tx.put("previousPid",tx.getInt("pid")).put("pid",f.pid).put("at",now)
                 for(key in listOf("clearSince","clearGeneration","starSample","starWaitAt"))tx.remove(key)
             }
-            if(run?.has("running")==true&&!run.getBoolean("running")&&resources?.has("modules")==true&&
+            if(tx.optString("phase")=="sent"&&run?.has("running")==true&&!run.getBoolean("running")&&resources?.has("modules")==true&&
                 tx.getInt("before")-resources.getInt("modules")==cost) {
                 tx.put("observed",true)
             }
-            val notice=f.controls.singleOrNull{it.path=="[Canvas]RatioMainUI/[Rect]PopupRoot/ElementListPopup(Clone)/MainPanel/Button_TypeA_Ok"}
-            if(notice!=null&&tx.optBoolean("observed"))
-                return CruisePlanRunner.send(s,f,notice,"确认镜像迷宫奖励",now)
-            if(tx.optBoolean("observed")&&panel==null&&notice==null) {
+            val received = tx.optString("phase")=="sent" && tx.optBoolean("observed")
+            val notice = if(received) CruiseMirrorRewardNotices.dismissal(f) else null
+            if(notice!=null) {
+                tx.remove("clearSince")
+                return CruisePlanRunner.send(s,f,notice,"关闭镜像迷宫奖励明细",now,"plan_mirror_notice")
+            }
+            if(received&&panel==null) {
                 if(CruiseNotices.present(f))return CruiseNotices.next(s,f,now)
-                if(f.controls.any{it.path.startsWith("[Canvas]RatioMainUI/[Rect]PopupRoot/")}) {
+                if(f.controls.any{CruiseMirrorRewardNotices.rootSegment(it.path)!=null}) {
                     tx.remove("clearSince")
-                    return CruisePlanRunner.waitOrPause(s,now,"等待奖励提示关闭")
+                    return CruisePlanRunner.waitOrPause(s,now,"奖励已到账，等待关闭未识别提示，不会重复领取")
                 }
                 // The pass-level animation is queued after the reward receipt. Keep
                 // observing fresh frames before ending the task and its input service.

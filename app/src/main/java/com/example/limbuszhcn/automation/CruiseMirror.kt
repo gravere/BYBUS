@@ -17,6 +17,9 @@ internal object CruiseMirror {
     }
     fun next(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):CruiseBattle.Action? {
         if(!CruiseMirrorRewards.validRestart(s,f,step,now))return null
+        // Once settlement has started, event/floor panels cannot take ownership
+        // of the current reward transaction or click through its result sheet.
+        if(s.has("mirrorRewardTx"))return CruiseMirrorRewards.next(s,f,step,now)
         val savedRun=CruisePlanRunner.data(f,"Dungeon.Mirror.MirrorDungeonUIManager").singleOrNull()
         if(savedRun!=null && savedRun.optBoolean("running") && savedRun.has("floor") && savedRun.has("clearedFloor")) {
             val floor=savedRun.getInt("floor");val cleared=savedRun.getInt("clearedFloor")

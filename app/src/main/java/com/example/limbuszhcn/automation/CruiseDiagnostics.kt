@@ -104,6 +104,19 @@ internal object CruiseDiagnostics {
         out.put("dungeonStarlight",select(rows.singleOrNull{it.optString("type")=="Cruise.MirrorSave"},
             "totalStarlight ownedStarlight reservedStarlight observationConsumed","running"))
         val reward=rows.singleOrNull{it.optString("type")=="MainUI.MirrorDungeonRewardPopup_Season4"}
+        task?.optJSONObject("mirrorRewardTx")?.let { tx->
+            val roots=linkedSetOf<String>()
+            val technicalRoot=Regex("[A-Za-z][A-Za-z0-9_]{0,69}Popup[A-Za-z0-9_]{0,12}(?:\\(Clone\\))?")
+            for(i in 0 until minOf(controls?.length()?:0,512)) {
+                val path=controls?.optJSONObject(i)?.optJSONArray("path")?:continue
+                if(path.optString(0)!="[Canvas]RatioMainUI"||path.optString(1)!="[Rect]PopupRoot")continue
+                val root=path.optString(2)
+                if(root.isNotEmpty())roots.add(root.takeIf(technicalRoot::matches)?:"other")
+                if(roots.size==4)break
+            }
+            out.put("settlementJournal",select(tx,"pid at clearGeneration","observed","phase")
+                .put("popupRoots",org.json.JSONArray(roots.toList())))
+        }
         if(reward!=null)out.put("settlement",select(reward,
             "moduleCost selectedBonus rewardBonus remainingBonus starlightCost observationConsumed packStarlightConsumed skillStarlightConsumed refreshStarlightConsumed","hard confirmable")
             .put("authorizedOpening",select(task?.optJSONObject("openingStarlightReceipt"),"extra"))

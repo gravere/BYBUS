@@ -229,6 +229,7 @@ class Cruise191Test {
     @Test fun unrelatedPopupNeverCountsAsRewardCompletionOrLevelNotice() {
         val s=state();val step=settings().plan().steps.single()
         CruiseMirrorRewards.next(s,frame(panel(),resource()),step,3000)
+        assertNotNull(CruiseMirrorRewards.next(s,frame(panel().put("receive",3),resource()),step,4000))
         val empty=JSONObject().put("type","MainUI.MirrorDungeonEntranceScrollUIPanel").put("running",false)
         val foreign=JSONObject().put("type","MainUI.BattlePassLevelPayment").put("confirm",3)
         val f=frame(empty,resource(35),foreign).copy(controls=listOf(CruiseControl(3,
