@@ -20,7 +20,8 @@ class Cruise188Test {
         assertThrows(IllegalArgumentException::class.java){CruiseFloorThemes.validate(mapOf("hard:2" to listOf(1,1)))}
         val catalogue=CruiseThemeCatalog.parse(JSONObject(File("src/main/assets/automation/theme-catalog.json").readText()))
         assertTrue(catalogue.size>100);assertEquals(catalogue.size,catalogue.map{it.id}.toSet().size)
-        assertTrue(catalogue.all{it.name.any{c->c in '\u4e00'..'\u9fff'}})
+        assertTrue(catalogue.all{it.name.isNotBlank()})
+        assertTrue(catalogue.first{it.id==1001}.name.any{c->c in '\u4e00'..'\u9fff'})
         assertTrue(catalogue.any{5 in it.hard});assertTrue(catalogue.any{1 in it.normal})
     }
     private fun frame(floor:Int=0,cleared:Int=-1)=CruiseFrame(17,5,1000,1200,800,

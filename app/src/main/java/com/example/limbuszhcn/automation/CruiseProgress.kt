@@ -73,7 +73,7 @@ internal object CruiseProgress {
     fun uiSnapshot(source: JSONObject) = JSONObject().apply {
         listOf("status", "label", "turns", "modulesUsed", "lunacyUsed", "plan", "planStep",
             "completedInStep", "policy", "battleOptions", "mirrorFloor", "mirrorFloors", "mirrorProgressStale",
-            "syncOnly","catalogOnly","inventoryOnly","teamDuplicate","refillsUsed","boxesUsed","supplyBoxesUsed","supplyRefillsUsed","supplyLunacyUsed","id","earningsStart","earningsNow","earningsInterrupted","mirrorRoundsDone","latestStarlight","observationSpent","stepResults").forEach { key ->
+            "syncOnly","catalogOnly","inventoryOnly","teamDuplicate","refillsUsed","boxesUsed","supplyBoxesUsed","supplyRefillsUsed","supplyLunacyUsed","id","earningsStart","earningsNow","earningsReceipts","earningsInterrupted","mirrorRoundsDone","latestStarlight","observationSpent","stepResults").forEach { key ->
             if (source.has(key)) put(key, source.get(key))
         }
     }

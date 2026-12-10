@@ -430,10 +430,12 @@ class AutomationActivity : ComponentActivity() {
                                     item("floating_controls") {CruiseDisplaySettings()}
                                     if(task?.has("plan")==true)item("earnings"){CruisePanel {
                                         SectionTitle(CruiseIcon.Rewards,"本次收益")
-                                        CruiseEarnings.summary(task!!).forEach{(name,value)->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                                            Text(name,style=MaterialTheme.typography.bodyMedium,color=C.Muted)
-                                            Text(value,style=MaterialTheme.typography.titleSmall,color=C.Accent)
-                                        }}
+                                        CruiseEarnings.summary(task!!).forEach{(name,value)->
+                                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                                                Text(name,modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                                                Text(value,style=MaterialTheme.typography.titleSmall,color=C.Accent)
+                                            }
+                                        }
                                         if(task!!.has("latestStarlight"))Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                                             Text("本轮结算后星芒",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                                             Text(task!!.getInt("latestStarlight").toString(),style=MaterialTheme.typography.titleSmall,color=C.Accent)

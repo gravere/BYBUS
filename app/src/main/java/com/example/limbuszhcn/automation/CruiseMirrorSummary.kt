@@ -14,6 +14,16 @@ internal object CruiseMirrorSummary {
         val last = panel.optInt("lastPage", -1)
         if (page !in 0..20 || last !in page..20 || !panel.has("nextAvailable"))
             return CruisePlanRunner.waitOrPause(s, now, "读取镜像迷宫结算")
+        // Events may grant a separate item when the final summary opens the claim
+        // screen. That one-button receipt can block the transition *before* a
+        // settlement journal exists, and is safe to dismiss even when saving rewards.
+        if (page == last && !panel.getBoolean("nextAvailable") && panel.optInt("instance") != 0) {
+            val notice = CruiseMirrorRewardNotices.dismissal(f)
+            if (notice != null) {
+                return CruiseMirrorRewardNotices.acknowledge(s,f,notice,now)
+            }
+        }
+        CruiseMirrorRewardNotices.clear(s)
         val target = CruiseAdversity.target(step.options)
         if (target > 0 && s.optInt("verifiedConstraintScore") < target) {
             val scores = CruisePlanRunner.data(f, "MirrorDungeonFinishedPanelPage_Constraint")
@@ -44,6 +54,7 @@ internal object CruiseMirrorSummary {
             ?.takeIf { it.path.startsWith("[Canvas]MirrorDungeonPanels/MirrorDungeonFinishedPanel/") }
         // This only opens the game's reward flow. Counts advance after its actual receipt.
         return CruisePlanRunner.send(s, f, control,
-            if (more) "查看探索结果" else "打开镜像迷宫奖励", now)
+            if (more) "查看探索结果" else "打开镜像迷宫奖励", now,
+            if (more) "plan_navigate" else "plan_mirror_summary_open")
     }
 }

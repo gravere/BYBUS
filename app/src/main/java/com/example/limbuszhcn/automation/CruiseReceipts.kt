@@ -47,8 +47,10 @@ internal object CruiseReceipts {
         val title=pending.optString("purpose")=="plan_login"&&
             pending.optString("path").startsWith("[Script]LoginSceneManager/")
         val team=pending.optString("purpose")=="plan_team_select"
+        val summary=pending.optString("purpose")=="plan_mirror_summary_open"&&
+            pending.optString("path").startsWith("[Canvas]MirrorDungeonPanels/MirrorDungeonFinishedPanel/")
         if(receipt.optString("id")!=pending.optString("id")||receipt.optBoolean("delivered")||
-            !receipt.has("attempted")||receipt.optBoolean("attempted")||(!title&&!team&&pending.optString("purpose")!="plan_navigate")||
+            !receipt.has("attempted")||receipt.optBoolean("attempted")||(!title&&!team&&pending.optString("purpose")!="plan_navigate"&&!summary)||
             frame.pid!=pending.optInt("pid")||!(frame.raw.optBoolean("focused")||frame.raw.optBoolean("privateDisplay"))||frame.generation<pending.optLong("generation")||
             (frame.raw.optJSONObject("lastUserInput")?.optLong("at")?:0)>pending.optLong("createdAt")||
             (state.has("planTransaction")||state.has("shopTransaction")||state.has("mirrorRewardTx")||state.has("supplyTransaction")))return false

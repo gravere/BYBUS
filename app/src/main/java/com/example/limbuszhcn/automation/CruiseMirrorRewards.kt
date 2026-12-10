@@ -99,11 +99,16 @@ internal object CruiseMirrorRewards {
                 tx.put("observed",true)
             }
             val received = tx.optString("phase")=="sent" && tx.optBoolean("observed")
-            val notice = if(received) CruiseMirrorRewardNotices.dismissal(f) else null
+            // Some receipts are modal: the server balance / save models refresh only
+            // after the user closes them. A delivered, same-attempt claim may dismiss
+            // this exact one-button presentation without marking settlement as observed.
+            val mayDismiss = received || deliveredClaim(s, f, tx)
+            val notice = if(mayDismiss) CruiseMirrorRewardNotices.dismissal(f) else null
             if(notice!=null) {
                 tx.remove("clearSince")
-                return CruisePlanRunner.send(s,f,notice,"关闭镜像迷宫奖励明细",now,"plan_mirror_notice")
+                return CruiseMirrorRewardNotices.acknowledge(s,f,notice,now)
             }
+            CruiseMirrorRewardNotices.clear(s)
             if(received&&panel==null) {
                 if(CruiseNotices.present(f))return CruiseNotices.next(s,f,now)
                 if(f.controls.any{CruiseMirrorRewardNotices.rootSegment(it.path)!=null}) {
@@ -143,7 +148,8 @@ internal object CruiseMirrorRewards {
                     if(tx.has("starBefore")&&CruiseStarlight.balance(f.raw.optJSONObject("inventory"))!=tx.getInt("starBefore"))
                         return CruisePlanRunner.stop(s,"结算信息已变化，未确认领取")
                     return CruisePlanRunner.send(s,f,receive,"领取镜像迷宫奖励",now,"plan_mirror_receive")?.also {
-                        tx.put("phase","sent").put("at",now)
+                        tx.put("phase","sent").put("at",now).put("claimGeneration",f.generation)
+                            .put("claimTouch", f.raw.optJSONObject("lastUserInput")?.optLong("at") ?: 0L)
                     }
                 }
                 if(CruisePlanRunner.data(f,"MainUI.TextOkUIPopup").isNotEmpty())
@@ -215,6 +221,18 @@ internal object CruiseMirrorRewards {
             if(it==null)s.remove("mirrorRewardTx")
         }
     }
+    internal fun deliveredClaim(s:JSONObject,f:CruiseFrame,tx:JSONObject):Boolean {
+        val generation=tx.optLong("claimGeneration",-1)
+        if(tx.optString("phase")!="sent"||tx.optInt("pid")!=f.pid||generation<=0||generation>=f.generation||
+            (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L)>tx.optLong("claimTouch"))return false
+        val sent=s.optJSONObject("lastInput")
+        if(sent!=null&&sent.optLong("generation",-1)==generation&&sent.optString("purpose")=="plan_mirror_receive"&&
+            sent.optInt("pid")==f.pid&&sent.optBoolean("delivered")&&sent.optLong("at",-1)>=tx.optLong("at")&&
+            f.elapsed>=sent.getLong("at"))tx.put("claimDeliveredAt",sent.getLong("at"))
+        val at=tx.optLong("claimDeliveredAt",-1)
+        return at>=tx.optLong("at")&&f.elapsed-at in 0..CruiseWaitClock.RESPONSE_LIMIT
+    }
+
     internal fun receiveControl(f:CruiseFrame,panel:JSONObject):CruiseControl? {
         CruisePlanRunner.button(f,panel,"receive")?.let{return it}
         val expected=panel.optString("receiveExpectedText")

@@ -16,17 +16,12 @@ internal object CruiseRewards {
     fun next(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):CruiseBattle.Action? {
         val mail=step.job==AutomationJob.ClaimMail
         val panel=if(mail)mailPanel(f) else CruisePlanRunner.data(f,"MainUI.BattlePassUIPopup").singleOrNull()
-        val acquired=f.controls.filter {
-            // The current reward sheet is ElementListPopup, not ElementListUIPopup.
-            // Match its observed hierarchy, never another popup's generic OK button.
-            it.path == "[Canvas]RatioMainUI/[Rect]PopupRoot/ElementListPopup(Clone)/MainPanel/Button_TypeA_Ok" ||
-                (it.path.split('/').any { part -> part == "ElementListUIPopup" || part == "ElementListUIPopup(Clone)" } &&
-                    listOf("/[Button]Confirm","/btn_confirm","/Button_Confirm","/[Button]OK").any(it.path::endsWith))
-        }.singleOrNull()
+        val acquired=CruiseMirrorRewardNotices.dismissal(f)
         if(acquired!=null&&s.optBoolean("claimSent")) {
             s.put("claimObserved",true)
-            return CruisePlanRunner.send(s,f,acquired,"确认已领取奖励",now)
+            return CruiseMirrorRewardNotices.acknowledge(s,f,acquired,now,"确认已领取奖励")
         }
+        CruiseMirrorRewardNotices.clear(s)
         if(panel!=null) {
             if(!mail) {
                 val section=if(step.job==AutomationJob.ClaimPass)"pass" else "missions"

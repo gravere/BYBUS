@@ -81,13 +81,14 @@ import kotlinx.coroutines.withContext
     var refresh by remember{mutableIntStateOf(0)}
     var busy by remember{mutableStateOf(true)}
     var error by remember{mutableStateOf<String?>(null)}
+    var updateNotice by remember{mutableStateOf<String?>(null)}
     var selectedId by remember{mutableIntStateOf(0)}
     val key=CruiseFloorThemes.key(hard,floor)
     val selected=value.floorThemes[key].orEmpty()
     LaunchedEffect(refresh) {
-        busy=true;error=null
-        runCatching{withContext(Dispatchers.IO){CruiseThemeCatalog.load(context,refresh>0)}}
-            .onSuccess{catalog=it}.onFailure{error=it.message?:"无法读取卡包"}
+        busy=true;error=null;updateNotice=null
+        runCatching{withContext(Dispatchers.IO){CruiseThemeCatalog.snapshot(context,refresh>0)}}
+            .onSuccess{catalog=it.themes;if(it.refreshFailed)error=it.message else updateNotice=it.message}.onFailure{error=it.message?:"无法读取卡包"}
         busy=false
     }
     fun set(ids:List<Int>) {onChange(value.copy(floorThemes=value.floorThemes.toMutableMap().apply{if(ids.isEmpty())remove(key)else put(key,ids)}))}
@@ -141,6 +142,7 @@ import kotlinx.coroutines.withContext
                             Text("本层目录尚未收录。可先选择偏好，运行时只选游戏实际出现的卡包。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                         }
                         if(busy)item("loading",span={GridItemSpan(maxLineSpan)}){LinearProgressIndicator(Modifier.fillMaxWidth())}
+                        updateNotice?.let{message->item("updated",span={GridItemSpan(maxLineSpan)}){Text(message,color=C.Muted,style=MaterialTheme.typography.bodyMedium)}}
                         error?.let{message->item("error",span={GridItemSpan(maxLineSpan)}){Text(message,color=C.Error,style=MaterialTheme.typography.bodyMedium)}}
                         items(visible,key={it.id}){theme->
                             val rank=selected.indexOf(theme.id)+1

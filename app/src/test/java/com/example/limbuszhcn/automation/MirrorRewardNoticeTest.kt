@@ -81,4 +81,97 @@ class MirrorRewardNoticeTest {
             }
         }
     }
+
+    private fun summary(vararg controls:CruiseControl, page:Int=4,last:Int=4):CruiseFrame {
+        val f=frame(*controls)
+        f.raw.getJSONArray("models").put(JSONObject().put("type",CruiseMirrorSummary.TYPE)
+            .put("page",page).put("lastPage",last).put("nextAvailable",page<last)
+            .put("instance",31).put("confirm",71).put("next",72))
+        return f
+    }
+
+    @Test fun summaryEventReceiptDoesNotNeedClaimJournalOrChangeRewardChoice() {
+        val s=JSONObject().put("status","running").put("planStep",0)
+        val confirm=control("[Canvas]MirrorDungeonPanels/MirrorDungeonFinishedPanel/Confirm",71)
+        val popup=control(standard,label="确认")
+        val f=summary(confirm,popup)
+        val keep=step.copy(options=JSONObject(step.options.toString()).put("saveRewards",true))
+        val a=CruiseMirrorSummary.next(s,f,keep,6000)
+        assertEquals("plan_mirror_notice",a?.purpose)
+        assertEquals(popup,a?.control)
+        assertFalse(s.has("mirrorRewardTx"))
+        assertEquals(0,s.optInt("modulesUsed"))
+        assertEquals(0,s.optInt("planStep"))
+        assertNull(CruiseMirrorSummary.next(s,f,keep,6100))
+        assertNull(CruiseMirrorSummary.next(s,summary(confirm),keep,7000))
+        assertEquals(1,s.optInt("planStep"))
+    }
+
+    @Test fun summaryNeverTreatsForeignModalAsNotice() {
+        val s=JSONObject()
+        val f=summary(control(foreign,label="确认"))
+        assertNull(CruiseMirrorSummary.next(s,f,step,6000))
+        assertFalse(s.has("mirrorRewardNoticeAck"))
+    }
+
+    @Test fun deliveredClaimCanCloseNotificationBeforeBalancesRefresh() {
+        val s=state()
+        val tx=s.getJSONObject("mirrorRewardTx").put("claimGeneration",4500).put("claimTouch",0)
+        val sent=JSONObject().put("purpose","plan_mirror_receive").put("pid",7)
+            .put("generation",4500).put("at",4800).put("delivered",true)
+        val f=frame(control(standard),running=true,modules=40)
+        for (bad in listOf(JSONObject(sent.toString()).put("delivered",false),
+            JSONObject(sent.toString()).put("pid",8),JSONObject(sent.toString()).put("generation",4499))) {
+            s.put("lastInput",bad)
+            assertNull(CruiseMirrorRewards.next(s,f,step,6000))
+            assertFalse(tx.has("claimDeliveredAt"))
+        }
+        s.put("lastInput",sent)
+        assertEquals("plan_mirror_notice",CruiseMirrorRewards.next(s,f,step,6000)?.purpose)
+        assertFalse(tx.optBoolean("observed"))
+        assertEquals(0,s.optInt("modulesUsed"))
+        s.put("lastInput",JSONObject().put("purpose","plan_mirror_notice").put("delivered",true))
+        val f2=frame(control(variant,4),at=6500,running=true,modules=40)
+        assertEquals(4,CruiseMirrorRewards.next(s,f2,step,6500)?.control?.id)
+        val covered=frame(control(variant,4),at=6600,running=true,modules=40)
+        covered.raw.put("lastUserInput",JSONObject().put("at",6570))
+        assertNull(CruiseMirrorRewards.next(s,covered,step,6600))
+        assertFalse(tx.optBoolean("observed"))
+    }
+
+    @Test fun repeatedReceiptAcknowledgementRequiresNewFrameAndIsBounded() {
+        val s=JSONObject().put("status","running")
+        val c=control(standard)
+        val f=frame(c)
+        val first=CruiseMirrorRewardNotices.acknowledge(s,f,c,6000)
+        assertNotNull(first)
+        assertNull(CruiseMirrorRewardNotices.acknowledge(s,f,c,9000))
+        for(at in listOf(9000L,12000L))
+            assertNotNull(CruiseMirrorRewardNotices.acknowledge(s,frame(c,at=at),c,at))
+        assertNull(CruiseMirrorRewardNotices.acknowledge(s,frame(c,at=15000),c,15000))
+        assertEquals("paused",s.optString("status"))
+    }
+
+    @Test fun rewardRowsAreReadFromTheOwnedModalAndOnlyCountOnce() {
+        val s=JSONObject().put("status","running")
+        val c=control(standard,3)
+        val f=summary(c)
+        val row=JSONObject().put("type","item").put("id",812345).put("amount",220)
+            .put("inventoryItem",true).put("name","新活动奖励")
+        val model=JSONObject().put("type","ElementListUIPopup").put("instance",56)
+            .put("root",JSONArray(listOf("[Canvas]RatioMainUI","[Rect]PopupRoot","ElementListPopup(Clone)")))
+            .put("items",JSONArray().put(row)).put("confirm",77)
+        f.raw.getJSONArray("models").put(model)
+        assertNotNull(CruiseMirrorSummary.next(s,f,step,6000))
+        assertFalse(s.has("earningsReceipts"))
+        model.put("confirm",3)
+        val later=f.copy(generation=9001,elapsed=9001)
+        assertNotNull(CruiseMirrorSummary.next(s,later,step,9001))
+        assertEquals("+220",CruiseEarnings.summary(s).single { it.first=="到账 · 新活动奖励" }.second)
+        val repeated=f.copy(generation=13001,elapsed=13001)
+        assertNotNull(CruiseMirrorSummary.next(s,repeated,step,13001))
+        assertEquals(1,s.getJSONObject("earningsReceipts").length())
+        assertEquals("+220",CruiseEarnings.summary(s).single { it.first=="到账 · 新活动奖励" }.second)
+        assertEquals(0,s.optInt("modulesUsed"))
+    }
 }

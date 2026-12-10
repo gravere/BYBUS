@@ -38,6 +38,70 @@ void add_inventory_training(std::ostringstream &out,void *personalities) {
     }
     out<<",\"identityTraining\":["<<rows.str()<<']';
 }
+
+// UserItemData.GetList() returns the complete owned Item collection. Never
+// publish a partial scan: absence implies zero only in a complete snapshot.
+void add_earnings_items(std::ostringstream &out,void *items,uint64_t epoch) {
+    constexpr int MAX_ITEMS=512, MAX_NAMES_PER_SAMPLE=24;
+    struct Row {int32_t id, count;};
+    static uint64_t previous_epoch=0;
+    static std::map<int32_t,int32_t> previous_counts;
+    static std::map<int32_t,std::string> observed_names;
+    if(previous_epoch!=epoch) {
+        previous_epoch=epoch;previous_counts.clear();observed_names.clear();
+    }
+    void *list=formation_list(items,"GetList","Item");Root hold(list);
+    int32_t n=0;
+    if(!hold.valid()||!get_int(list,"get_Count",n)||n<1||n>MAX_ITEMS)return;
+    const auto started=millis();
+    auto at=api.method(api.object_class(list),"get_Item","System.Int32","Item");
+    auto item_class=api.klass("Item");
+    auto item_id=api.method(item_class,"get_ID","","System.Int32");
+    auto item_count=api.method(item_class,"get_Num","","System.Int32");
+    if(!at||!item_id||!item_count)return;
+    std::vector<Row> rows;rows.reserve(n);
+    std::map<int32_t,int32_t> counts;
+    for(int32_t index=0;index<n;++index) {
+        if(millis()-started>12)return;
+        void *args[]={&index};void *item=api.call(at,list,args);
+        Root item_hold(item);
+        int32_t id=0,quantity=-1;
+        if(!item_hold.valid()||api.object_class(item)!=item_class||
+           !api.value(item_id,item,id)||!api.value(item_count,item,quantity)||
+           id<=0||quantity<0||!counts.emplace(id,quantity).second)return;
+        rows.push_back({id,quantity});
+    }
+    // A count increase selects a few names to read; do not name the entire
+    // inventory in the Unity loop. Retain labels by ID only in this session.
+    void *manager=nullptr;void *table=nullptr;Method by_id=nullptr;
+    int budget=MAX_NAMES_PER_SAMPLE;
+    for(const auto &row:rows) {
+        if(previous_counts.empty()||observed_names.count(row.id)||row.count<=0||budget==0)continue;
+        auto before=previous_counts.find(row.id);
+        if(before!=previous_counts.end()&&row.count<=before->second)continue;
+        if(!manager) {
+            manager=existing_singleton("StaticDataManager");
+            table=get_ref(manager,"get_ItemList","ItemStaticDataList");
+            by_id=table?api.method(api.object_class(table),"GetData","System.Int32","ItemStaticData"):nullptr;
+            if(!by_id)break;
+        }
+        --budget;
+        int32_t id=row.id;void *args[]={&id};void *data=api.call(by_id,table,args);Root data_hold(data);
+        int32_t resolved=0;
+        if(!data_hold.valid()||!get_int(data,"get_Id",resolved)||resolved!=id)continue;
+        const auto name=managed_json(get_ref(data,"GetItemName","System.String"),80);
+        if(name!="null"&&name!="\"\""&&observed_names.size()<MAX_ITEMS)observed_names.emplace(id,name);
+    }
+    out<<",\"rewardItems\":[";
+    for(size_t i=0;i<rows.size();++i) {
+        const auto &row=rows[i];
+        if(i)out<<',';out<<"{\"id\":"<<row.id<<",\"count\":"<<row.count;
+        const auto name=observed_names.find(row.id);
+        if(name!=observed_names.end())out<<",\"name\":"<<name->second;
+        out<<'}';
+    }
+    out<<']';previous_counts.swap(counts);
+}
 std::string capture_inventory() {
     static int64_t last=0,account=0;static uint64_t epoch=0;static bool ready=false;
     static std::string cached="{\"ready\":false}";
@@ -64,6 +128,7 @@ std::string capture_inventory() {
     int64_t total=0;bool counted=true;
     for(auto name:tickets){if(!inventory_count(items,name,count)){counted=false;break;}total+=count;}
     if(counted)out<<",\"experienceTickets\":"<<total;
+    if(items) add_earnings_items(out,items,epoch);
     void *pass=get_ref(user,"get_BattlePass","UserBattlePassData");
     add_get_int(out,pass,"get_Level","passLevel");add_get_int(out,pass,"get_EXP","passExp");
     out<<'}';last=millis();cached=out.str();return cached;

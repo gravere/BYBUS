@@ -23,40 +23,71 @@ internal object CruiseThemeCatalog {
             CruiseTheme(id,name,r.optString("english",name),image,overlay,floors(r.getJSONArray("normal"),false),floors(r.getJSONArray("hard"),true))
         }.also{require(it.map{r->r.id}.distinct().size==it.size)}
     }
+    internal data class Snapshot(val themes: List<CruiseTheme>, val message: String? = null, val refreshFailed: Boolean = false)
+    private val refreshLock = Any()
+    private val sha = Regex("[0-9a-f]{40}")
+    private val readLimit = 2 * 1024 * 1024
+
+    internal fun refreshFromSource(previous: List<CruiseTheme>, fetch: (String) -> JSONObject): Pair<List<CruiseTheme>, String> {
+        val revision = fetch("https://api.github.com/repos/yeon-sim/yeon-sim.github.io/git/ref/heads/master").getJSONObject("object").getString("sha")
+        require(sha.matches(revision))
+        val root = "https://raw.githubusercontent.com/yeon-sim/yeon-sim.github.io/$revision/data/"
+        val tables = (listOf("hidden") + (1..6).map { "t$it" }).map { part ->
+            fetch("${root}floor_data/mirrordungeon-theme-floor-$part.json")
+        }
+        val names = fetch("${root}lang/en/EN_MirrorDungeonTheme-1.json")
+        return CruiseThemeFloorIndex.compile(tables, names, previous) to revision
+    }
+
     private fun read(address:String):JSONObject {
         val c=URL(address).openConnection() as HttpURLConnection
         try {
-            c.connectTimeout=8000;c.readTimeout=8000;c.instanceFollowRedirects=false
-            require(c.responseCode==200){"卡包目录暂时无法更新"}
+            c.connectTimeout=5000;c.readTimeout=5000;c.instanceFollowRedirects=false
+            c.useCaches=false
+            c.setRequestProperty("User-Agent", "BYBUS theme catalogue")
+            require(c.responseCode==200){"卡包数据暂时不可用"}
             val bytes=c.inputStream.use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192)
-                while(true){val n=input.read(buffer);if(n<0)break;require(out.size()+n<=2*1024*1024);out.write(buffer,0,n)};out.toByteArray()}
-            require(bytes.size<=2*1024*1024)
+                while(true){val n=input.read(buffer);if(n<0)break;require(out.size()+n<=readLimit);out.write(buffer,0,n)};out.toByteArray()}
             return JSONObject(bytes.toString(Charsets.UTF_8))
         }finally{c.disconnect()}
     }
-    fun load(context:Context,refresh:Boolean=false):List<CruiseTheme> {
-        val bundled=context.assets.open("automation/theme-catalog.json").bufferedReader().use{JSONObject(it.readText())}
-        val base=parse(bundled).associateBy{it.id}
-        val file=File(context.filesDir,"automation/theme-catalog.json")
-        val saved=runCatching{if(file.isFile&&file.length()<=2*1024*1024)JSONObject(file.readText())else null}.getOrNull()
-        var chosen=saved?.takeIf{runCatching{parse(it)}.isSuccess}?:bundled
-        if(refresh) {
-            val rows=read("https://limbus-assets.eldritchtools.com/data/md_theme_packs.json")
-            val floors=read("https://limbus-assets.eldritchtools.com/data/md_floor_packs.json")
-            require(rows.length() in 1..2000)
-            val list=JSONArray()
-            rows.keys().forEach {key->val id=key.toInt();val r=rows.getJSONObject(key)
-                val row=JSONObject().put("id",id).put("name",base[id]?.name?:r.getString("name"))
-                    .put("english",r.getString("name")).put("image",r.getString("image")).put("overlay",r.optString("overlayImage"))
-                for(mode in listOf("normal","hard"))row.put(mode,JSONArray((1..CruiseFloorThemes.maximum(mode=="hard")).filter{floor->
-                    val a=floors.getJSONObject(mode).optJSONArray(floor.toString())?:JSONArray()
-                    (0 until a.length()).any{a.optString(it)==key}
-                }))
-                list.put(row)
+
+    fun load(context:Context):List<CruiseTheme> = snapshot(context).themes
+
+    fun snapshot(context:Context, refresh:Boolean=false): Snapshot = synchronized(refreshLock) {
+        val bundled = context.assets.open("automation/theme-catalog.json").bufferedReader().use { parse(JSONObject(it.readText())) }
+        val baseIds = bundled.mapTo(mutableSetOf(), CruiseTheme::id)
+        val cache = android.util.AtomicFile(File(context.filesDir,"automation/theme-catalog.v2.json"))
+        val saved = runCatching {
+            cache.openRead().use { f ->
+                require(f.channel.size() in 1..readLimit.toLong())
+                JSONObject(f.bufferedReader().readText())
+            }.takeIf { it.optInt("schema") == 2 && sha.matches(it.optString("revision")) }?.let(::parse)
+                ?.takeIf { rows -> CruiseThemeFloorIndex.hasAllFloors(rows) && rows.mapTo(mutableSetOf(), CruiseTheme::id).containsAll(baseIds) }
+        }.getOrNull()
+        var chosen = saved ?: bundled
+        var notice: String? = null
+        var failed = false
+        if (refresh) {
+            try {
+                val (rows, revision) = refreshFromSource(chosen, ::read)
+                val bytes = CruiseThemeFloorIndex.serialize(rows, revision).toString().toByteArray(Charsets.UTF_8)
+                require(bytes.size <= readLimit)
+                val stream = cache.startWrite()
+                try {
+                    stream.write(bytes)
+                    cache.finishWrite(stream)
+                } catch (e: Exception) {
+                    cache.failWrite(stream)
+                    throw e
+                }
+                val added = rows.size - chosen.size
+                chosen = rows
+                notice = if (added > 0) "目录已更新，新增 $added 个卡包" else "目录已核对，暂无新增卡包"
+            } catch (_: Exception) {
+                failed = true
+                notice = "暂时无法验证最新卡包目录，已保留可用目录"
             }
-            chosen=JSONObject().put("schema",1).put("packs",list);parse(chosen)
-            file.parentFile?.mkdirs();val pending=File(file.parentFile,"theme-catalog.pending")
-            pending.writeText(chosen.toString());check(pending.renameTo(file)){"无法保存卡包目录"}
         }
         // Read only the theme-name table from an already extracted official pack. No full-package
         // verification, downloads, game launch, or account files are needed for this editor.
@@ -66,7 +97,7 @@ internal object CruiseThemeCatalog {
             val version=repository.cachedVersions().firstOrNull()?:return@runCatching emptyMap<Int,String>()
             val manifest=repository.cachedManifest(version);val root=cache.resolve("patch-cache/$version").toRealPath()
             val map=mutableMapOf<Int,String>()
-            manifest.entries.filter{it.targetPath.substringAfterLast('/').contains("MirrorDungeonTheme")}.take(12).forEach{entry->
+            manifest.entries.filter{it.targetPath.substringAfterLast('/').contains("MirrorDungeonTheme", ignoreCase = true)}.take(12).forEach{entry->
                 val path=root.resolve(entry.cachePath).toRealPath();require(path.startsWith(root)&&java.nio.file.Files.size(path)<=2*1024*1024)
                 val a=JSONObject(String(java.nio.file.Files.readAllBytes(path),Charsets.UTF_8)).optJSONArray("dataList")?:JSONArray()
                 require(a.length()<=2000)
@@ -74,6 +105,6 @@ internal object CruiseThemeCatalog {
                     if(label.isNotBlank()&&label.length<=200&&'\uFFFD' !in label)map[r.getInt("id")]=label}
             };map
         }.getOrDefault(emptyMap())
-        return parse(chosen).map{it.copy(name=names[it.id]?:it.name)}
+        Snapshot(chosen.map { it.copy(name=names[it.id] ?: it.name) }, notice, failed)
     }
 }

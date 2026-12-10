@@ -186,6 +186,58 @@ void *list_field(void *owner,const char *name,const char *element_type) {
        type!="System.Collections.Generic.List`1<"+std::string(element_type)+">")return nullptr;
     return api.field_object(f,owner);
 }
+// A typed, bounded read of the exact reward popup's displayed element data.
+std::string reward_receipt_items(void *view) {
+    constexpr int32_t MAX_ROWS=64;
+    const std::string inner="System.Collections.Generic.List<Element>";
+    const std::string inner_arity="System.Collections.Generic.List`1<Element>";
+    void *rows=list_field(view,"dataList","Element");
+    bool grouped=false;
+    if(!rows) {
+        rows=list_field(view,"dataList",inner.c_str());
+        if(!rows)rows=list_field(view,"dataList",inner_arity.c_str());
+        grouped=rows!=nullptr;
+    }
+    Root pinned(rows);int32_t count=0;
+    if(!pinned.valid()||!get_int(rows,"get_Count",count)||count<1||count>MAX_ROWS)return "null";
+    void *element_class=api.klass("Element");
+    const auto type_get=api.method(element_class,"get_Type","","ELEMENT_TYPE");
+    auto at=api.method(api.object_class(rows),"get_Item","System.Int32",grouped?inner.c_str():"Element");
+    if(!at&&grouped)at=api.method(api.object_class(rows),"get_Item","System.Int32",inner_arity.c_str());
+    if(!element_class||!type_get||!at)return "null";
+    int32_t written=0;std::ostringstream result;result<<'[';
+    const auto started=millis();
+    auto append=[&](void *e) {
+        Root hold(e);int32_t type=0,id=-1,amount=0;
+        if(++written>MAX_ROWS||millis()-started>12||!hold.valid()||api.object_class(e)!=element_class||
+            !api.value(type_get,e,type)||type<=0||!get_int(e,"get_Id",id)||id<0||
+            !get_int(e,"get_Num",amount)||amount<=0)return false;
+        if(written>1)result<<',';
+        const bool inventory=enum_is(type,"ELEMENT_TYPE","ITEM")||enum_is(type,"ELEMENT_TYPE","EVENT_ITEM");
+        const char *kind=inventory?"item":enum_is(type,"ELEMENT_TYPE","BATTLEPASS_POINT")?"battlepass":nullptr;
+        result<<"{\"type\":";
+        if(kind)result<<quote(kind);else result<<type;
+        result<<",\"id\":"<<id<<",\"amount\":"<<amount<<",\"inventoryItem\":"<<(inventory?"true":"false");
+        const auto name=managed_json(get_ref(e,"GetNameOfElement","System.String"),96);
+        if(name!="null"&&name!="\"\"")result<<",\"name\":"<<name;
+        result<<'}';return true;
+    };
+    for(int32_t i=0;i<count;++i) {
+        void *args[]={&i};void *value=api.call(at,rows,args);Root group(value);
+        if(!group.valid())return "null";
+        if(!grouped) {if(!append(value))return "null";continue;}
+        int32_t n=0;
+        auto at_element=api.method(api.object_class(value),"get_Item","System.Int32","Element");
+        if(!at_element||!get_int(value,"get_Count",n)||n<1||n>MAX_ROWS-written)return "null";
+        for(int32_t j=0;j<n;++j) {
+            void *index[]={&j};
+            if(!append(api.call(at_element,value,index)))return "null";
+        }
+    }
+    int32_t checked=0;
+    if(written<1||!get_int(rows,"get_Count",checked)||checked!=count)return "null";
+    result<<']';return result.str();
+}
 std::string int_list(void *list,int maximum=200) {
     int32_t count=0;if(!get_int(list,"get_Count",count)||count<0||count>maximum)return "null";
     auto item=api.method(api.object_class(list),"get_Item","System.Int32","System.Int32");
@@ -1177,7 +1229,14 @@ std::string capture_models(const std::string &paths) {
                     }
                 }
             });
-    if(paths.find("Finished")!=std::string::npos) {
+    const bool element_receipt=paths.find("ElementListPopup")!=std::string::npos||paths.find("ElementListUIPopup")!=std::string::npos;
+    if(element_receipt)visible_models(out,"ElementListUIPopup",[](std::ostringstream &s,void *o){
+        auto *view=model_field(o,"scrollView","ElementListScrollView");Root hold(view);
+        auto *ok=button_field(o,"btn_ok");
+        if(!hold.valid()||!visible(view)||!owned_by(view,o)||!ok||!visible(ok)||!owned_by(ok,o))return;
+        s<<",\"root\":"<<path(o)<<",\"confirm\":"<<id_of(ok)<<",\"items\":"<<reward_receipt_items(view);
+    });
+    if(paths.find("Finished")!=std::string::npos||element_receipt) {
         visible_models(out,"MainUI.MirrorDungeonFinishedPanel",[](std::ostringstream &s,void *o){
             // SetDataOpen consumes UIData without retaining it. The active save may
             // already be reset here; neither is a contract of this visible panel.

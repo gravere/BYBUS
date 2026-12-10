@@ -84,37 +84,3 @@ internal object CruiseInventory {
         settings.edit().putLong("formations_synced_at",stamp).putInt("formations_sync_schema",2).apply()
     }
 }
-
-internal object CruiseEarnings {
-    private val keys=listOf("passLevel","passExp","experienceTickets","thread")
-    fun settling(state:JSONObject,inventory:JSONObject?,now:Long):Boolean {
-        if(!state.has("earningsStart")||!state.has("plan")||state.optBoolean("earningsSettled"))return false
-        val began=state.optLong("earningsSettleAt",-1)
-        if(began<0||now<began)state.put("earningsSettleAt",now)
-        observe(state,inventory)
-        // The guest's bounded inventory cache refreshes every 2.5 seconds. Read after
-        // the last reward animation before stopping observation; never invent a gain.
-        if(now-state.optLong("earningsSettleAt")<3000)return true
-        state.put("earningsSettled",true)
-        return false
-    }
-    fun observe(state:JSONObject,inventory:JSONObject?) {
-        if(inventory?.optBoolean("ready")!=true||inventory.optString("session").isEmpty())return
-        val current=JSONObject().put("session",inventory.getString("session"))
-        keys.forEach{key->if(inventory.has(key)&&inventory.optLong(key,-1)>=0)current.put(key,inventory.getLong(key))}
-        if(!state.has("earningsStart"))state.put("earningsStart",current)
-        if(state.optJSONObject("earningsStart")?.optString("session")!=current.optString("session")) {
-            state.put("earningsInterrupted",true);return
-        }
-        state.put("earningsNow",current)
-    }
-    fun summary(state:JSONObject):List<Pair<String,String>> {
-        val start=state.optJSONObject("earningsStart");val end=state.optJSONObject("earningsNow")
-        fun gain(key:String,unit:String):String {
-            if(state.optBoolean("earningsInterrupted")||start?.has(key)!=true||end?.has(key)!=true)return "未读取"
-            val n=end.optLong(key)-start.optLong(key)
-            return if(n>=0)"+$n $unit" else "$n $unit"
-        }
-        return listOf("通行证" to gain("passLevel","级"),"经验卡" to gain("experienceTickets","张"),"纺锤" to gain("thread","个"))
-    }
-}
