@@ -34,4 +34,17 @@ public class LimbusApplePageFeedbackTest {
         assertEquals(LimbusApplePageFeedback.Failure.RENDERER, page.failure());
         assertFalse(page.canShowPageHost());
     }
+    @Test public void failedRestoreAndRendererDeathRequireAnExplicitFreshGameAttempt() {
+        LimbusApplePageFeedback page = new LimbusApplePageFeedback(null);
+        assertEquals(LimbusApplePageFeedback.Entry.FRESH, page.entry(false));
+        assertEquals(LimbusApplePageFeedback.Entry.RESTORE, page.entry(true));
+        page.fail(LimbusApplePageFeedback.Failure.RESTORE);
+        assertEquals(LimbusApplePageFeedback.Entry.RETURN_ONLY, page.entry(true));
+
+        LimbusApplePageFeedback recreated = new LimbusApplePageFeedback(page.failure().name());
+        assertEquals(LimbusApplePageFeedback.Entry.RETURN_ONLY, recreated.entry(true));
+        LimbusApplePageFeedback renderer = new LimbusApplePageFeedback("RENDERER");
+        assertEquals(LimbusApplePageFeedback.Entry.RETURN_ONLY, renderer.entry(true));
+        assertEquals(LimbusApplePageFeedback.Entry.FRESH, new LimbusApplePageFeedback(null).entry(false));
+    }
 }

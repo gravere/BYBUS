@@ -5,6 +5,9 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.view.View;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -27,11 +30,14 @@ import com.lody.virtual.helper.compat.LimbusAppleNavigation;
  * Android would open the separately installed original game. No JS bridge or credential access. */
 public final class LimbusAppleAuthActivity extends Activity {
     private WebView browser;
-    private TextView status;
+    private TextView status, slowStatus;
     private String event, initialHost;
     private boolean delivered;
     private LimbusAppleNavigation navigation;
     private LimbusApplePageFeedback pageFeedback;
+    private final LimbusAppleSlowLoad slowLoad = new LimbusAppleSlowLoad();
+    private final Handler feedbackHandler = new Handler(Looper.getMainLooper());
+    private boolean visible;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -62,8 +68,19 @@ public final class LimbusAppleAuthActivity extends Activity {
         status.setTextColor(Color.rgb(31, 67, 56));
         header.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(header);
+        slowStatus = new TextView(this);
+        slowStatus.setText("Apple 授权页加载较慢，可继续等待，或返回游戏后重试");
+        slowStatus.setTextColor(Color.rgb(31, 67, 56));
+        slowStatus.setVisibility(View.GONE);
+        root.addView(slowStatus);
         ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100); root.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
+        LimbusApplePageFeedback.Entry entry = pageFeedback.entry(saved != null);
+        if (entry == LimbusApplePageFeedback.Entry.RETURN_ONLY) {
+            progress.setVisibility(View.GONE);
+            setContentView(root);
+            return;
+        }
         try { browser = new WebView(this); }
         catch (RuntimeException unavailable) {
             status.setText("请先启用或更新 Android System WebView");
@@ -98,11 +115,13 @@ public final class LimbusAppleAuthActivity extends Activity {
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, String target) { return navigate(view, target); }
             @Override public void onPageFinished(WebView view, String target) {
+                finishLoadFeedback();
                 if (!delivered && pageFeedback.canShowPageHost() && LimbusAppleAuthPolicy.navigation(target, initialHost))
                     status.setText("Apple 账号登录 · " + Uri.parse(target).getHost());
             }
             @Override public void onPageStarted(WebView view, String target, android.graphics.Bitmap icon) {
                 navigation.requested(target);
+                if (!delivered && pageFeedback.canShowPageHost()) beginLoadFeedback();
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame()) pageFailed(LimbusApplePageFeedback.Failure.PAGE_LOAD);
@@ -117,10 +136,29 @@ public final class LimbusAppleAuthActivity extends Activity {
         });
         root.addView(browser, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
-        if (saved == null || browser.restoreState(saved) == null) {
+        if (entry == LimbusApplePageFeedback.Entry.FRESH) {
             navigation.requested(url);
+            beginLoadFeedback();
             browser.loadUrl(url);
-        } else navigation.requested(browser.getUrl());
+        } else {
+            boolean restored;
+            try { restored = browser.restoreState(saved) != null; }
+            catch (RuntimeException restoreFailure) { restored = false; }
+            if (!restored) {
+                // A failed restore is not a new user request. Never replay the original authorization.
+                pageFailed(LimbusApplePageFeedback.Failure.RESTORE);
+                progress.setVisibility(View.GONE);
+                WebView previous = browser;
+                browser = null;
+                root.removeView(previous);
+                previous.destroy();
+                return;
+            }
+            if (pageFeedback.canShowPageHost()) {
+                slowLoad.restore(saved.getLong("loadStartedAtUptime", -1L), SystemClock.uptimeMillis());
+            }
+            navigation.requested(browser.getUrl());
+        }
         android.util.Log.i("LimbusVA", "Apple OAuth window ready");
         com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_WINDOW_OPENED.record(0);
     }
@@ -160,7 +198,47 @@ public final class LimbusAppleAuthActivity extends Activity {
         return true;
     }
 
+    private final Runnable showSlowLoad = () -> {
+        if (!visible || delivered || isFinishing() || browser == null || !pageFeedback.canShowPageHost()) return;
+        if (slowLoad.showHintIfDue(SystemClock.uptimeMillis())) {
+            slowStatus.setVisibility(View.VISIBLE);
+        } else {
+            scheduleLoadFeedback();
+        }
+    };
+
+    private void beginLoadFeedback() {
+        slowLoad.started(SystemClock.uptimeMillis());
+        scheduleLoadFeedback();
+    }
+
+    private void scheduleLoadFeedback() {
+        feedbackHandler.removeCallbacks(showSlowLoad);
+        if (!visible || isFinishing()) return;
+        long delay = slowLoad.delayUntilHint(SystemClock.uptimeMillis());
+        if (delay >= 0L) feedbackHandler.postDelayed(showSlowLoad, delay);
+    }
+
+    private void finishLoadFeedback() {
+        slowLoad.ended();
+        feedbackHandler.removeCallbacks(showSlowLoad);
+        if (slowStatus != null) slowStatus.setVisibility(View.GONE);
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        visible = true;
+        scheduleLoadFeedback();
+    }
+
+    @Override protected void onStop() {
+        visible = false;
+        feedbackHandler.removeCallbacks(showSlowLoad);
+        super.onStop();
+    }
+
     private void pageFailed(LimbusApplePageFeedback.Failure failure) {
+        finishLoadFeedback();
         pageFeedback.fail(failure);
         showPageFailure();
     }
@@ -169,6 +247,7 @@ public final class LimbusAppleAuthActivity extends Activity {
         switch (pageFeedback.failure()) {
             case PAGE_LOAD: status.setText("登录页未能加载，请返回后重试"); break;
             case HTTP: status.setText("登录服务暂时不可用，请返回后重试"); break;
+            case RESTORE: status.setText("无法恢复 Apple 授权页，请返回游戏后重新发起"); break;
             case RENDERER: status.setText("登录窗口已关闭，请返回后重试"); break;
             default: break;
         }
@@ -177,10 +256,12 @@ public final class LimbusAppleAuthActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean("resultDelivered", delivered);
         if (pageFeedback != null) state.putString("pageFailure", pageFeedback.failure().name());
+        state.putLong("loadStartedAtUptime", slowLoad.startedAt());
         if (browser != null) browser.saveState(state);
         super.onSaveInstanceState(state);
     }
     @Override protected void onDestroy() {
+        finishLoadFeedback();
         if (browser != null) { browser.stopLoading(); browser.destroy(); browser = null; }
         super.onDestroy();
     }

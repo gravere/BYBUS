@@ -6,6 +6,7 @@ final class LimbusApplePageFeedback {
         NONE,
         PAGE_LOAD,
         HTTP,
+        RESTORE,
         RENDERER
     }
 
@@ -19,6 +20,13 @@ final class LimbusApplePageFeedback {
         }
     }
 
+    enum Entry { FRESH, RESTORE, RETURN_ONLY }
+
+    Entry entry(boolean savedAttempt) {
+        if (!savedAttempt) return Entry.FRESH;
+        return failure == Failure.RENDERER || failure == Failure.RESTORE ? Entry.RETURN_ONLY : Entry.RESTORE;
+    }
+
     boolean canShowPageHost() {
         return failure == Failure.NONE;
     }
@@ -28,7 +36,7 @@ final class LimbusApplePageFeedback {
     }
 
     void fail(Failure next) {
-        if (next != Failure.NONE && (failure == Failure.NONE || next == Failure.RENDERER)) {
+        if (next != Failure.NONE && (failure == Failure.NONE || next == Failure.RENDERER || next == Failure.RESTORE)) {
             failure = next;
         }
     }
