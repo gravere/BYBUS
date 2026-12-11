@@ -71,16 +71,20 @@ void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,boo
     bool available=false,equip=false,stable=!overclock;int32_t changed=0,mp=0,cost=0,expected=0;
     bool erode=overclock;
     void *availability_args[]={&overclock,&erode};void *equip_args[]={ego,&overclock,&erode};
-    bool known=get_int(unit,"get_Mp",mp)&&
+    bool availability_known=
         api.value(api.method(api.object_class(ego),"IsAvailableEgo","System.Boolean,System.Boolean","System.Boolean",false,true),ego,available,availability_args)&&
         api.value(api.method(api.object_class(action),"CanEquipEgo","BattleEgoModel,System.Boolean,System.Boolean","System.Boolean",false,true),action,equip,equip_args);
     void *skill=get_ref(ego,overclock?"get_CorrosionSkillModel":"get_AwakeningSkillModel","SkillModel");
-    bool friendly=true;known=known&&skill&&get_int(skill,"GetMpUsage",cost)&&get_bool(skill,"CanTeamKill",friendly);
+    bool friendly=true;
+    bool sanity_known=skill&&get_int(unit,"get_Mp",mp)&&get_int(skill,"GetMpUsage",cost)&&cost>=0;
+    bool friendly_known=skill&&get_bool(skill,"CanTeamKill",friendly);
     // This game API takes a nullable override in some builds. Resolve only an exact supported
-    // signature; unknown actual sanity costs disable this candidate instead of guessing.
+    // signature; an unknown cost blocks the sanity policy only when that policy is enabled.
+    bool usage_known=!overclock;
+    if(overclock) {
     Method usage=api.method(api.object_class(unit),"GetExepctedOverClockMpUsage","BattleEgoModel,System.Boolean","System.Int32",false,true);
     if(!usage)usage=api.method(api.object_class(unit),"GetExepctedOverClockMpUsage","BattleEgoModel,System.Boolean&","System.Int32",false,true);
-    void *usage_args[]={ego,&overclock};bool usage_known=usage&&api.value(usage,unit,expected,usage_args);
+    void *usage_args[]={ego,&overclock};usage_known=usage&&api.value(usage,unit,expected,usage_args);
     if(!usage) {
         for(const char *signature:{"BattleEgoModel,System.Nullable<System.Boolean>","BattleEgoModel,System.Nullable`1<System.Boolean>"}) {
             usage=api.method(api.object_class(unit),"GetExepctedOverClockMpUsage",signature,"System.Int32",false,true);
@@ -93,18 +97,28 @@ void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,boo
             break;
         }
     }
-    known=known&&usage_known&&cost>=0&&expected>=0&&expected<=200;
+    }
+    // Awakening uses the awakening skill cost. An unavailable overclock-cost
+    // API must not disable awakening or the user's explicit policy opt-outs.
+    sanity_known=sanity_known&&(!overclock||(usage_known&&expected>=0&&expected<=200));
     if(overclock) {
         bool possible=false;void *args[]={action,&changed};
-        stable=api.value(api.method(api.object_class(ego),"GetExpectedOverClockStateIfOverClock","SinActionModel,SKILL_TYPE&","System.Boolean",false,true),ego,possible,args)&&possible&&
-            enum_is(changed,"SKILL_TYPE","EGO_EROSION_STABLE");
+        bool stable_known=api.value(api.method(api.object_class(ego),"GetExpectedOverClockStateIfOverClock","SinActionModel,SKILL_TYPE&","System.Boolean",false,true),ego,possible,args);
+        availability_known=availability_known&&stable_known;
+        stable=stable_known&&possible&&enum_is(changed,"SKILL_TYPE","EGO_EROSION_STABLE");
         bool team_kill=true;void *current=get_ref(action,"get_CurrentBattleAction","BattleActionModel");void *kill_args[]={current};
-        known=known&&current&&api.value(api.method(api.object_class(skill),"CanTeamKillOnStableOverclock","BattleActionModel","System.Boolean",false,true),skill,team_kill,kill_args);
+        friendly_known=friendly_known&&current&&api.value(api.method(api.object_class(skill),"CanTeamKillOnStableOverclock","BattleActionModel","System.Boolean",false,true),skill,team_kill,kill_args);
         friendly=friendly||team_kill;
     }
-    out<<",\""<<(overclock?"overclock":"awakening")<<"\":{\"known\":"<<(known?"true":"false")
-        <<",\"available\":"<<(known&&available&&equip&&stable?"true":"false")
-        <<",\"sanityAfter\":"<<(mp-std::max(cost,expected))<<",\"friendlyFire\":"<<(friendly?"true":"false")<<'}';
+    out<<",\""<<(overclock?"overclock":"awakening")<<"\":{\"known\":"<<(availability_known&&sanity_known&&friendly_known?"true":"false")
+        <<",\"availabilityKnown\":"<<(availability_known?"true":"false")
+        <<",\"available\":"<<(availability_known&&skill&&available&&equip&&stable?"true":"false")
+        <<",\"resourceAvailable\":"<<(available?"true":"false")<<",\"canEquip\":"<<(equip?"true":"false")
+        <<",\"stable\":"<<(stable?"true":"false")
+        <<",\"sanityKnown\":"<<(sanity_known?"true":"false")<<",\"friendlyFireKnown\":"<<(friendly_known?"true":"false");
+    if(sanity_known)out<<",\"sanityAfter\":"<<(mp-(overclock?std::max(cost,expected):cost));
+    if(friendly_known)out<<",\"friendlyFire\":"<<(friendly?"true":"false");
+    out<<'}';
 }
 template<typename Emit> std::string capture_ego(void *controller,Emit emit,void *popup_action=nullptr) {
     if(!(battle_features.load()&1))return "";

@@ -14,6 +14,20 @@ public class StorageManagerCompat {
     private StorageManagerCompat() {
     }
 
+    /** Android 8-12 resolves the operation package before reaching our mount proxy.
+     * Keep this framework-owned lookup separate from the guest's package queries. */
+    public static boolean isFrameworkStorageUidQuery(int sdk, String guest, String target,
+            String host, int requestedUser, int realUser, StackTraceElement[] stack) {
+        if (sdk < 26 || sdk > 32 || !"com.ProjectMoon.LimbusCompany".equals(guest)
+                || host == null || !host.equals(target) || requestedUser != realUser || stack == null) return false;
+        for (int i = 0; i < Math.min(stack.length, 24); i++) {
+            StackTraceElement frame = stack[i];
+            if (frame != null && "android.os.storage.StorageManager".equals(frame.getClassName())
+                    && "getVolumeList".equals(frame.getMethodName())) return true;
+        }
+        return false;
+    }
+
     /**
      * Resolve the identity expected by IStorageManager#getVolumeList.
      *

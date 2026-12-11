@@ -478,6 +478,14 @@ class MethodProxies {
                 return VirtualCore.get().myUid();
             }
             String host = getHostPkg();
+            if (pkgName.equals(host) && args.length == 3 && args[2] instanceof Integer &&
+                    com.lody.virtual.helper.compat.StorageManagerCompat.isFrameworkStorageUidQuery(
+                            android.os.Build.VERSION.SDK_INT, MethodProxy.getAppPkg(), pkgName, host,
+                            (Integer) args[2], getRealUserId(), Thread.currentThread().getStackTrace())) {
+                // Forward the exact operation identity to Android. Do not invent a UID,
+                // change storage grants, or expose the host to ordinary guest queries.
+                return PackageManagerStub.observeStorageUidResult(method.invoke(who, args));
+            }
             if (pkgName.equals(host) && !shouldHidePackageFromCurrentApp(pkgName)) {
                 return PackageManagerStub.observeUidResult(pkgName, host,
                         com.lody.virtual.helper.compat.PackageQueryTrace.UidBranch.HOST, method.invoke(who, args));

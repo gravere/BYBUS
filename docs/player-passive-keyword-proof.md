@@ -59,3 +59,11 @@ Molar Boatworks Fixer Ishmael's combat passive keeps the existing Tremor
 condition and links the added Sinking Count. Her support passive links both
 the Tremor Count application condition and the added Sinking Count. The
 English wording and the original keyword tables distinguish these two effects.
+
+Ishmael's Roseate Desire passive 2080211 applies PinkRibbon_Ishmael on Clash
+Win. The English leaf names that exact token; the Japanese and Korean leaves
+agree on the trigger and amount. PinkRibbon and PinkRibbon_Ishmael have the
+same localized name but different mechanics. Restore only the exact passive
+description with its full original/translation fingerprints, never the shared
+name globally. The existing target keyword owns the tooltip, including its
+coin-count and turn-end Bind behavior.

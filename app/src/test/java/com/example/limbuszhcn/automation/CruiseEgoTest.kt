@@ -327,7 +327,37 @@ class CruiseEgoTest {
         mode.put("friendlyFire",false).put("known",false)
         assertFalse(com.lody.virtual.client.automation.LimbusEgoInput.allowed(optedIn,f.raw,request))
         mode.put("known",true).remove("sanityAfter")
-        assertFalse(com.lody.virtual.client.automation.LimbusEgoInput.allowed(optedIn,f.raw,request))
+        assertTrue(com.lody.virtual.client.automation.LimbusEgoInput.allowed(optedIn,f.raw,request))
+    }
+    @Test fun optionalPolicyReadFailuresDoNotOverrideExplicitOptOuts() {
+        val configured=rule.copy(ignoreSanityThreshold=true,allowFriendlyFire=true)
+        val f=frame()
+        val mode=f.raw.getJSONObject("battle").getJSONObject("ego").getJSONArray("slots").getJSONObject(0)
+            .getJSONArray("candidates").getJSONObject(0).getJSONObject("awakening")
+        mode.put("known",false).put("availabilityKnown",true).put("sanityKnown",false).put("friendlyFireKnown",false)
+        mode.remove("sanityAfter");mode.remove("friendlyFire")
+        val s=state(configured)
+        assertEquals("battle_ego_open",CruiseBattle.next(s,f,1000)?.purpose)
+        val request=JSONObject().put("purpose","battle_ego_open").put("control",10).put("holdMs",600)
+            .put("battleController",1).put("battleRound",1)
+        assertTrue(com.lody.virtual.client.automation.LimbusEgoInput.allowed(s,f.raw,request))
+        assertFalse(CruiseEgo.usable(JSONObject().put("awakening",mode),configured.copy(allowFriendlyFire=false)))
+        assertFalse(CruiseEgo.usable(JSONObject().put("awakening",mode),configured.copy(ignoreSanityThreshold=false)))
+        mode.put("available",false)
+        assertFalse(com.lody.virtual.client.automation.LimbusEgoInput.allowed(s,f.raw,request))
+        mode.put("available",true).put("availabilityKnown",false)
+        assertFalse(com.lody.virtual.client.automation.LimbusEgoInput.allowed(s,f.raw,request))
+    }
+    @Test fun firstCaptureWithoutCandidateWaitsThenUsesSameRoundWhenReady() {
+        val s=state();val missing=frame()
+        missing.raw.getJSONObject("battle").getJSONObject("ego").getJSONArray("slots").getJSONObject(0).put("candidates",JSONArray())
+        assertNull(CruiseBattle.next(s,missing,1000))
+        assertFalse(s.getJSONObject("egoLedger").getJSONObject("done").has("0"))
+        assertEquals("battle_ego_open",CruiseBattle.next(s,frame().copy(elapsed=1500),1500)?.purpose)
+        val expired=state()
+        assertNull(CruiseBattle.next(expired,missing,1000))
+        assertEquals("start",CruiseBattle.next(expired,missing.copy(elapsed=4000),4000)?.purpose)
+        assertTrue(expired.optString("egoSkipReason").contains("尚未就绪"))
     }
     @Test fun ignoreSanityDoesNotOverrideVerifiedGameForcedAction() {
         val config=rule.copy(minSanityAfter=45,ignoreSanityThreshold=true)

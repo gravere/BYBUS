@@ -152,6 +152,19 @@ class MirrorRewardNoticeTest {
         assertEquals("paused",s.optString("status"))
     }
 
+    @Test fun unchangedGeometryDoesNotBlockPopupRetryOrNextRun() {
+        val s=state();val c=control(standard)
+        val first=frame(c).copy(generation=10)
+        assertNotNull(CruiseMirrorRewards.next(s,first,step,6000))
+        assertNull(CruiseMirrorRewards.next(s,first,step,9000)) // Stale frame never authorizes a retry.
+        assertNotNull(CruiseMirrorRewards.next(s,frame(c,at=9000).copy(generation=10),step,9000))
+        assertNull(CruiseMirrorRewards.next(s,frame(at=9500).copy(generation=11),step,9500))
+        assertNull(CruiseMirrorRewards.next(s,frame(at=13000).copy(generation=11),step,13000))
+        assertFalse(s.has("mirrorRewardTx"))
+        assertEquals(1,s.optInt("planStep"))
+        assertEquals(5,s.optInt("modulesUsed"))
+    }
+
     @Test fun rewardRowsAreReadFromTheOwnedModalAndOnlyCountOnce() {
         val s=JSONObject().put("status","running")
         val c=control(standard,3)

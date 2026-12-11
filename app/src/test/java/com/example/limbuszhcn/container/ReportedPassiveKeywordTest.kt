@@ -10,6 +10,10 @@ class ReportedPassiveKeywordTest {
 
     @Test fun reportedPassiveLeavesKeepTheirTypedKeywordsAcrossResourceRoutes() {
         val cases = listOf(
+            Case(2080211, "拼点胜利时，对目标施加1层粉红丝带 。", "拼点胜利时，对目标施加1层[PinkRibbon_Ishmael] 。", listOf(
+                "On Clash Win, inflict 1 [PinkRibbon_Ishmael]",
+                "マッチ勝利時、桃色のリボン1を付与",
+                "합 승리 시 분홍 리본 1 부여"), "Passive_Ego"),
             Case(1080701, "攻击命中带有[Vibration]的单位时，对其施加1层沉沦 。", "攻击命中带有[Vibration]的单位时，对其施加1层[Sinking] 。", listOf(
                 "On Hit against a target that has [Vibration], inflict +1 Sinking Count",
                 "[Vibration]がある対象に攻撃的中時、[Sinking]回数が1増加",
@@ -75,6 +79,10 @@ class ReportedPassiveKeywordTest {
                 val rows = TranslationJsonPairer.pair(path, packet(source), packet(sample.raw)).records
                 val row = rows.single { it.field == "desc" }
                 assertEquals(sample.rich, LegacySkillKeywordProof.restore(row))
+                if(sample.id==2080211) {
+                    assertNull(CanonicalCachedKeywordProof.prove(row.copy(source="On Clash Win, inflict 1 [PinkRibbon]"),true))
+                    assertFalse(sample.rich.contains("[PinkRibbon]"))
+                }
                 assertEquals(sample.rich, LegacySkillKeywordProof.proveLiveOriginal(scope, source, sample.raw))
                 assertEquals(sample.rich, LegacySkillKeywordProof.liveWitness(row.copy(source = sample.raw)))
                 val merged = requireNotNull(TranslationJsonPairer.merge(path, packet(source),

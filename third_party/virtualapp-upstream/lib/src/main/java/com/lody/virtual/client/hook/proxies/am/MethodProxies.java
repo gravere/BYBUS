@@ -678,13 +678,21 @@ class MethodProxies {
                 return method.invoke(who, args);
             }
 
+            com.lody.virtual.helper.compat.LimbusAppleAuthBridge.requested(getAppPkg(), intent);
             Intent appleWindow = com.lody.virtual.helper.compat.LimbusAppleAuthBridge.browserIntent(getAppPkg(), intent);
             if (appleWindow != null) {
                 args[intentIndex] = appleWindow;
                 args[intentIndex + 1] = null;
                 MethodParameterUtils.replaceFirstAppPkg(args);
                 Log.i("LimbusVA", "Open scoped Apple OAuth window");
-                return method.invoke(who, args);
+                try {
+                    Object result = method.invoke(who, args);
+                    com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_WINDOW_DISPATCHED.record(result instanceof Integer ? (Integer) result : 0);
+                    return result;
+                } catch (Throwable failure) {
+                    com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_WINDOW_DISPATCHED.record(-1);
+                    throw failure;
+                }
             }
 
             com.lody.virtual.client.hook.proxies.pm.PackageManagerStub.recordBeforeSafetyAlert(intent);

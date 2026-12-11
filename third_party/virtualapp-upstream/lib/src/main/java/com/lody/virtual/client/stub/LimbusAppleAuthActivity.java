@@ -115,19 +115,27 @@ public final class LimbusAppleAuthActivity extends Activity {
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, String target) { return navigate(view, target); }
             @Override public void onPageFinished(WebView view, String target) {
+                com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_PAGE_FINISHED.record(0);
                 finishLoadFeedback();
                 if (!delivered && pageFeedback.canShowPageHost() && LimbusAppleAuthPolicy.navigation(target, initialHost))
                     status.setText("Apple 账号登录 · " + Uri.parse(target).getHost());
             }
             @Override public void onPageStarted(WebView view, String target, android.graphics.Bitmap icon) {
+                com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_PAGE_STARTED.record(0);
                 navigation.requested(target);
                 if (!delivered && pageFeedback.canShowPageHost()) beginLoadFeedback();
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) pageFailed(LimbusApplePageFeedback.Failure.PAGE_LOAD);
+                if (request.isForMainFrame()) {
+                    com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_PAGE_FAILED.record(error.getErrorCode());
+                    pageFailed(LimbusApplePageFeedback.Failure.PAGE_LOAD);
+                }
             }
             @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, android.webkit.WebResourceResponse response) {
-                if (request.isForMainFrame()) pageFailed(LimbusApplePageFeedback.Failure.HTTP);
+                if (request.isForMainFrame()) {
+                    com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_PAGE_FAILED.record(response.getStatusCode());
+                    pageFailed(LimbusApplePageFeedback.Failure.HTTP);
+                }
             }
             @Override public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
                 root.removeView(view); view.destroy(); browser = null;

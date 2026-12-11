@@ -66,6 +66,16 @@ public final class PackageManagerStub extends MethodInvocationProxy<MethodInvoca
     private static final java.util.concurrent.atomic.AtomicInteger SOURCE_QUERY_REPORTS = new java.util.concurrent.atomic.AtomicInteger();
     private static final java.util.concurrent.atomic.AtomicInteger COMPONENT_QUERY_REPORTS = new java.util.concurrent.atomic.AtomicInteger();
     private static final java.util.concurrent.atomic.AtomicInteger LATE_ERRORS = new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicInteger STORAGE_UID_REPORTS = new java.util.concurrent.atomic.AtomicInteger();
+
+    static Object observeStorageUidResult(Object result) {
+        try {
+            if (STORAGE_UID_REPORTS.getAndIncrement() < 8) VirtualCore.getConfig().onLimbusPackageQueries(
+                    "uid_lookup outcome=" + (result instanceof Integer && (Integer) result >= 0 ? "resolved" : "absent")
+                            + " role=launcher branch=framework_storage caller=framework_volume_list");
+        } catch (Throwable ignored) { }
+        return result;
+    }
 
     /** Passive side record, emitted before the original result observer on the same thread. */
     static Object observeUidResult(String target, String host, PackageQueryTrace.UidBranch branch, Object result) {

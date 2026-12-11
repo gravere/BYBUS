@@ -47,7 +47,9 @@ internal object CruiseMirrorRewardNotices {
         val same=last!=null&&last.optInt("pid")==f.pid&&last.optInt("id")==c.id&&last.optString("path")==c.path
         val attempts=if(same)last!!.optInt("attempts") else 0
         if(same) {
-            if(f.generation<=last!!.optLong("generation") || now-last.optLong("at")<2500) {
+            // Generation changes only when geometry changes. A fresh capture
+            // of the same pooled popup still permits a bounded safe retry.
+            if(f.elapsed<=last!!.optLong("frameAt") || now-last.optLong("at")<2500) {
                 s.put("label","等待奖励通知关闭");return null
             }
             if(attempts>=3)return CruisePlanRunner.stop(s,"奖励通知未响应，已暂停；不会重复领取")
@@ -64,7 +66,7 @@ internal object CruiseMirrorRewardNotices {
         }
         // The service's native current-frame hit test still owns actual delivery.
         s.put(ACK,JSONObject().put("pid",f.pid).put("id",c.id).put("path",c.path)
-            .put("openedAt",openedAt).put("at",now).put("generation",f.generation).put("attempts",attempts+1))
+            .put("openedAt",openedAt).put("at",now).put("generation",f.generation).put("frameAt",f.elapsed).put("attempts",attempts+1))
         s.remove("planWait")
         s.put("label",label)
         return CruiseBattle.Action(c,"plan_mirror_notice")

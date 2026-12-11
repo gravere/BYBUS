@@ -24,6 +24,11 @@ public final class LimbusAppleAuthBridge {
 
     public static void created(Activity activity) {
         Intent intent = activity.getIntent();
+        if (LimbusAppleAuthPolicy.ACTIVITY.equals(activity.getClass().getName())) {
+            boolean guest = LimbusAppleAuthPolicy.GAME.equals(activity.getPackageName());
+            boolean apple = intent != null && "apple.com".equals(intent.getStringExtra("com.google.firebase.auth.KEY_PROVIDER_ID"));
+            ContainerRuntimeEvent.APPLE_SDK_CREATED.record((guest ? 1 : 0) | (apple ? 2 : 0));
+        }
         if (LimbusAppleAuthPolicy.ACTIVITY.equals(activity.getClass().getName()) &&
                 LimbusAppleAuthPolicy.GAME.equals(activity.getPackageName()) && intent != null &&
                 "apple.com".equals(intent.getStringExtra("com.google.firebase.auth.KEY_PROVIDER_ID"))) {
@@ -40,15 +45,29 @@ public final class LimbusAppleAuthBridge {
         if (!active() || intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) ||
                 intent.getData() != null || intent.getType() != null || intent.getComponent() != null ||
                 intent.getPackage() != null || intent.getSelector() != null) return null;
+        ContainerRuntimeEvent.APPLE_BROWSER_PROBE.record(0);
         try {
             ResolveInfo result = new ResolveInfo();
             result.activityInfo = VirtualCore.get().getUnHookPackageManager().getActivityInfo(
                     new android.content.ComponentName(VirtualCore.get().getHostPkg(), WINDOW), 0);
             return result;
-        } catch (Exception ignored) { return null; }
+        } catch (Exception ignored) { ContainerRuntimeEvent.APPLE_BROWSER_PROBE.record(-1); return null; }
+    }
+
+    public static void requested(String caller, Intent intent) {
+        if (!LimbusAppleAuthPolicy.GAME.equals(caller) || intent == null) return;
+        android.content.ComponentName component = intent.getComponent();
+        if (component != null && LimbusAppleAuthPolicy.ACTIVITY.equals(component.getClassName()))
+            ContainerRuntimeEvent.APPLE_SDK_REQUESTED.record(0);
     }
 
     public static Intent browserIntent(String caller, Intent intent) {
+        if (LimbusAppleAuthPolicy.GAME.equals(caller) && intent != null && Intent.ACTION_VIEW.equals(intent.getAction()) &&
+                intent.getData() != null && "/__/auth/handler".equals(intent.getData().getPath())) {
+            int stage = (active() ? 1 : 0) | (intent.getSelector() == null ? 2 : 0) |
+                    (LimbusAppleAuthPolicy.event(intent.getDataString()) != null ? 4 : 0);
+            ContainerRuntimeEvent.APPLE_BROWSER_REQUEST.record(stage);
+        }
         if (!LimbusAppleAuthPolicy.GAME.equals(caller) || !active() || intent == null ||
                 !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getSelector() != null ||
                 LimbusAppleAuthPolicy.event(intent.getDataString()) == null) return null;

@@ -88,12 +88,27 @@ internal object CruiseEgo {
             s.put("egoLedger",ledger);s.remove("egoIntent")
         }
         if(round!=ledger.optInt("round")) {
-            ledger.put("round",round).put("done",JSONObject());s.remove("egoIntent")
+            ledger.put("round",round).put("done",JSONObject());ledger.remove("waiting");s.remove("egoIntent")
         }
         val done=ledger.getJSONObject("done");val uses=ledger.getJSONObject("uses")
+        fun pendingObservation(key:String,reason:String):Boolean {
+            if(done.has(key))return false
+            val waits=ledger.optJSONObject("waiting")?:JSONObject().also{ledger.put("waiting",it)}
+            val first=waits.optJSONObject(key)?:JSONObject().put("at",now).put("frameAt",f.elapsed).also{waits.put(key,it)}
+            if(CruiseWaitClock.elapsed(s,first.optLong("at"),now)<2500) {
+                s.put("label","读取指定 E.G.O 使用条件");return true
+            }
+            // Missing optional data must not silently discard a first-turn rule
+            // on its initial capture. Once bounded waiting expires, report why.
+            done.put(key,reason);s.put("egoSkipReason","指定 E.G.O 数据尚未就绪，沿用当前选招")
+            runCatching{PersistentDiagnosticLog.info("BybusCruise","EgoRule round=$round rule=$key reason=$reason")}
+            return false
+        }
         val ego=battle.optJSONObject("ego")
         if(ego==null) {
-            s.put("egoSkipReason","当前游戏版本未提供 E.G.O 选招数据")
+            if(rules.withIndex().any{(i,r)->!done.has(i.toString())&&round in r.fromTurn..r.toTurn&&uses.optInt(i.toString())<r.maxUses}&&
+                pendingObservation("capture","egoMissing"))return Decision(true)
+            s.put("egoSkipReason","当前画面尚未提供 E.G.O 选招数据")
             return Decision(false)
         }
         val slots=rows(ego.optJSONArray("slots"))
@@ -211,22 +226,44 @@ internal object CruiseEgo {
             val options=slots.filter{it.optInt("identity")==rule.identity}
             if(options.any{it.optInt("selected")!=0}){done.put(key,"occupied");continue}
             val eligible=options.filter{row->defenses.none{it.optInt("action")==row.optInt("action")&&it.optBoolean("selectedDefense")}}
-            val slot=eligible.firstOrNull{!com.lody.virtual.client.automation.LimbusEgoInput.isForcedSlot(it)}
+            val availableSlots=eligible.filter{!com.lody.virtual.client.automation.LimbusEgoInput.isForcedSlot(it)}
+            fun candidateFor(row:JSONObject)=rows(row.optJSONArray("candidates")).singleOrNull{it.optInt("id")==rule.ego}
+            val slot=availableSlots.firstOrNull{usable(candidateFor(it),rule)}?:availableSlots.firstOrNull()
             if(slot==null&&eligible.isNotEmpty()){
                 done.put(key,"forced");s.put("egoSkipReason","当前行动槽由游戏控制，跳过指定 E.G.O");continue
             }
             val candidate=slot?.let{rows(it.optJSONArray("candidates")).singleOrNull{c->c.optInt("id")==rule.ego}}
             val hold=slot?.optInt("holdMs")?:0
-            if(slot==null||!usable(candidate,rule)||hold !in 200..1100) {
-                done.put(key,"unavailable");s.put("egoSkipReason","指定 E.G.O 不满足使用条件，沿用当前选招");continue
+            val mode=candidate?.optJSONObject(if(rule.mode==CruiseEgoMode.Awakening)"awakening" else "overclock")
+            val control=slot?.let{row->f.controls.singleOrNull{it.id==row.optInt("portrait")&&it.role=="battle_defense_portrait"}}
+            val incomplete=slot==null||mode==null||hold !in 200..1100||control==null||
+                !mode.optBoolean("availabilityKnown",mode.optBoolean("known"))||
+                (!rule.ignoreSanityThreshold&&(!mode.optBoolean("sanityKnown",mode.optBoolean("known"))||!mode.has("sanityAfter")))||
+                (!rule.allowFriendlyFire&&(!mode.optBoolean("friendlyFireKnown",mode.optBoolean("known"))||!mode.has("friendlyFire")))
+            if(incomplete) {
+                if(options.isNotEmpty()&&eligible.isEmpty()) {
+                    done.put(key,"defense");s.put("egoSkipReason","本回合已按守备规则选招，跳过指定 E.G.O");continue
+                }
+                if(pendingObservation(key,"candidateIncomplete"))return Decision(true)
+                continue
             }
-            val control=f.controls.singleOrNull{it.id==slot.optInt("portrait")&&it.role=="battle_defense_portrait"}?:continue
-            val defense=defenses.singleOrNull{it.optInt("action")==slot.optInt("action")}
-            s.put("egoIntent",JSONObject().put("rule",i).put("action",slot.optInt("action"))
-                .put("restore",slot.optInt("restore")).put("target",defense?.optInt("targetAction")?:0).put("phase","opening")
+            if(!usable(candidate,rule)) {
+                val reason=when {
+                    !mode!!.optBoolean("available")->"游戏判定当前资源或行动条件不足"
+                    !rule.ignoreSanityThreshold&&mode.optInt("sanityAfter")<rule.minSanityAfter->"使用后理智低于设定值"
+                    else->"该 E.G.O 可能造成友伤"
+                }
+                done.put(key,"unavailable");s.put("egoSkipReason",reason)
+                runCatching{PersistentDiagnosticLog.info("BybusCruise","EgoRule round=$round rule=$key available=${mode.optBoolean("available")} sanityKnown=${mode.optBoolean("sanityKnown",mode.optBoolean("known"))} friendlyKnown=${mode.optBoolean("friendlyFireKnown",mode.optBoolean("known"))}")}
+                continue
+            }
+            val liveSlot=slot?:continue
+            val defense=defenses.singleOrNull{it.optInt("action")==liveSlot.optInt("action")}
+            s.put("egoIntent",JSONObject().put("rule",i).put("action",liveSlot.optInt("action"))
+                .put("restore",liveSlot.optInt("restore")).put("target",defense?.optInt("targetAction")?:0).put("phase","opening")
                 .put("chain",ego.optJSONArray("chain")?.let{JSONArray(it.toString())}))
                 .put("label","打开指定 E.G.O")
-            return act(control,"battle_ego_open",hold)
+            return act(control?:continue,"battle_ego_open",hold)
         }
         return Decision(false)
     }

@@ -92,7 +92,7 @@ internal object CruiseMirrorRewards {
                 // Read-only reconciliation of an already observed server result. Keep
                 // phase=sent so this branch can never reopen or resubmit the claim.
                 tx.put("previousPid",tx.getInt("pid")).put("pid",f.pid).put("at",now)
-                for(key in listOf("clearSince","clearGeneration","starSample","starWaitAt"))tx.remove(key)
+                for(key in listOf("clearSince","clearGeneration","clearFrameAt","starSample","starWaitAt"))tx.remove(key)
             }
             if(tx.optString("phase")=="sent"&&run?.has("running")==true&&!run.getBoolean("running")&&resources?.has("modules")==true&&
                 tx.getInt("before")-resources.getInt("modules")==cost) {
@@ -117,9 +117,9 @@ internal object CruiseMirrorRewards {
                 }
                 // The pass-level animation is queued after the reward receipt. Keep
                 // observing fresh frames before ending the task and its input service.
-                if(!tx.has("clearSince"))tx.put("clearSince",now).put("clearGeneration",f.generation)
+                if(!tx.has("clearSince"))tx.put("clearSince",now).put("clearGeneration",f.generation).put("clearFrameAt",f.elapsed)
                     .put("starSample",f.raw.optJSONObject("inventory")?.optLong("sampledAt",-1)?:-1).put("starWaitAt",now)
-                if(now-tx.getLong("clearSince")<3000||f.generation<=tx.optLong("clearGeneration")) {
+                if(now-tx.getLong("clearSince")<3000||f.elapsed<=tx.optLong("clearFrameAt")) {
                     s.put("label","完成奖励收尾");return null
                 }
                 val charged=tx.optLong("starlightCost").coerceAtLeast(0)

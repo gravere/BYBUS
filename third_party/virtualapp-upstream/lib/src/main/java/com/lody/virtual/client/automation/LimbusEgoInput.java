@@ -29,9 +29,11 @@ public final class LimbusEgoInput {
             Boolean.TRUE.equals(slot.opt("portraitUncontrollable"));
     }
     private static boolean passesPolicy(JSONObject mode,int minSanityAfter,boolean ignoreSanityThreshold,boolean allowFriendlyFire) {
-        return mode!=null&&mode.optBoolean("known")&&
-            mode.has("sanityAfter")&&(ignoreSanityThreshold||mode.optInt("sanityAfter")>=minSanityAfter)&&
-            (allowFriendlyFire||!mode.optBoolean("friendlyFire",true));
+        return mode!=null&&mode.optBoolean("availabilityKnown",mode.optBoolean("known"))&&
+            (ignoreSanityThreshold||(mode.optBoolean("sanityKnown",mode.optBoolean("known"))&&
+                mode.opt("sanityAfter") instanceof Number&&mode.optInt("sanityAfter")>=minSanityAfter))&&
+            (allowFriendlyFire||(mode.optBoolean("friendlyFireKnown",mode.optBoolean("known"))&&
+                Boolean.FALSE.equals(mode.opt("friendlyFire"))));
     }
     public static boolean previewMatches(JSONObject choice,String mode) {
         if(choice==null||!choice.optBoolean("equipReady"))return false;
