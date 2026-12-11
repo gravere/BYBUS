@@ -68,4 +68,20 @@ class Cruise188Test {
         assertEquals("返回游戏",CruiseRecovery.gameAction(true));assertEquals("启动游戏",CruiseRecovery.gameAction(false))
         assertEquals("检查中",CruiseRecovery.gameAction(null))
     }
+    @Test fun skillChoiceUsesHumanTiersAndOneToTwoReceiptRejectsTwoToThree() {
+        val options=CruiseShopOptions(skillExchange=SkillExchange.OneToTwo)
+        fun row(index:Int,from:Int,to:Int,price:Int)=JSONObject()
+            .put("index",index).put("from",from).put("to",to).put("price",price).put("allowed",true)
+        val choices=listOf(row(1,2,3,75),row(0,1,2,45),row(2,1,3,120))
+        val choice=CruiseShopServices.skillChoice(choices,options)!!
+        assertEquals(0,choice.getInt("index"))
+        assertEquals(1,choice.getInt("from"))
+        assertEquals(2,choice.getInt("to"))
+        assertEquals(SkillExchange.OneToTwo,CruiseShopOptions.parse(options.json()).skillExchange)
+        assertEquals(SkillExchange.OneToTwo,CruiseShopOptions.fromAalc(JSONObject()
+            .put("skill_replacement",true).put("skill_replacement_mode",2)).skillExchange)
+        val tx=JSONObject().put("from",1).put("to",2).put("pool",JSONArray(listOf(3,2,1)))
+        assertTrue(CruiseShopServices.skillReceipt(tx,JSONObject().put("skillPool",JSONArray(listOf(2,3,1)))))
+        assertFalse(CruiseShopServices.skillReceipt(tx,JSONObject().put("skillPool",JSONArray(listOf(3,1,2)))))
+    }
 }

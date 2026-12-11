@@ -1,5 +1,6 @@
 #include "LimbusAutomationRuntime.h"
 #include "LimbusObservationNumber.h"
+#include "LimbusShopSkillTier.h"
 #include "LimbusCodeIntegrityCompat.h"
 #include "LimbusManagedState.h"
 #include "LimbusCaptureBudget.h"

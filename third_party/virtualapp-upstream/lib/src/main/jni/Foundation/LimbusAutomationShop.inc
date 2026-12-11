@@ -300,7 +300,10 @@ void capture_shop_services(std::ostringstream &out) {
             if(item){s<<",\"choices\":[";for(int32_t i=0;i<count;++i){void *args[]={&i};void *choice=api.call(item,list,args);
                 if(i)s<<',';s<<"{\"index\":"<<i;add_get_bool(s,choice,"get_isSelectable","allowed");
                 void *rule=model_field(choice,"changePersonalitySkillItem","DungeonShopChangePersonalitySkillItem");
-                add_get_int(s,rule,"get_FromSkill","from");add_get_int(s,rule,"get_ToSkill","to");
+                int raw_from=-1,raw_to=-1,from=0,to=0;
+                if(get_int(rule,"get_FromSkill",raw_from)&&get_int(rule,"get_ToSkill",raw_to)&&
+                        limbus_shop::skill_exchange_tiers(raw_from,raw_to,from,to))
+                    s<<",\"from\":"<<from<<",\"to\":"<<to;
                 void *price=model_field(choice,"price","Dungeon.Shop.DungeonShopPriceString");
                 bool hidden=true,question=true;
                 if(get_bool(price,"get_IsHideString",hidden)&&bool_field(price,"_isPriceQuestion",question)&&!hidden&&!question)add_get_int(s,price,"get_Price","price");
