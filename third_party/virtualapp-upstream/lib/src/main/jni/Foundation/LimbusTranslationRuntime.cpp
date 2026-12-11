@@ -221,6 +221,7 @@ struct TmpComponentState {
     limbus_text_provenance::LayoutOverride<float> label_size;
     limbus_text_provenance::LayoutOverride<float> right_margin;
     limbus_ego_passive_width::Owned passive_width;
+    limbus_ego_passive_width::Owned passive_panel_width, passive_text_width;
     limbus_text_provenance::LayoutOverride<int32_t> row_alignment;
     limbus_text_provenance::LayoutOverride<float> row_left, row_top, row_bottom;
     void *font = nullptr;
@@ -2915,6 +2916,11 @@ bool capture_tmp_component_state(void *instance, void *font, TmpComponentState *
         candidate.line_adjustment = previous->line_adjustment;
         candidate.label_size = previous->label_size;
         candidate.right_margin = previous->right_margin;
+        // Changing the font/material must not adopt our fitted rectangle as
+        // the game's authored layout. Keep its restore ownership across capture.
+        candidate.passive_width = previous->passive_width;
+        candidate.passive_panel_width = previous->passive_panel_width;
+        candidate.passive_text_width = previous->passive_text_width;
         candidate.row_left = previous->row_left;
         candidate.row_top = previous->row_top; candidate.row_bottom = previous->row_bottom;
         candidate.row_alignment = previous->row_alignment;
@@ -3379,6 +3385,10 @@ void restore_text_row_margin(void *target, const TmpComponentState &state) {
 }
 
 void restore_tmp_component_state(void *instance) {
+    // A pooled title can become untranslated without another box layout call.
+    // Restore its rectangle before removing the state used to identify it.
+    if (void *heading = text_layout_owner(instance, g_ego_passive_heading_owner))
+        restore_passive_width(heading, instance);
     TmpComponentState state;
     int32_t id = component_id(instance);
     if (!id) return;
@@ -3807,17 +3817,34 @@ bool ego_width_active(void *component,bool *active) {
     void *obj=invoke_object_getter(g_component_get_game_object_info,component);
     return obj && invoke_bool_getter(g_game_object_get_active_info,obj,active);
 }
+void *ego_width_title_row(void *heading,void *target) {
+    void *text=invoke_object_getter(g_tmp_get_rect_transform_info,target);
+    void *panel=ego_width_field(heading,g_ego_width_panel);
+    void *image=invoke_object_getter(g_component_get_transform_info,panel);
+    return limbus_ego_passive_width::shared_row(text,image,[](void *node) {
+        return invoke_object_getter(g_transform_get_parent_info,node);
+    });
+}
 void restore_passive_width(void *heading,void *target) {
     TmpComponentState state;
     if (!find_tmp_component_state(target,&state) || !state.passive_width.id) return;
-    void *area=ego_width_field(heading,g_ego_width_area);
-    const auto rect=read_component_rect(area,g_component_get_transform_info);
-    float pos[2];
-    if (rect.valid && ego_width_vec2(area,g_ego_width_get_position,pos) &&
-        state.passive_width.matches(component_id(area),rect.width,pos[0])) {
-        if (!ego_width_set(area,state.passive_width.width,state.passive_width.x,pos[1])) return;
-    }
+    void *area=ego_width_title_row(heading,target);
+    void *panel=invoke_object_getter(g_component_get_transform_info,ego_width_field(heading,g_ego_width_panel));
+    void *text=invoke_object_getter(g_tmp_get_rect_transform_info,target);
+    auto restore=[&](void *node,const limbus_ego_passive_width::Owned &owned) {
+        if (!owned.id) return true;
+        const auto rect=read_component_rect(node,g_component_get_transform_info);
+        float pos[2];
+        if (!rect.valid || !ego_width_vec2(node,g_ego_width_get_position,pos) ||
+            !owned.matches(component_id(node),rect.width,pos[0])) return true;
+        return ego_width_set(node,owned.width,owned.x,pos[1]);
+    };
+    // Child baselines were captured after their parent was fitted. Restore in
+    // reverse order so fixed and stretched anchors both return to stock bounds.
+    if (!restore(text,state.passive_text_width) || !restore(panel,state.passive_panel_width) ||
+        !restore(area,state.passive_width)) return;
     state.passive_width={};
+    state.passive_panel_width={};state.passive_text_width={};
     save_tmp_layout_state(target,state);
 }
 void fit_passive_width(void *box,void *heading,void *target) {
@@ -3839,7 +3866,9 @@ void fit_passive_width(void *box,void *heading,void *target) {
             result,topology,stock,preferred,planned,free,parent_right,body_right);
         if (prior!=line){ prior=line;++rows;append_native_metadata(kEgoPassiveHeadingLog,line); }
     };
-    void *area=ego_width_field(heading,g_ego_width_area),*panel=ego_width_field(heading,g_ego_width_panel),
+    // rect_area can reference the entire passive box, including its body. Find
+    // the real shared title row; the topology checks below exclude the body.
+    void *area=ego_width_title_row(heading,target),*panel=ego_width_field(heading,g_ego_width_panel),
         *count=ego_width_field(heading,g_ego_width_count),*box_rect=ego_width_field(box,g_ego_width_box),
         *body=ego_width_field(box,g_ego_width_body);
     bool count_active=false;
@@ -3937,8 +3966,47 @@ void fit_passive_width(void *box,void *heading,void *target) {
     if (!ego_width_set(area,next_width,next_x,pos[1])) {
         ego_width_set(area,area_rect.width,pos[0],pos[1]);observe("setter_failed");return;
     }
-    // Confirm the exact text and its background actually stretched on their own
-    // existing anchors. Fail closed rather than fixing an unproven hierarchy.
+    limbus_ego_passive_width::Owned panel_owned,text_owned;
+    auto restore_child=[&](void *node,const limbus_ego_passive_width::Owned &owned) {
+        float pos_child[2];
+        if (owned.id && ego_width_vec2(node,g_ego_width_get_position,pos_child))
+            ego_width_set(node,owned.width,owned.x,pos_child[1]);
+    };
+    auto rollback=[&]() {
+        restore_child(text_rect,text_owned);restore_child(image_rect,panel_owned);
+        ego_width_set(area,area_rect.width,pos[0],pos[1]);
+    };
+    // These exact references can use fixed-width anchors. Fit their own
+    // rectangles to the same measured right edge instead of assuming the row
+    // automatically stretches them. No anchors, margins or font limits change.
+    auto fit_child=[&](void *node,const float (&before)[4],limbus_ego_passive_width::Owned &owned) {
+        if (node==area) return true;
+        void *node_parent=invoke_object_getter(g_transform_get_parent_info,node);
+        const auto own_rect=read_component_rect(node,g_component_get_transform_info);
+        const auto parent_rect=read_component_rect(node_parent,g_component_get_transform_info);
+        float own_bounds[4],parent_bounds[4],child_pos[2],child_pivot[2];
+        if (!own_rect.valid || !parent_rect.valid || !text_own_rect_in(parent,node,own_bounds) ||
+            !text_own_rect_in(parent,node_parent,parent_bounds) ||
+            !ego_width_vec2(node,g_ego_width_get_position,child_pos) ||
+            !ego_width_vec2(node,g_ego_width_pivot,child_pivot)) return false;
+        const float child_scale=(own_bounds[2]-own_bounds[0])/own_rect.width;
+        const float parent_scale=(parent_bounds[2]-parent_bounds[0])/parent_rect.width;
+        const auto fit=limbus_ego_passive_width::fit_rect(own_rect.width,child_pos[0],child_pivot[0],
+                child_scale,parent_scale,own_bounds[0],before[0],before[2]+planned*sx);
+        if (!fit.valid || std::fabs(own_bounds[3]-before[3])>1.f ||
+            std::fabs((own_bounds[3]-own_bounds[1])/own_rect.height-child_scale)>.07f*child_scale) return false;
+        if (std::fabs(fit.width-own_rect.width)<.1f && std::fabs(fit.x-child_pos[0])<.1f) return true;
+        const auto child_id=component_id(node);
+        if (!child_id) return false;
+        owned={child_id,own_rect.width,child_pos[0],fit.width,fit.x};
+        return ego_width_set(node,fit.width,fit.x,child_pos[1]);
+    };
+    if (!fit_child(image_rect,image,panel_owned) ||
+        (text_rect!=image_rect && !fit_child(text_rect,t,text_owned))) {
+        rollback();observe("graphic_geometry");return;
+    }
+    // Read back all three rectangles. If any game layout/fitter overrides them,
+    // roll back this entire update rather than retaining a partial mutation.
     float a2[4],t2[4],image2[4],pos2[2];
     const auto actual=read_component_rect(area,g_component_get_transform_info);
     if (!actual.valid || std::fabs(actual.width-next_width)>.25f ||
@@ -3948,9 +4016,10 @@ void fit_passive_width(void *box,void *heading,void *target) {
         std::fabs(a2[3]-a[3])>1.f||std::fabs(t2[3]-t[3])>1.f||std::fabs(image2[3]-image[3])>1.f||
         a2[2]>right+1.f||t2[2]>right+1.f||image2[2]>right+1.f||
         t2[2]-t[2]<planned*sx*.8f||image2[2]-image[2]<planned*sx*.8f) {
-        ego_width_set(area,area_rect.width,pos[0],pos[1]);observe("nonparticipating_anchor");return;
+        rollback();observe("nonparticipating_anchor");return;
     }
     state.passive_width={id,area_rect.width,pos[0],actual.width,pos2[0]};
+    state.passive_panel_width=panel_owned;state.passive_text_width=text_owned;
     save_tmp_layout_state(target,state);
     observe("applied");
 }

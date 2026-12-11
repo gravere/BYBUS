@@ -5,7 +5,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.Locale;
 
-/** Fixed route categories only. Never copy runtime paths, names, displayed text or input coordinates. */
+/** Fixed routes and bounded IL2CPP type identities; no runtime object names or displayed text. */
 public final class LimbusShopOcclusionEvidence {
     private LimbusShopOcclusionEvidence() {}
 
@@ -22,7 +22,41 @@ public final class LimbusShopOcclusionEvidence {
                 .put("targetCategory", category(targetPath)).put("hitCategory", category(hitPath))
                 .put("centreCategory", category(centrePath))
                 .put("targetPart", part(targetPath)).put("hitPart", part(hitPath))
-                .put("centrePart", part(centrePath));
+                .put("centrePart", part(centrePath))
+                .put("centreComponents", componentTypes(target.optJSONArray("centreHitComponents")))
+                .put("centreAncestors", instanceIds(target.optJSONArray("centreHitAncestors")));
+    }
+
+    public static JSONArray instanceIds(JSONArray input) {
+        JSONArray result = new JSONArray();
+        if(input==null)return result;
+        for(int i=0;i<Math.min(input.length(),20);++i) {
+            Object value=input.opt(i);
+            if(value instanceof Integer && (Integer)value!=0)result.put(value);
+        }
+        return result;
+    }
+
+    public static JSONArray componentTypes(JSONArray input) {
+        JSONArray result = new JSONArray();
+        if (input == null) return result;
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        for (int i = 0; i < Math.min(input.length(), 32) && result.length() < 16; ++i) {
+            Object value = input.opt(i);
+            if (!(value instanceof String)) continue;
+            String name = (String) value;
+            switch(name) {
+                case "UnityEngine.RectTransform": case "UnityEngine.CanvasRenderer":
+                case "UnityEngine.CanvasGroup": case "UnityEngine.UI.Image":
+                case "UnityEngine.UI.RawImage": case "UnityEngine.UI.Button":
+                case "UnityEngine.UI.Toggle": case "UnityEngine.UI.ScrollRect":
+                case "UnityEngine.EventSystems.EventTrigger":
+                case "TMPro.TextMeshProUGUI": break;
+                default: name="other";break;
+            }
+            if(seen.add(name))result.put(name);
+        }
+        return result;
     }
 
     private static String role(String role) {

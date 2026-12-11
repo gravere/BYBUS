@@ -485,7 +485,7 @@ bool passive_ego_render_hit(void *hit_transform,const std::string &hit_path,bool
     }
     return !owner_id&&current==nullptr;
 }
-bool hit_test(void *button, const Vector2 &point, std::string &hit_path, bool allow_empty=false, std::string *hit_types=nullptr,bool strictly_passive=false,bool reject_nested_input=false) {
+bool hit_test(void *button, const Vector2 &point, std::string &hit_path, bool allow_empty=false, std::string *hit_types=nullptr,bool strictly_passive=false,bool reject_nested_input=false,std::string *hit_ancestors=nullptr) {
     if(!event_current||!pointer_ctor||!pointer_position||!raycast_all||!hit_list_ctor||
        !hit_list_count||!hit_list_item||!hit_game_object||!game_object_transform||!pointer_class||!hit_list_class)return false;
     void *system=api.call(event_current);Root hold_system(system);
@@ -528,6 +528,14 @@ bool hit_test(void *button, const Vector2 &point, std::string &hit_path, bool al
         }
     }
     void *hit_transform=current;
+    if(hit_ancestors) {
+        std::ostringstream ids;ids<<'[';void *ancestor=current;
+        for(int depth=0;ancestor&&depth<20;++depth) {
+            int32_t id=0;if(!api.value(instance_id,ancestor,id)||!id)break;
+            if(depth)ids<<',';ids<<id;ancestor=api.call(transform_parent,ancestor);
+        }
+        ids<<']';*hit_ancestors=ids.str();
+    }
     for(int depth=0;current&&depth<20;++depth) {
         int32_t id=0;
         if(!api.value(instance_id,current,id))return false;
@@ -638,20 +646,25 @@ void capture() {
         }
         if(id==hit_target) {
             const auto hit_started=millis();
-            std::string hit_path="[]",centre_hit_path="[]",hit_types="[]";int samples=0;
+            std::string hit_path="[]",centre_hit_path="[]",hit_types="[]",hit_ancestors="[]";int samples=0;
             const bool hittable=located&&centered&&enabled&&
                 find_button_hit(point,width,height,opening_dismiss||starting_gift||keyword_dismiss||(!*role&&!geometry)||std::string(role)=="battle_ego_slot"||std::string(role)=="network_retry",samples,
                     [&](Vector2 fraction,Vector2 &candidate) {
                         bool interior=false;
                         return position(button,candidate,interior,fraction.x,fraction.y)&&interior;
                     },[&](Vector2 candidate) {
-                        const bool hit=hit_test(button,candidate,hit_path,ego_hold||opening_dismiss,ego_hold?&hit_types:nullptr,opening_dismiss,starting_gift||keyword_dismiss||opening_gift)||(input_owner&&hit_test(input_owner,candidate,hit_path));
+                        // Only the requested control needs a raycast diagnostic, and
+                        // only its centre needs component metadata. Do not reflect
+                        // every control on every observation frame.
+                        const bool hit=hit_test(button,candidate,hit_path,ego_hold||opening_dismiss,(ego_hold||samples==1)?&hit_types:nullptr,opening_dismiss,starting_gift||keyword_dismiss||opening_gift,samples==1?&hit_ancestors:nullptr)||(input_owner&&hit_test(input_owner,candidate,hit_path));
                         if(samples==1)centre_hit_path=hit_path;
                         return hit;
                     });
             json<<",\"hittable\":"<<(hittable?"true":"false")<<",\"hitPath\":"<<hit_path
                 <<",\"hitSamples\":"<<samples<<",\"centreHitPath\":"<<centre_hit_path;
             if(ego_hold)json<<",\"hitComponents\":"<<hit_types;
+            else json<<",\"centreHitComponents\":"<<hit_types;
+            json<<",\"centreHitAncestors\":"<<hit_ancestors;
             hit_test_ms+=millis()-hit_started;
         }
         if(located)json<<",\"x\":"<<point.x<<",\"y\":"<<(height-point.y);

@@ -8,6 +8,48 @@ internal object CruiseShopOcclusion {
     private const val LIMIT = 3
     private const val RESET_AFTER_MS = 30_000L
 
+    /** Close only a known leftover management panel, never a payment confirmation
+     * or a panel that owns the saved transaction. The touch still needs a fresh raycast. */
+    internal fun coveringPanel(frame:CruiseFrame, tx:JSONObject?, evidence:JSONObject?):JSONObject? {
+        if(tx?.optString("phase")!="enter")return null
+        val ancestors=evidence?.optJSONArray("centreAncestors")?:return null
+        val owners=(0 until minOf(ancestors.length(),20)).mapNotNull {
+            (ancestors.opt(it) as? Int)?.takeIf{value->value!=0}
+        }.toSet()
+        val expected=when(tx.optString("kind")) {
+            "skill","skillSearch"->CruiseShopServices.SKILL
+            "enhance"->CruiseShopServices.UPGRADE
+            "sell"->CruiseShopServices.SELL
+            else->return null
+        }
+        if(listOf(CruiseShopServices.UPGRADE_CONFIRM,CruiseShopServices.SELL_CONFIRM,
+                "EGOGift.EgoGiftCombineConfirmUI","Dungeon.Shop.EgoGiftPurchasePopupUI")
+            .any{CruisePlanRunner.data(frame,it).isNotEmpty()})return null
+        val panels=listOf(CruiseShopServices.UPGRADE,CruiseShopServices.SELL,CruiseShopServices.SKILL)
+            .flatMap{CruisePlanRunner.data(frame,it)}
+        return panels.singleOrNull()?.takeIf {
+            it.optString("type")!=expected && !it.optBoolean("confirming") &&
+                it.optInt("hitOwner") in owners &&
+                CruisePlanRunner.button(frame,it,"close")!=null
+        }
+    }
+
+    fun recover(state:JSONObject, frame:CruiseFrame, now:Long):CruiseBattle.Action? {
+        val rejected=state.optJSONObject(KEY)?:return null
+        if(rejected.optInt("pid")!=frame.pid || rejected.optLong("displayEpoch")!=frame.raw.optLong("displayEpoch") ||
+            now-rejected.optLong("at") !in 0..15_000 || frame.raw.optBoolean("displayTransition") ||
+            frame.raw.optBoolean("touchActive"))return null
+        val panel=coveringPanel(frame,state.optJSONObject("shopTransaction"),rejected.optJSONObject("evidence"))?:return null
+        val visit="${frame.pid}:${frame.raw.optLong("displayEpoch")}:${rejected.optString("visit")}:${panel.optInt("hitOwner")}"
+        val previous=state.optJSONObject("shopOcclusionClose")
+        val attempts=if(previous?.optString("visit")==visit)previous.optInt("attempts") else 0
+        if(attempts>=2)return CruisePlanRunner.stop(state,"商店面板未能关闭，进度已保留")
+        return CruisePlanRunner.send(state,frame,CruisePlanRunner.button(frame,panel,"close"),
+            "关闭已结束的商店面板",now,"plan_shop_clear_layer")?.also {
+            state.put("shopOcclusionClose",JSONObject().put("visit",visit).put("attempts",attempts+1))
+        }
+    }
+
     fun rejected(
         state: JSONObject, frame: CruiseFrame, pending: JSONObject, receipt: JSONObject, now: Long
     ): Boolean {
@@ -20,7 +62,7 @@ internal object CruiseShopOcclusion {
         val path = pending.optString("path")
         val generation = pending.optLong("generation", -1)
         val display = pending.optLong("displayEpoch", -1)
-        if (pending.optString("purpose") != "plan_navigate" ||
+        if (pending.optString("purpose") !in setOf("plan_navigate","plan_shop_clear_layer") ||
             receipt.optString("reason") != "occluded" ||
             receipt.opt("attempted") != false || receipt.opt("delivered") != false ||
             pending.optInt("pid") != frame.pid || generation <= 0 || frame.generation < generation ||

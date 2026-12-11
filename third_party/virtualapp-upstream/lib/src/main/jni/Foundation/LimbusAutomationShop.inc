@@ -243,6 +243,7 @@ void capture_shop_services(std::ostringstream &out) {
         add_shop_number(s,model_field(o,"_costUI","EGOGift.CostIndicator"),"tmp_cost","cost");
     });
     visible_models(out,"EGOGift.EgoGiftUpgradePanelUI",[](std::ostringstream &s,void *o){
+        s<<",\"hitOwner\":"<<id_of(api.call(get_transform,o));
         add_button(s,o,"btn_close","close");add_button(s,o,"btn_upgrade","upgrade");
         s<<",\"upgradeViewportRequired\":true";
         add_scroll_viewport(s,shop_upgrade_scroll(o));
@@ -268,6 +269,7 @@ void capture_shop_services(std::ostringstream &out) {
         add_shop_number(s,cost,"tmp_cost","beforeCost");add_shop_number(s,cost,"tmp_resultCost","afterCost");
     });
     visible_models(out,"EGOGift.EgoGiftSellPanelUI",[](std::ostringstream &s,void *o){
+        s<<",\"hitOwner\":"<<id_of(api.call(get_transform,o));
         add_button(s,o,"btn_close","close");add_button(s,o,"btn_sell","sell");
         void *gift=model_field(o,"_currentGiftData","Dungeon.UI.EgoGift.EgoGiftUIData");
         add_gift(s,get_ref(gift,"get_staticData","EGOGiftStaticData"));
@@ -284,6 +286,7 @@ void capture_shop_services(std::ostringstream &out) {
         add_int(s,o,"_giftID","gift");add_button(s,o,"btn_ok","confirm");add_button(s,o,"btn_close","close");
     });
     visible_models(out,"Dungeon.Shop.MirrorDungeonShopSkillChangePopupUI",[](std::ostringstream &s,void *o){
+        s<<",\"hitOwner\":"<<id_of(api.call(get_transform,o));
         add_button(s,o,"btn_cancel","close");add_button(s,o,"btn_confirm","confirm");add_int(s,o,"_currentSelectedIdx","selected");
         add_button(s,o,"_produceTypeButton","currencyToggle");
         void *purchase=model_field(o,"cg_purchase","UnityEngine.CanvasGroup");float alpha=0;

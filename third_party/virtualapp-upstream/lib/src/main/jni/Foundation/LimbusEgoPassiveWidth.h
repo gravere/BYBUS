@@ -3,6 +3,15 @@
 #include <cmath>
 
 namespace limbus_ego_passive_width {
+template<class Node, class Parent>
+Node shared_row(Node text, Node image, Parent parent) {
+    for(int up=0;text&&up<12;++up,text=parent(text)) {
+        Node node=image;
+        for(int depth=0;node&&depth<12;++depth,node=parent(node))
+            if(node==text)return text;
+    }
+    return Node{};
+}
 struct Owned {
     int id = 0;
     float width = 0, x = 0, fitted_width = 0, fitted_x = 0;
@@ -13,6 +22,21 @@ struct Owned {
                 std::fabs(actual_x-fitted_x) <= .25f;
     }
 };
+struct RectFit {
+    bool valid=false; float width=0, x=0;
+    RectFit() = default;
+    RectFit(bool ok,float w,float pos) : valid(ok),width(w),x(pos) {}
+};
+inline RectFit fit_rect(float width,float x,float pivot,float scale,float parent_scale,
+                       float current_left,float left,float right) {
+    const float values[]={width,x,pivot,scale,parent_scale,current_left,left,right};
+    for(float v:values)if(!std::isfinite(v))return {};
+    if(width<=0 || pivot<0 || pivot>1 || scale<.25f || scale>4 || parent_scale<.25f ||
+       parent_scale>4 || right<=left)return {};
+    const float next=(right-left)/scale;
+    if(next<width*.5f || next>width*2)return {};
+    return {true,next,x+(left-current_left+(next-width)*pivot*scale)/parent_scale};
+}
 inline float addition(float width, float text_width, float preferred, float margins, float base,
                       float maximum, float scale, float free_to_right) {
     const float values[] = {width,text_width,preferred,margins,base,maximum,scale,free_to_right};

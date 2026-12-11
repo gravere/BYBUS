@@ -75,6 +75,9 @@ end = source.index("\nvoid replacement_tmp_set_shared_material(", start)
 start = source.index("bool capture_tmp_component_state(")
 end = source.index("\nbool find_tmp_component_state(", start)
 (output / "runtime-style-capture-under-test.inc").write_text(source[start:end], encoding="utf-8")
+start = source.index("void restore_passive_width(void *heading,void *target) {")
+end = source.index("\nvoid fit_passive_width(void *box,void *heading,void *target) {", start)
+(output / "runtime-passive-restore-under-test.inc").write_text(source[start:end], encoding="utf-8")
 start = source.index("thread_local void *g_inline_material_target =")
 end = source.index("\nvoid restore_fixed_label_size(", start)
 (output / "runtime-inline-material-under-test.inc").write_text(source[start:end], encoding="utf-8")
@@ -107,7 +110,13 @@ end = source.index("\nvoid restore_tmp_component_state(", start)
 (output / "runtime-text-row-under-test.inc").write_text(source[start:end], encoding="utf-8")
 start = source.index("float read_tmp_layout_size(")
 end = source.index("\nvoid *apply_tmp_component_layout_markup(", start)
-(output / "runtime-layout-under-test.inc").write_text(source[start:end], encoding="utf-8")
+layout = source[start:end]
+# Passive box geometry has a separate owner/width fixture. The shared-label
+# fixture models only the TMP/announcer rows, not the game's passive box tree.
+passive_start = layout.index("extern thread_local bool g_fitting_fixed_label;")
+passive_end = layout.index("bool layout_announcer_detail(", passive_start)
+layout = layout[:passive_start] + layout[passive_end:]
+(output / "runtime-layout-under-test.inc").write_text(layout, encoding="utf-8")
 start = source.index("void *apply_tmp_component_layout_markup(")
 end = source.index("\n}", start) + 2
 (output / "runtime-title-layout-under-test.inc").write_text(source[start:end], encoding="utf-8")

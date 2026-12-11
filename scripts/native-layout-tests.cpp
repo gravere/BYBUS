@@ -9,6 +9,7 @@
 #include <memory>
 #include <unordered_map>
 #include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusManagedState.h"
+using tmp_parse_input_fn = void (*)(void *, const void *);
 struct TmpComponentState {
     limbus_text_provenance::LayoutOverride<int32_t> wrapping;
     limbus_text_provenance::LayoutOverride<int32_t> overflow;

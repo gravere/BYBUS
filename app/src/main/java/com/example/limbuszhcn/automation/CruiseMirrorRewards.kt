@@ -245,16 +245,19 @@ internal object CruiseMirrorRewards {
         return CruisePlanRunner.button(f,popup,"receive")
     }
     /**
-     * Some versions wrap the confirmation callback without exposing the reward owner's instance.
-     * In that case attribute it to a proven, just-delivered review and the exact live offer text.
-     * Never use a caption alone, a known different owner, or a resumed/stale review.
+     * A freshly delivered review can be bound by its actual callback owner. Its rendered
+     * description may have passed through localization after the model generated the offer.
+     * If ownership is unavailable, retain the exact-text fallback. Both paths still require
+     * the same review, unique live controls and the unchanged costs checked by the caller.
      */
     private fun reviewPopupControl(s:JSONObject,f:CruiseFrame,panel:JSONObject,tx:JSONObject):CruiseControl? {
         if(!reviewContext(s,f,panel,tx)||panel.optInt("remainingBonus",-1)!=tx.optInt("remainingBonus",-2))return null
         val popup=CruisePlanRunner.data(f,"MainUI.TextOkUIPopup").singleOrNull()?:return null
         val expected=panel.optString("receiveExpectedText")
-        if(expected.isBlank()||expected.length>1024||popup.optString("description")!=expected||
-            popup.optInt("confirmationOwner")!=0||!popup.optBoolean("hasConfirmAction")||
+        val owner=popup.optInt("confirmationOwner")
+        val owned=owner!=0&&owner==panel.optInt("instance")
+        if((!owned&&(owner!=0||expected.isBlank()||expected.length>1024||popup.optString("description")!=expected))||
+            !popup.optBoolean("hasConfirmAction")||
             !popup.optBoolean("confirmReachable")||!popup.optBoolean("cancelReachable")||
             popup.optInt("confirm")==0||popup.optInt("cancel")==0||
             popup.optInt("receive")!=popup.optInt("confirm")||popup.optInt("confirm")==popup.optInt("cancel"))return null

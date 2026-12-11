@@ -48,6 +48,7 @@ internal object CruiseShop {
     }
 
     fun next(s:JSONObject,f:CruiseFrame,strategy:MirrorStrategy,now:Long):CruiseBattle.Action? {
+        CruiseShopOcclusion.recover(s,f,now)?.let{return it}
         val shop=CruisePlanRunner.data(f,"Dungeon.Shop.MirrorDungeonShopUIController").singleOrNull()
         val fusion=CruisePlanRunner.data(f,FUSION).singleOrNull()
         val confirm=CruisePlanRunner.data(f,CONFIRM).singleOrNull()

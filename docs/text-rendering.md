@@ -126,11 +126,21 @@ ScaleRatio。保留游戏自己的描边/阴影颜色、开关和动态变化，
 
 ### E.G.O. passive heading rectangle
 
-For the exact E.G.O. passive box, change only the game-owned title area if the active text and
-its background both grow naturally on their existing anchors. Before stock lays out another
-heading, restore the exact width and X still owned from the previous pass. Preflight measures
+For the exact E.G.O. passive box, locate the title row from the text and backplate references;
+the serialized `rect_area` can include the passive body and is not the title row. Fit the row
+and those two referenced graphics within the same verified bounds, including fixed child
+anchors. Keep the anchors themselves unchanged. Before stock lays out another heading,
+restore owned child rectangles and then the parent, in reverse fitting order. Preflight measures
 the real text at TMP's original maximum and targets the original configured base size, not
 that maximum; the actual parent, box, passive body and nearby active sibling boundaries cap
 the extension. Stock left edges, margins, text, wrapping and font size limits are kept.
 Unexpected topology or actual anchored-size readback disagreeing with the plan fail closed,
 with one bounded opt-in geometry receipt. Do not override Unity display or redraw behavior.
+
+Font/material recapture retains the rectangle's restoration ownership. A pooled heading
+that returns to untranslated text restores its owned rectangle before its font state is
+removed, even when the passive box receives no further layout call. The production capture
+path is covered by material-recapture regression checks, not only a geometry mock.
+The actual restoration function also has fixed/stretch anchor, stock replacement and partial
+setter-failure regressions. Every fitted rectangle is read back; a mismatch rolls back the
+whole adjustment rather than leaving a partially resized title.

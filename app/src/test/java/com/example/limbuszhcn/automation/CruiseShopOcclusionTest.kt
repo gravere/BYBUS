@@ -6,6 +6,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CruiseShopOcclusionTest {
+    @Test fun onlyUnsubmittedNavigationCanCloseADifferentKnownPanel() {
+        val panel=JSONObject().put("type",CruiseShopServices.UPGRADE).put("close",19).put("hitOwner",41)
+        val base=frame(1000)
+        base.raw.getJSONArray("models").put(panel)
+        val f=base.copy(controls=listOf(CruiseControl(19,"Shop/Upgrade/Close",emptyList(),12.0,12.0)))
+        val tx=JSONObject().put("kind","skillSearch").put("phase","enter")
+        val evidence=JSONObject().put("centreAncestors",JSONArray(listOf(51,41,31)))
+        assertSame(panel,CruiseShopOcclusion.coveringPanel(f,tx,evidence))
+        assertNull(CruiseShopOcclusion.coveringPanel(f,tx,null))
+        assertNull(CruiseShopOcclusion.coveringPanel(f,tx,JSONObject().put("centreAncestors",JSONArray(listOf(99)))))
+        assertNull(CruiseShopOcclusion.coveringPanel(f,JSONObject(tx.toString()).put("phase","sent"),evidence))
+        assertNull(CruiseShopOcclusion.coveringPanel(f,JSONObject(tx.toString()).put("kind","enhance"),evidence))
+        assertNull(CruiseShopOcclusion.coveringPanel(f,null,evidence))
+        val state=JSONObject().put("status","running").put("shopTransaction",tx)
+            .put(CruiseShopOcclusion.KEY,JSONObject().put("pid",7).put("displayEpoch",11)
+                .put("at",1000).put("visit","one").put("evidence",evidence))
+        repeat(2) { n ->
+            state.remove("planNavigation")
+            assertEquals("plan_shop_clear_layer",CruiseShopOcclusion.recover(state,f,1100+n*1000L)?.purpose)
+        }
+        state.remove("planNavigation")
+        assertNull(CruiseShopOcclusion.recover(state,f,4000))
+        assertEquals("paused",state.getString("status"))
+        f.raw.getJSONArray("models").put(JSONObject().put("type",CruiseShopServices.UPGRADE_CONFIRM))
+        assertNull(CruiseShopOcclusion.coveringPanel(f,tx,evidence))
+    }
     private val path = "[Canvas]MirrorDungeonShop/[Button]Close"
     private fun frame(at: Long, pid: Int = 7, display: Long = 11L, shop: Boolean = true) =
         CruiseFrame(pid,at,at,500,320,emptyList(),"scene-$at",JSONObject()

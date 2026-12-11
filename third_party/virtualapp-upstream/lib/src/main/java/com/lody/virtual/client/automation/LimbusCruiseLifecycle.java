@@ -6,4 +6,7 @@ public final class LimbusCruiseLifecycle {
     public static boolean active(String phase) {
         return "waiting".equals(phase)||"running".equals(phase)||"recovering".equals(phase);
     }
+    public static boolean foregroundAudio(boolean hasFocus, boolean guestWindow, boolean privateDisplay) {
+        return hasFocus && !guestWindow && !privateDisplay;
+    }
 }

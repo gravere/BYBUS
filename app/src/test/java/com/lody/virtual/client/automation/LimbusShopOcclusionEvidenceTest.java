@@ -6,6 +6,19 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class LimbusShopOcclusionEvidenceTest {
+    @Test public void boundsMetadataAndRejectsObjectNamesUrlsAndPayloads() throws Exception {
+        JSONArray raw = new JSONArray().put("UnityEngine.UI.Image").put("UnityEngine.UI.Image")
+                .put("MainUI.SkillPopup").put("https://example.test/token").put("player@example.test")
+                .put("[Button]Private Name").put(new JSONObject().put("token","private"));
+        JSONArray clean = LimbusShopOcclusionEvidence.componentTypes(raw);
+        assertEquals(2, clean.length());
+        assertEquals("other", clean.getString(1));
+        for(int i=0;i<50;i++) raw.put("Game.Component"+i);
+        assertEquals(2,LimbusShopOcclusionEvidence.componentTypes(raw).length());
+        JSONArray ids=LimbusShopOcclusionEvidence.instanceIds(new JSONArray()
+                .put(42).put(-17).put(0).put("player").put(99999999999L).put(3.1));
+        assertEquals("[42,-17]",ids.toString());
+    }
     @Test public void capturesOnlyFixedCategoriesFromExactRejectedTarget() throws Exception {
         JSONObject frame=new JSONObject().put("generation",23).put("displayEpoch",19);
         JSONObject target=new JSONObject().put("hitSamples",2).put("hittable",false)

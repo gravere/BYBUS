@@ -54,6 +54,7 @@ public final class LimbusAutomationGuest {
         @Override public void run() {
             Activity activity=windowActivity.get();
             if(activity==null)return;
+            LimbusCruiseDisplay.foregroundFocused(activity);
             writeWindow(activity);
             main.postDelayed(this,500);
         }

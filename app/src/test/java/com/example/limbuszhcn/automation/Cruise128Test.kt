@@ -43,6 +43,20 @@ class Cruise128Test {
         assertNull(CruiseMirrorRewards.next(s,next,step,5000))
     }
 
+    @Test fun ownedFreshReviewSurvivesLocalizedDescriptionButNeverChangedCostsOrOldReceipt() {
+        val popup=prompt().put("confirmationOwner",20).put("description","将消耗5个脑啡肽模块。领取奖励？")
+        val next=frame(3746,4000,reward(),popup)
+        val s=reviewed()
+        assertFalse(CruisePopups.next(s,next,4000).handled)
+        assertEquals("plan_mirror_receive",CruiseMirrorRewards.next(s,next,step,4000)?.purpose)
+        assertNull(CruiseMirrorRewards.next(s,next,step,5000))
+        assertNull(CruiseMirrorRewards.next(reviewed(),frame(3746,4000,reward().put("moduleCost",6),popup),step,4000))
+        assertNull(CruiseMirrorRewards.next(reviewed(),frame(3746,4000,reward(),
+            JSONObject(popup.toString()).put("confirmationOwner",21)),step,4000))
+        assertNull(CruiseMirrorRewards.next(reviewed(),next.copy(elapsed=130000),step,130000))
+        assertNull(CruiseMirrorRewards.next(reviewed().apply{getJSONObject("lastInput").put("delivered",false)},next,step,4000))
+    }
+
     @Test fun unknownPopupDuringReviewIsNotCancelledOrConfirmed() {
         val s=reviewed()
         val next=frame(3746,4000,reward(),prompt().apply{remove("description")})

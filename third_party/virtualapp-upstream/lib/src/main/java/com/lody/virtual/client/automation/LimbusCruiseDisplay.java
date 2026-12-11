@@ -66,6 +66,7 @@ final class LimbusCruiseDisplay {
     }
     static void leaving(Activity a) {
         if(!armed(a)||background||transitioning())return;
+        mute(true);
         handoffUntil=SystemClock.elapsedRealtime()+6500;status="preparing";
         MAIN.postDelayed(()->enter(a),200);
     }
@@ -205,8 +206,13 @@ final class LimbusCruiseDisplay {
     static void foregrounded(Activity a){
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->foregrounded(a));return;}
         guestWindow=false;
-        mute(false);
         restore(a,true);
+        foregroundFocused(a);
+    }
+    /** Resume arrives before focus and may be followed by a modal or another task. */
+    static void foregroundFocused(Activity a) {
+        if(a!=null && LimbusCruiseLifecycle.foregroundAudio(a.hasWindowFocus(),guestWindow,background)
+                && audioMuteRequested) mute(false);
     }
     private static void restore(Activity a,boolean foreground) {
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->restore(a,foreground));return;}
@@ -215,7 +221,8 @@ final class LimbusCruiseDisplay {
         LimbusGameResolution.background(false);
         // If the game remains behind another Activity/Home, do not unmute it
         // merely because its private presentation has been torn down.
-        if(foreground || (a!=null&&!guestWindow&&a.hasWindowFocus()))mute(false);
+        if(a!=null && LimbusCruiseLifecycle.foregroundAudio(a.hasWindowFocus(),guestWindow,wasBackground)
+                && audioMuteRequested)mute(false);
         try {
             if(unity!=null&&originalParent!=null&&unity.getParent()!=originalParent) {
                 if(pause!=null)try{pause.invoke(player);}catch(Exception ignored){}

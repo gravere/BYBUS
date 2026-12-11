@@ -137,6 +137,10 @@ internal object CruiseDiagnostics {
         task?.optJSONObject(CruiseShopOcclusion.KEY)?.let { guard ->
             val event=guard.optJSONObject("evidence")
             val evidence=select(event,"generation displayEpoch hitSamples","hittableKnown hittable")
+            evidence.put("centreComponents",com.lody.virtual.client.automation.LimbusShopOcclusionEvidence
+                .componentTypes(event?.optJSONArray("centreComponents")))
+            evidence.put("centreAncestors",com.lody.virtual.client.automation.LimbusShopOcclusionEvidence
+                .instanceIds(event?.optJSONArray("centreAncestors")))
             val categories=setOf("none","other","shop","popup","notice","network","skill_exchange",
                 "shop_personality","gift_purchase","gift_fusion","gift_upgrade","gift_sell")
             val role=event?.optString("targetRole")
