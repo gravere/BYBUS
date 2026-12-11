@@ -123,3 +123,14 @@ ScaleRatio。保留游戏自己的描边/阴影颜色、开关和动态变化，
 日志滚动影响。只记录阶段及数值（字符单位数、范围、矩形、边距、换行等），不记录
 标题原文、账号、对象地址或文字哈希。每次游戏启动清除上一次观测，诊断 ZIP 和
 调试字体观察可取回该文件。
+
+### E.G.O. passive heading rectangle
+
+For the exact E.G.O. passive box, change only the game-owned title area if the active text and
+its background both grow naturally on their existing anchors. Before stock lays out another
+heading, restore the exact width and X still owned from the previous pass. Preflight measures
+the real text at TMP's original maximum and targets the original configured base size, not
+that maximum; the actual parent, box, passive body and nearby active sibling boundaries cap
+the extension. Stock left edges, margins, text, wrapping and font size limits are kept.
+Unexpected topology or actual anchored-size readback disagreeing with the plan fail closed,
+with one bounded opt-in geometry receipt. Do not override Unity display or redraw behavior.

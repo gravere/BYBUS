@@ -3,6 +3,7 @@
 #include "LimbusCodeIntegrityCompat.h"
 #include "LimbusUiLabels.h"
 #include "LimbusTextProvenance.h"
+#include "LimbusEgoPassiveWidth.h"
 #if !defined(__EXCEPTIONS) && !defined(__cpp_exceptions)
 #error "Localization scopes require C++ exception cleanup across game calls"
 #endif
@@ -219,6 +220,7 @@ struct TmpComponentState {
     limbus_text_provenance::LayoutOverride<float> line_adjustment;
     limbus_text_provenance::LayoutOverride<float> label_size;
     limbus_text_provenance::LayoutOverride<float> right_margin;
+    limbus_ego_passive_width::Owned passive_width;
     limbus_text_provenance::LayoutOverride<int32_t> row_alignment;
     limbus_text_provenance::LayoutOverride<float> row_left, row_top, row_bottom;
     void *font = nullptr;
@@ -3301,6 +3303,11 @@ TextRowBinding g_ego_passive_heading_owner, g_ego_passive_box_owner;
 constexpr const char *kEgoPassiveHeadingLog = "ego-passive-heading.log";
 void *g_ego_passive_box_class = nullptr;
 const void *g_is_ego_passive_field = nullptr;
+const void *g_ego_width_area=nullptr, *g_ego_width_panel=nullptr, *g_ego_width_count=nullptr;
+const void *g_ego_width_box=nullptr, *g_ego_width_body=nullptr;
+const void *g_ego_width_pivot=nullptr, *g_ego_width_get_position=nullptr, *g_ego_width_set_position=nullptr;
+void restore_passive_width(void *heading, void *target);
+void fit_passive_width(void *box, void *heading, void *target);
 tmp_parse_input_fn g_original_ego_passive_update_layout = nullptr;
 TextRowBinding g_announcer_name_owners[5];
 const void *g_announcer_detail_frame = nullptr, *g_announcer_detail_body = nullptr;
@@ -3490,6 +3497,7 @@ void save_tmp_layout_state(void *instance, const TmpComponentState &state) {
         saved->line_adjustment = state.line_adjustment;
         saved->label_size = state.label_size;
         saved->right_margin = state.right_margin;
+        saved->passive_width = state.passive_width;
         saved->row_left = state.row_left;
         saved->row_alignment = state.row_alignment;
         saved->row_top = state.row_top; saved->row_bottom = state.row_bottom;
@@ -3630,7 +3638,8 @@ bool ego_passive_heading_observation_enabled() {
 
 bool is_ego_passive_heading_box(void *box) {
     bool is_ego = false;
-    if (box) g_field_get_value(box, g_is_ego_passive_field, &is_ego);
+    if (box && g_field_get_value && g_is_ego_passive_field)
+        g_field_get_value(box, g_is_ego_passive_field, &is_ego);
     return is_ego;
 }
 
@@ -3674,16 +3683,26 @@ void observe_ego_passive_heading(void *instance, void *managed_text) {
 }
 
 void replacement_ego_passive_update_layout(void *box, const void *method) {
-    g_original_ego_passive_update_layout(box, method);
-    if (!box || !ego_passive_heading_observation_enabled() ||
-            !g_object_get_class || g_object_get_class(box) != g_ego_passive_box_class ||
-            !is_ego_passive_heading_box(box)) return;
-    void *heading = nullptr, *text_component = nullptr;
+    static thread_local bool in_layout = false;
+    if (in_layout || !box || !is_unity_main_thread() || !g_field_get_value || !g_object_get_class ||
+            g_object_get_class(box) != g_ego_passive_box_class || !g_ego_passive_box_owner.target ||
+            !g_ego_passive_heading_owner.target) {
+        g_original_ego_passive_update_layout(box, method); return;
+    }
+    struct Scope { bool &flag; explicit Scope(bool &f):flag(f){flag=true;} ~Scope(){flag=false;} } scope(in_layout);
+    void *heading = nullptr, *text = nullptr;
     g_field_get_value(box, g_ego_passive_box_owner.target, &heading);
-    if (!heading) return;
-    g_field_get_value(heading, g_ego_passive_heading_owner.target, &text_component);
-    if (text_component)
-        sample_ego_passive_heading(text_component, invoke_object_getter(g_tmp_get_text_info, text_component), true);
+    if (heading) g_field_get_value(heading, g_ego_passive_heading_owner.target, &text);
+    if (text) restore_passive_width(heading,text);
+    // Stock must never measure the preceding title's widened transform.
+    g_original_ego_passive_update_layout(box, method);
+    heading=nullptr; text=nullptr;
+    g_field_get_value(box, g_ego_passive_box_owner.target, &heading);
+    if (heading) g_field_get_value(heading, g_ego_passive_heading_owner.target, &text);
+    if (!text || !is_ego_passive_heading_box(box)) return;
+    fit_passive_width(box,heading,text);
+    if (ego_passive_heading_observation_enabled())
+        sample_ego_passive_heading(text,invoke_object_getter(g_tmp_get_text_info,text),true);
 }
 
 float read_tmp_layout_size(void *instance) {
@@ -3751,6 +3770,189 @@ bool text_own_rect_in(void *reference, void *component, float (&bounds)[4]) {
         }
     }
     return true;
+}
+
+extern thread_local bool g_fitting_fixed_label;
+
+void *ego_width_field(void *owner, const void *field) {
+    void *value=nullptr;
+    if (owner && field && g_field_get_value) g_field_get_value(owner,field,&value);
+    return value;
+}
+bool ego_width_descendant(void *node, void *root) {
+    for (int i=0; node && i<12; ++i) {
+        if (node==root) return true;
+        node=invoke_object_getter(g_transform_get_parent_info,node);
+    }
+    return false;
+}
+bool ego_width_vec2(void *target,const void *getter,float (&v)[2]) {
+    if (!target || !getter || !g_runtime_invoke || !g_object_unbox) return false;
+    void *error=nullptr,*box=g_runtime_invoke(getter,target,nullptr,&error);
+    const float *raw=!error && box ? static_cast<const float*>(g_object_unbox(box)) : nullptr;
+    if (!raw || !std::isfinite(raw[0]) || !std::isfinite(raw[1])) return false;
+    v[0]=raw[0];v[1]=raw[1];return true;
+}
+bool ego_width_set(void *area,float width,float x,float y) {
+    if (!area || !g_notice_set_extent_info || !g_ego_width_set_position || !g_runtime_invoke ||
+            !std::isfinite(width) || width<=0 || !std::isfinite(x) || !std::isfinite(y)) return false;
+    int32_t axis=0;void *extent_args[]={&axis,&width},*error=nullptr;
+    g_runtime_invoke(g_notice_set_extent_info,area,extent_args,&error);
+    if (error) return false;
+    float pos[2]={x,y};void *pos_args[]={pos};
+    g_runtime_invoke(g_ego_width_set_position,area,pos_args,&error);
+    return !error;
+}
+bool ego_width_active(void *component,bool *active) {
+    void *obj=invoke_object_getter(g_component_get_game_object_info,component);
+    return obj && invoke_bool_getter(g_game_object_get_active_info,obj,active);
+}
+void restore_passive_width(void *heading,void *target) {
+    TmpComponentState state;
+    if (!find_tmp_component_state(target,&state) || !state.passive_width.id) return;
+    void *area=ego_width_field(heading,g_ego_width_area);
+    const auto rect=read_component_rect(area,g_component_get_transform_info);
+    float pos[2];
+    if (rect.valid && ego_width_vec2(area,g_ego_width_get_position,pos) &&
+        state.passive_width.matches(component_id(area),rect.width,pos[0])) {
+        if (!ego_width_set(area,state.passive_width.width,state.passive_width.x,pos[1])) return;
+    }
+    state.passive_width={};
+    save_tmp_layout_state(target,state);
+}
+void fit_passive_width(void *box,void *heading,void *target) {
+    if (!g_tmp_measuring_field || !g_tmp_get_font || !g_tmp_font_asset || g_inside_tmp_parse ||
+        g_fitting_fixed_label || !g_notice_set_extent_info || !g_field_get_value) return;
+    bool measuring=false;
+    g_field_get_value(target,g_tmp_measuring_field,&measuring);
+    if (measuring || g_tmp_get_font(target,g_tmp_get_font_info)!=g_tmp_font_asset) return;
+    TmpComponentState state;
+    if (!find_tmp_component_state(target,&state) || state.passive_width.id) return;
+    float preferred=0,stock=0,planned=0,free=0,parent_right=0,body_right=0;
+    unsigned topology=0;
+    auto observe=[&](const char *result) {
+        static unsigned int rows=0;
+        static std::string prior;
+        if (rows>=40 || !font_observation_requested()) return;
+        char line[240];
+        snprintf(line,sizeof(line),"ego_passive_width result=%s topology=%u text=%.1f preferred=%.1f area_add=%.1f free=%.1f parent_right=%.1f body_right=%.1f",
+            result,topology,stock,preferred,planned,free,parent_right,body_right);
+        if (prior!=line){ prior=line;++rows;append_native_metadata(kEgoPassiveHeadingLog,line); }
+    };
+    void *area=ego_width_field(heading,g_ego_width_area),*panel=ego_width_field(heading,g_ego_width_panel),
+        *count=ego_width_field(heading,g_ego_width_count),*box_rect=ego_width_field(box,g_ego_width_box),
+        *body=ego_width_field(box,g_ego_width_body);
+    bool count_active=false;
+    if (!g_ego_width_count || (count && (!ego_width_active(count,&count_active) || count_active))) {
+        observe("count");return;
+    }
+    void *parent=invoke_object_getter(g_transform_get_parent_info,area);
+    void *text_rect=invoke_object_getter(g_tmp_get_rect_transform_info,target);
+    void *image_rect=invoke_object_getter(g_component_get_transform_info,panel);
+    void *body_rect=invoke_object_getter(g_tmp_get_rect_transform_info,body);
+    topology=(area?1u:0u)|(panel?2u:0u)|(box_rect?4u:0u)|(body?8u:0u)|
+        (parent&&box_rect&&ego_width_descendant(parent,box_rect)?16u:0u)|
+        (text_rect&&area&&ego_width_descendant(text_rect,area)?32u:0u)|
+        (image_rect&&area&&ego_width_descendant(image_rect,area)?64u:0u)|
+        (body_rect&&box_rect&&ego_width_descendant(body_rect,box_rect)?128u:0u)|
+        (body_rect&&area&&!ego_width_descendant(body_rect,area)?256u:0u);
+    if (topology!=511) {
+        observe("topology");return;
+    }
+    int32_t wrap=-1,overflow=-1;
+    bool auto_size=false,han=false,plain=true;
+    void *managed=invoke_object_getter(g_tmp_get_text_info,target);
+    const int32_t length=managed&&g_string_length?g_string_length(managed):0;
+    const auto *u=length>0&&length<=128&&g_string_chars?g_string_chars(managed):nullptr;
+    for(int32_t i=0;u && i<length;++i) {
+        const uint16_t c=u[i];
+        han|=(c>=0x3400&&c<=0x9fff)||(c>=0xf900&&c<=0xfaff);
+        plain&=c>=32&&c!='<'&&c!='>'&&c!='\\'&&c!=0x2028&&c!=0x2029;
+    }
+    if (!u || !han || !plain || !read_tmp_wrapping(target,&wrap) || wrap!=0 ||
+        !invoke_int_getter(g_tmp_get_overflow_mode_info,target,&overflow) || overflow!=0 ||
+        !invoke_bool_getter(g_tmp_get_auto_sizing_info,target,&auto_size) || !auto_size ||
+        !g_tmp_base_size_field || !g_fixed_label_preferred_info || !g_runtime_invoke || !g_object_unbox) return;
+    float margins[4],base=0,max_size=0,pivot[2],pos[2];
+    const ComponentRect area_rect=read_component_rect(area,g_component_get_transform_info);
+    const ComponentRect title_rect=read_component_rect(target,g_tmp_get_rect_transform_info);
+    if (!area_rect.valid || !title_rect.valid || !read_text_margin(target,margins) ||
+        !invoke_float_getter(g_tmp_get_font_size_max_info,target,&max_size) ||
+        !ego_width_vec2(area,g_ego_width_pivot,pivot) || !ego_width_vec2(area,g_ego_width_get_position,pos) ||
+        pivot[0]<0 || pivot[0]>1 || margins[0]<0 || margins[2]<0) {
+        observe("metrics");return;
+    }
+    stock=title_rect.width;
+    g_field_get_value(target,g_tmp_base_size_field,&base);
+    if (!std::isfinite(base) || title_rect.height<base || title_rect.height>1.85f*base) return;
+    {
+        struct Scope { Scope(){g_fitting_fixed_label=true;}~Scope(){g_fitting_fixed_label=false;} } scope;
+        void *args[]={managed},*error=nullptr;
+        void *value=g_runtime_invoke(g_fixed_label_preferred_info,target,args,&error);
+        const float *measured=!error&&value?static_cast<const float*>(g_object_unbox(value)):nullptr;
+        if (!measured) {observe("preferred");return;}
+        preferred=measured[0];
+    }
+    if (!std::isfinite(preferred) || preferred<=stock+.25f*base) return;
+    float a[4],p[4],b[4],t[4],image[4],body_bounds[4];
+    if (!text_own_rect_in(parent,area,a) || !text_own_rect_in(parent,parent,p) ||
+        !text_own_rect_in(parent,box_rect,b) || !text_own_rect_in(parent,target,t) ||
+        !text_own_rect_in(parent,panel,image) || !text_own_rect_in(parent,body,body_bounds)) {
+        observe("bounds");return;
+    }
+    // Reject unexpected axis/pivot geometry before writing. The rects must
+    // already share this heading row; compare their projected widths/heights.
+    const float sx=(a[2]-a[0])/area_rect.width, tx=(t[2]-t[0])/title_rect.width;
+    if (!std::isfinite(sx)||!std::isfinite(tx)||sx<.25f||sx>4||std::fabs(tx-sx)>.06f*sx||
+        std::fabs((a[3]-a[1])/area_rect.height-sx)>.07f*sx ||
+        t[0]<a[0]-base*sx||t[2]>a[2]+base*sx||
+        std::fabs(image[2]-a[2])>1.5f*base*sx || body_bounds[0]>a[0]+base*sx*3) {
+        observe("axis_or_row");return;
+    }
+    const float gap=std::max(8.f,.35f*base*sx);
+    parent_right=p[2];body_right=body_bounds[2];
+    float right=std::min({p[2],b[2],body_bounds[2]})-gap;
+    int32_t child_count=0;
+    if (!g_transform_get_child_info || !invoke_int_getter(g_transform_get_child_count_info,parent,&child_count) ||
+            child_count<1||child_count>24) {observe("siblings");return;}
+    for (int32_t i=0;i<child_count;++i) {
+        void *args[]={&i},*error=nullptr;
+        void *child=g_runtime_invoke(g_transform_get_child_info,parent,args,&error);
+        if (!child || error) {observe("sibling_missing");return;}
+        if (child==area) continue;
+        bool active=false;
+        if (!ego_width_active(child,&active)) {observe("sibling_active");return;}
+        if (!active) continue;
+        float occupied[4];
+        if (!text_own_rect_in(parent,child,occupied)) continue;
+        if (occupied[1]<a[3]&&occupied[3]>a[1] && occupied[0]>a[0]+.60f*(a[2]-a[0]))
+            right=std::min(right,occupied[0]-gap);
+    }
+    free=right-std::max({a[2],image[2],t[2]});
+    planned=limbus_ego_passive_width::addition(area_rect.width,stock,preferred,margins[0]+margins[2],
+            base,max_size,sx,free);
+    const auto id=component_id(area);
+    if (!id || planned<6.f) {observe("no_safe_width");return;}
+    const float next_width=area_rect.width+planned, next_x=pos[0]+planned*pivot[0]*sx;
+    if (!ego_width_set(area,next_width,next_x,pos[1])) {
+        ego_width_set(area,area_rect.width,pos[0],pos[1]);observe("setter_failed");return;
+    }
+    // Confirm the exact text and its background actually stretched on their own
+    // existing anchors. Fail closed rather than fixing an unproven hierarchy.
+    float a2[4],t2[4],image2[4],pos2[2];
+    const auto actual=read_component_rect(area,g_component_get_transform_info);
+    if (!actual.valid || std::fabs(actual.width-next_width)>.25f ||
+            !ego_width_vec2(area,g_ego_width_get_position,pos2) || std::fabs(pos2[0]-next_x)>.25f ||
+        !text_own_rect_in(parent,area,a2)||!text_own_rect_in(parent,target,t2)||!text_own_rect_in(parent,panel,image2)||
+        std::fabs(a2[0]-a[0])>1.f||std::fabs(t2[0]-t[0])>1.f||std::fabs(image2[0]-image[0])>1.f||
+        std::fabs(a2[3]-a[3])>1.f||std::fabs(t2[3]-t[3])>1.f||std::fabs(image2[3]-image[3])>1.f||
+        a2[2]>right+1.f||t2[2]>right+1.f||image2[2]>right+1.f||
+        t2[2]-t[2]<planned*sx*.8f||image2[2]-image[2]<planned*sx*.8f) {
+        ego_width_set(area,area_rect.width,pos[0],pos[1]);observe("nonparticipating_anchor");return;
+    }
+    state.passive_width={id,area_rect.width,pos[0],actual.width,pos2[0]};
+    save_tmp_layout_state(target,state);
+    observe("applied");
 }
 
 bool layout_announcer_detail(void *instance, TmpComponentState &state) {
@@ -6774,6 +6976,11 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                 const void *type = field_get_type(g_ego_passive_box_owner.target);
                 void *heading_class = type ? class_from_type(type) : nullptr;
                 g_ego_passive_heading_owner.target = choice_field(heading_class, "tmp_skillName", "TMPro.TextMeshProUGUI");
+                g_ego_width_area = choice_field(heading_class,"rect_area","UnityEngine.RectTransform");
+                g_ego_width_panel = choice_field(heading_class,"img_skillNamePanel","UnityEngine.UI.Image");
+                g_ego_width_count = choice_field(heading_class,"rect_skillCount","UnityEngine.RectTransform");
+                g_ego_width_box = choice_field(g_ego_passive_box_class,"rect_self","UnityEngine.RectTransform");
+                g_ego_width_body = choice_field(g_ego_passive_box_class,"tmp_passiveInfo","TMPro.TextMeshProUGUI");
                 if (g_ego_passive_heading_owner.target) {
                     g_ego_passive_heading_owner.type = type_get_object(class_get_type(heading_class));
                     g_ego_passive_box_owner.type = type_get_object(class_get_type(g_ego_passive_box_class));
@@ -6864,6 +7071,9 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
             return valid ? entry : nullptr;
         };
         g_notice_rect_class = rect_transform_class;
+        g_ego_width_pivot = diagnostic_method(rect_transform_class,"get_pivot","","UnityEngine.Vector2",false);
+        g_ego_width_get_position = diagnostic_method(rect_transform_class,"get_anchoredPosition","","UnityEngine.Vector2",false);
+        g_ego_width_set_position = diagnostic_method(rect_transform_class,"set_anchoredPosition","UnityEngine.Vector2","System.Void",false);
         g_notice_preferred_info = notice_method(tmp_text_class, "GetPreferredValues", "System.Single,System.Single", "UnityEngine.Vector2");
         g_notice_set_extent_info = notice_method(rect_transform_class, "SetSizeWithCurrentAnchors", "UnityEngine.RectTransform.Axis,System.Single", "System.Void");
         if (!g_notice_set_extent_info)

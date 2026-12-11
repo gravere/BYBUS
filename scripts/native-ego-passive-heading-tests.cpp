@@ -23,6 +23,8 @@ struct TextRowBinding { void *type = nullptr; const void *target = nullptr; };
 TextRowBinding g_ego_passive_heading_owner, g_ego_passive_box_owner;
 void *g_ego_passive_box_class = nullptr;
 const void *g_is_ego_passive_field = nullptr;
+const void *g_ego_width_area=nullptr,*g_ego_width_panel=nullptr,*g_ego_width_count=nullptr;
+const void *g_ego_width_box=nullptr,*g_ego_width_body=nullptr;
 using Hook = void (*)(void *, const void *);
 Hook g_original_ego_passive_update_layout = nullptr, g_original_tmp_parse_input = nullptr;
 constexpr auto kEgoPassiveHeadingLog = "ego-passive-heading.log";
@@ -70,6 +72,9 @@ void layout(void *box, const void *) {
     auto *o = static_cast<Object *>(box);
     if (o && o->nested && o->nested->nested) o->nested->nested->size = 17.f;
 }
+int restore_calls=0, fit_calls=0;
+void restore_passive_width(void *,void *) { assert(game_calls==restore_calls);++restore_calls; }
+void fit_passive_width(void *,void *,void *) { assert(game_calls==fit_calls+1);++fit_calls; }
 #include "runtime-ego-passive-heading.inc"
 
 void bind() {
@@ -135,6 +140,9 @@ int main() {
         target.units = i;
         replacement_ego_passive_update_layout(&box, nullptr);
     }
-    assert(logs.size() == 73 && game_calls == 152);
+    assert(logs.size() == 73 && game_calls == 152 && restore_calls==152 && fit_calls==152);
+    // A pooled ordinary passive restores first and then runs stock, without a fit.
+    box.ego=false; replacement_ego_passive_update_layout(&box,nullptr);
+    assert(restore_calls==153 && game_calls==153 && fit_calls==152);
     std::puts("Exact E.G.O passive ownership, opt-in, phase order and bounded retention passed");
 }
