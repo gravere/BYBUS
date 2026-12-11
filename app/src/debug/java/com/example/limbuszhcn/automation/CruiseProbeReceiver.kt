@@ -36,9 +36,12 @@ class CruiseProbeReceiver : BroadcastReceiver() {
                         val root=File(context.filesDir,"translation-cache/translation-index")
                         if(root.isDirectory) {
                             File(root,"font-observe.until").writeText((android.os.SystemClock.elapsedRealtime()+180_000).toString())
-                            val log=File(root,"font-observe.log")
-                            if(log.isFile&&log.length()<=2*1024*1024)
-                                log.copyTo(File(context.getExternalFilesDir("automation"),"font-observe.log"),overwrite=true)
+                            for ((name, limit) in listOf("font-observe.log" to 131072L, "ego-passive-heading.log" to 32768L)) {
+                                val log = File(root, name)
+                                val destination = File(context.getExternalFilesDir("automation"), name)
+                                if (log.isFile && log.length() <= limit) log.copyTo(destination, overwrite = true)
+                                else destination.delete()
+                            }
                         }
                     }
                     "observe" -> if (CruiseSettings(context).enabled) {

@@ -8,7 +8,7 @@
 struct Component {
     bool measuring = false;
     std::string text = "人格标题";
-    int mutations = 0, parses = 0;
+    int mutations = 0, parses = 0, heading_observations = 0;
 };
 int measuring_field, text_getter, text_setter;
 const void *g_tmp_measuring_field = &measuring_field;
@@ -31,6 +31,11 @@ void *prepare_tmp_text(void *o, void *s, bool restore) {
 void finalize_tmp_text(void *o, void *) { ++static_cast<Component *>(o)->mutations; }
 void clear_inline_tmp_materials(void *o) { ++static_cast<Component *>(o)->mutations; }
 void observe_popup_font(void *, void *, bool) {}
+void observe_ego_passive_heading(void *o, void *) {
+    auto *c = static_cast<Component *>(o);
+    assert(!c->measuring && c->parses > 0);
+    ++c->heading_observations;
+}
 void set_text(void *o, void *s, const void *) { static_cast<Component *>(o)->text = *static_cast<std::string *>(s); }
 auto g_original_tmp_set_text = set_text;
 void parse(void *o, const void *) { if (o) ++static_cast<Component *>(o)->parses; }
@@ -44,10 +49,10 @@ int main() {
     for (int i = 0; i < 100; ++i) {
         label.measuring = true; change_text = true;
         replacement_tmp_parse_input(&label, nullptr);
-        assert(label.text == "人格标题" && label.mutations == i * 3);
+        assert(label.text == "人格标题" && label.mutations == i * 3 && label.heading_observations == i);
         label.measuring = false; change_text = false;
         replacement_tmp_parse_input(&label, nullptr);
-        assert(label.mutations == (i + 1) * 3);
+        assert(label.mutations == (i + 1) * 3 && label.heading_observations == i + 1);
     }
     change_text = true;
     replacement_tmp_parse_input(&label, nullptr);

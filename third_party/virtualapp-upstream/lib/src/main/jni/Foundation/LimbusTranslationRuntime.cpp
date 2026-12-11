@@ -3298,7 +3298,10 @@ TextRowBinding g_tutorial_label_owner, g_card_title_owner, g_card_upper_title_ow
 TextRowBinding g_battle_tutorial_body_owner, g_battle_tutorial_popup_owner;
 TextRowBinding g_observation_balance_owner;
 TextRowBinding g_ego_passive_heading_owner, g_ego_passive_box_owner;
+constexpr const char *kEgoPassiveHeadingLog = "ego-passive-heading.log";
+void *g_ego_passive_box_class = nullptr;
 const void *g_is_ego_passive_field = nullptr;
+tmp_parse_input_fn g_original_ego_passive_update_layout = nullptr;
 TextRowBinding g_announcer_name_owners[5];
 const void *g_announcer_detail_frame = nullptr, *g_announcer_detail_body = nullptr;
 const void *g_text_transform_point = nullptr, *g_text_inverse_point = nullptr;
@@ -3605,17 +3608,36 @@ void save_ui_layout_state(void *instance, const UiComponentState &state) {
     pthread_mutex_unlock(&g_font_state_lock);
 }
 
-// Called only from the existing parse hook after the original parser. This is a
-// parse-boundary sample, not a claim that the next render has laid out the text.
-void observe_ego_passive_heading(void *instance, void *managed_text) {
-    if (!instance || !managed_text || !g_string_length || !g_is_ego_passive_field ||
-            !g_ego_passive_box_owner.type || !font_observation_requested()) return;
-    void *heading = text_layout_owner(instance, g_ego_passive_heading_owner);
-    void *box = text_layout_owner(heading, g_ego_passive_box_owner);
-    if (!box) return;
+// Boilerplate initialization and geometry rows use a separate bounded file:
+// the generic font trace can rotate repeatedly while the selected tab is open.
+bool ego_passive_heading_observation_enabled() {
+    if (!font_observation_requested() || !is_unity_main_thread()) return false;
+    static bool reported = false;
+    if (!reported) {
+        reported = true;
+        char row[192];
+        snprintf(row, sizeof(row), "ego_passive_heading_binding box=%d heading=%d ego_flag=%d layout_hook=%d parse_hook=%d",
+                g_ego_passive_box_owner.type && g_ego_passive_box_owner.target,
+                g_ego_passive_heading_owner.type && g_ego_passive_heading_owner.target,
+                g_is_ego_passive_field != nullptr, g_original_ego_passive_update_layout != nullptr,
+                g_original_tmp_parse_input != nullptr);
+        append_native_metadata(kEgoPassiveHeadingLog, row);
+    }
+    return g_field_get_value && g_is_ego_passive_field && g_ego_passive_box_owner.type &&
+            g_ego_passive_box_owner.target && g_ego_passive_heading_owner.type &&
+            g_ego_passive_heading_owner.target;
+}
+
+bool is_ego_passive_heading_box(void *box) {
     bool is_ego = false;
-    g_field_get_value(box, g_is_ego_passive_field, &is_ego);
-    if (!is_ego) return;
+    if (box) g_field_get_value(box, g_is_ego_passive_field, &is_ego);
+    return is_ego;
+}
+
+// Both completed call boundaries are observations only. A box layout sample
+// can still precede a later mesh rebuild; preserve the explicit phase label.
+void sample_ego_passive_heading(void *instance, void *managed_text, bool after_layout) {
+    if (!instance || !managed_text || !g_string_length) return;
     const auto chars = g_string_length(managed_text);
     if (chars < 1 || chars > 512) return;
     bool autosize = false;
@@ -3630,15 +3652,38 @@ void observe_ego_passive_heading(void *instance, void *managed_text) {
     invoke_int_getter(g_tmp_get_overflow_mode_info, instance, &overflow);
     const bool has_margin = read_text_margin(instance, margin);
     const auto rect = read_component_rect(instance, g_tmp_get_rect_transform_info);
-    char row[300];
-    snprintf(row, sizeof(row), "ego_passive_heading phase=post_parse units=%d rect=%.1fx%.1f current=%.1f base=%.1f range=%.1f:%.1f auto=%d wrap=%d overflow=%d margin_known=%d margin=%.1f,%.1f,%.1f,%.1f",
-            chars, rect.width, rect.height, size, base, min, max, autosize, wrap, overflow,
+    const char *phase = after_layout ? "post_box_layout" : "post_parse";
+    char row[384];
+    snprintf(row, sizeof(row), "ego_passive_heading phase=%s units=%d rect=%.1fx%.1f current=%.1f base=%.1f range=%.1f:%.1f auto=%d wrap=%d overflow=%d margin_known=%d margin=%.1f,%.1f,%.1f,%.1f",
+            phase, chars, rect.width, rect.height, size, base, min, max, autosize, wrap, overflow,
             has_margin, margin[0], margin[1], margin[2], margin[3]);
-    static thread_local std::string last;
-    static std::atomic<unsigned int> written{0};
-    if (last == row || written.load(std::memory_order_relaxed) >= 48) return;
-    last = row;
-    if (written.fetch_add(1, std::memory_order_relaxed) < 48) append_native_metadata("font-observe.log", row);
+    static std::string last[2];
+    static unsigned int written = 0;
+    const size_t slot = after_layout ? 1 : 0;
+    if (last[slot] == row || written >= 72) return;
+    last[slot] = row;
+    ++written;
+    append_native_metadata(kEgoPassiveHeadingLog, row);
+}
+
+void observe_ego_passive_heading(void *instance, void *managed_text) {
+    if (!ego_passive_heading_observation_enabled()) return;
+    void *heading = text_layout_owner(instance, g_ego_passive_heading_owner);
+    void *box = text_layout_owner(heading, g_ego_passive_box_owner);
+    if (is_ego_passive_heading_box(box)) sample_ego_passive_heading(instance, managed_text, false);
+}
+
+void replacement_ego_passive_update_layout(void *box, const void *method) {
+    g_original_ego_passive_update_layout(box, method);
+    if (!box || !ego_passive_heading_observation_enabled() ||
+            !g_object_get_class || g_object_get_class(box) != g_ego_passive_box_class ||
+            !is_ego_passive_heading_box(box)) return;
+    void *heading = nullptr, *text_component = nullptr;
+    g_field_get_value(box, g_ego_passive_box_owner.target, &heading);
+    if (!heading) return;
+    g_field_get_value(heading, g_ego_passive_heading_owner.target, &text_component);
+    if (text_component)
+        sample_ego_passive_heading(text_component, invoke_object_getter(g_tmp_get_text_info, text_component), true);
 }
 
 float read_tmp_layout_size(void *instance) {
@@ -6718,14 +6763,21 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                 g_observation_balance_owner.type = type_get_object(class_get_type(observation_class));
             g_skill_label_owner.target = choice_field(skill_label_class, "tmp_skillName", "TMPro.TextMeshProUGUI");
             if (g_skill_label_owner.target) g_skill_label_owner.type = type_get_object(class_get_type(skill_label_class));
-            void *ego_passive_box_class = nullptr;
-            for (size_t slot = 0; slot < assembly_count && !ego_passive_box_class; ++slot)
-                ego_passive_box_class = class_from_name(assembly_get_image(assemblies[slot]), "", "UnitInformationNewPassiveBox");
-            g_ego_passive_box_owner.target = choice_field(ego_passive_box_class, "_passiveNameUI", "UnitInformationSkillNameUI");
-            g_is_ego_passive_field = choice_field(ego_passive_box_class, "_isEgoPassive", "System.Boolean");
-            if (g_skill_label_owner.type && g_ego_passive_box_owner.target && g_is_ego_passive_field) {
-                g_ego_passive_heading_owner = g_skill_label_owner;
-                g_ego_passive_box_owner.type = type_get_object(class_get_type(ego_passive_box_class));
+            // The shared combat SkillAndCoinUI binding above is NOT the passive heading.
+            // Resolve the nested owner from the validated declared field type so the
+            // two types cannot accidentally point at different UI components.
+            for (size_t slot = 0; slot < assembly_count && !g_ego_passive_box_class; ++slot)
+                g_ego_passive_box_class = class_from_name(assembly_get_image(assemblies[slot]), "", "UnitInformationNewPassiveBox");
+            g_ego_passive_box_owner.target = choice_field(g_ego_passive_box_class, "_passiveNameUI", "UnitInformationSkillNameUI");
+            g_is_ego_passive_field = choice_field(g_ego_passive_box_class, "_isEgoPassive", "System.Boolean");
+            if (class_from_type && g_ego_passive_box_owner.target && g_is_ego_passive_field) {
+                const void *type = field_get_type(g_ego_passive_box_owner.target);
+                void *heading_class = type ? class_from_type(type) : nullptr;
+                g_ego_passive_heading_owner.target = choice_field(heading_class, "tmp_skillName", "TMPro.TextMeshProUGUI");
+                if (g_ego_passive_heading_owner.target) {
+                    g_ego_passive_heading_owner.type = type_get_object(class_get_type(heading_class));
+                    g_ego_passive_box_owner.type = type_get_object(class_get_type(g_ego_passive_box_class));
+                }
             }
             struct DescriptionOwner {
                 const char *space, *klass, *text, *layout_rect, *reflow;
@@ -6842,6 +6894,10 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                 if (*original) flow_installed.emplace(pointer, std::make_pair(abi, *original));
             }
         };
+        if (g_ego_passive_box_owner.type && g_ego_passive_heading_owner.type)
+            hook_choice_method(g_ego_passive_box_class, "UpdateLayout", "", "System.Void",
+                    reinterpret_cast<void *>(replacement_ego_passive_update_layout),
+                    reinterpret_cast<void **>(&g_original_ego_passive_update_layout));
         if (g_notice_body_field)
             hook_choice_method(notice_body_class, "SetData", "System.String", "System.Void",
                     reinterpret_cast<void *>(replacement_notice_set_data), reinterpret_cast<void **>(&g_original_notice_set_data));

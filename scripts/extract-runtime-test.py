@@ -160,3 +160,10 @@ for signature in ("static bool startsWith(", "static bool isLimbusFindClassFallb
     end = vm_source.index("\n}", start) + 2
     pieces.append(vm_source[start:end])
 (output / "runtime-findclass-under-test.inc").write_text("\n\n".join(pieces), encoding="utf-8")
+
+start = source.index("// The shared combat SkillAndCoinUI binding above is NOT the passive heading.")
+end = source.index("            struct DescriptionOwner {", start)
+(output / "runtime-ego-passive-binding.inc").write_text(source[start:end], encoding="utf-8")
+start = source.index("bool ego_passive_heading_observation_enabled() {")
+end = source.index("\nfloat read_tmp_layout_size(", start)
+(output / "runtime-ego-passive-heading.inc").write_text(source[start:end], encoding="utf-8")

@@ -110,3 +110,16 @@ ScaleRatio。保留游戏自己的描边/阴影颜色、开关和动态变化，
 `TutorialUIManager._descText` 的高度由 `UpdateFaustDescSize` 随正文计算，初始一行高度
 不代表单行标签。该正文与 `_popupDescText` 按确切字段识别并允许换行，标题保持原样。
 验证须覆盖实际方法绑定、长短名称、数量隐藏、复用恢复和教程正文，另行核对游戏画面。
+
+### E.G.O 被动标题几何诊断
+
+调试字体观察开启后，仅当 `UnitInformationNewPassiveBox._isEgoPassive`
+为真，且其 `_passiveNameUI` 的 `UnitInformationSkillNameUI.tmp_skillName`
+引用与实际 TMP 实例吻合时收集标题尺寸。战斗的 `SkillAndCoinUI` 和同一
+标题组件的其他用途不符合条件。读取在原 TMP 解析或被动卡原布局方法返回后进行；
+这些阶段不等于网格绘制已完成。签名或字段不匹配即不启用对应观测，不改变排版。
+
+`ego-passive-heading.log` 单独限额保存绑定状态和有界的几何样本，不受通用字体
+日志滚动影响。只记录阶段及数值（字符单位数、范围、矩形、边距、换行等），不记录
+标题原文、账号、对象地址或文字哈希。每次游戏启动清除上一次观测，诊断 ZIP 和
+调试字体观察可取回该文件。
