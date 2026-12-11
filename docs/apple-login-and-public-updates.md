@@ -6,6 +6,12 @@ Apple 登录由游戏现有 Firebase OAuth 发起，BYBUS 不注册替代 OAuth 
 
 游戏构建 494 的 `GenericIdpActivity` 先解析无 data 的 ACTION_VIEW，再启动官方 handler；返回读取 `link/eventId/encryptionEnabled/firebaseError` extras。`apn` 同时参与生成浏览器回跳目标，不能换成 BYBUS 包名。专用、非导出的 WebView 授权窗口保留原 URL，截获发往原版包的回跳，仅在已绑定事件且顶层为原 Firebase handler 时传递上述有界字段。没有 JavaScript bridge、任意外部跳转或网页证书豁免。真实 Apple 账号授权需要另行验收。
 
+## WebView 检查与重试
+
+授权窗口在 API 26 及以上读取 Android 实际选择的 WebView provider，并在构造后重新读取；不按系统版本猜内核，也不设置未经复现的最低版本。旧系统或查询不到 provider 时仍正常尝试构造。构造或配置失败时才显示系统网页组件设置入口，返回后重新查询，但不会重放旧 URL；用户须回游戏发起新尝试。
+
+诊断区分组件选择／初始化、渲染进程退出、页面开始、可见提交和加载完成。仅记录固定阶段、数值与所选网页组件的系统包信息，不采集页面内容或认证数据。可见提交仍不证明 JavaScript 就绪、登录成功或帐号已绑定。SSL 默认拒绝规则和原 Firebase 验证不变。
+
 ## 公共查询
 
 匿名 GitHub REST 配额按公网出口 IP 共享。仅在每台设备上降频不能解决用户数量增长和共用代理造成的耗尽。

@@ -47,4 +47,21 @@ public class LimbusApplePageFeedbackTest {
         assertEquals(LimbusApplePageFeedback.Entry.RETURN_ONLY, renderer.entry(true));
         assertEquals(LimbusApplePageFeedback.Entry.FRESH, new LimbusApplePageFeedback(null).entry(false));
     }
+    @Test public void componentSetupFailureSurvivesRotationWithoutRetryingOldAuthorization() {
+        LimbusApplePageFeedback page = new LimbusApplePageFeedback(null);
+        page.fail(LimbusApplePageFeedback.Failure.WEB_COMPONENT);
+        page.fail(LimbusApplePageFeedback.Failure.HTTP);
+        assertEquals(LimbusApplePageFeedback.Failure.WEB_COMPONENT, page.failure());
+        LimbusApplePageFeedback restored = new LimbusApplePageFeedback(page.failure().name());
+        assertEquals(LimbusApplePageFeedback.Entry.RETURN_ONLY, restored.entry(true));
+        assertFalse(restored.canShowPageHost());
+        assertEquals(LimbusApplePageFeedback.Entry.FRESH, new LimbusApplePageFeedback(null).entry(false));
+    }
+
+    @Test public void tlsFailureDoesNotBecomeSuccessAfterFinishingLoad() {
+        LimbusApplePageFeedback page = new LimbusApplePageFeedback(null);
+        page.fail(LimbusApplePageFeedback.Failure.TLS);
+        assertEquals(LimbusApplePageFeedback.Failure.TLS, page.failure());
+        assertFalse(page.canShowPageHost());
+    }
 }
