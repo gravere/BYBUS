@@ -58,7 +58,7 @@ internal object CruiseDiagnostics {
             .put("task",select(task,"startedAt updatedAt planStep completedInStep mirrorFloor mirrorFloors turns",
                 "takeoverRequested","status"))
         val capture=select(frame,"pid generation receivedElapsed capturedMs width height totalControls visited queryMs walkBudgetMs walkMs hitTestMs captureMs controlsMs inventoryMs formationsMs modelsMs objectQueries objectQueryHits displayEpoch displayFrames displayLastFrameElapsed",
-            "truncated focused privateDisplay displayTransition touchActive","status truncatedReason displayState ioError")
+            "truncated focused privateDisplay displayTransition touchActive audioMuteAvailable audioMuteRequested audioMuteKnown audioMuted","status truncatedReason displayState ioError")
         capture.put("present",frame!=null)
         if(frame?.has("receivedElapsed")==true)capture.put("ageMs",now-frame.optLong("receivedElapsed"))
         capture.put("usable",CruiseFrame.current(frame,now))
@@ -204,12 +204,16 @@ internal object CruiseDiagnostics {
             .toString(2)
     }
 
-    @Synchronized fun record(task:JSONObject,frame:JSONObject?,window:JSONObject?,now:Long) {
+    @Synchronized fun record(task:JSONObject,frame:JSONObject?,window:JSONObject?,now:Long,binding:JSONObject?=null) {
         val event=listOf(task.optString("status"),task.optInt("planStep"),task.optInt("mirrorFloor"),
             frame?.optInt("pid"),frame?.optString("status"),frame?.optBoolean("truncated"),
-            task.optJSONObject("lastInput")?.optLong("at")).joinToString(":")
+            task.optJSONObject("lastInput")?.optLong("at"),binding?.optString("state"),binding?.optInt("pid"),
+            binding?.optInt("importance"),frame?.optString("displayState"),frame?.optBoolean("audioMuteRequested"),
+            frame?.optBoolean("audioMuteKnown"),frame?.optBoolean("audioMuted")).joinToString(":")
         if(now-lastAt<1500 || event==lastEvent && now-lastAt<30_000)return
         lastEvent=event;lastAt=now
-        PersistentDiagnosticLog.info("BybusCruise",snapshot(task,frame,window,null,now).toString())
+        val evidence=snapshot(task,frame,window,null,now)
+            .put("processBinding",select(binding,"pid hostPid at boundAt importance","","state errorClass"))
+        PersistentDiagnosticLog.info("BybusCruise",evidence.toString())
     }
 }

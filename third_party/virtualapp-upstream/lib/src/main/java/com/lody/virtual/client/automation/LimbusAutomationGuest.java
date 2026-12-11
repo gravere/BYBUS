@@ -40,6 +40,7 @@ public final class LimbusAutomationGuest {
     private static long activityGeneration;
     private static final LimbusObservationPayload payloadCache=new LimbusObservationPayload();
     private static String lastWindowState;
+    private static String lastParkReport="";
     private static String lastPayload;
     private static String lastInputId;
     private static JSONObject lastUserInput;
@@ -48,7 +49,7 @@ public final class LimbusAutomationGuest {
         Thread t = new Thread(r, "bybus-window-observer"); t.setDaemon(true); return t;
     });
     // Main-thread lifecycle state, independent of native capture and its worker queue.
-    private static WeakReference<Activity> windowActivity = new WeakReference<>(null);
+    private static volatile WeakReference<Activity> windowActivity = new WeakReference<>(null);
     private static final Runnable windowHeartbeat = new Runnable() {
         @Override public void run() {
             Activity activity=windowActivity.get();
@@ -94,6 +95,7 @@ public final class LimbusAutomationGuest {
         final long id = ++activityGeneration;
         if (polling != null) polling.cancel(false);
         nextPollAt = 0;
+        lastParkReport="";
         polling = worker.scheduleWithFixedDelay(() -> poll(id), 0, 200, TimeUnit.MILLISECONDS);
         recordObserver("attached", activity);
         android.util.Log.i("LimbusAutomation", "observer=attached pid=" + android.os.Process.myPid()
@@ -172,33 +174,52 @@ public final class LimbusAutomationGuest {
             }
             JSONObject task = read(dir, "cruise.json");
             String phase = task == null ? "" : task.optString("status");
+            boolean running=LimbusCruiseLifecycle.active(phase);
+            Activity current;
             synchronized (LimbusAutomationGuest.class) {
                 if (id != activityGeneration) return;
-                if (phase.equals("running") || phase.equals("recovering") || phase.equals("waiting"))
-                    nextPollAt = SystemClock.elapsedRealtime();
+                current=foreground.get();
+                if(current==null)return;
+                if(running)nextPollAt=SystemClock.elapsedRealtime();
             }
-            Activity current=foreground.get();
-            NativeEngine.nativeLimbusBackgroundAudio(LimbusCruiseDisplay.owns(current));
-            if(task!=null && (phase.equals("waiting")||phase.equals("running")||phase.equals("recovering")||phase.equals("paused")))
-                LimbusCruiseDisplay.prepare(current,task.optString("id"));
-            else if(task!=null)LimbusCruiseDisplay.close(current);
+            if(running)LimbusCruiseDisplay.prepare(current,task.optString("id"));
+            else LimbusCruiseDisplay.park(current);
             JSONObject displayCommand=read(dir,"display-command.json");
             if(displayCommand!=null && displayCommand.optInt("pid")==android.os.Process.myPid() &&
                 displayCommand.optLong("untilElapsed")>SystemClock.elapsedRealtime())LimbusCruiseDisplay.restore(current);
-            requested = requested || phase.equals("waiting") || phase.equals("running") || phase.equals("recovering") || phase.equals("paused");
+            boolean foregroundWindow=windowActivity.get()==current;
+            if(!running&&!foregroundWindow) {
+                // A stale host observation lease must not keep a parked Unity scene active.
+                synchronized (LimbusAutomationGuest.class) {
+                    if(id!=activityGeneration)return;
+                    NativeEngine.nativeReadLimbusAutomation(0,0);
+                    NativeEngine.nativeLimbusAutomationInputFrame(0);
+                    NativeEngine.nativeLimbusBattleFeatures(0,null);
+                    nextPollAt=SystemClock.elapsedRealtime()+1000;
+                    String report=phase+":"+LimbusCruiseDisplay.status()+":"+LimbusCruiseDisplay.epoch()+":"+
+                        LimbusCruiseDisplay.audioMuteRequested()+":"+LimbusCruiseDisplay.inputTransitioning();
+                    if(!report.equals(lastParkReport)) {
+                        writeStatus("game_not_foreground");
+                        lastParkReport=report;
+                    }
+                }
+                return;
+            }
+            synchronized(LimbusAutomationGuest.class) {lastParkReport="";}
+            requested = running || requested || "paused".equals(phase);
             JSONObject battleOptions=task==null?null:task.optJSONObject("battleOptions");
             JSONArray egoRules=battleOptions==null?null:battleOptions.optJSONArray("egoRules");
             int[] selectedEgos=new int[egoRules==null?0:Math.min(24,egoRules.length())*2];
             for(int i=0;i<selectedEgos.length/2;i++){JSONObject rule=egoRules.optJSONObject(i);
                 if(rule!=null){selectedEgos[2*i]=rule.optInt("identity");selectedEgos[2*i+1]=rule.optInt("ego");}}
-            NativeEngine.nativeLimbusBattleFeatures(requested&&battleOptions!=null?
+            NativeEngine.nativeLimbusBattleFeatures(running&&battleOptions!=null?
                 ((egoRules!=null&&egoRules.length()>0?1:0)|(battleOptions.optBoolean("accelerateEgo")?2:0)):0,selectedEgos);
             if(!requested) {
                 synchronized (LimbusAutomationGuest.class) { nextPollAt=SystemClock.elapsedRealtime()+2500; }
             }
             String payload;
             JSONObject candidate = read(dir, "input.json");
-            int target = candidate != null && !candidate.optBoolean("cancelled") &&
+            int target = running && candidate != null && !candidate.optBoolean("cancelled") &&
                 candidate.optLong("expires") >= SystemClock.elapsedRealtime() ? candidate.optInt("control") : 0;
             synchronized (LimbusAutomationGuest.class) {
                 if (id != activityGeneration || foreground.get() == null) return;
@@ -227,6 +248,7 @@ public final class LimbusAutomationGuest {
                 json.put("privateDisplay",LimbusCruiseDisplay.owns(foreground.get()));
                 json.put("displayTransition",LimbusCruiseDisplay.inputTransitioning());
                 json.put("displayState",LimbusCruiseDisplay.status());
+                json.put("audioMuteRequested",LimbusCruiseDisplay.audioMuteRequested());
                 json.put("displayEpoch",LimbusCruiseDisplay.epoch());
                 json.put("displayFrames",LimbusCruiseDisplay.frames());
                 json.put("displayLastFrameElapsed",LimbusCruiseDisplay.lastFrameElapsed());
@@ -240,7 +262,7 @@ public final class LimbusAutomationGuest {
                 }
                 lastPayload=payload;
             }
-            processInput(dir, id, json);
+            if(running)processInput(dir, id, json);
         } catch (Exception e) {
             // Error classification only: neither private UI text nor account data enter logcat.
             synchronized (LimbusAutomationGuest.class) {
@@ -729,6 +751,7 @@ public final class LimbusAutomationGuest {
             state.put("privateDisplay",LimbusCruiseDisplay.owns(activity));
             state.put("displayTransition",LimbusCruiseDisplay.inputTransitioning());
             state.put("displayState",LimbusCruiseDisplay.status());
+            state.put("audioMuteRequested",LimbusCruiseDisplay.audioMuteRequested());
             state.put("displayEpoch",LimbusCruiseDisplay.epoch());
             write(dir,state.put("receivedElapsed",SystemClock.elapsedRealtime()).toString());
         } catch (Exception ignored) { }

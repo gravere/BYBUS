@@ -27,7 +27,7 @@ import java.util.ArrayDeque;
 final class LimbusCruiseDisplay {
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
     private static WeakReference<Activity> bound=new WeakReference<>(null);
-    private static volatile boolean background;
+    private static volatile boolean background,audioMuteRequested;
     private static volatile long epoch,handoffUntil;
     private static volatile String status="idle";
     private static volatile boolean guestWindow;
@@ -44,6 +44,11 @@ final class LimbusCruiseDisplay {
     private static Method resume,pause,focus;
     private static boolean returning;
     static String status(){return status;}
+    static boolean audioMuteRequested(){return audioMuteRequested;}
+    private static void mute(boolean requested) {
+        audioMuteRequested=requested;
+        com.lody.virtual.client.NativeEngine.nativeLimbusBackgroundAudio(requested);
+    }
     static long epoch(){return (epoch<<32)^LimbusGameResolution.epoch();}
     static boolean transitioning(){return SystemClock.elapsedRealtime()<handoffUntil;}
     static boolean inputTransitioning(){return transitioning()||LimbusGameResolution.transitioning();}
@@ -166,7 +171,7 @@ final class LimbusCruiseDisplay {
             presentation.show();presentation.getWindow().setLayout(-1,-1);
             unity.setVisibility(View.VISIBLE);background=true;status="background";
             LimbusGameResolution.background(true);
-            com.lody.virtual.client.NativeEngine.nativeLimbusBackgroundAudio(true);
+            mute(true);
             resumeRenderer();
             MAIN.postDelayed(()->{if(owns(a)){resumeRenderer();handoffUntil=0;}},500);
             Log.i("BybusCruise","Unity presentation ready display="+display.getDisplay().getDisplayId()+" epoch="+epoch);
@@ -197,13 +202,20 @@ final class LimbusCruiseDisplay {
     static void restore(Activity a) {
         restore(a,false);
     }
-    static void foregrounded(Activity a){guestWindow=false;restore(a,true);}
+    static void foregrounded(Activity a){
+        if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->foregrounded(a));return;}
+        guestWindow=false;
+        mute(false);
+        restore(a,true);
+    }
     private static void restore(Activity a,boolean foreground) {
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->restore(a,foreground));return;}
         if(a!=bound.get()||returning)return;
         returning=true;boolean wasBackground=background;background=false;handoffUntil=0;
         LimbusGameResolution.background(false);
-        com.lody.virtual.client.NativeEngine.nativeLimbusBackgroundAudio(false);
+        // If the game remains behind another Activity/Home, do not unmute it
+        // merely because its private presentation has been torn down.
+        if(foreground || (a!=null&&!guestWindow&&a.hasWindowFocus()))mute(false);
         try {
             if(unity!=null&&originalParent!=null&&unity.getParent()!=originalParent) {
                 if(pause!=null)try{pause.invoke(player);}catch(Exception ignored){}
@@ -221,6 +233,16 @@ final class LimbusCruiseDisplay {
             returning=false;if(wasBackground)status="ready";
         }
     }
+    /** Park a paused/ended cruise. Keep normal foreground play; disarm all late handoffs. */
+    static void park(Activity a) {
+        if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->park(a));return;}
+        if(a==null||a!=bound.get()||task.isEmpty())return;
+        task="";handoffUntil=0;
+        if(background&&!a.hasWindowFocus())mute(true);
+        restore(a,false);
+        status="parked";
+    }
+
     static void close(Activity a) {
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->close(a));return;}
         if(a!=null&&a!=bound.get())return;

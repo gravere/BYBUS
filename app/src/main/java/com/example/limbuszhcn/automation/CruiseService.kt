@@ -7,6 +7,7 @@ import android.os.*
 import com.example.limbuszhcn.BuildConfig
 import com.example.limbuszhcn.MainActivity
 import com.example.limbuszhcn.R
+import com.lody.virtual.client.automation.LimbusCruiseLifecycle
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -104,9 +105,9 @@ class CruiseService : Service() {
         }
         var now = SystemClock.elapsedRealtime()
         if (!CruiseRecovery.unfinished(state)) {
-            gameBinding.close()
+            gameBinding.update(false,observations.read(),now)
             if (state.optString("status") == "done" && completedId!=state.optString("id")) finishTask(state)
-            keepAwake(false,now)
+            keepAwake(gameBinding.parking(),now)
             tickInterval=1000
             lastWindow=data.read("window.json")
             overlayUpdate=JSONObject(state.toString()) to CruiseProgress.showOverlay(lastWindow,now)
@@ -116,7 +117,10 @@ class CruiseService : Service() {
             return@synchronized
         }
         returning=false
-        if (now - leaseAt > 30_000 || leaseAt == 0L) {
+        val status = state.optString("status")
+        val active=LimbusCruiseLifecycle.active(status)
+        // Explicit UI observation is independent; don't renew the service lease while paused.
+        if (active && (now - leaseAt > 30_000 || leaseAt == 0L)) {
             data.write("observe.json", JSONObject().put("schema", 1).put("untilElapsed", now + 120_000)); leaseAt = now
         }
         val raw = observations.read()
@@ -125,10 +129,10 @@ class CruiseService : Service() {
         now = SystemClock.elapsedRealtime()
         val frame = if(raw!=null&&lastFrame?.raw===raw)lastFrame?.takeIf{CruiseFrame.current(raw,now)}
             else CruiseFrame.read(raw, now)
-        val status = state.optString("status")
-        keepAwake(status in setOf("waiting","running","recovering"),now)
+        if(!active)leaseAt=0
         lastWindow=data.read("window.json")
-        gameBinding.update(status in setOf("waiting","running","recovering"),raw,now,lastWindow)
+        gameBinding.update(active,raw,now,lastWindow)
+        keepAwake(active||gameBinding.parking(),now)
         val lastTouch = raw?.optJSONObject("lastUserInput")
         val touchAt = lastTouch?.optLong("at", 0) ?: 0
         if (touchAt > userInputAt) {
@@ -290,7 +294,7 @@ class CruiseService : Service() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))}}
         }
         runCatching{CruiseLocalObservation.record(this,state,raw)}
-        runCatching{CruiseDiagnostics.record(state,raw,lastWindow,now)}
+        runCatching{CruiseDiagnostics.record(state,raw,lastWindow,now,data.read("process-binding.json"))}
         if (state.optString("status") == "done") {
             if(!state.has("completionPid"))state.put("completionPid",frame?.pid?:0)
             data.write("cruise.json",state)
@@ -345,10 +349,10 @@ class CruiseService : Service() {
     }
 
     private fun finishObservation() {
-        gameBinding.close()
+        gameBinding.update(false,observations.read(),SystemClock.elapsedRealtime())
         invalidate(this)
         data.write("observe.json", JSONObject().put("schema", 1).put("untilElapsed", 0))
-        keepAwake(false,SystemClock.elapsedRealtime())
+        keepAwake(gameBinding.parking(),SystemClock.elapsedRealtime())
     }
 
     private fun recover(state: JSONObject, frame: CruiseFrame) {

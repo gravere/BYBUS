@@ -18,9 +18,19 @@ internal class CruiseProcessBinding(private val context:Context,private val writ
     private var importance=-1
     private var boundAt=0L
     private var errorClass=""
+    private val drain=CruiseBindingDrain()
 
     @Synchronized fun update(active:Boolean,frame:JSONObject?,now:Long,window:JSONObject?=null) {
-        if(!active){close();return}
+        if(!active){
+            if(drain.holdExisting(connection!=null,pid,frame,now)) {
+                if(state!="parking"){state="parking";publish(now)}
+            } else close()
+            return
+        }
+        if(drain.reset()) {
+            if(binder!=null)state="bound" else if(connection!=null)state="binding"
+            nextCheck=0
+        }
         if(now<nextCheck)return
         nextCheck=now+5000
         val processes=context.getSystemService(ActivityManager::class.java).runningAppProcesses.orEmpty()
@@ -38,7 +48,7 @@ internal class CruiseProcessBinding(private val context:Context,private val writ
                 override fun onServiceConnected(name:ComponentName,service:IBinder)=synchronized(this@CruiseProcessBinding) {
                     if(connection!==this)return@synchronized
                     binder=service
-                    if(!probe(expected)){release();state="identity_rejected"}else state="bound"
+                    if(!probe(expected)){release();state="identity_rejected"}else if(state!="parking")state="bound"
                     publish(SystemClock.elapsedRealtime())
                 }
                 override fun onServiceDisconnected(name:ComponentName)=lost("disconnected")
@@ -59,6 +69,8 @@ internal class CruiseProcessBinding(private val context:Context,private val writ
         } else if(binder!=null&&!probe(pid)) {release();state="probe_failed"}
         publish(now)
     }
+    @Synchronized fun parking():Boolean = connection!=null&&state=="parking"
+
     private fun probe(expected:Int):Boolean {
         val input=Parcel.obtain();val output=Parcel.obtain()
         return try {
@@ -77,8 +89,24 @@ internal class CruiseProcessBinding(private val context:Context,private val writ
         if(previous!=null)runCatching{context.unbindService(previous)}
     }
     @Synchronized fun close() {
+        drain.reset()
         if(state=="idle"&&connection==null)return
         release();state="idle";nextCheck=0;publish(SystemClock.elapsedRealtime())
+    }
+}
+
+internal class CruiseBindingDrain {
+    private var startedAt:Long?=null
+    fun reset():Boolean = (startedAt!=null).also{startedAt=null}
+    fun holdExisting(bound:Boolean,pid:Int,frame:JSONObject?,now:Long):Boolean {
+        if(!bound||pid<=0)return false
+        val started=startedAt?:now.also{startedAt=it}
+        if(now-started !in 0 until 4_000L)return false
+        // Only a new receipt from this exact guest can shorten the bounded handoff.
+        val parked=frame?.optInt("pid")==pid&&frame.optLong("receivedElapsed",-1) in started..now&&
+            frame.optString("displayState")=="parked"&&!frame.optBoolean("privateDisplay")&&
+            !frame.optBoolean("displayTransition")
+        return !parked
     }
 }
 
