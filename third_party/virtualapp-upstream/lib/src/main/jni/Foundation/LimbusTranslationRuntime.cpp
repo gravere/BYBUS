@@ -3,6 +3,7 @@
 #include "LimbusCodeIntegrityCompat.h"
 #include "LimbusUiLabels.h"
 #include "LimbusTextProvenance.h"
+#include "LimbusEgoPassiveHeading.h"
 #if !defined(__EXCEPTIONS) && !defined(__cpp_exceptions)
 #error "Localization scopes require C++ exception cleanup across game calls"
 #endif
@@ -218,7 +219,8 @@ struct TmpComponentState {
     limbus_text_provenance::LayoutOverride<float> spacing;
     limbus_text_provenance::LayoutOverride<float> line_adjustment;
     limbus_text_provenance::LayoutOverride<float> label_size;
-    limbus_text_provenance::LayoutOverride<float> right_margin;
+    limbus_text_provenance::LayoutOverride<float> right_margin, passive_heading_right;
+    uint64_t passive_heading_text_key = 0;
     limbus_text_provenance::LayoutOverride<int32_t> row_alignment;
     limbus_text_provenance::LayoutOverride<float> row_left, row_top, row_bottom;
     void *font = nullptr;
@@ -3300,7 +3302,10 @@ TextRowBinding g_observation_balance_owner;
 TextRowBinding g_ego_passive_heading_owner, g_ego_passive_box_owner;
 constexpr const char *kEgoPassiveHeadingLog = "ego-passive-heading.log";
 void *g_ego_passive_box_class = nullptr;
-const void *g_is_ego_passive_field = nullptr;
+const void *g_is_ego_passive_field = nullptr, *g_ego_passive_skill_count_rect = nullptr;
+extern thread_local bool g_fitting_fixed_label;
+void fit_ego_passive_heading(void *box, void *heading, void *target);
+void restore_ego_passive_before_layout(void *box, void *target);
 tmp_parse_input_fn g_original_ego_passive_update_layout = nullptr;
 TextRowBinding g_announcer_name_owners[5];
 const void *g_announcer_detail_frame = nullptr, *g_announcer_detail_body = nullptr;
@@ -3360,11 +3365,13 @@ void restore_text_row_margin(void *target, const TmpComponentState &state) {
     if (state.row_alignment.active && invoke_int_getter(g_text_vertical_get_info, target, &alignment) &&
             state.row_alignment.restore(alignment))
         invoke_int_setter(g_text_vertical_set_info, target, state.row_alignment.original);
-    if (!state.row_left.active && !state.right_margin.active && !state.row_top.active && !state.row_bottom.active) return;
+    if (!state.row_left.active && !state.right_margin.active && !state.row_top.active &&
+            !state.row_bottom.active && !state.passive_heading_right.active) return;
     float margin[4];
     if (!read_text_margin(target, margin)) return;
     bool changed = false;
     if (state.row_left.restore(margin[0])) { margin[0] = state.row_left.original; changed = true; }
+    if (state.passive_heading_right.restore(margin[2])) { margin[2] = state.passive_heading_right.original; changed = true; }
     if (state.right_margin.restore(margin[2])) { margin[2] = state.right_margin.original; changed = true; }
     if (state.row_top.restore(margin[1])) { margin[1] = state.row_top.original; changed = true; }
     if (state.row_bottom.restore(margin[3])) { margin[3] = state.row_bottom.original; changed = true; }
@@ -3490,6 +3497,8 @@ void save_tmp_layout_state(void *instance, const TmpComponentState &state) {
         saved->line_adjustment = state.line_adjustment;
         saved->label_size = state.label_size;
         saved->right_margin = state.right_margin;
+        saved->passive_heading_right = state.passive_heading_right;
+        saved->passive_heading_text_key = state.passive_heading_text_key;
         saved->row_left = state.row_left;
         saved->row_alignment = state.row_alignment;
         saved->row_top = state.row_top; saved->row_bottom = state.row_bottom;
@@ -3630,7 +3639,8 @@ bool ego_passive_heading_observation_enabled() {
 
 bool is_ego_passive_heading_box(void *box) {
     bool is_ego = false;
-    if (box) g_field_get_value(box, g_is_ego_passive_field, &is_ego);
+    if (box && g_field_get_value && g_is_ego_passive_field)
+        g_field_get_value(box, g_is_ego_passive_field, &is_ego);
     return is_ego;
 }
 
@@ -3674,15 +3684,25 @@ void observe_ego_passive_heading(void *instance, void *managed_text) {
 }
 
 void replacement_ego_passive_update_layout(void *box, const void *method) {
-    g_original_ego_passive_update_layout(box, method);
-    if (!box || !ego_passive_heading_observation_enabled() ||
-            !g_object_get_class || g_object_get_class(box) != g_ego_passive_box_class ||
-            !is_ego_passive_heading_box(box)) return;
+    const bool exact_box = box && is_unity_main_thread() && g_field_get_value &&
+            g_object_get_class && g_object_get_class(box) == g_ego_passive_box_class &&
+            g_ego_passive_box_owner.target && g_ego_passive_heading_owner.target;
+    if (!exact_box) { g_original_ego_passive_update_layout(box, method); return; }
+    static thread_local bool in_layout = false;
+    if (in_layout) { g_original_ego_passive_update_layout(box, method); return; }
+    struct LayoutScope { bool &flag; explicit LayoutScope(bool &v):flag(v){flag=true;} ~LayoutScope(){flag=false;} } scope(in_layout);
     void *heading = nullptr, *text_component = nullptr;
     g_field_get_value(box, g_ego_passive_box_owner.target, &heading);
-    if (!heading) return;
-    g_field_get_value(heading, g_ego_passive_heading_owner.target, &text_component);
-    if (text_component)
+    if (heading) g_field_get_value(heading, g_ego_passive_heading_owner.target, &text_component);
+    if (text_component) restore_ego_passive_before_layout(box, text_component);
+    g_original_ego_passive_update_layout(box, method);
+    heading = nullptr; text_component = nullptr;
+    g_field_get_value(box, g_ego_passive_box_owner.target, &heading);
+    if (heading) g_field_get_value(heading, g_ego_passive_heading_owner.target, &text_component);
+    if (!text_component) return;
+    // Scope/restore from the exact box fields even when diagnostics are off.
+    fit_ego_passive_heading(box, heading, text_component);
+    if (ego_passive_heading_observation_enabled() && is_ego_passive_heading_box(box))
         sample_ego_passive_heading(text_component, invoke_object_getter(g_tmp_get_text_info, text_component), true);
 }
 
@@ -3699,6 +3719,127 @@ float read_tmp_layout_size(void *instance) {
         if (std::isfinite(base) && base > 0 && base <= 4096) size = base;
     }
     return std::isfinite(size) && size > 0 ? size : 0;
+}
+
+uint64_t ego_passive_heading_text_key(void *text) {
+    const int32_t count = text && g_string_length ? g_string_length(text) : 0;
+    const auto *units = count > 0 && count <= 128 && g_string_chars ? g_string_chars(text) : nullptr;
+    if (!units) return 0;
+    uint64_t key = 14695981039346656037ULL;
+    for (int32_t i = 0; i < count; ++i) { key ^= units[i]; key *= 1099511628211ULL; }
+    return key ? key : 1;
+}
+
+void restore_ego_passive_before_layout(void *box, void *target) {
+    if (!g_tmp_measuring_field || !g_field_get_value || g_inside_tmp_parse || g_fitting_fixed_label) return;
+    bool measuring = false;
+    g_field_get_value(target, g_tmp_measuring_field, &measuring);
+    if (measuring) return;
+    TmpComponentState state;
+    if (!find_tmp_component_state(target, &state) || !state.passive_heading_right.active) return;
+    void *text = invoke_object_getter(g_tmp_get_text_info, target);
+    if (is_ego_passive_heading_box(box) && ego_passive_heading_text_key(text) == state.passive_heading_text_key) return;
+    float margin[4];
+    if (!read_text_margin(target, margin)) return;
+    if (state.passive_heading_right.restore(margin[2])) {
+        margin[2] = state.passive_heading_right.original;
+        if (!write_text_margin(target, margin)) return;
+    }
+    state.passive_heading_right.active = false;
+    state.passive_heading_text_key = 0;
+    save_tmp_layout_state(target, state);
+}
+
+// Read the game-owned title/count state only after the completed box layout.
+// Neither preferred-size re-entry nor parsing may write this override.
+void fit_ego_passive_heading(void *box, void *heading, void *target) {
+    static thread_local bool fitting = false;
+    if (fitting || !g_tmp_measuring_field || !g_field_get_value ||
+            g_inside_tmp_parse || g_fitting_fixed_label) return;
+    struct FitScope { bool &flag; explicit FitScope(bool &v):flag(v){flag=true;} ~FitScope(){flag=false;} } scope(fitting);
+    bool measuring = false;
+    g_field_get_value(target, g_tmp_measuring_field, &measuring);
+    if (measuring) return;
+    TmpComponentState state;
+    if (!find_tmp_component_state(target, &state)) return;
+    const bool previously_active = state.passive_heading_right.active;
+    const bool scoped = is_ego_passive_heading_box(box) && g_tmp_get_font && g_tmp_font_asset &&
+            g_tmp_get_font(target, g_tmp_get_font_info) == g_tmp_font_asset;
+    if (!scoped && !previously_active) return;
+    float margin[4];
+    if (!read_text_margin(target, margin)) return;
+    auto &owned = state.passive_heading_right;
+    const float original = owned.observe(margin[2]);
+    float desired = original;
+    bool count_clear = false, eligible = false;
+    float preferred = 0;
+    uint64_t text_key = 0;
+    if (scoped && g_ego_passive_skill_count_rect && g_game_object_get_active_info &&
+            g_component_get_game_object_info) {
+        void *count = nullptr;
+        g_field_get_value(heading, g_ego_passive_skill_count_rect, &count);
+        if (!count) count_clear = true; // Exact serialized count slot is absent.
+        else {
+            bool active = true;
+            auto *object = invoke_object_getter(g_component_get_game_object_info, count);
+            count_clear = object && invoke_bool_getter(g_game_object_get_active_info, object, &active) && !active;
+        }
+    }
+    if (count_clear && g_tmp_get_text_info && g_tmp_base_size_field && g_string_length &&
+            g_string_chars && g_fixed_label_preferred_info && g_runtime_invoke && g_object_unbox) {
+        bool automatic = false, plain = true, han = false;
+        int32_t wrap = -1, overflow = -1;
+        void *text = invoke_object_getter(g_tmp_get_text_info, target);
+        const int32_t length = text ? g_string_length(text) : 0;
+        const auto *units = length > 0 && length <= 128 ? g_string_chars(text) : nullptr;
+        for (int32_t i = 0; units && i < length; ++i) {
+            const uint16_t c = units[i];
+            plain &= c >= 0x20 && c != '<' && c != '>' && c != '\\' && c != 0x2028 && c != 0x2029;
+            han |= (c >= 0x3400 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff);
+        }
+        eligible = units && plain && han && read_tmp_wrapping(target, &wrap) && wrap == 0 &&
+                invoke_int_getter(g_tmp_get_overflow_mode_info, target, &overflow) && overflow == 0 &&
+                invoke_bool_getter(g_tmp_get_auto_sizing_info, target, &automatic) && automatic;
+        if (eligible) {
+            text_key = ego_passive_heading_text_key(text);
+            struct Guard { Guard(){g_fitting_fixed_label=true;} ~Guard(){g_fitting_fixed_label=false;} } guard;
+            void *args[] = {text}, *error = nullptr;
+            void *boxed = g_runtime_invoke(g_fixed_label_preferred_info, target, args, &error);
+            const auto *size = !error && boxed ? static_cast<float *>(g_object_unbox(boxed)) : nullptr;
+            if (size) preferred = size[0];
+            float base = 0;
+            g_field_get_value(target, g_tmp_base_size_field, &base);
+            const auto rect = read_component_rect(target, g_tmp_get_rect_transform_info);
+            desired = limbus_ego_passive_heading::fitted_right(rect.width,rect.height,base,margin[0],
+                    margin[2],original,preferred);
+        }
+    }
+    const float before = margin[2];
+    const bool change = std::fabs(desired - before) >= .05f;
+    bool applied = false;
+    if (change) {
+        margin[2] = desired;
+        // Positive bounded space only; use Unity's normal dirty/update cycle.
+        // Don't invoke ForceMeshUpdate, redo layout or change font-size limits.
+        applied = write_text_margin(target, margin);
+    }
+    static unsigned int fit_rows = 0;
+    static std::string prior_fit_row;
+    if (fit_rows < 48 && font_observation_requested()) {
+        char row[224];
+        snprintf(row, sizeof(row), "ego_passive_heading_fit count_clear=%d eligible=%d preferred=%.1f right=%.1f->%.1f stock=%.1f applied=%d",
+                count_clear, eligible, preferred, before, desired, original, applied);
+        if (prior_fit_row != row) {
+            ++fit_rows;
+            prior_fit_row = row;
+            append_native_metadata(kEgoPassiveHeadingLog, row);
+        }
+    }
+    if (change && !applied) return;
+    if (applied) owned.record(desired);
+    else if (!owned.active) owned.record(original);
+    state.passive_heading_text_key = owned.active ? text_key : 0;
+    save_tmp_layout_state(target,state);
 }
 
 // The fitter owns either dimension, or its contract is unknown: leave sizing to it.
@@ -6774,6 +6915,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                 const void *type = field_get_type(g_ego_passive_box_owner.target);
                 void *heading_class = type ? class_from_type(type) : nullptr;
                 g_ego_passive_heading_owner.target = choice_field(heading_class, "tmp_skillName", "TMPro.TextMeshProUGUI");
+                g_ego_passive_skill_count_rect = choice_field(heading_class, "rect_skillCount", "UnityEngine.RectTransform");
                 if (g_ego_passive_heading_owner.target) {
                     g_ego_passive_heading_owner.type = type_get_object(class_get_type(heading_class));
                     g_ego_passive_box_owner.type = type_get_object(class_get_type(g_ego_passive_box_class));

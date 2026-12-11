@@ -22,7 +22,7 @@ struct Object {
 struct TextRowBinding { void *type = nullptr; const void *target = nullptr; };
 TextRowBinding g_ego_passive_heading_owner, g_ego_passive_box_owner;
 void *g_ego_passive_box_class = nullptr;
-const void *g_is_ego_passive_field = nullptr;
+const void *g_is_ego_passive_field = nullptr, *g_ego_passive_skill_count_rect = nullptr;
 using Hook = void (*)(void *, const void *);
 Hook g_original_ego_passive_update_layout = nullptr, g_original_tmp_parse_input = nullptr;
 constexpr auto kEgoPassiveHeadingLog = "ego-passive-heading.log";
@@ -70,6 +70,9 @@ void layout(void *box, const void *) {
     auto *o = static_cast<Object *>(box);
     if (o && o->nested && o->nested->nested) o->nested->nested->size = 17.f;
 }
+int fit_calls = 0, restores = 0;
+void restore_ego_passive_before_layout(void *, void *) { assert(restores == game_calls); ++restores; }
+void fit_ego_passive_heading(void *, void *, void *) { assert(game_calls > fit_calls); ++fit_calls; }
 #include "runtime-ego-passive-heading.inc"
 
 void bind() {
@@ -126,7 +129,7 @@ int main() {
     assert(logs.size() == 2 && logs.back().find("phase=post_parse units=2") != std::string::npos);
     target.units = 27;
     replacement_ego_passive_update_layout(&box, nullptr);
-    assert(game_calls == 1 && logs.back().find("phase=post_box_layout units=27") != std::string::npos &&
+    assert(game_calls == 1 && fit_calls == 1 && logs.back().find("phase=post_box_layout units=27") != std::string::npos &&
            logs.back().find("current=17.0") != std::string::npos);
     target.units = 2;
     replacement_ego_passive_update_layout(&box, nullptr);
@@ -135,6 +138,12 @@ int main() {
         target.units = i;
         replacement_ego_passive_update_layout(&box, nullptr);
     }
-    assert(logs.size() == 73 && game_calls == 152);
+    assert(logs.size() == 73 && game_calls == 152 && fit_calls == 152);
+    active = false;
+    replacement_ego_passive_update_layout(&box, nullptr);
+    assert(fit_calls == 153 && logs.size() == 73);
+    main_thread = false;
+    replacement_ego_passive_update_layout(&box, nullptr);
+    assert(fit_calls == 153 && game_calls == 154);
     std::puts("Exact E.G.O passive ownership, opt-in, phase order and bounded retention passed");
 }
