@@ -1,19 +1,19 @@
 {
   "schema": 1,
   "repository": "LocalizeLimbusCompany/LocalizeLimbusCompany",
-  "syncedAt": "2026-12-11T09:42:14.057882Z",
+  "syncedAt": "2026-12-11T15:10:53.374124Z",
   "release": {
-    "tag_name": "2026121102",
-    "published_at": "2026-12-11T09:34:08Z",
-    "html_url": "https://github.com/LocalizeLimbusCompany/LocalizeLimbusCompany/releases/tag/2026121102",
+    "tag_name": "2026121103",
+    "published_at": "2026-12-11T09:42:54Z",
+    "html_url": "https://github.com/LocalizeLimbusCompany/LocalizeLimbusCompany/releases/tag/2026121103",
     "draft": false,
     "prerelease": false,
     "assets": [
       {
-        "name": "LimbusLocalize_2026121102.7z",
-        "size": 3000354,
-        "browser_download_url": "https://github.com/LocalizeLimbusCompany/LocalizeLimbusCompany/releases/download/2026121102/LimbusLocalize_2026121102.7z",
-        "digest": "sha256:4582c38d23acb466d9203c233bc818bec5320b3ca853bf0a9004351160b0c4c5"
+        "name": "LimbusLocalize_2026121103.7z",
+        "size": 3000417,
+        "browser_download_url": "https://github.com/LocalizeLimbusCompany/LocalizeLimbusCompany/releases/download/2026121103/LimbusLocalize_2026121103.7z",
+        "digest": "sha256:08cc67abb07759b76918aea4863ae2b56f107acd89364ffcf8a51f0078cf1771"
       }
     ]
   }
