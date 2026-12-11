@@ -34,6 +34,7 @@ import com.example.limbuszhcn.*
 import com.example.limbuszhcn.ui.theme.LimbusZhCNTheme
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -86,22 +87,31 @@ class AutomationActivity : ComponentActivity() {
         // Consuming the action here avoids replay on activity recreation.
         setIntent(Intent(input).setAction(null).setData(null).apply{removeExtra("task")})
         lifecycleScope.launch {
-            val requestedAt=withContext(Dispatchers.IO) {
-                runCatching{CruiseService.requestNotificationResume(this@AutomationActivity,task)}.getOrNull()
+            val app=applicationContext
+            val eligible=withContext(Dispatchers.IO) {
+                runCatching{CruiseService.canRequestNotificationResume(app,task)}.getOrDefault(false)
             }
-            if(requestedAt==null) {
+            if(!eligible) {
                 android.widget.Toast.makeText(this@AutomationActivity,"该任务已变化，或需要先确认编队",android.widget.Toast.LENGTH_SHORT).show()
                 return@launch
             }
-            if(!isFinishing&&lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                val opened=runCatching {
-                    CruiseService.keepEnabled(this@AutomationActivity)
-                    startActivity(CruiseLaunch.gameIntent(this@AutomationActivity,task))
-                }
-                if(opened.isSuccess){finish();return@launch}
+            if(isFinishing||isDestroyed||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return@launch
+            val openedAt=SystemClock.elapsedRealtime()
+            val opened=runCatching {
+                CruiseService.keepEnabled(this@AutomationActivity)
+                startActivity(CruiseLaunch.gameIntent(this@AutomationActivity,task))
             }
-            withContext(Dispatchers.IO){CruiseService.cancelNotificationResume(this@AutomationActivity,task,requestedAt)}
-            android.widget.Toast.makeText(this@AutomationActivity,"未能返回游戏，任务仍暂停",android.widget.Toast.LENGTH_SHORT).show()
+            if(opened.isFailure) {
+                android.widget.Toast.makeText(this@AutomationActivity,"未能返回游戏，任务仍暂停",android.widget.Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            // A Back/Home cancellation before dispatch must never arm later resume.
+            // Once the user's launch actually dispatched, bind the bounded wait even
+            // if Android immediately replaces this Activity on the way to the game.
+            withContext(NonCancellable+Dispatchers.IO) {
+                runCatching{CruiseService.requestNotificationResume(app,task,openedAt)}
+            }
+            if(!isDestroyed)finish()
         }
         return true
     }

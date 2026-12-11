@@ -10,9 +10,12 @@ internal object CruiseNotificationResume {
     private const val WINDOW_FRESH=2_000L
     enum class Decision { NONE, WAIT, READY, EXPIRED }
 
+    fun eligible(state:JSONObject,taskId:String):Boolean =
+        taskId.isNotBlank()&&taskId==state.optString("id")&&state.optString("status")=="paused"&&
+            !state.has("teamDuplicate")&&!state.has(CruiseTeamChanges.TASK)
+
     fun request(state:JSONObject,taskId:String,now:Long):Boolean {
-        if(taskId.isBlank()||taskId!=state.optString("id")||state.optString("status")!="paused"||now<=0||
-            state.has("teamDuplicate")||state.has(CruiseTeamChanges.TASK))return false
+        if(!eligible(state,taskId)||now<=0)return false
         state.put(KEY,now).put("label","正在返回游戏，等待新画面后继续")
         return true
     }
@@ -24,7 +27,8 @@ internal object CruiseNotificationResume {
         if(frame==null||window==null||!window.optBoolean("foreground")||!window.optBoolean("focused")||
             frame.pid!=window.optInt("pid")||!frame.raw.optBoolean("focused")||frame.raw.optBoolean("privateDisplay")||
             frame.raw.optBoolean("displayTransition")||frame.raw.optBoolean("touchActive")||
-            frame.raw.optLong("capturedElapsed",-1) !in requestedAt..now)return Decision.WAIT
+            frame.raw.optLong("capturedElapsed",-1) !in requestedAt..now ||
+            now-frame.raw.optLong("capturedElapsed",-1)>2_500L)return Decision.WAIT
         val observedAt=window.optLong("observedElapsed",-1)
         if(observedAt !in requestedAt..now || now-observedAt>WINDOW_FRESH)return Decision.WAIT
         return Decision.READY

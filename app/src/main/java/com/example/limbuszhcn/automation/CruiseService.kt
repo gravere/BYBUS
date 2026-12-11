@@ -546,22 +546,18 @@ class CruiseService : Service() {
             storage(context).write("cruise.json",state);invalidate(context)
             channel(context);context.getSystemService(NotificationManager::class.java).notify(ID,notice(context,state))
         }
-        internal fun requestNotificationResume(context:Context,taskId:String):Long?=synchronized(lock) {
-            if(!BuildConfig.CRUISE_AVAILABLE||!CruiseSettings(context).enabled)return@synchronized null
-            val state=snapshot(context)?:return@synchronized null
-            val now=SystemClock.elapsedRealtime()
-            if(!CruiseNotificationResume.request(state,taskId,now))return@synchronized null
-            storage(context).write("cruise.json",state)
-            invalidate(context)
-            now
+        internal fun canRequestNotificationResume(context:Context,taskId:String):Boolean=synchronized(lock) {
+            BuildConfig.CRUISE_AVAILABLE&&CruiseSettings(context).enabled&&
+                snapshot(context)?.let{CruiseNotificationResume.eligible(it,taskId)}==true
         }
 
-        internal fun cancelNotificationResume(context:Context,taskId:String,requestedAt:Long)=synchronized(lock) {
+        internal fun requestNotificationResume(context:Context,taskId:String,openedAt:Long)=synchronized(lock) {
+            if(!BuildConfig.CRUISE_AVAILABLE||!CruiseSettings(context).enabled)return@synchronized
             val state=snapshot(context)?:return@synchronized
-            if(state.optString("id")!=taskId||state.optLong(CruiseNotificationResume.KEY)!=requestedAt)return@synchronized
-            state.remove(CruiseNotificationResume.KEY)
-            state.put("label","暂时无法返回游戏，任务仍暂停")
+            if(SystemClock.elapsedRealtime()-openedAt !in 0..5_000 || !CruiseNotificationResume.request(state,taskId,openedAt))
+                return@synchronized
             storage(context).write("cruise.json",state)
+            invalidate(context)
         }
 
         private fun resumeFromFrame(state:JSONObject,frame:CruiseFrame,receipt:JSONObject?,now:Long):Boolean {
