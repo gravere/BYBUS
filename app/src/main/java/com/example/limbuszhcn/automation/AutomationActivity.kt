@@ -71,12 +71,39 @@ class AutomationActivity : ComponentActivity() {
     }
     override fun onResume() {
         super.onResume();resumed++
-        lifecycleScope.launch {
+        if(!handleNotificationResume(intent)) lifecycleScope.launch {
             CruiseForeground.restore(this@AutomationActivity)
         }
     }
     override fun onNewIntent(intent:Intent) {
         super.onNewIntent(intent);setIntent(intent);readRoute(intent,2);tabRequestSerial++
+        if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))handleNotificationResume(intent)
+    }
+    private fun handleNotificationResume(input:Intent):Boolean {
+        if(input.action!=CruiseNotificationResume.ACTION)return false
+        val task=input.getStringExtra("task").orEmpty()
+        // This non-exported Activity receives the immutable notification PendingIntent.
+        // Consuming the action here avoids replay on activity recreation.
+        setIntent(Intent(input).setAction(null).setData(null).apply{removeExtra("task")})
+        lifecycleScope.launch {
+            val requestedAt=withContext(Dispatchers.IO) {
+                runCatching{CruiseService.requestNotificationResume(this@AutomationActivity,task)}.getOrNull()
+            }
+            if(requestedAt==null) {
+                android.widget.Toast.makeText(this@AutomationActivity,"该任务已变化，或需要先确认编队",android.widget.Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if(!isFinishing&&lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                val opened=runCatching {
+                    CruiseService.keepEnabled(this@AutomationActivity)
+                    startActivity(CruiseLaunch.gameIntent(this@AutomationActivity,task))
+                }
+                if(opened.isSuccess){finish();return@launch}
+            }
+            withContext(Dispatchers.IO){CruiseService.cancelNotificationResume(this@AutomationActivity,task,requestedAt)}
+            android.widget.Toast.makeText(this@AutomationActivity,"未能返回游戏，任务仍暂停",android.widget.Toast.LENGTH_SHORT).show()
+        }
+        return true
     }
     private fun readRoute(intent:Intent, defaultTab:Int) {
         requestedEditProfile=intent.getStringExtra("edit_profile")?.takeIf{it.isNotBlank()}

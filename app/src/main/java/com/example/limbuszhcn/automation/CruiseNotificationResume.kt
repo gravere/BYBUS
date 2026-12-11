@@ -1,0 +1,32 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONObject
+
+/** An explicit, bounded Continue waits for a new real foreground capture, never a parked snapshot. */
+internal object CruiseNotificationResume {
+    const val KEY="notificationResume"
+    const val ACTION="io.github.gravere.bybus.CRUISE_RESUME"
+    private const val LIMIT=60_000L
+    private const val WINDOW_FRESH=2_000L
+    enum class Decision { NONE, WAIT, READY, EXPIRED }
+
+    fun request(state:JSONObject,taskId:String,now:Long):Boolean {
+        if(taskId.isBlank()||taskId!=state.optString("id")||state.optString("status")!="paused"||now<=0||
+            state.has("teamDuplicate")||state.has(CruiseTeamChanges.TASK))return false
+        state.put(KEY,now).put("label","正在返回游戏，等待新画面后继续")
+        return true
+    }
+
+    fun decision(state:JSONObject,frame:CruiseFrame?,window:JSONObject?,now:Long):Decision {
+        if(state.optString("status")!="paused"||!state.has(KEY))return Decision.NONE
+        val requestedAt=state.optLong(KEY,-1)
+        if(requestedAt<=0||now-requestedAt !in 0 until LIMIT)return Decision.EXPIRED
+        if(frame==null||window==null||!window.optBoolean("foreground")||!window.optBoolean("focused")||
+            frame.pid!=window.optInt("pid")||!frame.raw.optBoolean("focused")||frame.raw.optBoolean("privateDisplay")||
+            frame.raw.optBoolean("displayTransition")||frame.raw.optBoolean("touchActive")||
+            frame.raw.optLong("capturedElapsed",-1) !in requestedAt..now)return Decision.WAIT
+        val observedAt=window.optLong("observedElapsed",-1)
+        if(observedAt !in requestedAt..now || now-observedAt>WINDOW_FRESH)return Decision.WAIT
+        return Decision.READY
+    }
+}

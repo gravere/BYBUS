@@ -16,6 +16,7 @@ internal object CruiseRecovery {
                 .put("label","服务已恢复，正在核对任务进度")
             return true
         }
+        task.remove(CruiseNotificationResume.KEY)
         task.put("hostSession", session).put("status", "paused")
             .put("label", "应用已重新启动，进度已保留")
         return true
