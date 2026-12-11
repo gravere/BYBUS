@@ -123,17 +123,3 @@ ScaleRatio。保留游戏自己的描边/阴影颜色、开关和动态变化，
 日志滚动影响。只记录阶段及数值（字符单位数、范围、矩形、边距、换行等），不记录
 标题原文、账号、对象地址或文字哈希。每次游戏启动清除上一次观测，诊断 ZIP 和
 调试字体观察可取回该文件。
-
-### E.G.O. passive heading width
-
-The exact UnitInformationNewPassiveBox._passiveNameUI → UnitInformationSkillNameUI.tmp_skillName slot
-keeps the game-authored text, height, wrapping, font range and auto-sizing. On its completed box
-layout, only plain localized single-line headings with a measured width shortage may reclaim
-a portion of the stock right inset, and only when the exact skill-count rectangle is absent
-or inactive. Preserve at least the symmetric inset and do not expand the rectangle. If the
-component is reused for another heading or normal passive, restore only the owned margin before
-the stock layout. No set-font-size, redraw injection or parsing-time layout mutation.
-The bounded, opt-in ego-passive-heading.log separately reports the requested fit and subsequent
-parse-stage values. The b509 tablet baseline was 735.2×52.7, margins 30/100, auto range 25–40,
-and a later 26.7 fit. Do not interpret production mock tests or an early post-layout value
-as the final rendered size.
