@@ -103,7 +103,8 @@ public final class LimbusAppleAuthActivity extends Activity {
             setupStage = 2;
             configureBrowser(root, progress);
         } catch (RuntimeException | LinkageError unavailable) {
-            ContainerRuntimeEvent.APPLE_WEBVIEW_SETUP_FAILED.record(setupStage);
+            ContainerRuntimeEvent.APPLE_WEBVIEW_SETUP_FAILED.record(
+                    LimbusAppleWebViewDiagnostics.failureCode(setupStage, unavailable));
             disposeBrowser(root);
             pageFailed(LimbusApplePageFeedback.Failure.WEB_COMPONENT);
             progress.setVisibility(View.GONE);
@@ -119,7 +120,8 @@ public final class LimbusAppleAuthActivity extends Activity {
             beginLoadFeedback();
             try { browser.loadUrl(url); }
             catch (RuntimeException | LinkageError unavailable) {
-                ContainerRuntimeEvent.APPLE_WEBVIEW_SETUP_FAILED.record(3);
+                ContainerRuntimeEvent.APPLE_WEBVIEW_SETUP_FAILED.record(
+                        LimbusAppleWebViewDiagnostics.failureCode(3, unavailable));
                 disposeBrowser(root);
                 progress.setVisibility(View.GONE);
                 pageFailed(LimbusApplePageFeedback.Failure.WEB_COMPONENT);
@@ -236,7 +238,8 @@ public final class LimbusAppleAuthActivity extends Activity {
         ContainerRuntimeEvent.APPLE_WEBVIEW_PROVIDER.record(stage + state);
         if (provider != null) {
             android.util.Log.i("LimbusVA", "Apple WebView provider " + (loaded ? "loaded: " : "selected: ")
-                    + provider.packageName + " versionCode=" + provider.versionCode);
+                    + provider.packageName + " versionName=" + LimbusAppleWebViewDiagnostics.version(provider.versionName)
+                    + " versionCode=" + provider.versionCode);
         }
     }
 

@@ -64,4 +64,18 @@ public class LimbusApplePageFeedbackTest {
         assertEquals(LimbusApplePageFeedback.Failure.TLS, page.failure());
         assertFalse(page.canShowPageHost());
     }
+    @Test public void webViewFailureClassAndStageDoNotDependOnExceptionText() {
+        assertEquals(12, LimbusAppleWebViewDiagnostics.failureCode(1,
+                new RuntimeException("arbitrary diagnostic text", new UnsatisfiedLinkError())));
+        assertEquals(23, LimbusAppleWebViewDiagnostics.failureCode(2, new NoClassDefFoundError()));
+        assertEquals(24, LimbusAppleWebViewDiagnostics.failureCode(2, new SecurityException()));
+        assertEquals(35, LimbusAppleWebViewDiagnostics.failureCode(3, new IllegalStateException()));
+    }
+
+    @Test public void providerVersionIsNumericAndBounded() {
+        assertEquals("150.0.7871.181", LimbusAppleWebViewDiagnostics.version("150.0.7871.181"));
+        assertEquals("83.0.4103.106", LimbusAppleWebViewDiagnostics.version("83.0.4103.106"));
+        assertEquals("unknown", LimbusAppleWebViewDiagnostics.version(null));
+        assertEquals("unknown", LimbusAppleWebViewDiagnostics.version("150.0.1; extra field"));
+    }
 }
