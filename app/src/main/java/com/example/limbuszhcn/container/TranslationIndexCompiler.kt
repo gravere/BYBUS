@@ -20,7 +20,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.outputStream
 import kotlin.io.path.writeText
 
-internal const val TRANSLATION_COMPILER_REVISION = "full-locales-42"
+internal const val TRANSLATION_COMPILER_REVISION = "full-locales-43"
 internal val SOURCE_TEXT_LOCALES = listOf("jp", "en", "kr")
 
 /**
@@ -259,7 +259,7 @@ internal class TranslationIndexCompiler {
             // present in the consensus check rather than silently filtered out.
             KeywordModelScope.isPairedStatusField(it.stableId, it.field)
         }
-            .map { row -> row to (LegacySkillKeywordProof.restore(row) ?: legacyKeywords.conservedPair(row)) }.toList()
+            .map { row -> row to (legacyKeywords.conservedPair(row) ?: LegacySkillKeywordProof.restore(row)) }.toList()
         val pairedStatusOutputs = mutableMapOf<String, MutableSet<String>>()
         skillProofs.groupBy { (row,_) -> row.stableId?.let { contextKey(it,row.field,row.source) } }
             .forEach { (key, proofs) ->

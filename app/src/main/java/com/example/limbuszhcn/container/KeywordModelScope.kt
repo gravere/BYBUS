@@ -5,7 +5,9 @@ package com.example.limbuszhcn.container
 internal object KeywordModelScope {
     const val MAX_FRESH_BYTES = 2048
     private val coinLeaf = Regex("@skill:[0-9]{5,12}/level:[0-9]{1,18}/coin:[0-9]{1,3}/text:[0-9]{1,3}")
-    private val passive = Regex("@passive:[12][0-9]{6}")
+    private val passive = Regex("@passive:[0-9]{1,18}")
+    private val passiveTable = Regex("(?:Passives?|Passive_Ego)(?:[-_][A-Za-z0-9_-]+)?\\.json")
+    fun isPassiveTable(file: String): Boolean = passiveTable.matches(file)
     private val gift = Regex("@ego-gift:[0-9]{1,18}(?:/ability:[0-9]{1,18})?")
 
     fun isSkillCoinSummary(scope: String?, field: String): Boolean =

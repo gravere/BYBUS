@@ -121,8 +121,15 @@ class LimbusZhCNApplication : Application() {
             // Run before the guest Application too: repeatedly failing early
             // launches must not accumulate native trace files indefinitely.
             runCatching { pruneNativeTerminationTraces(VirtualCore.get().context) }
+            val host = VirtualCore.get().context
+            val sourceStorage = runCatching {
+                com.example.limbuszhcn.container.AndroidContainerRuntimeFactory.create(
+                    host, host.filesDir.toPath().resolve("container-workspace")).storage()
+            }.getOrNull()
             liveTranslation = com.example.limbuszhcn.container.LiveTranslationStore(
-                VirtualCore.get().context.filesDir.toPath().resolve("translation-cache")).open()
+                host.filesDir.toPath().resolve("translation-cache")).open(sourceStorage) { table, stage, fields ->
+                    PersistentDiagnosticLog.info("KeywordLinks", "table=$table stage=$stage enrichedFields=$fields")
+                }
             val cache = VirtualCore.get().context.filesDir.toPath().resolve("translation-cache")
             notices = com.example.limbuszhcn.translation.NoticeRuntime(cache, com.example.limbuszhcn.container.LiveTranslationStore(cache).read())
             return liveTranslation != null

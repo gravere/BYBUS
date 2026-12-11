@@ -357,7 +357,10 @@ After [VibrationExplosion], reduce [Vibration] Count by 1""",
             assertEquals(expected, LegacySkillKeywordProof.restore(row))
             assertEquals(expected, LegacySkillKeywordProof.proveLiveOriginal(scope, source, raw))
             assertTrue(TranslationJsonPairer.merge(path, json(source), json(raw), proof)!!.contains(expected))
-            assertFalse(TranslationJsonPairer.merge("Localize/en/EN_Passives_Enemy.json", json(source), json(raw), proof)!!.contains(expected))
+            // Passive resource families share the verified passive model. The
+            // exact ID/source must survive a split into another passive table.
+            assertTrue(TranslationJsonPairer.merge("Localize/en/EN_Passives_Enemy.json", json(source), json(raw), proof)!!.contains(expected))
+            assertFalse(TranslationJsonPairer.merge("Localize/en/EN_MainUIText.json", json(source), json(raw), proof)!!.contains(expected))
             val stale = source.replaceFirst(Regex("[0-9]+"), "9")
             assertNull(LegacySkillKeywordProof.proveLiveOriginal(scope, stale, raw))
         }

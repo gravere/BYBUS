@@ -191,7 +191,7 @@ class LiveTranslationTest {
         assertEquals(10,store.read()?.catalogueRevision)
         assertNotNull(store.open())
         val rebuilt = prepare(names,skill)
-        assertEquals(25,rebuilt.read()?.catalogueRevision)
+        assertEquals(27,rebuilt.read()?.catalogueRevision)
         assertTrue(Files.readAllBytes(fonts).toString(Charsets.UTF_8)
             .contains("@legacy-skill-proof:@skill:2050111/level:3\u001fdesc"))
     }
@@ -273,6 +273,28 @@ class LiveTranslationTest {
         val out = JSONObject(TranslationJsonPairer.merge("jp/JP_UI.json", source, target)!!).getJSONArray("dataList")
         assertEquals("次の文", out.getJSONObject(0).getString("content"))
         assertEquals("开始", out.getJSONObject(1).getString("content"))
+    }
+
+    @Test fun consolidatedSeasonPartitionsRequireCompleteIdentityCoverage() {
+        val runtime = prepare(listOf("JP_UserBanner.json")).open()!!
+        val partition = """{"dataList":[{"id":1,"content":"Start","model":"actual"}]}"""
+        for (path in listOf("EN_UserBanner-a1c7p3", "Localize/jp/JP_UserBanner-a1c8p1.json",
+            "Temp/LocalizeTemp_kr/LocalizeTemp_kr/KR_UserBanner-a1c8p1.json")) {
+            val row = JSONObject(runtime.translate(path, partition)!!).getJSONArray("dataList").getJSONObject(0)
+            assertEquals("开始", row.getString("content"))
+            assertEquals("actual", row.getString("model"))
+        }
+        assertNull(runtime.translate("EN_UserBanner-a1c7p3", partition.replace("Start", "Start\",\"desc\":\"Unmapped")))
+        assertNull(runtime.translate("EN_UserBanner-a1c7p3", partition.replace("\"id\":1,", "")))
+        assertNull(runtime.translate("EN_UserBanner-a1c7p3", partition.replace("\"id\":1", "\"id\":3")))
+        assertNull(runtime.translate("EN_OtherBanner-a1c7p3", partition))
+        assertNull(runtime.translate("jp/other/JP_UserBanner-a1c7p3.json", partition))
+        assertNull(runtime.translate("EN_UserBanner-unrelated", partition))
+        assertNull(runtime.translate("EN_UserBanner-a1c7p3", """{"dataList":[]}"""))
+        // An exact partition always wins; no base fallback when it has missing IDs.
+        val exact = prepare(listOf("JP_UserBanner.json", "JP_UserBanner-a1c7p3.json"),
+            """{"dataList":[{"id":3,"content":"其他"}]}""").open()!!
+        assertNull(exact.translate("EN_UserBanner-a1c7p3", partition))
     }
 
     @Test fun allReleasedDisplayFieldsKeepFontCoverageWithoutRelaxingTranslationPairing() {

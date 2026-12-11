@@ -60,10 +60,70 @@ condition and links the added Sinking Count. Her support passive links both
 the Tremor Count application condition and the added Sinking Count. The
 English wording and the original keyword tables distinguish these two effects.
 
-Ishmael's Roseate Desire passive 2080211 applies PinkRibbon_Ishmael on Clash
-Win. The English leaf names that exact token; the Japanese and Korean leaves
-agree on the trigger and amount. PinkRibbon and PinkRibbon_Ishmael have the
-same localized name but different mechanics. Restore only the exact passive
-description with its full original/translation fingerprints, never the shared
-name globally. The existing target keyword owns the tooltip, including its
-coin-count and turn-end Bind behavior.
+## Current source glossary and whole-package proof
+
+`SourceKeywordLinks` now reconstructs metadata from the current original
+glossary before consulting the historical frozen recipes above. The repair is
+bound to the resource table, typed record, exact display field, actual original
+bytes and raw released translation. An unrelated record with the same Chinese
+sentence cannot supply evidence. Plain original terms are matched longest
+first; tags, existing tokens, `noparse` and English word boundaries are kept.
+Japanese names identical to Chinese remain valid glossary records.
+
+An authored canonical ID or unique current-source glossary name identifies a
+link independently of translated number grammar. Only a complete legacy-marked
+Chinese name is changed to that ID. Quantities, conditions, targets, punctuation
+and styles are not rewritten. A translation can repeat a name that the original
+mentions once; link metadata does not impose the source language's word count.
+Numerical/semantic correctness of the translation is a separate audit concern,
+not inferred from the presence of a valid link.
+
+When two real effects share a localized name, the same typed leaf in another
+locale must supply an unambiguous canonical ID. Conflicting generations and
+competing IDs decline the repair. This weaker, borrowed evidence retains the
+amount and trigger checks. A concrete status is distinguished from an old
+generic help entry; two concrete statuses are never selected by load order.
+An obsolete spelling absent from one locale's glossary requires agreement from
+two independently resolved originals of that exact field. The current locale
+must not contain a dissenting canonical ID; the released label must be unique
+and marked. This remains borrowed evidence and retains the semantic checks.
+Original-name matching respects word boundaries and Asian noun compounds;
+the generic damage noun inside a qualified damage name is not a separate ID.
+Japanese grammatical amount suffixes remain valid boundaries.
+The redundant `</color>` found in the original game's sprite/link form is
+accepted only when sprite and link IDs agree.
+
+Roseate Desire 2080211 is now covered by this pipeline instead of a dedicated
+fingerprint row. Its English leaf identifies `PinkRibbon_Ishmael`; the other
+locales share that exact passive/field and corroborate the amount and trigger.
+`PinkRibbon` remains a different effect, despite the identical localized name.
+
+Typed passive ownership now follows the passive resource families, including
+enemy, abnormality, assist and split tables. The renderer still requires the
+verified `TextData_Passive` class and a matching released model entry. Numeric
+IDs alone, unrelated UI tables and duplicate conflicting model fields do not
+authorize a repair. The old player-specific semantic recipes remain restricted
+to their original domains.
+
+The live loader reads bounded original tables only when a status resource is
+requested; it does not scan the game tree or contact a server. It checks the
+requested body against the selected source tree before reading glossary/sibling
+evidence. Missing or changing sources retain the existing fallback. Fresh
+proofs are kept under both an entry limit and a four-MiB accounting budget;
+eviction cannot turn an unproved field into a proved one.
+
+The glossary includes every `Bufs` and `BattleKeywords` family partition in the
+verified release, not only the two base tables. Parsed names are cached for the
+loader's immutable release snapshot. Missing original files can be retried at
+most once per ten seconds while resources are downloading; existing files are
+not reread for every skill table. Each canonical ID retains its own direct or
+borrowed provenance, so an ambiguous name cannot suppress independent, directly
+proved keywords in the same paragraph. Unmarked Chinese prose is not silently
+treated as a keyword, even if it resembles a glossary label.
+
+The compiled proof is also tied to the exact raw released field. No enriched
+skill/passive/gift sentence is registered as a global Chinese replacement.
+Use the whole-package checks in [translation-package-audit.md](translation-package-audit.md)
+when updating this policy, including source metadata preservation and fresh
+proof retention. A successful audit does not certify every tooltip interaction
+or layout on a device.

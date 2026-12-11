@@ -5,6 +5,11 @@
 
 ## 文本读取边界
 
+词条链接恢复共用当前原文词典、同表同字段的三语证据及精确配对结果，见
+[整包汉化对应关系检查](translation-package-audit.md)。实时目录 schema 27 和
+`full-locales-43` 使旧证明重新生成，原始游戏资源及已校验的汉化下载包继续复用。
+实时缺失原文证据时使用已有后备，不修改或重下游戏资源。
+
 剧情的 `StoryAssetLoader.GetTellerName/GetTellerTitle` 还会从角色资源直接取得本地化
 名字和称号，不保证经过 `TextDataSet`。这两个入口核验实例方法、字符串和 Int32
 语言枚举签名后，按其角色键匹配同一包的 `@scenario-model` 名字/称号。保持原方法、

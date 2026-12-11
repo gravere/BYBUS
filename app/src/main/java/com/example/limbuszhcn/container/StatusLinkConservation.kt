@@ -6,7 +6,7 @@ package com.example.limbuszhcn.container
 internal object StatusLinkConservation {
     private val token = Regex("""\[([A-Za-z][A-Za-z0-9_]*)]""")
     private val skill = Regex("""@skill:[0-9]{5,12}/level:[0-9]+(?:/coin:[0-9]+/text:[0-9]+)?""")
-    private val passive = Regex("""@passive:[12][0-9]{6}""")
+    private val passive = Regex("""@passive:[0-9]{1,18}""")
     private val openingStyles = setOf("""<style="highlight">""", """<style="upgradeHighlight">""")
     private val rich = Regex("""<sprite name="([A-Za-z][A-Za-z0-9_]{0,127})"><color=#[0-9A-Fa-f]{6}><u><link="([A-Za-z][A-Za-z0-9_]{0,127})">[^<>\[\]\r\n]{1,120}(?:</color></link></u>|</link></u></color>)""")
     private val bracket = Regex("""\[[^<>\[\]\r\n]{1,160}]""")
@@ -19,6 +19,9 @@ internal object StatusLinkConservation {
     private val implicitFrequency = Regex(
         """(?:每场战斗最多1次|每回合最多1次|1戦闘につき1回|戦闘につき1回|1ターンにつき1回|전투당 1회|턴당 1회)"""
     )
+    // Japanese and Korean write "one turn" where Chinese/English use
+    // "per turn". This is the denominator of a rate, not an effect amount.
+    private val perTurnUnit = Regex("""1ターンにつき|1턴(?:당|마다)""")
     private val angleTag = Regex("<[^>]*>")
 
     private data class Leaf(val ids: Map<String, Int>, val visible: List<IntRange>)
@@ -55,7 +58,9 @@ internal object StatusLinkConservation {
                                 // quoted skill name in prose. This is opaque
                                 // display text, not a TMP tag or link.
                                 val prefix = value.substring(0, i).trimEnd()
-                                if (!(prefix.endsWith("E.G.O Skill") || prefix.endsWith("E.G.O技能")) ||
+                                val suffix = value.substring(end + 1).trimStart()
+                                if (!(prefix.endsWith("E.G.O Skill") || prefix.endsWith("E.G.O技能") ||
+                                        suffix.startsWith("E.G.Oスキル") || suffix.startsWith("E.G.O 스킬")) ||
                                     !quotedName.matches(tag.substring(1, tag.length - 1))) return null
                             }
                         }
@@ -81,7 +86,9 @@ internal object StatusLinkConservation {
 
     fun restore(
         record: TranslationIndexRecord, base: String, names: Map<String, List<String>>,
-        owners: Map<String, List<String>>, statusIds: Set<String>, longerSuffixes: (String) -> List<String>
+        owners: Map<String, List<String>>, statusIds: Set<String>, longerSuffixes: (String) -> List<String>,
+        sourceGlossaryIds: Set<String> = emptySet(), directSourceIdentity: Boolean = false,
+        directSourceIds: Set<String> = emptySet()
     ): String {
         val scope = record.stableId ?: return base
         val inGift = KeywordModelScope.isGiftStatus(scope, record.field)
@@ -103,15 +110,19 @@ internal object StatusLinkConservation {
         val parsed = parse(base) ?: return base
         if (parsed.ids.any { (id, _) -> id in names && id !in sourceCounts })
             return base
-        if (!inGift) {
+        // A fresh, typed source leaf with its own glossary identifies the link.
+        // Linking a marked translated name does not change amounts or grammar.
+        // Keep the older semantic checks for fallback/borrowed evidence, where
+        // the current source alone did not establish that identity.
+        val weakIdentityMatches = inGift || directSourceIdentity || run {
             val sourceHasRichLink = "<sprite" in sourceMarkup
-            if (sourceHasRichLink && record.field == "summary") return base
+            if (sourceHasRichLink && record.field == "summary") return@run false
             val sourceHead = token.matchAt(sourceText.trimStart(), 0)?.groupValues?.get(1)
             val targetText = SkillRichKeywordEvidence.normalize(base).replace(angleTag, " ")
             val targetHead = token.matchAt(targetText.trimStart(), 0)?.groupValues?.get(1)
             if (sourceHead?.takeIf { it !in names } != targetHead?.takeIf { it !in names } ||
-                nextSourceTurn.containsMatchIn(sourceText) != nextTargetTurn.containsMatchIn(targetText)) return base
-            fun numbers(s: String) = number.findAll(token.replace(s.replace(implicitFrequency, ""), " "))
+                nextSourceTurn.containsMatchIn(sourceText) != nextTargetTurn.containsMatchIn(targetText)) return@run false
+            fun numbers(s: String) = number.findAll(token.replace(s.replace(implicitFrequency, "").replace(perTurnUnit, ""), " "))
                 .map { it.value }.toList()
             val perUnit = sourceHasRichLink && Regex("""for every \[[A-Za-z][A-Za-z0-9_]*]""").containsMatchIn(sourceText) &&
                 "每带有1级" in targetText
@@ -128,11 +139,14 @@ internal object StatusLinkConservation {
             val repeatedSharedAmount = !sourceHasRichLink && sourceCounts.size > 1 &&
                 originals.distinct().singleOrNull() != null && originals.toSet() == targets.toSet()
             if (originals != targets && (!perUnit && sourceHasRichLink ||
-                    originals.sorted() != targets.sorted() && !repeatedSharedAmount)) return base
+                    originals.sorted() != targets.sorted() && !repeatedSharedAmount)) return@run false
+            true
         }
         val edits = mutableListOf<Pair<IntRange, String>>()
 
         for ((id, needed) in sourceCounts) {
+            val direct = directSourceIdentity || id in directSourceIds
+            if (!direct && !weakIdentityMatches) continue
             val missing = needed - (parsed.ids[id] ?: 0)
             if (missing <= 0) continue
             val spans = mutableSetOf<IntRange>()
@@ -141,7 +155,8 @@ internal object StatusLinkConservation {
                 // The glossary can list a generic help keyword and a concrete
                 // status under one label. Only the paired original can prove
                 // which domain applies; two real statuses are still ambiguous.
-                val exact = options.singleOrNull() == id || id in statusIds &&
+                val exact = options.singleOrNull() == id || id in sourceGlossaryIds &&
+                    options.filter { it in sourceGlossaryIds }.singleOrNull() == id || id in statusIds &&
                     options.filter { it in statusIds }.singleOrNull() == id &&
                     options.filter(sourceCounts::containsKey).singleOrNull() == id
                 if (!exact) continue
@@ -166,7 +181,7 @@ internal object StatusLinkConservation {
             // A single translation can legitimately collapse two source mentions.
             // A proven mark remains useful, but do not invent the missing mention
             // or choose among an excess of equally plausible spans.
-            val proven = if (spans.size > missing && (parsed.ids[id] ?: 0) == 0 &&
+            val proven = if (direct && id in sourceGlossaryIds) spans else if (spans.size > missing && (parsed.ids[id] ?: 0) == 0 &&
                 Regex(Regex.escape("[$id]") + """(?:スキル|[ \t]+[Ss]kills?\b|[ \t]*스킬)""")
                     .findAll(sourceText).count() == missing) {
                 // Distinguish a keyword modifying "skill" from the same word

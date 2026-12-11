@@ -18,8 +18,8 @@ inline bool description(const char *field) {
 // and a matching released record. Reject foreign IDs before entering the proof.
 inline bool status_model_scope(const std::string &id) {
     if (id.compare(0,7,"@skill:")==0) return true;
-    return id.size()==16 && id.compare(0,9,"@passive:")==0 &&
-        (id[9]=='1'||id[9]=='2') && id.find_first_not_of("0123456789",9)==std::string::npos;
+    return id.size()>=10 && id.size()<=27 && id.compare(0,9,"@passive:")==0 &&
+        id.find_first_not_of("0123456789",9)==std::string::npos;
 }
 inline bool skill_coin_summary(const std::string &id, const char *field) {
     if (!field || std::string_view(field) != "summary" || id.compare(0,7,"@skill:") != 0)

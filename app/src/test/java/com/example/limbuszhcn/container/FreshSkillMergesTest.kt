@@ -44,4 +44,17 @@ class FreshSkillMergesTest {
         assertTrue(proof.contains(different.stableId!!, rich, raw))
         assertFalse(proof.contains(scope, rich, raw))
     }
+
+    @Test fun aFullLocaleDoesNotEvictItsFirstSkillAndMemoryIsStillBounded() {
+        val proof = FreshSkillMerges()
+        val row = TranslationIndexRecord(path, "test", "desc", source, raw, scope)
+        for (i in 0 until 4500) proof.remember(row.copy(stableId = "@skill:${1000000+i}/level:1"), rich)
+        assertTrue(proof.contains("@skill:1000000/level:1", rich, raw))
+        val tiny = FreshSkillMerges(8192, 600)
+        tiny.remember(row, rich)
+        assertTrue(tiny.contains(scope, rich, raw))
+        tiny.remember(row.copy(stableId = "@skill:1060201/level:3"), rich)
+        assertFalse(tiny.contains(scope, rich, raw))
+        assertTrue(tiny.contains("@skill:1060201/level:3", rich, raw))
+    }
 }

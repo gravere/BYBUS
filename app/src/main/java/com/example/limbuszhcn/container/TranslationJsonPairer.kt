@@ -162,8 +162,7 @@ internal object TranslationJsonPairer {
                 val tableScope = objectScope ?: directId?.let { id ->
                     when {
                         id.isSkillNumber() && belongsTo(path, "EGOgift") -> "@ego-gift:$id"
-                        id.length == 7 && id[0] in '1'..'2' && id.isSkillNumber() &&
-                            sourceTableName(path) in PLAYER_PASSIVE_TABLES -> "@passive:$id"
+                        id.isSkillNumber() && KeywordModelScope.isPassiveTable(sourceTableName(path)) -> "@passive:$id"
                         id.isSkillNumber() && belongsTo(path, "ActionEvents") -> "@action-event:$id"
                         id.isSkillNumber() && belongsTo(path, "AbnormalityGuides") -> "@abnormality-guide:$id"
                         id.length in 1..96 && id.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "-_." } &&
@@ -388,7 +387,6 @@ internal object TranslationJsonPairer {
     }
 
     private fun String.isSkillNumber(): Boolean = length in 1..18 && all { it in '0'..'9' }
-    private val PLAYER_PASSIVE_TABLES = setOf("Passives.json", "Passive_Ego.json")
     private val SKILL_CHILD_FIELDS = setOf("levellist", "coinlist", "coindescs")
     private val NUMBERED_TUTORIAL_DESC = Regex("TutorialDesc[0-9]+(?:-[0-9]+)?\\.json")
 

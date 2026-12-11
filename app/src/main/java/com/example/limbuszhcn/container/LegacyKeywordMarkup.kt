@@ -4,6 +4,7 @@ package com.example.limbuszhcn.container
  * Recover only IDs present in the SAME original description, using the package's own glossary.
  * No global Chinese substitutions, guessed buff IDs, or changes to translated wording. */
 internal class LegacyKeywordMarkup(records:List<TranslationIndexRecord>) {
+    private val sourceLinks = SourceKeywordLinks(records)
     private data class Rule(val matcher:Regex,val names:Map<String,String>)
     private val rules=object:LinkedHashMap<List<String>,Rule?>(32,.75f,true) {
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<List<String>,Rule?>)=size>256
@@ -31,16 +32,24 @@ internal class LegacyKeywordMarkup(records:List<TranslationIndexRecord>) {
     private val typedPassive = Regex("@passive:[12][0-9]{6}")
 
     fun restoreLive(record:TranslationIndexRecord):String {
-        val base = LegacySkillKeywordProof.restore(record) ?: restore(record).translation
+        val base = conservedPair(record) ?: LegacySkillKeywordProof.restore(record) ?: restore(record).translation
         val canonical = restoreCanonicalExplicit(record, base)
         return StatusLinkConservation.restore(record, canonical, names, globalAliases, statusIds, ::longerSuffixes)
     }
 
     /** Index fallback needs an exact witness, not just a difference caused by
      * the historical unscoped keyword substitution. */
-    fun conservedPair(record: TranslationIndexRecord): String? =
-        StatusLinkConservation.restore(record, record.translation, names, globalAliases, statusIds, ::longerSuffixes)
+    fun conservedPair(record: TranslationIndexRecord): String? {
+        val evidence = sourceLinks.evidence(record)
+        val source = evidence?.source
+        val bound = if (source == null) record else record.copy(source = source)
+        // The source glossary/typed sibling has resolved ambiguous localized
+        // names. A pair of distinct IDs with the same label remains ambiguous.
+        val ids = token.findAll(bound.source).map { it.groupValues[1] }.toSet()
+        return StatusLinkConservation.restore(bound, record.translation, names, globalAliases, statusIds, ::longerSuffixes,
+            if (source == null) emptySet() else ids, evidence?.direct == true, evidence?.directIds.orEmpty())
             .takeUnless { it == record.translation }
+    }
 
     private fun longerSuffixes(alias: String): List<String> = aliasOverlaps.getOrPut(alias) {
         globalAliases.keys.filter { it.length > alias.length && it.endsWith(alias) }

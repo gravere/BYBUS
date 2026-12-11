@@ -3,7 +3,7 @@ package com.example.limbuszhcn.container
 /** Recognizes the game's explicit status link form; this never parses arbitrary TMP markup. */
 internal object SkillRichKeywordEvidence {
     private val linkedStatus = Regex(
-        """<sprite name="([A-Za-z][A-Za-z0-9_]{0,127})"><color=#[0-9A-Fa-f]{6}><u><link="([A-Za-z][A-Za-z0-9_]{0,127})">[^<>\[\]\r\n]{1,120}(?:</color></link></u>|</link></u></color>)"""
+        """<sprite name="([A-Za-z][A-Za-z0-9_]{0,127})"><color=#[0-9A-Fa-f]{6}><u><link="([A-Za-z][A-Za-z0-9_]{0,127})">[^<>\[\]\r\n]{1,120}(?:</color>(?:</color>)?</link></u>|</link></u></color>)"""
     )
 
     fun normalize(source: String): String = linkedStatus.replace(source) { match ->

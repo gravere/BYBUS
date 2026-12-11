@@ -69,7 +69,10 @@ int main() {
         assert(proved_cached_skill(passive,"desc",raw,paired,models).empty());
         assert(expected_live_original(passive,"desc",src,raw,models).empty());
         assert(!limbus_legacy_keywords::status_model_field("@skill:1060301/level:2","summary"));
-        assert(!limbus_legacy_keywords::status_model_field("@passive:3051121","summary"));
+        assert(limbus_legacy_keywords::status_model_field("@passive:3051121","summary"));
+        assert(!limbus_legacy_keywords::status_model_field("@passive:enemy-name","summary"));
+        assert(!limbus_legacy_keywords::status_model_field("@passive:","summary"));
+        assert(!limbus_legacy_keywords::status_model_field("@passive:1234567890123456789","summary"));
     }
     {
         const std::string coin="@skill:1090502/level:1/coin:1/text:0";
