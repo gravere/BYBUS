@@ -352,6 +352,7 @@ public final class LimbusAutomationGuest {
             boolean scheduled = false;
             boolean attempted = false;
             boolean captureDeferred = false;
+            JSONObject occlusionEvidence = null;
             String rejection = "user_input";
             try {
                 if (!gestures.canBeginAutomatic(request.optLong("createdAt"))) return;
@@ -397,7 +398,11 @@ public final class LimbusAutomationGuest {
                 rejection = "hit_test_pending";
                 if (frame.optInt("hitTestTarget") != request.optInt("control")) return;
                 rejection = "occluded";
-                if (!target.optBoolean("hittable")) return;
+                if (!target.optBoolean("hittable")) {
+                    if ("plan_navigate".equals(request.optString("purpose")))
+                        occlusionEvidence = LimbusShopOcclusionEvidence.capture(frame,target);
+                    return;
+                }
                 if (request.has("paidOpeningGrace")) {
                     rejection = "opening_grace_quote_changed";
                     if (!LimbusOpeningGraceInput.matches(request, frame)) return;
@@ -611,7 +616,7 @@ public final class LimbusAutomationGuest {
             finally {
                 if (!scheduled) {
                     if(captureDeferred)NativeEngine.nativeLimbusAutomationInputFrame(0);
-                    reportInput(dir, id, false, attempted, rejection);
+                    reportInput(dir, id, false, attempted, rejection, -1, -1, occlusionEvidence);
                 }
             }
         });
@@ -634,6 +639,9 @@ public final class LimbusAutomationGuest {
         reportInput(dir,id,result,attempted,reason,-1,-1);
     }
     private static void reportInput(File dir, String id, boolean result, boolean attempted, String reason, long touchMillis, long gameFrames) {
+        reportInput(dir,id,result,attempted,reason,touchMillis,gameFrames,null);
+    }
+    private static void reportInput(File dir, String id, boolean result, boolean attempted, String reason, long touchMillis, long gameFrames, JSONObject occlusionEvidence) {
         if(worker.isShutdown())return;
         try { worker.execute(() -> {
             try {
@@ -641,6 +649,7 @@ public final class LimbusAutomationGuest {
                     .put("delivered",result).put("attempted",attempted).put("reason",reason).put("at",SystemClock.elapsedRealtime());
                 if(touchMillis>=0)receipt.put("touchMillis",touchMillis);
                 if(gameFrames>=0)receipt.put("gameFrames",gameFrames);
+                if(occlusionEvidence!=null)receipt.put("occlusionEvidence",occlusionEvidence);
                 writeFile(dir,"input-result.json",receipt.toString());
             }
             catch (Exception ignored) { }

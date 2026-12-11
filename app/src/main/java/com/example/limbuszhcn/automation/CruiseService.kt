@@ -213,10 +213,15 @@ class CruiseService : Service() {
                     val retryNavigation=checkBattle||CruiseEgo.receipt(state,result)||CruisePopups.deferInterruptedInput(state,frame,result,now)||CruisePopups.retry(state,frame,result,now)||CruiseResume.retry(state,result,now)||CruiseReceipts.retryHandoff(state,frame,result,now)||
                         CruiseReceipts.retryNavigation(state,frame,result,now)||CruiseReceipts.retryBattle(state,frame,result,now)
                     CruiseReceipts.settle(state, result)
+                    val shopOcclusionAlarm = CruiseShopOcclusion.rejected(state,frame,pending,result,now)
                     if(result.optString("reason")=="occluded"&&!result.optBoolean("attempted")&&!result.optBoolean("delivered"))
                         state.put("blockedNavigation",JSONObject().put("pid",frame.pid).put("scene",frame.scene).put("path",pending.optString("path")).put("at",now))
                     else if(result.optBoolean("delivered"))state.remove("blockedNavigation")
-                    if (!result.optBoolean("delivered")) {
+                    if (shopOcclusionAlarm) {
+                        // The current exact request was rejected before DOWN and already settled.
+                        // No second dispatch; keep the journal and existing pause alert path.
+                        invalidate(this)
+                    } else if (!result.optBoolean("delivered")) {
                         if(retryNavigation)state.put("label",if(checkBattle)"正在核对回合状态" else "等待页面就绪")
                         else CruiseTakeover.request(state,"界面已变化，正在重新定位")
                     } else {
@@ -549,7 +554,7 @@ class CruiseService : Service() {
                 context.startForegroundService(Intent(context,CruiseService::class.java));return@synchronized false
             }
             val accepted = CruiseResume.begin(state, frame, storage(context).read("input-result.json"), SystemClock.elapsedRealtime())
-            if(accepted)state.remove(CruiseShopWatchdog.KEY)
+            if(accepted){state.remove(CruiseShopWatchdog.KEY);state.remove(CruiseShopOcclusion.KEY)}
             storage(context).write("cruise.json", state)
             if (!accepted) return@synchronized false
             CruiseAlertNotice.cancel(context)

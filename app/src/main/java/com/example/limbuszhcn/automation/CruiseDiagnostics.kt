@@ -134,6 +134,24 @@ internal object CruiseDiagnostics {
         out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation gift price before from to currencySwitchAt",
             "","kind phase"))
         out.put("shopWatchdog",select(task?.optJSONObject(CruiseShopWatchdog.KEY),"since pausedAt idleMs"))
+        task?.optJSONObject(CruiseShopOcclusion.KEY)?.let { guard ->
+            val event=guard.optJSONObject("evidence")
+            val evidence=select(event,"generation displayEpoch hitSamples","hittableKnown hittable")
+            val categories=setOf("none","other","shop","popup","notice","network","skill_exchange",
+                "shop_personality","gift_purchase","gift_fusion","gift_upgrade","gift_sell")
+            val role=event?.optString("targetRole")
+            if(role in setOf("none","other","shop_personality","shop_scroll","shop_upgrade_scroll","network_retry"))
+                evidence.put("targetRole",role)
+            val parts=setOf("none","other","close","cancel","back","confirm","blocker")
+            for(prefix in listOf("target","hit","centre")) {
+                val category=event?.optString(prefix+"Category")
+                val part=event?.optString(prefix+"Part")
+                if(category in categories)evidence.put(prefix+"Category",category)
+                if(part in parts)evidence.put(prefix+"Part",part)
+            }
+            out.put("shopOcclusion",select(guard,"pid displayEpoch generation at attempts")
+                .put("evidence",evidence))
+        }
         rows.singleOrNull{it.optString("type")==CruiseShopServices.SKILL}?.let { panel ->
             out.put("skillExchange",select(panel,"selected cost","usesCost confirming purchased")
                 .put("choiceCount",panel.optJSONArray("choices")?.length()?:0)
