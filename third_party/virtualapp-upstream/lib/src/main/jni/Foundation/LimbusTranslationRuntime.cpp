@@ -3297,6 +3297,8 @@ void *g_mirror_finished_type = nullptr;
 TextRowBinding g_tutorial_label_owner, g_card_title_owner, g_card_upper_title_owner;
 TextRowBinding g_battle_tutorial_body_owner, g_battle_tutorial_popup_owner;
 TextRowBinding g_observation_balance_owner;
+TextRowBinding g_ego_passive_heading_owner, g_ego_passive_box_owner;
+const void *g_is_ego_passive_field = nullptr;
 TextRowBinding g_announcer_name_owners[5];
 const void *g_announcer_detail_frame = nullptr, *g_announcer_detail_body = nullptr;
 const void *g_text_transform_point = nullptr, *g_text_inverse_point = nullptr;
@@ -3601,6 +3603,42 @@ void save_ui_layout_state(void *instance, const UiComponentState &state) {
         saved->horizontal = state.horizontal; saved->vertical = state.vertical;
     }
     pthread_mutex_unlock(&g_font_state_lock);
+}
+
+// Called only from the existing parse hook after the original parser. This is a
+// parse-boundary sample, not a claim that the next render has laid out the text.
+void observe_ego_passive_heading(void *instance, void *managed_text) {
+    if (!instance || !managed_text || !g_string_length || !g_is_ego_passive_field ||
+            !g_ego_passive_box_owner.type || !font_observation_requested()) return;
+    void *heading = text_layout_owner(instance, g_ego_passive_heading_owner);
+    void *box = text_layout_owner(heading, g_ego_passive_box_owner);
+    if (!box) return;
+    bool is_ego = false;
+    g_field_get_value(box, g_is_ego_passive_field, &is_ego);
+    if (!is_ego) return;
+    const auto chars = g_string_length(managed_text);
+    if (chars < 1 || chars > 512) return;
+    bool autosize = false;
+    int32_t wrap = -1, overflow = -1;
+    float size = -1, min = -1, max = -1, base = -1, margin[4]{};
+    if (!invoke_float_getter(g_tmp_get_font_size_info, instance, &size) ||
+            !invoke_bool_getter(g_tmp_get_auto_sizing_info, instance, &autosize)) return;
+    if (g_tmp_base_size_field) g_field_get_value(instance, g_tmp_base_size_field, &base);
+    invoke_float_getter(g_tmp_get_font_size_min_info, instance, &min);
+    invoke_float_getter(g_tmp_get_font_size_max_info, instance, &max);
+    read_tmp_wrapping(instance, &wrap);
+    invoke_int_getter(g_tmp_get_overflow_mode_info, instance, &overflow);
+    const bool has_margin = read_text_margin(instance, margin);
+    const auto rect = read_component_rect(instance, g_tmp_get_rect_transform_info);
+    char row[300];
+    snprintf(row, sizeof(row), "ego_passive_heading phase=post_parse units=%d rect=%.1fx%.1f current=%.1f base=%.1f range=%.1f:%.1f auto=%d wrap=%d overflow=%d margin_known=%d margin=%.1f,%.1f,%.1f,%.1f",
+            chars, rect.width, rect.height, size, base, min, max, autosize, wrap, overflow,
+            has_margin, margin[0], margin[1], margin[2], margin[3]);
+    static thread_local std::string last;
+    static std::atomic<unsigned int> written{0};
+    if (last == row || written.load(std::memory_order_relaxed) >= 48) return;
+    last = row;
+    if (written.fetch_add(1, std::memory_order_relaxed) < 48) append_native_metadata("font-observe.log", row);
 }
 
 float read_tmp_layout_size(void *instance) {
@@ -5060,6 +5098,7 @@ void replacement_tmp_parse_input(void *instance, const void *method) {
     finalize_tmp_text(instance, replacement);
     clear_inline_tmp_materials(instance);
     g_original_tmp_parse_input(instance, method);
+    observe_ego_passive_heading(instance, replacement);
     observe_popup_font(instance, replacement, false);
 }
 
@@ -6679,6 +6718,15 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                 g_observation_balance_owner.type = type_get_object(class_get_type(observation_class));
             g_skill_label_owner.target = choice_field(skill_label_class, "tmp_skillName", "TMPro.TextMeshProUGUI");
             if (g_skill_label_owner.target) g_skill_label_owner.type = type_get_object(class_get_type(skill_label_class));
+            void *ego_passive_box_class = nullptr;
+            for (size_t slot = 0; slot < assembly_count && !ego_passive_box_class; ++slot)
+                ego_passive_box_class = class_from_name(assembly_get_image(assemblies[slot]), "", "UnitInformationNewPassiveBox");
+            g_ego_passive_box_owner.target = choice_field(ego_passive_box_class, "_passiveNameUI", "UnitInformationSkillNameUI");
+            g_is_ego_passive_field = choice_field(ego_passive_box_class, "_isEgoPassive", "System.Boolean");
+            if (g_skill_label_owner.type && g_ego_passive_box_owner.target && g_is_ego_passive_field) {
+                g_ego_passive_heading_owner = g_skill_label_owner;
+                g_ego_passive_box_owner.type = type_get_object(class_get_type(ego_passive_box_class));
+            }
             struct DescriptionOwner {
                 const char *space, *klass, *text, *layout_rect, *reflow;
                 bool existing_skill;
