@@ -154,7 +154,7 @@ internal class SourceKeywordLinks(records: List<TranslationIndexRecord>) {
         fun isGlossaryTable(name: String): Boolean = glossaryTable.matches(name)
         private val glossaryTable = Regex("(?:Bufs|BattleKeywords)(?:[-_][A-Za-z0-9_-]+)?\\.json")
         private val singleAsianName = Regex("[\\p{IsHan}\\p{IsHangul}]")
-        private val quantityAfterName = Regex("^(?:[은는이가을를의]|が|を|は|の)?\\s*(?:[0-9]+|\\{[0-9]+})")
+        private val quantityAfterName = Regex("^(?:[은는이가을를의]|が|を|は|の)?\\s*(?:[0-9]+|\\{[0-9]+\\})")
         private fun Char.isAsciiLetter() = this in 'a'..'z' || this in 'A'..'Z' || this == '_'
         private fun wholeName(source: String, range: IntRange, name: String): Boolean {
             val before = source.getOrNull(range.first - 1)

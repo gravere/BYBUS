@@ -14,6 +14,7 @@ python scripts/audit-translation-package.py --original <Localize> --translation 
 # 先按项目固定 JDK/SDK/Gradle 环境编译当前源码
 ./gradlew.bat :app:compileDebugKotlin
 ./scripts/audit-translation-corpus.ps1 -Original <Localize> -Translation <LLC_zh-CN> -Report <report> -Live
+python scripts/generate-keyword-regex-check.py --output <private-check-directory>
 ```
 
 第一个检查器覆盖全部 JSON 显示字段、同一对象中的重复身份、占位符编号、词条
@@ -24,6 +25,11 @@ python scripts/audit-translation-package.py --original <Localize> --translation 
 `-Live` 再通过真实运行时读取器遍历全部原文，包括缺少同名译表的分卷；仅在报告
 目录建立指向只读汉化目录的联接，不复制整包。空结果也可能代表空表或原译相同，
 不能简单统计为缺译；非显示字段变化和异常单列。
+
+正则生成器从生产源码提取完整常量表达式。使用项目的 javac / D8 编译生成的
+`KeywordRegexCheck.java`，在获准设备上经 `app_process` 执行；它不读取游戏或账号。
+这项核对使用 Android 实际的正则引擎。桌面 Java 允许的部分字面花括号写法会被
+Android 拒绝，必须显式转义；不能用 JVM 单元测试替代该平台检查。
 
 ## 证据判断
 
