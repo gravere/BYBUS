@@ -496,9 +496,10 @@ public final class LimbusAutomationGuest {
                 final float endY=y+(float)drag*surface.getHeight();
                 if(endY<location[1]||endY>=location[1]+surface.getHeight())return;
                 if(purpose.equals("plan_scroll_fusion")||purpose.equals("plan_scroll_observation")||purpose.equals("plan_scroll_shop")||
-                    purpose.equals("plan_scroll_opening_category")) {
+                    purpose.equals("plan_scroll_opening_category")||purpose.equals("plan_scroll_formation")) {
                     String panelType=purpose.equals("plan_scroll_shop")?
                         (target.optString("role").equals("shop_upgrade_scroll")?"EGOGift.EgoGiftUpgradePanelUI":"Dungeon.Shop.MirrorDungeonShopUIController"):
+                        purpose.equals("plan_scroll_formation")?"MainUI.FormationUIDeckPanel":
                         purpose.equals("plan_scroll_observation")?"MainUI.ObservationEgoGiftUI":
                         purpose.equals("plan_scroll_opening_category")?"MainUI.SelectEgoGiftCategorySetUIPanel":"EGOGift.EgoGiftCombinePanelUI";
                     JSONArray models=frame.optJSONArray("models");JSONObject panel=null;
@@ -526,7 +527,8 @@ public final class LimbusAutomationGuest {
                 final long firstFrame = NativeEngine.nativeLimbusAutomationInputFrame(2000);
                 captureDeferred = true;
                 if(firstFrame < 0) return;
-                final LimbusGestureFrames pacing = new LimbusGestureFrames(downAt, firstFrame, dragging,holdMillis);
+                final LimbusGestureFrames pacing = new LimbusGestureFrames(downAt, firstFrame, dragging,holdMillis,
+                    purpose.equals("plan_scroll_formation")&&dragging);
                 rejection = "touch_dispatch";
                 MotionEvent down = MotionEvent.obtain(downAt, downAt, MotionEvent.ACTION_DOWN, x, y, 0);
                 down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);

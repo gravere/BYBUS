@@ -9,6 +9,7 @@ public final class LimbusGestureFrames {
     private final long started;
     private final boolean dragging;
     private final int holdMillis;
+    private final boolean settleScroll;
     private long at, frame;
     private int step;
     private boolean finished;
@@ -17,11 +18,16 @@ public final class LimbusGestureFrames {
         this(now,frame,dragging,0);
     }
     public LimbusGestureFrames(long now, long frame, boolean dragging,int holdMillis) {
+        this(now,frame,dragging,holdMillis,false);
+    }
+    public LimbusGestureFrames(long now, long frame, boolean dragging,int holdMillis,boolean settleScroll) {
         if(holdMillis<0||holdMillis>1100||dragging&&holdMillis!=0)throw new IllegalArgumentException("Invalid hold");
+        if(settleScroll&&!dragging)throw new IllegalArgumentException("Scroll requires drag");
         this.started = this.at = now;
         this.frame = frame;
         this.dragging = dragging;
         this.holdMillis=holdMillis;
+        this.settleScroll=settleScroll;
     }
 
     /** The request deadline admits DOWN; a started gesture has its own bounded clock. */
@@ -48,5 +54,11 @@ public final class LimbusGestureFrames {
         return UP;
     }
 
-    public float fraction() { return step / 12f; }
+    public float fraction() {
+        if(!settleScroll)return step/12f;
+        // Ease out, then keep the endpoint through several rendered frames before
+        // releasing. A fling would move the next target after its geometry was read.
+        float t=Math.min(1f,step/8f);
+        return 1f-(1f-t)*(1f-t)*(1f-t);
+    }
 }

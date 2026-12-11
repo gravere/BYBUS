@@ -140,6 +140,22 @@ void *formation_team_scroll(void *panel) {
     return match;
 }
 
+// A deck toggle selects on pointer-down and also owns long-press reordering.
+// Its RectTransform includes transparent padding: use the actual EventSystem
+// hit and reject every nested input handler before the owning ScrollRect.
+bool formation_scroll_point(void *scroll,void *viewport,Vector2 &point) {
+    Vector2 low{},high{};bool a=false,b=false;
+    if(!scroll||!position(viewport,low,a,0,0)||!position(viewport,high,b,1,1)||!a||!b||
+       high.x<=low.x||high.y<=low.y)return false;
+    const float inset=std::min(8.f,(high.x-low.x)*.02f);
+    if(inset<3.f)return false;
+    for(float x:{low.x+inset,high.x-inset}) {
+        Vector2 candidate{x,(low.y+high.y)*.5f};std::string hit;
+        if(hit_test(scroll,candidate,hit,false,nullptr,false,true)) {point=candidate;return true;}
+    }
+    return false;
+}
+
 void capture_formation_edit_models(std::ostringstream &out) {
     visible_models(out,"MainUI.FormationUIDeckPanel",[](std::ostringstream &s,void *o){
         add_button(s,o,"btn_changeName","rename");add_text(s,o,"tmp_currentText","name");

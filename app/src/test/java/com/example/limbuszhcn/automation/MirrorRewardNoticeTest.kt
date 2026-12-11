@@ -11,6 +11,7 @@ class MirrorRewardNoticeTest {
     private val variant = standard.replace("TypeA", "TypeB")
     private val legacy = base + "ElementListUIPopup(Clone)/Panel/[Button]Confirm"
     private val foreign = base + "ConfirmPurchasePopup(Clone)/MainPanel/Button_TypeA_Ok"
+    private val dungeon = "[Canvas]MirrorDungeonPanels/ElementListPopup/MainPanel/Button_TypeA_Ok"
     private val step = CruisePlanSettings(mirror = true, weeklyBonus = 0, saveRewards = false).plan().steps.single()
     private fun control(path: String, id: Int = 3, label: String = "") =
         CruiseControl(id, path, listOf(label), 100.0, 200.0)
@@ -88,6 +89,49 @@ class MirrorRewardNoticeTest {
             .put("page",page).put("lastPage",last).put("nextAvailable",page<last)
             .put("instance",31).put("confirm",71).put("next",72))
         return f
+    }
+
+    private fun ownedDungeonReceipt(f: CruiseFrame, confirm: Int = 3): CruiseFrame = f.also {
+        it.raw.getJSONArray("models").put(JSONObject().put("type","ElementListUIPopup")
+            .put("instance",56).put("confirm",confirm)
+            .put("root",JSONArray(listOf("[Canvas]MirrorDungeonPanels","ElementListPopup"))))
+    }
+
+    @Test fun dungeonReceiptRequiresActualOwnerAndDoesNotCollapseOtherCanvas() {
+        assertNull(CruiseMirrorRewardNotices.dismissal(frame(control(dungeon))))
+        assertNull(CruiseMirrorRewardNotices.dismissal(ownedDungeonReceipt(frame(control(dungeon)),77)))
+        assertEquals(dungeon, CruiseMirrorRewardNotices.dismissal(ownedDungeonReceipt(frame(control(dungeon))))?.path)
+        assertNull(CruiseMirrorRewardNotices.dismissal(ownedDungeonReceipt(frame(control(dungeon),control(standard,4)))))
+    }
+
+    @Test fun dungeonReceiptKeepsLedgerPendingUntilItDisappears() {
+        val s=state()
+        val f=ownedDungeonReceipt(frame(control(dungeon)))
+        assertEquals("plan_mirror_notice",CruiseMirrorRewards.next(s,f,step,6000)?.purpose)
+        assertTrue(s.has("mirrorRewardTx"))
+        assertEquals(0,s.optInt("modulesUsed"))
+        assertNull(CruiseMirrorRewards.next(s,frame(at=7000),step,7000))
+        assertNull(CruiseMirrorRewards.next(s,frame(at=10001),step,10001))
+        assertEquals(5,s.optInt("modulesUsed"))
+        assertEquals(1,s.optInt("planStep"))
+    }
+
+    @Test fun lateReceiptClosesBeforeNextRoundAndBeforeTaskCompletionWithoutRecounting() {
+        for (completed in listOf(0,1)) {
+            val s=JSONObject().put("status","running").put("planStep",completed)
+                .put("plan",CruisePlanSettings(mirror=true,weeklyBonus=0,saveRewards=false).plan().json())
+                .put("mirrorRoundsDone",1).put("modulesUsed",5)
+            val f=ownedDungeonReceipt(summary(control(dungeon)))
+            assertEquals("plan_mirror_notice",CruisePlanRunner.next(s,f,6000)?.purpose)
+            assertEquals("running",s.getString("status"))
+            assertEquals(1,s.getInt("mirrorRoundsDone"))
+            assertEquals(5,s.getInt("modulesUsed"))
+            assertEquals(completed,s.getInt("planStep"))
+            if(completed==1) {
+                assertNull(CruisePlanRunner.next(s,frame(at=7000),7000))
+                assertEquals("done",s.getString("status"))
+            }
+        }
     }
 
     @Test fun summaryEventReceiptDoesNotNeedClaimJournalOrChangeRewardChoice() {

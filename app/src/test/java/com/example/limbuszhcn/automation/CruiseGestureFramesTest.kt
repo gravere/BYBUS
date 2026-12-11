@@ -7,6 +7,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CruiseGestureFramesTest {
+    @Test fun formationScrollSettlesAtItsEndpointBeforeReleasingAndStillNeedsFreshFrames() {
+        val drag=LimbusGestureFrames(1000,20,true,0,true)
+        var previous=0f
+        for(step in 1..11) {
+            assertEquals(LimbusGestureFrames.MOVE,drag.next(1000L+step*40,21L+step))
+            assertTrue(drag.fraction()>=previous)
+            if(step>=8)assertEquals(1f,drag.fraction(),0f)
+            previous=drag.fraction()
+            assertEquals(LimbusGestureFrames.WAIT,drag.next(1000L+step*40+30,21L+step))
+        }
+        assertEquals(LimbusGestureFrames.UP,drag.next(1480,33))
+        assertEquals(1f,drag.fraction(),0f)
+    }
     @Test fun longHoldWaitsForBothDurationAndFramesAndCancelsWhenGameStalls() {
         val hold=LimbusGestureFrames(1000,20,false,900)
         assertEquals(LimbusGestureFrames.WAIT,hold.next(1899,55))

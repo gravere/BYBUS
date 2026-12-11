@@ -128,11 +128,12 @@ class LiveTranslationTest {
     private val cache get() = temporary.root.toPath()
     private val source = """{"dataList":[{"id":2,"content":"次の文","voicefile":"v2"},{"id":1,"content":"開始","model":"source","cost":17}]}"""
     private val translated = """{"dataList":[{"id":1,"content":"开始","model":"wrong","cost":999},{"id":2,"content":"下一句","voicefile":"wrong"}]}"""
-    private fun prepare(names: List<String> = listOf("JP_UI.json"), text: String = translated): LiveTranslationStore {
+    private fun prepare(names: List<String> = listOf("JP_UI.json"), text: String = translated,
+                        texts: Map<String, String> = emptyMap()): LiveTranslationStore {
         val directory = cache.resolve("patch-cache/200")
         Files.createDirectories(directory)
         val entries = names.mapIndexed { i, key ->
-            val path = directory.resolve("$i.json"); path.writeText(text)
+            val path = directory.resolve("$i.json"); path.writeText(texts[key] ?: text)
             PatchFileEntry("$i.json", "$i.json", "jp/$key", Files.size(path), path.sha256())
         }
         val manifest = PatchManifest("200", 200, "a".repeat(64), entries.size, entries.size, entries)
@@ -225,6 +226,47 @@ class LiveTranslationTest {
         assertNull(runtime.translate("jp/a/../b/JP_UI.json", source))
         assertNull(runtime.translate("/other/JP_UI.json", source))
         assertNull(runtime.translate("JP_Unknown", source))
+    }
+
+    @Test fun rpgRouteFilesResolveIdenticalLineKeysBeforeModelRegistration() {
+        fun line(text: String, speaker: String = "？？？") = """{"dataList":[{"key":"D1011","texts":[{"index":0,"text":"$text","speaker":"$speaker"}]}]}"""
+        val first = "RPGSystem/JP_rpg-loc-dialogue-floor-1.json"
+        val second = "RPGSystem/JP_rpg-loc-dialogue-floor-1-b.json"
+        val texts = mapOf(first to line("真是意外……"), second to line("怎么会……"))
+        val fields = ReleasedModelFields().apply { texts.forEach { (file, text) -> add("jp/$file", text) } }
+        assertNull(fields.fields()["@rpg-dialogue:D1011/text:0\u001ftext"])
+        val runtime = prepare(texts.keys.toList(), texts = texts).open()!!
+        for (locale in listOf("en", "jp", "kr")) {
+            for ((file, expected) in listOf(first to "真是意外……", second to "怎么会……")) {
+                val path = "/game/files/Assets/Resources_moved/Localize/$locale/" + file.replace("JP_", "${locale.uppercase()}_")
+                val result = JSONObject(requireNotNull(runtime.translate(path, line("Surprise, surprise...", "???"))))
+                    .getJSONArray("dataList").getJSONObject(0)
+                assertEquals("D1011", result.getString("key"))
+                val row = result.getJSONArray("texts").getJSONObject(0)
+                assertEquals(0, row.getInt("index"))
+                assertEquals(expected, row.getString("text"))
+                assertEquals("？？？", row.getString("speaker"))
+            }
+        }
+        assertNull(runtime.translate("Localize/en/Other/EN_rpg-loc-dialogue-floor-1.json", line("Surprise, surprise...")))
+        assertNull(runtime.translate("Localize/en/RPGSystem/EN_rpg-loc-dialogue-floor-1-c.json", line("Surprise, surprise...")))
+    }
+
+    @Test fun rpgLogUsesLocalizedSpeakerEvenWhenTheDialogueIsOnlyPunctuation() {
+        val file = "RPGSystem/JP_rpg-loc-dialogue-floor-1.json"
+        val ui = "RPGSystem/JP_rpg-loc-ui-common-a1c10p1.json"
+        val source = """{"dataList":[{"key":"D1012","texts":[{"index":1,"text":"......","speaker":"Sinclair"}]}]}"""
+        val texts = mapOf(file to source.replace("Sinclair", "辛克莱").replace("......", "……"),
+            ui to """{"dataList":[{"key":"Common_Ok","text":"确认"}]}""")
+        val runtime = prepare(texts.keys.toList(), texts = texts).open()!!
+        val row = JSONObject(requireNotNull(runtime.translate("Localize/en/" + file.replace("JP_", "EN_"), source)))
+            .getJSONArray("dataList").getJSONObject(0).getJSONArray("texts").getJSONObject(0)
+        assertEquals("辛克莱", row.getString("speaker"))
+        assertEquals("……", row.getString("text"))
+        val button = JSONObject(requireNotNull(runtime.translate("Localize/en/" + ui.replace("JP_", "EN_"),
+            """{"dataList":[{"key":"Common_Ok","text":"Confirm"}]}""")))
+            .getJSONArray("dataList").getJSONObject(0)
+        assertEquals("确认", button.getString("text"))
     }
 
     @Test fun gameLanguageDoesNotChangeTheIdentityOfATranslatedTable() {

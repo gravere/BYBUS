@@ -621,7 +621,7 @@ void capture() {
     const int64_t walking_started=millis();
     int64_t hit_test_ms=0;
     int navigation_checks=0;
-    auto emit=[&](void *button,bool enabled,const char *role="",void *geometry=nullptr,void *input_owner=nullptr) {
+    auto emit=[&](void *button,bool enabled,const char *role="",void *geometry=nullptr,void *input_owner=nullptr,const Vector2 *anchor=nullptr) {
         if(!button||!visible(button))return;
         int32_t id=0;if(!api.value(instance_id,button,id))return;
         Vector2 point{};bool centered=false;
@@ -631,7 +631,8 @@ void capture() {
         const bool keyword_dismiss=std::string(role)=="mirror_gift_keyword_dismiss";
         const bool opening_gift=std::string(role)=="mirror_opening_gift";
         bool located=ego_hold;
-        if(ego_hold){point={width*.5f,height*.5f};centered=true;}
+        if(anchor){point=*anchor;located=true;centered=true;}
+        else if(ego_hold){point={width*.5f,height*.5f};centered=true;}
         else located=position(geometry?geometry:button,point,centered,opening_gift&&!geometry?.14f:.5f,opening_dismiss?.94f:std::string(role)=="mirror_theme"?.85f:.5f);
         located=located&&point.x>=0&&point.x<width&&point.y>=0&&point.y<height;
         if(emitted++)json<<',';
@@ -656,7 +657,7 @@ void capture() {
                         // Only the requested control needs a raycast diagnostic, and
                         // only its centre needs component metadata. Do not reflect
                         // every control on every observation frame.
-                        const bool hit=hit_test(button,candidate,hit_path,ego_hold||opening_dismiss,(ego_hold||samples==1)?&hit_types:nullptr,opening_dismiss,starting_gift||keyword_dismiss||opening_gift,samples==1?&hit_ancestors:nullptr)||(input_owner&&hit_test(input_owner,candidate,hit_path));
+                        const bool hit=hit_test(button,candidate,hit_path,ego_hold||opening_dismiss,(ego_hold||samples==1)?&hit_types:nullptr,opening_dismiss,starting_gift||keyword_dismiss||opening_gift||std::string(role)=="formation_team_scroll",samples==1?&hit_ancestors:nullptr)||(input_owner&&hit_test(input_owner,candidate,hit_path));
                         if(samples==1)centre_hit_path=hit_path;
                         return hit;
                     });
@@ -867,7 +868,9 @@ void capture() {
         if(hold_panels.valid()&&length(panels)<=2)for(int i=0;i<length(panels);++i){void *panel=element(panels,i);
             void *scroll=formation_team_scroll(panel);
             void *viewport=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");bool vertical=false;
-            if(scroll&&viewport&&visible(panel)&&get_bool(scroll,"get_vertical",vertical)&&vertical&&owned_by(scroll,panel))emit(scroll,true,"formation_team_scroll",viewport);
+            Vector2 anchor{};
+            if(scroll&&viewport&&visible(panel)&&get_bool(scroll,"get_vertical",vertical)&&vertical&&owned_by(scroll,panel)&&
+               formation_scroll_point(scroll,viewport,anchor))emit(scroll,true,"formation_team_scroll",viewport,nullptr,&anchor);
         }
         auto codes=objects(api.klass("LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup"));Root hold_codes(codes);
         if(hold_codes.valid()&&length(codes)<=2)for(int i=0;i<length(codes);++i) {

@@ -80,6 +80,14 @@ internal object CruisePlanRunner {
     fun next(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
         val plan=AutomationPlan.parse(s.getJSONObject("plan"))
         val step=plan.steps.getOrNull(s.optInt("planStep"))
+        // Receipts can open after the balance already advanced the ledger. Drain
+        // the owned final-summary notice before navigating or declaring done.
+        if(step?.job==AutomationJob.Mirror ||
+            plan.steps.getOrNull(s.optInt("planStep")-1)?.job==AutomationJob.Mirror) {
+            CruiseMirrorSummary.receipt(f)?.let {
+                return CruiseMirrorRewardNotices.acknowledge(s,f,it,now)
+            }
+        }
         if(step==null) {s.put("status","done").put("label",s.optString("stopReason","本次任务已全部完成"));return null}
         if(step.job==AutomationJob.Mirror&&step.options.optBoolean(CruiseSettlementConsent.PREVIEW))
             return CruiseMirrorRewards.preview(s,f,step,now)

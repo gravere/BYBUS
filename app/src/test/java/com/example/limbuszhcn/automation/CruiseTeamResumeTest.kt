@@ -136,6 +136,12 @@ class CruiseTeamResumeTest {
             assertTrue(end>200&&end<600)
         }
     }
+    @Test fun missingGeometryDoesNotMistakeAnIdentityIndexForReorderedPosition() {
+        val s=state();val f=scrolling()
+        CruisePlanRunner.data(f,"MainUI.FormationUIDeckToggle").single{CruiseTeamSelection.id(it)==6}.remove("centerY")
+        assertNull(CruiseTeamSelection.reveal(s,f,6,5000))
+        assertFalse(s.has("teamReveal"))
+    }
     @Test fun visibleTargetUsesRealIdEvenWhenReordered() {
         val f=scrolling().copy(controls=scrolling().controls.map{if(it.id==106)it.copy(y=320.0)else it})
         assertEquals(106,CruiseTeamSelection.control(f,6)?.id)
@@ -145,6 +151,21 @@ class CruiseTeamResumeTest {
         repeat(3){assertNotNull(CruiseTeamSelection.reveal(s,f.copy(elapsed=5000L+it*1000),6,5000L+it*1000))}
         assertNull(CruiseTeamSelection.reveal(s,f.copy(elapsed=8000),6,8000))
         assertEquals("paused",s.getString("status"));assertFalse(s.has("teamTransfer"))
+    }
+    @Test fun longReorderedListCanKeepMakingProgressBeyondSixteenGestures() {
+        val f=scrolling();val s=state()
+        val models=f.raw.getJSONArray("models")
+        for(id in 0..39) if(id !in listOf(6,19,2)) models.put(slot(id).put("centerY",900+id*90))
+        // A real moving viewport must not hit the old 16-gesture limit on a short screen.
+        for(i in 0..20) {
+            val moved=f.copy(elapsed=5000L+i*1000,
+                controls=f.controls.map{if(it.id==119)it.copy(y=260.0+i)else it})
+            assertNotNull(CruiseTeamSelection.reveal(s,moved,6,5000L+i*1000))
+        }
+        assertEquals("running",s.getString("status"))
+        s.getJSONObject("teamReveal").put("attempts",40)
+        assertNull(CruiseTeamSelection.reveal(s,f.copy(elapsed=30000),6,30000))
+        assertEquals("paused",s.getString("status"))
     }
     @Test fun existingMatchingSlotIsNotReimportedWhileViewsAreLoading() {
         val s=state();val m=panel(6)

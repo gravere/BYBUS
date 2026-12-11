@@ -4,7 +4,7 @@ import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.min
 
-/** Formation IDs identify saved teams; UI indices only describe their current scroll order. */
+/** Formation IDs and toggle indices identify teams; only live geometry gives their display order. */
 internal object CruiseTeamSelection {
     private const val TOGGLE = "MainUI.FormationUIDeckToggle"
     fun id(slot: JSONObject) = slot.optInt("formationId", slot.optInt("index", -1))
@@ -43,11 +43,6 @@ internal object CruiseTeamSelection {
         val direction = when {
             view != null && y.isFinite() && y <= view.getDouble("scrollTop") + 2 -> 1
             view != null && y.isFinite() && y >= view.getDouble("scrollBottom") - 2 -> -1
-            slot != null && slot.has("index") && visible.all { it.first.has("index") } -> when {
-                slot.getInt("index") < visible.first().first.getInt("index") -> 1
-                slot.getInt("index") > visible.last().first.getInt("index") -> -1
-                else -> 0
-            }
             else -> 0
         }
         if (direction == 0) return CruisePlanRunner.waitOrPause(s, now, "等待所选队伍显示")
@@ -57,7 +52,9 @@ internal object CruiseTeamSelection {
         if (f.elapsed <= tx.optLong("capture") || now - tx.optLong("at", -1000) < 500) return null
         val signature = visible.joinToString { "${id(it.first)}:${it.second.y.toInt()}" }
         val stalled = if (tx.optString("visible") == signature) tx.optInt("stalled") + 1 else 0
-        if (tx.optInt("attempts") >= 16 || stalled >= 3)
+        // Small viewports can expose only a few of the forty teams per gesture.
+        // Bound progress by the actual list size; stalled gestures still stop early.
+        if (tx.optInt("attempts") >= slots.size.coerceIn(16, 40) || stalled >= 3)
             return CruisePlanRunner.stop(s, "编队列表未移动，进度已保留")
         val distance = if (view == null) .25 else {
             val room = min(scroll.y - view.getDouble("scrollTop"), view.getDouble("scrollBottom") - scroll.y) - 6

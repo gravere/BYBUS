@@ -7,6 +7,15 @@ internal object CruiseMirrorSummary {
     const val TYPE = "MainUI.MirrorDungeonFinishedPanel"
     fun present(f: CruiseFrame) = CruisePlanRunner.data(f, TYPE).isNotEmpty()
 
+    fun receipt(f: CruiseFrame): CruiseControl? {
+        val panel = CruisePlanRunner.data(f, TYPE).singleOrNull() ?: return null
+        val page = panel.optInt("page", -1)
+        if (panel.optInt("instance") == 0 || page !in 0..20 ||
+            page != panel.optInt("lastPage", -1) || !panel.has("nextAvailable") ||
+            panel.optBoolean("nextAvailable")) return null
+        return CruiseMirrorRewardNotices.dismissal(f)
+    }
+
     fun next(s: JSONObject, f: CruiseFrame, step: AutomationStep, now: Long): CruiseBattle.Action? {
         val panel = CruisePlanRunner.data(f, TYPE).singleOrNull()
             ?: return CruisePlanRunner.stop(s, "结算页面尚未稳定，奖励已保留")
@@ -17,12 +26,7 @@ internal object CruiseMirrorSummary {
         // Events may grant a separate item when the final summary opens the claim
         // screen. That one-button receipt can block the transition *before* a
         // settlement journal exists, and is safe to dismiss even when saving rewards.
-        if (page == last && !panel.getBoolean("nextAvailable") && panel.optInt("instance") != 0) {
-            val notice = CruiseMirrorRewardNotices.dismissal(f)
-            if (notice != null) {
-                return CruiseMirrorRewardNotices.acknowledge(s,f,notice,now)
-            }
-        }
+        receipt(f)?.let { return CruiseMirrorRewardNotices.acknowledge(s,f,it,now) }
         CruiseMirrorRewardNotices.clear(s)
         val target = CruiseAdversity.target(step.options)
         if (target > 0 && s.optInt("verifiedConstraintScore") < target) {

@@ -10,17 +10,30 @@ internal object CruiseMirrorRewardNotices {
     private val variants = setOf("ElementListPopup", "ElementListUIPopup")
     private val listButton = Regex("Button_Type[A-Z]_Ok")
     private val olderButtons = setOf("[Button]Confirm", "btn_confirm", "Button_Confirm", "[Button]OK")
+    private const val MIRROR_ROOT = "[Canvas]MirrorDungeonPanels/"
 
-    fun rootSegment(path: String): String? = path.takeIf { it.startsWith(POPUP_ROOT) }
-        ?.removePrefix(POPUP_ROOT)?.substringBefore('/')?.takeIf(String::isNotBlank)
+    // The same receipt prefab also lives directly on the dungeon canvas. Keep
+    // the entire owner path: identically named pooled popups are not one owner.
+    private fun modalRoot(path: String): String? {
+        val parent = when {
+            path.startsWith(POPUP_ROOT) -> POPUP_ROOT
+            path.startsWith(MIRROR_ROOT) -> MIRROR_ROOT
+            else -> return null
+        }
+        val root = path.removePrefix(parent).substringBefore('/').takeIf(String::isNotBlank) ?: return null
+        if (parent == MIRROR_ROOT && root.removeSuffix("(Clone)") !in variants) return null
+        return parent + root
+    }
+
+    fun rootSegment(path: String): String? = modalRoot(path)?.substringAfterLast('/')
 
     fun dismissal(f: CruiseFrame): CruiseControl? {
-        val modalControls = f.controls.filter { rootSegment(it.path) != null }
-        val root = modalControls.mapNotNull { rootSegment(it.path) }.distinct().singleOrNull()
+        val modalControls = f.controls.filter { modalRoot(it.path) != null }
+        val root = modalControls.mapNotNull { modalRoot(it.path) }.distinct().singleOrNull()
             ?: return null
-        val owner = root.removeSuffix("(Clone)")
+        val owner = root.substringAfterLast('/').removeSuffix("(Clone)")
         if (owner !in variants) return null
-        val within = POPUP_ROOT + root + "/"
+        val within = "$root/"
         val candidates = modalControls.filter { control ->
             val parts = control.path.removePrefix(within).split('/')
             val leaf = parts.last()
@@ -34,8 +47,20 @@ internal object CruiseMirrorRewardNotices {
                 val leaf = it.path.substringAfterLast('/').lowercase()
                 leaf.contains("cancel") || leaf.contains("purchase") || leaf.contains("claim")
             }) return null
-        return candidates.singleOrNull()
+        val candidate = candidates.singleOrNull() ?: return null
+        // For the dungeon-owned instance, require the actual popup's confirm
+        // field, not only a familiar-looking object name behind another panel.
+        if (root.startsWith(MIRROR_ROOT) && receiptOwner(f, candidate) == null) return null
+        return candidate
     }
+
+    private fun receiptOwner(f: CruiseFrame, c: CruiseControl): JSONObject? =
+        CruisePlanRunner.data(f,"ElementListUIPopup").singleOrNull { model ->
+            val parts=model.optJSONArray("root") ?: return@singleOrNull false
+            val root=(0 until parts.length()).joinToString("/") { parts.optString(it) }
+            model.optInt("instance")!=0 && model.optInt("confirm")==c.id &&
+                modalRoot(root)==root && modalRoot(c.path)==root && c.path.startsWith("$root/")
+        }
 
     private const val ACK = "mirrorRewardNoticeAck"
     fun clear(s:JSONObject) { s.remove(ACK) }
@@ -55,12 +80,7 @@ internal object CruiseMirrorRewardNotices {
             if(attempts>=3)return CruisePlanRunner.stop(s,"奖励通知未响应，已暂停；不会重复领取")
         }
         val openedAt=if(same)last!!.optLong("openedAt",now) else now
-        val receipt=CruisePlanRunner.data(f,"ElementListUIPopup").singleOrNull { model ->
-            val parts=model.optJSONArray("root") ?: return@singleOrNull false
-            val root=(0 until parts.length()).joinToString("/") { parts.optString(it) }
-            model.optInt("instance")!=0 && model.optInt("confirm")==c.id &&
-                rootSegment(root)==rootSegment(c.path) && c.path.startsWith("$root/")
-        }
+        val receipt=receiptOwner(f,c)
         receipt?.optJSONArray("items")?.let { rows ->
             CruiseEarnings.recordReceipt(s,"receipt:${f.pid}:${receipt.optInt("instance")}:$openedAt",rows)
         }

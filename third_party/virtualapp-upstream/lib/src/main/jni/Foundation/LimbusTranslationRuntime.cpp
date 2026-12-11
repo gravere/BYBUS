@@ -1209,6 +1209,15 @@ void translate_object_string_fields(void *instance, bool story_dialog = false,
 }
 
 typedef void (*story_dialog_ctor_fn)(void *, int32_t, int32_t, void *, void *, float, const void *);
+bool font_observation_requested();
+bool is_unity_main_thread();
+void observe_story_acquisition(const std::string &identity,int language) {
+    static unsigned count=0;
+    if(count>=64||!is_unity_main_thread()||!font_observation_requested()||identity.empty()||identity.size()>96)return;
+    for(unsigned char c:identity)if(!((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='-'))return;
+    ++count;
+    append_native_metadata("story-acquisition.log",("scenario="+identity+" language="+std::to_string(language)).c_str());
+}
 typedef void *(*story_scenario_fn)(void *, void *, int32_t, const void *);
 story_scenario_fn g_original_story_scenario = nullptr;
 void *replacement_story_scenario(void *instance, void *scenario_id, int32_t language, const void *method) {
@@ -1218,6 +1227,7 @@ void *replacement_story_scenario(void *instance, void *scenario_id, int32_t lang
         utf16_to_utf8(g_string_chars(scenario_id), length, &identity);
     limbus_text_provenance::ScopedTextKey scope(g_story_scene_key,
             limbus_text_provenance::story_scene_key(identity));
+    observe_story_acquisition(identity,language);
     return g_original_story_scenario(instance, scenario_id, language, method);
 }
 story_dialog_ctor_fn g_original_story_dialog_ctor = nullptr;
@@ -2260,6 +2270,14 @@ void *translate_resource_json(const std::string &key, void *original) {
     if (!g_live_resources || !g_resource_bridge_method || g_inside_resource_read || !original ||
         key.empty() || key.size() > 1024 || !g_string_length || !g_string_chars) return original;
     const auto file = key.substr(key.rfind('/') == std::string::npos ? 0 : key.rfind('/') + 1);
+    if (is_unity_main_thread() && font_observation_requested() && file.size() <= 128 &&
+        (file.compare(0, 8, "rpg-loc-") == 0 ||
+         (file.size() > 11 && file[2] == '_' && file.compare(3, 8, "rpg-loc-") == 0)) &&
+        file.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") == file.npos) {
+        static std::unordered_set<std::string> observed;
+        if (observed.size() < 64 && observed.insert(file).second)
+            append_native_metadata("story-acquisition.log", ("resource=" + file).c_str());
+    }
     if (file.compare(0, 3, "JP_") != 0 && file.compare(0, 3, "EN_") != 0 &&
             file.compare(0, 3, "KR_") != 0) return original;
     const int32_t length = g_string_length(original);
@@ -2308,9 +2326,20 @@ void *translate_resource_json(const std::string &key, void *original) {
 
 typedef void *(*localize_resource_fn)(void *, void *, const void *);
 localize_resource_fn g_original_localize_resource = nullptr;
+localize_resource_fn g_original_rpg_localize_resource = nullptr;
 acquisition0_fn g_original_text_asset_text = nullptr;
 void *replacement_localize_resource(void *instance, void *path, const void *method) {
     void *original = g_original_localize_resource(instance, path, method);
+    std::string key;
+    const int32_t length = path && g_string_length ? g_string_length(path) : 0;
+    if (length <= 0 || length > 1024 || !utf16_to_utf8(g_string_chars(path), length, &key)) return original;
+    return translate_resource_json(key, original);
+}
+// RPG localization has its own file reader. Join the whole table while its
+// exact locale, route file and line identities still exist, before registration
+// discards the filename and identical lines become ambiguous across routes.
+void *replacement_rpg_localize_resource(void *instance, void *path, const void *method) {
+    void *original = g_original_rpg_localize_resource(instance, path, method);
     std::string key;
     const int32_t length = path && g_string_length ? g_string_length(path) : 0;
     if (length <= 0 || length > 1024 || !utf16_to_utf8(g_string_chars(path), length, &key)) return original;
@@ -5881,7 +5910,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
     void *rpg_format_class = nullptr;
     void *ui_text_data_class = nullptr;
     void *ui_loader_class = nullptr, *ui_parameter_loader_class = nullptr;
-    void *localize_resource_class = nullptr, *text_asset_class = nullptr;
+    void *localize_resource_class = nullptr, *text_asset_class = nullptr, *rpg_localize_resource_class = nullptr;
     const void *get_language_method = nullptr;
     const void *get_global_language_method = nullptr;
     void *get_language_class = nullptr;
@@ -5967,6 +5996,8 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
             g_abnormality_story_class = class_from_name(image, "", "AbnormalityStoryStaticData");
         if (g_rpg_dialogue_class == nullptr)
             g_rpg_dialogue_class = class_from_name(image, "RPGSystem", "RpgLocText_Dialogue");
+        if (!rpg_localize_resource_class)
+            rpg_localize_resource_class = class_from_name(image, "RPGSystem", "RpgLocalizationManager");
         if (g_rpg_dialogue_text_class == nullptr)
             g_rpg_dialogue_text_class = class_from_name(image, "RPGSystem", "RpgLocDialogueText");
         if (g_buf_text_class == nullptr)
@@ -6941,11 +6972,14 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
             };
             hook_resource(localize_resource_class, "LoadLocalizeFileSync", "System.String",
                     reinterpret_cast<void *>(replacement_localize_resource), reinterpret_cast<void **>(&g_original_localize_resource));
+            hook_resource(rpg_localize_resource_class, "LoadText", "System.String",
+                    reinterpret_cast<void *>(replacement_rpg_localize_resource), reinterpret_cast<void **>(&g_original_rpg_localize_resource));
             hook_resource(text_asset_class, "get_text", "", reinterpret_cast<void *>(replacement_text_asset_text),
                     reinterpret_cast<void **>(&g_original_text_asset_text));
             char resource_hooks[96];
-            snprintf(resource_hooks, sizeof(resource_hooks), "live_resource_hooks sync=%d asset=%d",
-                    g_original_localize_resource != nullptr, g_original_text_asset_text != nullptr);
+            snprintf(resource_hooks, sizeof(resource_hooks), "live_resource_hooks sync=%d asset=%d rpg=%d",
+                    g_original_localize_resource != nullptr, g_original_text_asset_text != nullptr,
+                    g_original_rpg_localize_resource != nullptr);
             append_native_metadata("font-hooks.log", resource_hooks);
             LT_LOGI("%s", resource_hooks);
         }
