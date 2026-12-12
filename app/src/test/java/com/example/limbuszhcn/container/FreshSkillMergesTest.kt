@@ -19,6 +19,23 @@ class FreshSkillMergesTest {
     private fun resource(text: String) =
         """{"dataList":[{"id":1060201,"levelList":[{"level":2,"desc":${JSONObject.quote(text)}}]}]}"""
 
+    @Test fun wrongTableCannotSeedOrPoisonAnotherTablesLiveEvidence() {
+        val coin="@skill:1090502/level:1/coin:1/text:0"
+        val passive="@passive:10905020"
+        val gift="@ego-gift:29196"
+        for ((owner,field,file) in listOf(Triple(coin,"summary","Skills_personality-09.json"),
+            Triple(passive,"summary","Passive_Ego.json"),Triple(gift,"desc","EGOgift.json"))) {
+            val proof=FreshSkillMerges()
+            val row=TranslationIndexRecord("Localize/en/EN_$file","id",field,source,raw,owner)
+            val foreign=row.copy(path=if(owner==coin)"Localize/kr/KR_Passives.json" else path)
+            proof.remember(foreign,rich)
+            assertFalse(proof.contains(owner,rich,raw,field))
+            proof.remember(row,rich)
+            proof.remember(foreign,rich+"!")
+            assertTrue(proof.contains(owner,rich,raw,field))
+        }
+    }
+
     @Test fun onlyAnActuallyPairedResourceCanProveTheExactCurrentScopedOutput() {
         val proof = FreshSkillMerges()
         assertFalse(proof.contains(scope, rich, raw))

@@ -171,7 +171,12 @@ class Cruise191Test {
         val empty=JSONObject().put("type","MainUI.MirrorDungeonEntranceScrollUIPanel").put("running",false)
         CruiseMirrorRewards.next(s,starFrame(frame(empty,resource(35)),7000),step,7000)
         assertEquals(0,s.optInt("planStep"))
-        CruiseMirrorRewards.next(s,starFrame(frame(empty,resource(35)).copy(generation=4),10000),step,10000)
+        // A new control generation alone does not prove a new observed frame.
+        val stale=starFrame(frame(empty,resource(35)).copy(generation=4),10000).copy(elapsed=7000)
+        assertNull(CruiseMirrorRewards.next(s,stale,step,10000))
+        assertEquals(0,s.optInt("planStep"))
+        // A genuinely new snapshot can reuse the original controls.
+        CruiseMirrorRewards.next(s,starFrame(frame(empty,resource(35)),10100),step,10100)
         assertEquals(1,s.getInt("planStep"));assertEquals(5,s.getInt("modulesUsed"));assertEquals(0,s.getInt("weeklyBonusesUsed"))
     }
     @Test fun changedQuoteAndUnprovenAccountDeltaCannotFinish() {
@@ -223,7 +228,7 @@ class Cruise191Test {
         assertNull(CruiseMirrorRewards.next(s,starFrame(clear.copy(generation=6),12500),step,12500))
         assertEquals(1,s.optInt("planStep"));assertEquals(5,s.optInt("modulesUsed"))
     }
-    private fun starFrame(f:CruiseFrame,time:Long)=f.copy(raw=JSONObject(f.raw.toString()).put("capturedMs",time)
+    private fun starFrame(f:CruiseFrame,time:Long)=f.copy(elapsed=time,raw=JSONObject(f.raw.toString()).put("capturedMs",time)
         .put("inventory",JSONObject().put("ready",true).put("session","${f.pid}-1").put("sampledAt",time)
             .put("starlight",250).put("personalityPoints",JSONArray())))
     @Test fun unrelatedPopupNeverCountsAsRewardCompletionOrLevelNotice() {

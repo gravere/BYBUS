@@ -332,7 +332,7 @@ internal class FreshSkillMerges(private val capacity: Int = 8192, private val ma
 
     fun remember(row: TranslationIndexRecord, enriched: String) {
         val scope = row.stableId ?: return
-        if (!KeywordModelScope.isPairedStatusField(scope, row.field) ||
+        if (!KeywordModelScope.ownsStatusField(row) ||
             scope.length !in 1..256 || row.source == row.translation ||
             row.source == enriched || row.translation == enriched ||
             row.translation.toByteArray(Charsets.UTF_8).size !in 1..KeywordModelScope.MAX_FRESH_BYTES ||
