@@ -549,28 +549,23 @@ class AutomationActivity : ComponentActivity() {
         }
         importedTasks?.let {incoming->
             val target=profiles.firstOrNull{it.id==incoming.profile}
-            BybusDialog(onDismissRequest={importedTasks=null},title={Text(if(importPrompt)"队伍附带任务" else "载入队伍任务")},
-                text={Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
-                    Text(target?.displayName.orEmpty(),style=MaterialTheme.typography.titleMedium)
-                    Text(incoming.plan.summary())
-                    Text(if(reuseTeam)"载入将替换当前任务和队伍已存的方案。" else "替换当前任务，不会自动开始巡航。",color=C.Muted)
-                }},confirmButton={Button({
-                    val team=target?:return@Button
-                    importedTasks=null;busy=true
-                    val replace=reuseTeam
-                    scope.launch {
-                        runCatching {
-                            if(replace) {
-                                val updated=withContext(Dispatchers.IO){store.saveTask(team.id,incoming)}
-                                profiles=profiles.map{if(it.id==team.id)updated else it}
-                            }
-                            saveDraft(incoming);clearQuickDraft()
-                        }.onSuccess { notice="已载入「"+team.displayName+"」的任务";error=null }
-                            .onFailure {error=it.message?:"无法载入任务"}
-                        busy=false
-                    }
-                },enabled=target!=null&&!active&&!busy){Text("现在载入")}},
-                dismissButton={TextButton({importedTasks=null}){Text(if(importPrompt&&!reuseTeam)"仅保存" else "取消")}})
+            LoadTeamTaskDialog(target?.displayName, incoming.plan.summary(), importPrompt, reuseTeam,
+                enabled = !active && !busy, dismiss = { importedTasks = null }) {
+                val team = target ?: return@LoadTeamTaskDialog
+                importedTasks=null;busy=true
+                val replace=reuseTeam
+                scope.launch {
+                    runCatching {
+                        if(replace) {
+                            val updated=withContext(Dispatchers.IO){store.saveTask(team.id,incoming)}
+                            profiles=profiles.map{if(it.id==team.id)updated else it}
+                        }
+                        saveDraft(incoming);clearQuickDraft()
+                    }.onSuccess { notice="已载入「"+team.displayName+"」的任务";error=null }
+                        .onFailure {error=it.message?:"无法载入任务"}
+                    busy=false
+                }
+            }
         }
         if(clearTeams)BybusDialog(onDismissRequest={clearTeams=false},title={Text("清空 BYBUS 队伍？")},
             text={Text("只移除 BYBUS 保存的队伍与同步记录。游戏内编队、账号和下载资源会保留。")},

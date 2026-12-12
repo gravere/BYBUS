@@ -62,6 +62,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                             ToggleOption("每回合自动选招并开战",draft.enabled,true){draft=draft.copy(enabled=it)}
                             Text("按实际出战、关卡和来袭逐槽选招。指定 E.G.O 优先于自动搭配。",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
                             ToggleOption("长按加速 E.G.O 动画",battle.accelerateEgo,true){battle=battle.copy(accelerateEgo=it)}
+                            SmartRuleExchange(draft) { draft = it }
                         }}
                         item{CruisePanel {
                             Row(Modifier.fillMaxWidth().clickable{expand=!expand},verticalAlignment=Alignment.CenterVertically) {

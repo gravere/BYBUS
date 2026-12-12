@@ -11,7 +11,20 @@ internal object CruiseShareCode {
     private const val LEGACY_PREFIX="BYBUS1:"
     private const val JSON_PREFIX="BYBUS2:"
     private const val PREFIX="BYBUS3:"
-    fun encode(document:String):String {
+    private const val RULES_PREFIX = "BYBUS-P1:"
+    fun encode(document:String):String = encodeBinary(document, PREFIX)
+    fun encodeRules(document: String): String = encodeBinary(document, RULES_PREFIX)
+
+    fun decodeRules(text: String): String {
+        require(text.length <= AalcImport.MAX_BYTES)
+        val pasted = text.trim().removePrefix("\uFEFF").trim()
+        require(pasted.startsWith(RULES_PREFIX)) { "请使用战斗领航导出的规则码" }
+        val data = pasted.removePrefix(RULES_PREFIX).filterNot { it.isWhitespace() || it == '\u200B' || it == '\uFEFF' }
+        return CruiseBinaryShare.decode(inflate(Base64.getDecoder().decode(data), CruiseBinaryDictionary.v3))
+            .toString(Charsets.UTF_8)
+    }
+
+    private fun encodeBinary(document:String, prefix:String):String {
         require(document.toByteArray(Charsets.UTF_8).size in 1..AalcImport.MAX_BYTES){"巡航配置过大"}
         val bytes=CruiseBinaryShare.encode(document)
         require(bytes.size in 1..AalcImport.MAX_BYTES){"巡航配置过大"}
@@ -25,7 +38,7 @@ internal object CruiseShareCode {
                 val n=compressor.deflate(buffer);check(n>0){"无法生成分享码"};out.write(buffer,0,n)
             }
         } finally {compressor.end()}
-        return (PREFIX+Base64.getEncoder().withoutPadding().encodeToString(out.toByteArray())).also {
+        return (prefix+Base64.getEncoder().withoutPadding().encodeToString(out.toByteArray())).also {
             require(it.length<=AalcImport.MAX_BYTES){"分享码过长，请导出配置文件"}
         }
     }

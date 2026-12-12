@@ -135,7 +135,9 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
         require(builtIn.distinctBy{it.family}.size==builtIn.size)
     }
     fun json()=JSONObject().put("enabled",enabled).apply {
-        if(rules!=standardRules)put("rules",JSONArray(rules.map{r->
+        if(rules!=standardRules)put("rules",ruleRows())
+    }
+    fun ruleRows() = JSONArray(rules.map{r->
             val base=standardRules.firstOrNull{it.family==r.family}
             if(base==null)r.json() else JSONObject().put("default",r.family.name).apply {
                 // Keep only the overrides. Improvements to untouched defaults should also
@@ -147,13 +149,15 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
                     put("tuning",diff)
                 }
             }
-        }))
-    }
+        })
     companion object {
         fun parse(o:JSONObject?):SmartPolicy {
             if(o==null)return SmartPolicy()
             if(!o.has("rules"))return SmartPolicy(o.optBoolean("enabled"))
-            val rows=o.getJSONArray("rules")
+            return SmartPolicy(o.optBoolean("enabled"), readRows(o.getJSONArray("rules"), legacyDefaults = true))
+        }
+
+        fun readRows(rows: JSONArray, legacyDefaults: Boolean): List<SmartRule> {
             require(rows.length()<=64)
             val parsed=(0 until rows.length()).map{
                 val row=rows.getJSONObject(it)
@@ -170,6 +174,7 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
                     }
                 }
             }.toMutableList()
+            if (!legacyDefaults) return parsed
             // Rebase a complete, previously tuned policy. Do not turn a custom
             // subset into the default policy, or displace the user's first rules.
             val present=parsed.map{it.family}.filterNot{it==SmartFamily.Personal}.toMutableSet()
@@ -182,7 +187,7 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
                     parsed.add(parsed.indexOfFirst{it.family==SmartFamily.Clash},
                         standardRules.single{it.family==SmartFamily.Allies})
             }
-            return SmartPolicy(o.optBoolean("enabled"),parsed)
+            return parsed
         }
     }
 }

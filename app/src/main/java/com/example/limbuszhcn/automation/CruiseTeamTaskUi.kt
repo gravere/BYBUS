@@ -9,10 +9,81 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.limbuszhcn.BybusDialog
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
+
+/** Keep task actions in reading order, with the primary action on the right.
+ * Measure the actual labels instead of assuming a phone width or system font scale. */
+@Composable internal fun CruiseActionPair(
+    secondary: String, primary: String, cancel: () -> Unit, confirm: () -> Unit,
+    enabled: Boolean = true, secondaryEnabled: Boolean = true
+) {
+    val style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+    val measure = rememberTextMeasurer()
+    val corners = RoundedCornerShape(14.dp)
+    val inset = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+    @Composable fun secondaryButton(modifier: Modifier) {
+        FilledTonalButton(cancel, modifier.heightIn(min = 48.dp), enabled = secondaryEnabled,
+            shape = corners, contentPadding = inset,
+            colors = ButtonDefaults.filledTonalButtonColors(containerColor = C.Line.copy(alpha = .38f), contentColor = C.Ink)) {
+            Text(secondary, style = style)
+        }
+    }
+    @Composable fun primaryButton(modifier: Modifier) {
+        Button(confirm, modifier.heightIn(min = 48.dp), enabled = enabled, shape = corners,
+            contentPadding = inset, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) {
+            Text(primary, style = style)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val label = maxOf(measure.measure(secondary, style, softWrap = false).size.width,
+            measure.measure(primary, style, softWrap = false).size.width)
+        if (constraints.maxWidth < label * 2 + with(androidx.compose.ui.platform.LocalDensity.current) { 46.dp.roundToPx() }) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                secondaryButton(Modifier.fillMaxWidth())
+                primaryButton(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                secondaryButton(Modifier.weight(1f))
+                primaryButton(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable internal fun LoadTeamTaskDialog(
+    teamName: String?, summary: String, imported: Boolean, replaceSaved: Boolean,
+    enabled: Boolean, dismiss: () -> Unit, load: () -> Unit
+) {
+    BybusDialog(onDismissRequest = dismiss, title = {
+        Text(if (imported) "队伍附带任务" else "载入队伍任务", fontWeight = FontWeight.SemiBold)
+    }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Surface(color = C.AccentSoft, shape = RoundedCornerShape(16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    CruiseGlyph(CruiseIcon.Plans, C.Accent, Modifier.size(24.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(teamName ?: "队伍已不可用", color = C.Ink, style = MaterialTheme.typography.titleSmall)
+                        Text(summary, color = C.Accent,
+                            style = MaterialTheme.typography.bodyMedium.copy(lineBreak = LineBreak.Heading))
+                    }
+                }
+            }
+            Text(if (replaceSaved) "覆盖队伍方案和当前任务，需手动开始巡航。"
+                else "替换当前任务，需手动开始巡航。", color = C.Muted,
+                style = MaterialTheme.typography.bodyMedium.copy(lineBreak = LineBreak.Heading))
+        }
+    }, confirmButton = {
+        CruiseActionPair(if (imported && !replaceSaved) "仅保存" else "取消",
+            if (replaceSaved) "覆盖并载入" else "载入任务", dismiss, load, enabled && teamName != null)
+    })
+}
 
 @Composable internal fun CruiseTeamActions(team:AutomationProfile,editable:Boolean,edit:()->Unit,manage:()->Unit,
     save:()->Unit,load:()->Unit) {
@@ -39,10 +110,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             }
             Text(task?:"此队伍还未保存任务",style=MaterialTheme.typography.bodyMedium,color=if(task==null)C.Muted else C.Ink,
                 maxLines=2,overflow=TextOverflow.Ellipsis)
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(save,Modifier.weight(1f),enabled=editable,contentPadding=PaddingValues(8.dp)){Text("保存到队伍")}
-                Button(load,Modifier.weight(1f),enabled=editable&&task!=null,contentPadding=PaddingValues(8.dp)){Text("载入任务")}
-            }
+            CruiseActionPair("保存到队伍", "载入任务", save, load, editable && task != null, editable)
         }
     }
 }
@@ -70,7 +138,8 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             }
             if(id!=draft.profile)Text("保留目标队伍的策略和 E.G.O 规则。",style=MaterialTheme.typography.bodyMedium)
         }
-    },confirmButton={Button({target?.let{save(it.id)}},enabled=target!=null) {
-        Text(if(target!=null&&CruiseTeams.hasTask(target))"确认覆盖" else "保存任务")
-    }},dismissButton={TextButton(dismiss){Text("取消")}})
+    }, confirmButton = {
+        CruiseActionPair("取消", if (target != null && CruiseTeams.hasTask(target)) "确认覆盖" else "保存任务",
+            dismiss, { target?.let { save(it.id) } }, enabled = target != null)
+    })
 }

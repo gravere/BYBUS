@@ -34,6 +34,26 @@ class CruiseTeamTaskTest {
         } finally {dir.deleteRecursively()}
     }
 
+    @Test fun selectedTeamSuppliesRulesWhileCrossTeamTaskCopyKeepsTheTargetStrategy() {
+        val dir = Files.createTempDirectory("teamHelm").toFile()
+        try {
+            val store = AutomationStore(dir)
+            val from = store.import(CruiseTestTeams.imported())
+            val to = store.import(CruiseTestTeams.imported(), forceNew = true)
+            fun draft(id: String, n: Int) = CruisePresetSelection.Draft(id, "winrate",
+                CruisePlanSettings(mirror = true, mirrorRuns = n, saveRewards = false,
+                    battleOptions = CruiseBattleOptions(smart = SmartPolicy(true, listOf(SmartRule(slot = n))))))
+            val a = draft(from.id, 2)
+            val b = draft(to.id, 3)
+            val saved = store.saveTask(to.id, b)
+            assertEquals(b.plan.battleOptions.smart, CruisePresetSelection.withTeam(a, saved).plan.battleOptions.smart)
+            val copied = store.saveTask(to.id, a)
+            val result = CruiseTeams.attachedTask(copied, "winrate")!!
+            assertEquals(2, result.plan.mirrorRuns)
+            assertEquals(b.plan.battleOptions.smart, result.plan.battleOptions.smart)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun reusingAFormationOffersTheIncomingTaskWithoutReplacingEitherSavedOrActiveTask() {
         val dir=Files.createTempDirectory("shareOffer").toFile()
         try {
