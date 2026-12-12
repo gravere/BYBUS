@@ -5,11 +5,12 @@ import org.json.JSONObject
 
 internal enum class SmartMove(val title:String) {
     Keep("原选招"), First("一技能"), Second("二技能"), Third("三技能"), Defense("守备"),
-    Affinity("指定罪孽"), Weight("攻击容量"), Power("预估威力"), Coins("硬币数量"), Clash("拼点胜率"), Adaptive("自动判断")
+    Affinity("指定罪孽"), Weight("攻击容量"), Power("预估威力"), Coins("硬币数量"), Clash("拼点胜率"), Response("应对来招"), Adaptive("自动判断")
 }
 internal enum class SmartTarget(val title:String) { Game("沿用目标"), Mark("指令目标"), Weak("低生命"), Fast("高速敌人") }
 internal enum class SmartFamily(val title:String,val tip:String) {
     Personal("自定义","按下方条件选招"),
+    Response("通用 · 临战应对","先防危险来招。识别红绿硬币、群攻、不可拼点和集火，集中战斗可替队友接招"),
     Rabbit("卯魁首 · 兔子洞","浮士德在场时尝试空洞与凶弹，保留手动配置的 E.G.O 规则"),
     Shield("奥提斯 · 护盾","血量较低时用低阶槽反击"),
     Middle("中指 · 嫉妒共鸣","有真实来袭时计算连续三格以上的嫉妒，保留嫉妒三技能"),
@@ -20,11 +21,12 @@ internal enum class SmartFamily(val title:String,val tip:String) {
     Reload("拇指 · 装填","默尔索没有强化弹药和三技能时装填"),
     Rescue("黑派 · 援护","队友受击且自身没有援护时反击"),
     Shift("红派 · 变身","优先使用变身和强化技能"),
-    Clash("通用 · 拼点","用实际手牌与来袭技能估算基础拼点胜率"),
+    Clash("通用 · 拼点与输出","逐轮估算拼点胜率，空闲时按目标抗性和手牌估算伤害"),
     Color("通用 · 罪孽","全队可选槽位达标时优先使用指定罪孽"),
     Power("通用 · 威力","用当前理智与硬币数估计基础威力")
 }
-internal enum class SmartThreat(val title:String) { Any("不限"), Attacked("有来袭"), Free("无来袭"), Red("红硬币"), Outnumbered("来袭多于槽位") }
+internal enum class SmartThreat(val title:String) { Any("不限"), Attacked("有来袭"), Free("无来袭"), Red("红硬币"), Green("绿硬币"), Area("群攻"), Unclashable("不可拼点"),
+    Fixed("不可改目标"), Counter("目标反击"), Staggered("目标混乱"), Outnumbered("来袭多于槽位") }
 internal val smartColors=listOf("不限","暴怒","色欲","怠惰","暴食","忧郁","傲慢","嫉妒")
 internal data class SmartRule(
     val identity:Int=0, val move:SmartMove=SmartMove.Third, val target:SmartTarget=SmartTarget.Game,
@@ -34,7 +36,7 @@ internal data class SmartRule(
     val effect:String="",val minStacks:Int=0,val minCount:Int=0, val every:Int=1,
     val family:SmartFamily=SmartFamily.Personal,val enabled:Boolean=true,val threshold:Int=0,
     val limit:Int=1,val release:Boolean=false,val threat:SmartThreat=SmartThreat.Any,
-    val lineup:List<Int> = emptyList(),val atLeast:Int=0
+    val lineup:List<Int> = emptyList(),val atLeast:Int=0,val cover:Boolean=true
 ) {
     init {
         require(lineup.size<=12&&lineup.distinct().size==lineup.size)
@@ -52,7 +54,7 @@ internal data class SmartRule(
     fun appliesTo(deployed:Set<Int>)=atLeast==0||lineup.filter{it in deployed}.distinctBy{it/100}.size>=atLeast
     fun json()=JSONObject().apply {
         if(lineup.isNotEmpty()){put("lineup",JSONArray(lineup));put("atLeast",atLeast)}
-        put("family",family.name);put("enabled",enabled);put("threshold",threshold)
+        put("cover",cover);put("family",family.name);put("enabled",enabled);put("threshold",threshold)
         put("limit",limit);put("release",release);put("threat",threat.name)
         put("identity",identity);put("move",move.name);put("target",target.name)
         put("from",from);put("to",to);put("every",every);put("slot",slot);put("solo",solo)
@@ -71,7 +73,7 @@ internal data class SmartRule(
             if(o.has("lineup"))o.getJSONArray("lineup").let{ids->
                 require(ids.length() in 1..12)
                 List(ids.length()){ids.getInt(it)}
-            } else emptyList(),o.optInt("atLeast"))
+            } else emptyList(),o.optInt("atLeast"),o.optBoolean("cover",true))
     }
 }
 
@@ -79,6 +81,7 @@ internal val standardRules:List<SmartRule> by lazy {
     SmartFamily.values().filter{it!=SmartFamily.Personal}.map{family->
         val r=SmartRule(family=family,move=SmartMove.Adaptive)
         when(family) {
+            SmartFamily.Response->r.copy(threshold=65)
             SmartFamily.Rabbit->r.copy(to=2,limit=2)
             SmartFamily.Shield->r.copy(identity=11115,hpAtMost=70)
             SmartFamily.Middle->r.copy(threshold=6,limit=2)
@@ -124,7 +127,7 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
             if(!o.has("rules"))return SmartPolicy(o.optBoolean("enabled"))
             val rows=o.getJSONArray("rules")
             require(rows.length()<=64)
-            return SmartPolicy(o.optBoolean("enabled"),(0 until rows.length()).map{
+            val parsed=(0 until rows.length()).map{
                 val row=rows.getJSONObject(it)
                 if(!row.has("default"))SmartRule.parse(row) else {
                     val base=requireNotNull(standardRules.firstOrNull{r->r.family.name==row.getString("default")}){"战斗领航规则版本不支持"}
@@ -138,7 +141,15 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
                         SmartRule.parse(tuned)
                     }
                 }
-            })
+            }.toMutableList()
+            // Rebase a complete, previously tuned policy. Do not turn a custom
+            // subset into the default policy, or displace the user's first rules.
+            val old=standardRules.filterNot{it.family==SmartFamily.Response}.map{it.family}.toSet()
+            if(parsed.size<64&&parsed.map{it.family}.filterNot{it==SmartFamily.Personal}.toSet()==old){
+                parsed.add(parsed.indexOfFirst{it.family!=SmartFamily.Personal},
+                    standardRules.single{it.family==SmartFamily.Response})
+            }
+            return SmartPolicy(o.optBoolean("enabled"),parsed)
         }
     }
 }

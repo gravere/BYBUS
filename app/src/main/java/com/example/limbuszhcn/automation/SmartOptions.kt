@@ -51,7 +51,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                     else LazyColumn(state=list,contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
                         item{CruisePanel {
                             ToggleOption("每回合自动选招并开战",draft.enabled,true){draft=draft.copy(enabled=it)}
-                            Text("按上场人格、来袭技能和手牌自动搭配策略。每个行动槽从上到下匹配，找不到可用动作时沿用游戏选招。",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
+                            Text("按上场人格、来袭技能和手牌自动搭配策略。每个行动槽从上到下匹配。绿硬币能击碎红硬币，拼赢后仍要防残余攻击。看不清行动时沿用游戏选招。",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
                         }}
                         item{Row(verticalAlignment=Alignment.CenterVertically){
                             Text("规则顺序",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
@@ -92,10 +92,12 @@ private fun ruleSummary(r:SmartRule)=buildList {
     if(r.from!=1||r.to!=99)add("第 ${r.from}–${r.to} 回合")
     when(r.family) {
         SmartFamily.Middle->add("共鸣 ≥ ${r.threshold} · 反击 ≤ ${r.limit}")
+        SmartFamily.Response->add(if(r.cover)"援护胜率 ≥ ${r.threshold}%" else "只处理自身来招")
         SmartFamily.Rabbit->add("空洞 ≤ ${r.limit} 次 · 理智 ≥ ${r.threshold}")
         SmartFamily.Clash,SmartFamily.Index->add("胜率 ≥ ${r.threshold}%")
         else->if(r.family!=SmartFamily.Personal)add(r.move.title)
     }
+    if(r.threat!=SmartThreat.Any)add(r.threat.title)
     if(r.move==SmartMove.Affinity)add(smartColors[r.color])
     if(r.target!=SmartTarget.Game||isEmpty())add(r.target.title)
 }.joinToString("  ·  ")
@@ -107,6 +109,11 @@ private fun ruleSummary(r:SmartRule)=buildList {
             Text(r.family.title,style=MaterialTheme.typography.titleMedium)
             Text(r.family.tip,color=C.Muted)
             when(r.family) {
+                SmartFamily.Response->{
+                    ToggleOption("集中战斗替队友接招",r.cover,true){update(r.copy(cover=it))}
+                    if(r.cover)CountOption("接招胜率至少 %",r.threshold,0..100,true){update(r.copy(threshold=it))}
+                    Text("只分配空闲且速度更快的行动槽。实际效果还会受被动和关卡机制影响。",color=C.Muted)
+                }
                 SmartFamily.Rabbit->{
                     CountOption("空洞最多使用",r.limit,1..12,true){update(r.copy(limit=it))}
                     CountOption("释放后保留理智",r.threshold,0..45,true){update(r.copy(threshold=it))}

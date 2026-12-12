@@ -9,7 +9,7 @@ internal object SmartPlanner {
     private val spiderAllies=setOf(10115,10215,10314,10614,10814,10916,11015,11115)
     val middle=setOf(10306,10507,10715,10814,11012,11115)
     data class Pick(val action:Int,val identity:Int,val skill:Int=0,val guard:Boolean=false,
-        val target:Int=0,val source:String="",val slot:Int=0,val control:Int=0)
+        val target:Int=0,val source:String="",val slot:Int=0,val control:Int=0,val cover:Boolean=false)
     fun rows(a:JSONArray?)=(0 until (a?.length()?:0)).mapNotNull{a?.optJSONObject(it)}
     private fun effects(row:JSONObject)=rows(row.optJSONArray("effects"))
     private fun has(row:JSONObject,key:String)=effects(row).any{it.optString("key")==key}
@@ -49,7 +49,13 @@ internal object SmartPlanner {
             SmartThreat.Any->false
             SmartThreat.Attacked->incoming<=0
             SmartThreat.Free->incoming!=0
-            SmartThreat.Red->rows(slot.optJSONArray("threats")).none{it.optBoolean("red")}
+            SmartThreat.Red->SmartEncounter.incoming(slot).none(CruiseSmartClash::red)
+            SmartThreat.Green->SmartEncounter.incoming(slot).none(CruiseSmartClash::green)
+            SmartThreat.Area->SmartEncounter.incoming(slot).none(SmartEncounter::area)
+            SmartThreat.Unclashable->SmartEncounter.incoming(slot).none{it.has("duel")&&!it.optBoolean("duel")}
+            SmartThreat.Fixed->SmartEncounter.incoming(slot).none{it.has("redirect")&&!it.optBoolean("redirect")}
+            SmartThreat.Counter->slot.optString("targetKind")!="COUNTER"
+            SmartThreat.Staggered->!slot.optBoolean("targetStaggered")
             SmartThreat.Outnumbered->all.filter{it.optInt("unit")==slot.optInt("unit")}.let{group->
                 group.sumOf{it.optInt("incoming").coerceIn(0,40)}<=group.size}
         })return false
@@ -98,6 +104,17 @@ internal object SmartPlanner {
             all.any{it.optInt("action") in envy&&it.optInt("action") in canCounter&&it.optInt("identity")!=10507}
         val threats=all.flatMap{rows(it.optJSONArray("threats"))}.distinctBy{it.optInt("action")}
         val attacks=all.sumOf{it.optInt("incoming").coerceIn(0,40)}
+        val response=rules.firstOrNull{it.value.family==SmartFamily.Response}
+        val assists=if(b.optBoolean("focused")&&response!=null&&response.value.cover&&
+            response.value.move==SmartMove.Adaptive&&response.value.target==SmartTarget.Game) {
+            val eligible=order.filterIndexed { i,row->
+                val slot=order.take(i+1).count{it.optInt("unit")==row.optInt("unit")}
+                matches(response.value,row,b,slot,one,all)&&rules.none{(idx,rule)->
+                    idx<response.index&&matches(rule,row,b,slot,one,all)
+                }
+            }
+            SmartEncounter.cover(all,enemies,eligible,response.value.threshold)
+        }else emptyMap()
         val slotCount=mutableMapOf<Int,Int>()
         return order.mapIndexedNotNull { _,row->
             val id=row.optInt("identity")
@@ -109,20 +126,29 @@ internal object SmartPlanner {
             val hand=cards(row)
             val picked=hand.firstOrNull{it.optInt("id")==row.optInt("picked")}
             if(row.optInt("picked")!=0&&picked==null)return@mapIndexedNotNull null // locked, E.G.O or stale
+            if(picked!=null&&CruiseSmartClash.forbidden(picked))return@mapIndexedNotNull null
             val sp=row.optInt("sanity")
             val threat=rows(row.optJSONArray("threats")).firstOrNull{it.optInt("action")==row.optInt("targetAction")}
-            val clashes=if(threat!=null&&row.has("sanity"))hand.mapNotNull{choice->
-                CruiseSmartClash.estimate(choice,sp,threat)?.let{choice to it}
-            } else emptyList()
-            val bestClash=clashes.maxByOrNull{it.second}
+            val clashes by lazy(LazyThreadSafetyMode.NONE) {
+                if(threat!=null&&threat.optBoolean("clashing",true)&&row.has("sanity"))hand.mapNotNull{choice->
+                    CruiseSmartClash.estimate(choice,sp,threat)?.let{choice to it}
+                } else emptyList()
+            }
+            val bestClash by lazy(LazyThreadSafetyMode.NONE){clashes.maxByOrNull{it.second}}
             val echo=enemies.firstOrNull{has(it,"SojiRyoshuEchoFuture")}?.optInt("action")?:0
             for((n,r) in rules) {
                 if(!matches(r,row,b,ordinal,one,all))continue
                 var guard=false
                 var choice:JSONObject?=null
                 var preferred=0
-                when(r.family) {
-                    SmartFamily.Personal,SmartFamily.Color,SmartFamily.Power->Unit
+                if(r.family==SmartFamily.Response||r.move==SmartMove.Response) {
+                    val answer=assists[action]?.takeIf{r.family==SmartFamily.Response}
+                        ?:SmartEncounter.response(row,hand,picked,r.family==SmartFamily.Response)?:continue
+                    choice=answer.card
+                    guard=answer.defend
+                    preferred=answer.target
+                } else when(r.family) {
+                    SmartFamily.Response,SmartFamily.Personal,SmartFamily.Color,SmartFamily.Power->Unit
                     SmartFamily.Rabbit->continue // evaluated before the E.G.O selector
                     SmartFamily.Shield->{
                         if(all.any{it.optInt("identity")==id&&it.optBoolean("equipped")}||
@@ -143,7 +169,7 @@ internal object SmartPlanner {
                     SmartFamily.Solo->{
                         val protected=hand.firstOrNull{it.optInt("skill")==1041507}
                         val risk=attacks>all.size||threats.any{it.optBoolean("red")}||
-                            (bestClash!=null&&bestClash.second<.4&&clashes.size==hand.size)
+                            (bestClash?.second?.let{it<.4}==true&&clashes.size==hand.size)
                         val evadeSlot=all.filter{editable(it)&&cards(it).none{c->c.optInt("skill")==1041507}}
                             .minByOrNull{cards(it).maxOfOrNull{c->c.optInt("tier")}?:4}
                         if(row===evadeSlot&&(b.optInt("round")<=r.threshold||risk&&r.threshold>0&&sp>=0&&all.size>1)) {
@@ -173,8 +199,9 @@ internal object SmartPlanner {
                         val release=hand.firstOrNull{it.optInt("tier")==3&&it.optInt("skill")%100>=5}
                         choice=(if(r.release)release?:mark else mark?:release)?:continue
                         val chance=clashes.firstOrNull{it.first===choice}?.second
-                        if(chance!=null&&chance*100<r.threshold&&bestClash!=null&&bestClash.second*100>=r.threshold)
-                            choice=bestClash.first
+                        val best=bestClash
+                        if(chance!=null&&chance*100<r.threshold&&best!=null&&best.second*100>=r.threshold)
+                            choice=best.first
                         else preferred=target(enemies,SmartTarget.Mark)
                     }
                     SmartFamily.Hunt->{
@@ -187,24 +214,34 @@ internal object SmartPlanner {
                         guard=true
                     }
                     SmartFamily.Clash->{
-                        if(bestClash==null||clashes.size!=hand.size)continue
-                        val current=clashes.firstOrNull{it.first===picked}?:continue
-                        if(current.second*100>=r.threshold||bestClash.second*100<r.threshold)continue
-                        choice=bestClash.first
+                        if(threat==null) choice=SmartEncounter.damageChoice(row,hand,picked)?:continue
+                        else {
+                            val best=bestClash?:continue
+                            if(clashes.size!=hand.size)continue
+                            val current=clashes.firstOrNull{it.first===picked}?:continue
+                            if(current.second*100>=r.threshold||best.second<=current.second+.02)continue
+                            choice=best.first
+                        }
                     }
                 }
                 val t=if(r.target==SmartTarget.Game)preferred else target(enemies,r.target)
-                val why=if(r.family==SmartFamily.Personal)"规则 "+(n+1) else r.family.title
-                if(r.move==SmartMove.Defense||r.move==SmartMove.Adaptive&&guard)
+                val cover=r.family==SmartFamily.Response&&t!=0&&assists[action]?.target==t
+                val why=when{
+                    cover->"替队友接招"
+                    r.family==SmartFamily.Personal->"规则 "+(n+1)
+                    else->r.family.title
+                }
+                if(r.move==SmartMove.Defense||(r.move==SmartMove.Adaptive||r.move==SmartMove.Response)&&guard)
                     return@mapIndexedNotNull base.copy(guard=true,source=why,target=t)
                 val c=when(r.move) {
-                    SmartMove.Adaptive->choice
+                    SmartMove.Adaptive,SmartMove.Response->choice
                     SmartMove.Keep->picked
                     SmartMove.Clash->bestClash?.first
                     else->best(hand,r.move,r.color,sp)
                 }?:continue
+                if(CruiseSmartClash.forbidden(c))continue
                 if(c===picked&&(t==0||t==row.optInt("targetAction")))return@mapIndexedNotNull null
-                return@mapIndexedNotNull base.copy(skill=c.getInt("skill"),target=t,source=why,control=c.getInt("id"))
+                return@mapIndexedNotNull base.copy(skill=c.getInt("skill"),target=t,source=why,control=c.getInt("id"),cover=cover)
             }
             null
         }

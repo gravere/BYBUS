@@ -87,7 +87,7 @@ internal object SmartBattle {
             }?:continue
             plan.put(JSONObject().put("action",m.action).put("identity",m.identity).put("skill",m.skill)
                 .put("control",m.control).put("guard",m.guard).put("source",m.source)
-                .put("preferred",m.target).put("original",row.optInt("targetAction")))
+                .put("preferred",m.target).put("cover",m.cover).put("original",row.optInt("targetAction")))
         }
         // An ordinary battle can unlink every card to the right of a change.
         // Save the game's original chain, including cards not changed by the planner.
@@ -97,7 +97,16 @@ internal object SmartBattle {
             links.put(JSONObject().put("action",row.optInt("action")).put("identity",row.optInt("identity"))
                 .put("control",picked.getInt("id")).put("skill",picked.getInt("skill")))
         }
-        return JSONObject().put("scope",scope(f,b)).put("links",links).put("moves",plan).put("at",0)
+        val enemies=raw.flatMap(SmartEncounter::incoming)
+        val cards=raw.flatMap{rows(it,"hand")}
+        val samples=cards+enemies
+        val received="seen="+enemies.size+" graded="+samples.count{it.has("grades")}+"/"+samples.size+
+            " signed="+samples.count{it.has("scales")}+" defense="+raw.count{it.has("guardCard")}+
+            " duel="+enemies.count{it.has("duel")}+" mutual="+enemies.count{it.optBoolean("clashing")}+
+            " green="+enemies.count(CruiseSmartClash::green)+" red="+enemies.count(CruiseSmartClash::red)+
+            " resist="+samples.count{it.has("physicalResist")}+" aid="+moves.count{it.cover}
+        runCatching{android.util.Log.i("BybusCruise","Helm read "+received)}
+        return JSONObject().put("scope",scope(f,b)).put("links",links).put("moves",plan).put("observation",received).put("at",0)
             .also{s.put(KEY,it)}
     }
 
@@ -211,7 +220,17 @@ internal object SmartBattle {
             val selected=if(guard)row.optBoolean("selectedDefense") else row.optInt("picked")==m.getInt("control")
             val preferred=m.optInt("preferred")
             val targetOk=preferred==0||row.optInt("targetAction")==preferred||!b.optBoolean("focused")
-            val wanted=targets.singleOrNull{it.optInt("action")==preferred}
+            if(m.optBoolean("cover")&&stage.isEmpty()&&!targetOk){
+                val mask=targets.singleOrNull{it.optInt("action")==preferred}?.optJSONArray("helpers")
+                if(!b.optBoolean("selectedAll")||mask==null||mask.length()>24||
+                    (0 until mask.length()).none{mask.optInt(it)==row.optInt("action")}||
+                    !selected||row.optInt("incoming",-1)!=0||row.optInt("targetAction")!=m.optInt("original")||
+                    slots.any{it.optInt("targetAction")==preferred}){
+                    advance(false);continue
+                }
+            }
+            val wanted=targets.singleOrNull{it.optInt("action")==preferred&&
+                (!m.optBoolean("cover")||slots.none{other->other!==row&&other.optInt("targetAction")==preferred})}
                 ?:targets.singleOrNull{it.optInt("action")==m.optInt("original")}
             if(stage.isNotEmpty()&&f.generation<=hand.optLong("generation")&&elapsed<1800)return wait("核对选招")
             if(selected&&(b.optBoolean("selectedAll")||!b.optBoolean("focused"))&&(targetOk||stage.isNotEmpty())) {

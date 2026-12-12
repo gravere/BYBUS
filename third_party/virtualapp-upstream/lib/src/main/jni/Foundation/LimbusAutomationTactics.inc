@@ -27,9 +27,133 @@ void tactics_status(std::ostringstream &out,void *unit) {
     out<<']';
 }
 
-void tactics_threats(std::ostringstream &out,void *action) {
+// Read the current skill, not its localized text or a color sampled from the UI.
+// Keep the per-coin order. A skill can mix intact, unbreakable and excision coins.
+bool tactics_enum(void *o,const char *method,const char *type,int32_t &v) {
+    return o&&api.value(api.method(api.object_class(o),method,"",type,false,true),o,v);
+}
+
+bool tactics_pair(void *action,const char *method,void *opposite,bool &ok) {
+    if(!action||!opposite)return false;
+    void *args[]={opposite};
+    return api.value(api.method(api.object_class(action),method,"BattleActionModel","System.Boolean",false,true),
+                     action,ok,args);
+}
+
+bool tactics_scale(void *o,const char *operation,const char *scale,int &v) {
+    int32_t op=0;
+    if(!get_int(o,scale,v)||v< -100||v>100||!tactics_enum(o,operation,"OPERATOR_TYPE",op))return false;
+    if(enum_is(op,"OPERATOR_TYPE","SUB"))v=-std::abs(v);
+    else if(!enum_is(op,"OPERATOR_TYPE","ADD"))return false;
+    return true;
+}
+
+void tactics_coins(std::ostringstream &out,void *skill) {
+    int n=0,scale=0;
+    if(!get_int(skill,"GetStaticCoinNum",n)||n<1||n>12)return;
+    out<<",\"coins\":"<<n;
+    if(tactics_scale(skill,"GetCoinOperatorType","GetCoinScale",scale))out<<",\"scale\":"<<scale;
+    void *list=formation_list(skill,"get_CoinList","CoinModel");
+    int size=0;
+    if(!get_int(list,"get_Count",size)||size!=n)list=formation_list(skill,"get_StaticCoinList","CoinModel");
+    Root hold(list);
+    if(!hold.valid()||!get_int(list,"get_Count",size)||size!=n)return;
+    std::ostringstream grades,scales;
+    bool all=true;
+    for(int i=0;i<n;++i) {
+        void *coin=formation_item(list,i,"CoinModel");
+        int grade=0,color=0;
+        if(!get_int(coin,"GetCoinGrade",grade))return;
+        const bool green=grade==99||(tactics_enum(coin,"GetCoinColor","COIN_COLOR_TYPE",color)&&
+            enum_is(color,"COIN_COLOR_TYPE","GREEN"));
+        if(!green&&(grade<0||grade>2))return; // New mechanic, do not invent a grade.
+        if(i){grades<<',';scales<<',';}
+        grades<<(green?99:std::max(1,grade));
+        if(tactics_scale(coin,"GetOperatorType","GetScale",scale))scales<<scale;
+        else all=false;
+    }
+    out<<",\"grades\":["<<grades.str()<<']';
+    if(all)out<<",\"scales\":["<<scales.str()<<']';
+}
+
+void tactics_resist(std::ostringstream &out,void *skill,void *target) {
+    if(!skill||!target)return;
+    int32_t type=0;float resist=0;
+    bool check_break=true;
+    void *args[]={&type,&check_break};
+    auto klass=api.object_class(target);
+    auto valid=[&](){return std::isfinite(resist)&&resist>=0.f&&resist<=10.f;};
+    if(tactics_enum(skill,"GetAttributeType","ATTRIBUTE_TYPE",type)&&
+       api.value(api.method(klass,"GetAttributeResistValueByType","ATTRIBUTE_TYPE","System.Single",false,true),
+                 target,resist,args)&&valid())out<<",\"sinResist\":"<<resist;
+    if(!tactics_enum(skill,"GetAttackType","ATK_BEHAVIOUR",type))return;
+    for(const char *sig:{"ATK_BEHAVIOUR,System.Boolean","ATK_BEHAVIOUR,System.Boolean&"}) {
+        auto fn=api.method(klass,"GetAtkResistValueByType",sig,"System.Single",false,true);
+        if(!fn)continue;
+        if(api.value(fn,target,resist,args)&&valid())out<<",\"physicalResist\":"<<resist;
+        break;
+    }
+}
+
+void tactics_roll(std::ostringstream &out,void *skill,void *unit,void *target) {
+    if(!skill)return;
+    add_get_int(out,skill,"GetSkillDefaultPower","power");
+    add_get_int(out,skill,"GetOriginAttackWeight","weight");
+    add_get_bool(out,skill,"HasSuperCoin","red");
+    add_get_bool(out,skill,"IsAreaSkill","area");
+    add_get_bool(out,skill,"IsSupportSkill","support");
+    add_get_bool(out,skill,"CanTeamKill","allyRisk");
+    int32_t level=0,correction=0;
+    if(get_int(unit,"GetLevel",level)&&level>0&&level<=1000&&
+       get_int(skill,"GetSkillLevelCorrection",correction)&&std::abs((int64_t)correction)<=500)
+        out<<",\"offense\":"<<level+correction;
+    tactics_coins(out,skill);
+    tactics_resist(out,skill,target);
+}
+
+void tactics_guard(std::ostringstream &out,void *def,void *unit) {
+    void *sin=get_ref(def,"get_UnitSin","UnitSinModel");
+    void *skill=get_ref(sin,"GetSkill","SkillModel");
+    int kind=0;
+    if(!tactics_enum(skill,"GetDefenseType","DEFENSE_TYPE",kind))return;
+    for(auto label:{"EVADE","GUARD","COUNTER"})if(enum_is(kind,"DEFENSE_TYPE",label)){
+        out<<",\"guardCard\":{\"kind\":"<<quote(label);
+        tactics_roll(out,skill,unit,nullptr);
+        out<<'}';return;
+    }
+}
+
+// Only offer a rescue when both live actions permit the clash, the attacker
+// accepts a change of target, and the helper is strictly faster.
+void tactics_helpers(std::ostringstream &out,void *enemy,void *slots,Method item,int count) {
+    int speed=0;
+    bool attack=false;
+    if(!enemy||!item||count<1||count>24||!get_bool(enemy,"IsAttack",attack)||!attack||
+       !get_int(get_ref(enemy,"get_SinAction","SinActionModel"),"GetCurrentSpeed",speed))return;
+    out<<",\"helpers\":[";
+    int appended=0;
+    for(int i=0;i<count;++i) {
+        void *args[]={&i};
+        void *slot=api.call(item,slots,args);
+        void *sin=get_ref(slot,"get_SinAction","SinActionModel");
+        int own=0,id=0;bool permit=false;
+        if(!get_int(sin,"GetCurrentSpeed",own)||own<=speed||!get_int(sin,"get_InstanceID",id)||!id)continue;
+        void *candidate=get_ref(sin,"get_CurrentBattleAction","BattleActionModel");
+        if(!get_bool(candidate,"IsAttack",permit)||!permit||
+           !tactics_pair(enemy,"CanBeChangedTarget",candidate,permit)||!permit||
+           !tactics_pair(enemy,"CanDuel",candidate,permit)||!permit||
+           !tactics_pair(candidate,"CanDuel",enemy,permit)||!permit)continue;
+        if(appended++)out<<',';
+        out<<id;
+    }
+    out<<']';
+}
+
+void tactics_threats(std::ostringstream &out,void *action,void *unit,bool full) {
     add_get_int(out,action,"GetCurrentSpeed","speed");
     add_get_int(out,action,"NumberOfAttackActionTargetingThisAsMainByOnlyEnemy","incoming");
+    if(!full)return;
+    void *opposite=get_ref(action,"get_CurrentBattleAction","BattleActionModel");
     void *list=formation_list(action,"GetBattleActionListOfTargetingThisAsMain","BattleActionModel");
     int32_t n=0;
     if(!get_int(list,"get_Count",n)||n<0||n>40)return;
@@ -48,11 +172,17 @@ void tactics_threats(std::ostringstream &out,void *action) {
         out<<"{\"action\":"<<id;
         add_get_int(out,source,"GetCurrentSpeed","speed");
         void *skill=get_ref(enemy,"get_Skill","SkillModel");
-        add_get_bool(out,skill,"HasSuperCoin","red");
-        add_get_int(out,skill,"GetStaticCoinNum","coins");
-        add_get_int(out,skill,"GetCoinScale","scale");
-        add_get_int(out,skill,"GetSkillDefaultPower","power");
-        add_get_int(out,get_ref(source,"get_UnitModel","BattleUnitModel"),"get_Mp","sanity");
+        auto actor=get_ref(source,"get_UnitModel","BattleUnitModel");
+        add_get_int(out,skill,"GetID","skill");
+        tactics_roll(out,skill,actor,unit);
+        add_get_int(out,actor,"get_Mp","sanity");
+        add_get_bool(out,actor,"HasMp","hasSanity");
+        add_get_bool(out,enemy,"IsMultiTarget","multi");
+        add_get_bool(out,enemy,"IsRandomTarget","random");
+        bool yes=false;
+        if(tactics_pair(enemy,"CanDuel",opposite,yes))out<<",\"duel\":"<<(yes?"true":"false");
+        if(tactics_pair(enemy,"CanBeChangedTarget",opposite,yes))out<<",\"redirect\":"<<(yes?"true":"false");
+        if(tactics_pair(enemy,"IsDuelExpcted",opposite,yes))out<<",\"clashing\":"<<(yes?"true":"false");
         out<<'}';
     }
     out<<']';
@@ -71,13 +201,33 @@ bool tactics_order(void *sin,bool &marked) {
     return api.value(api.method(api.object_class(action),"HasSystemAbility",type,"System.Boolean",false,true),action,marked,args);
 }
 
-template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,void *unit,void *selected,void *portrait,Emit emit) {
+template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,void *unit,void *selected,void *portrait,void *def,bool full,Emit emit) {
     add_get_int(out,unit,"GetUnitID","identity");
     add_get_int(out,unit,"get_Mp","sanity");
     add_get_int(out,unit,"get_Hp","hp");
     add_get_int(out,unit,"get_MaxHp","maxHp");
     bool forced=true,locked=true,eroded=false;
-    tactics_threats(out,get_ref(slot,"get_SinAction","SinActionModel"));
+    auto active=get_ref(slot,"get_SinAction","SinActionModel");
+    auto own=get_ref(active,"get_CurrentBattleAction","BattleActionModel");
+    auto enemy=full?get_ref(own,"GetMainTargetSinAction","SinActionModel"):nullptr;
+    auto target=get_ref(enemy,"get_UnitModel","BattleUnitModel");
+    auto target_move=get_ref(enemy,"get_CurrentBattleAction","BattleActionModel");
+    tactics_threats(out,active,unit,full);
+    if(full) {
+        add_get_int(out,unit,"GetShield","shield");
+        add_get_bool(out,unit,"HasMp","hasSanity");
+        add_get_bool(out,target,"IsBreak","targetStaggered");
+        add_get_int(out,target,"get_Hp","targetHp");
+        add_get_int(out,target,"GetShield","targetShield");
+        add_get_bool(out,target_move,"IsDefense","targetDefense");
+        int kind=0;
+        if(tactics_enum(target_move,"GetDefenseType","DEFENSE_TYPE",kind)) {
+            for(auto label:{"EVADE","COUNTER","GUARD","ATTACK"})if(enum_is(kind,"DEFENSE_TYPE",label)){
+                out<<",\"targetKind\":"<<quote(label);break;
+            }
+        }
+        tactics_guard(out,def,unit);
+    }
     bool known=get_bool(unit,"IsErodedThisTurn",eroded)&&!eroded&&get_bool(unit,"IsUncontrollable",forced)&&portrait&&bool_field(portrait,"_isUncontrollable",locked);
     out<<",\"playable\":"<<(known&&!forced&&!locked?"true":"false")<<",\"picked\":"<<id_of(selected);
     auto current=get_ref(get_ref(selected,"get_UnitSin","UnitSinModel"),"GetSkill","SkillModel");
@@ -105,10 +255,12 @@ template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,voi
                 if(enum_is(attr,"ATTRIBUTE_TYPE",color)){out<<",\"color\":"<<key;break;}
             }
         }
-        add_get_int(out,skill,"GetStaticCoinNum","coins");
-        add_get_int(out,skill,"GetCoinScale","scale");
-        add_get_int(out,skill,"GetSkillDefaultPower","power");
-        add_get_int(out,skill,"GetOriginAttackWeight","weight");
+        if(full) {
+            tactics_roll(out,skill,unit,target);
+            bool duel=false;
+            if(tactics_pair(get_ref(sin,"GetBattleActionModel","BattleActionModel"),"CanDuel",target_move,duel))
+                out<<",\"duel\":"<<(duel?"true":"false");
+        }
         bool marked=false;
         if(tactics_order(sin,marked))out<<",\"ordered\":"<<(marked?"true":"false");
         out<<'}';

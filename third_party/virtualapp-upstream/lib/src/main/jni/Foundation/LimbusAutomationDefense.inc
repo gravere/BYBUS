@@ -15,7 +15,7 @@ void *defense_stage() {
     }
     return nullptr;
 }
-template<typename Emit> std::string capture_defense(void *controller,Emit emit) {
+template<typename Emit> std::string capture_defense(void *controller,bool full,Emit emit) {
     std::ostringstream out;int32_t round=0;bool first=false;
     void *stage=defense_stage();Root stage_root(stage);
     const bool turn_known=stage_root.valid()&&get_int(stage,"GetCurrentRound",round)&&get_bool(stage,"IsFirstRound",first);
@@ -55,7 +55,7 @@ template<typename Emit> std::string capture_defense(void *controller,Emit emit) 
             <<",\"unit\":"<<unit_id<<",\"evade\":"<<(kind_known&&enum_is(kind,"DEFENSE_TYPE","EVADE")?"true":"false")
             <<",\"portrait\":"<<id_of(portrait)<<",\"defense\":"<<id_of(def)
             <<",\"targetAction\":"<<target_id;
-        if(tactics)tactics_hand(out,slot,get_ref(action,"get_UnitModel","BattleUnitModel"),selected,portrait,emit);
+        if(tactics)tactics_hand(out,slot,get_ref(action,"get_UnitModel","BattleUnitModel"),selected,portrait,def,full,emit);
         out<<'}';
         // Pointer handlers are resolved as capability checks only. All actions use normal input.
         if(portrait&&api.method(api.object_class(portrait),"OnPointerUp","UnityEngine.EventSystems.PointerEventData","System.Void",false,true))
@@ -82,6 +82,7 @@ template<typename Emit> std::string capture_defense(void *controller,Emit emit) 
                 add_get_int(out,enemy,"get_Hp","hp");
                 add_get_int(out,action,"GetCurrentSpeed","speed");
                 tactics_status(out,enemy);
+                if(full&&targets<=16&&complete)tactics_helpers(out,get_ref(action,"get_CurrentBattleAction","BattleActionModel"),list,item,count);
             }
             out<<'}';
             emit(rect,true,"battle_defense_target");
