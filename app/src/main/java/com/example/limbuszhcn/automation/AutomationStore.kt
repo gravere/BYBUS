@@ -31,6 +31,14 @@ internal class AutomationStore(private val directory: File) {
         val repaired = saved.map { FormationNames.recover(it, catalog) }
         if (repaired != saved) saveProfiles(repaired)
     }
+    fun saveTask(id:String,draft:CruisePresetSelection.Draft):AutomationProfile = synchronized(lock) {
+        val saved=profiles()
+        val profile=requireNotNull(saved.singleOrNull{it.id==id}){"队伍已被删除"}
+        CruiseTeams.withTask(profile,draft).also { updated ->
+            saveProfiles(saved.map{if(it.id==id)updated else it})
+        }
+    }
+
     fun updateRemark(id: String, value: String): AutomationProfile = synchronized(lock) {
         val saved = profiles()
         val current = requireNotNull(saved.firstOrNull { it.id == id }) { "队伍已被删除" }

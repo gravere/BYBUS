@@ -137,7 +137,14 @@ internal object CruiseReceipts {
                 "plan_team_input" -> state.optJSONObject("teamCodeInput")?.remove("sent")
                 "plan_navigate" -> state.optJSONObject("shopTransaction")?.let{tx->
                     when(tx.optString("phase")) {
-                        "open","enter" -> state.remove("shopTransaction")
+                        "open","enter" -> when {
+                        tx.optString("kind")=="skillSearch"&&tx.optBoolean("portraitChosen")->tx.remove("selectionSent")
+                        tx.optString("kind") in setOf("skill","skillSearch")&&tx.has("currencySwitchAt")->tx.remove("currencySwitchAt")
+                        else->state.remove("shopTransaction")
+                    }
+                    "review" -> if(tx.optString("kind") in setOf("skill","skillSearch")&&tx.has("review")) {
+                        tx.remove("review");tx.put("phase","select")
+                    }
                         "selected" -> if(CruiseShopServices.handles(tx)) {
                             // An undelivered selection must not keep a provisional sale
                             // gift as though it were a committed or visible selection.

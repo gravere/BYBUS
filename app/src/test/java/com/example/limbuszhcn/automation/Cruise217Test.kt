@@ -43,7 +43,7 @@ class Cruise217Test {
         val aalc=CruiseConfigExport.build(p,plan,"winrate",true)
         assertTrue(aalc.text.contains("do_not_enhance: true"));assertTrue(aalc.text.contains("max_normal_refresh: 0"))
         assertTrue(aalc.text.contains("max_keyword_refresh: 0"));assertTrue(aalc.warnings.any{it.contains("仅免费刷新")})
-        assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(file.text).put("version",10))}
+        assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(file.text).put("version",11))}
     }
 
     @Test fun duplicateGiftRulesAreNotAccepted() {

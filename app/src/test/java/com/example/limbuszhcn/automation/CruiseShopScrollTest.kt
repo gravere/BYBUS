@@ -6,6 +6,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CruiseShopScrollTest {
+    @Test fun rewindBeforeSkillEntryThenOpenOnlyWhenTheCorrectButtonIsVisible() {
+        val s=JSONObject().put("status","running")
+        val progress=JSONObject()
+        val strategy=MirrorStrategy(shop=CruiseShopOptions(skillExchange=SkillExchange.OneToTwo,skillPersonalities=listOf(10103)))
+        val store=shop().put("scrollPosition",.15)
+        val row=JSONObject().put("instance",42).put("kind","skill").put("clickable",true).put("select",91)
+            .put("personality",10103).put("centerX",2000).put("centerY",30)
+        val f=frame().let{it.copy(controls=it.controls+CruiseControl(91,"Shop/Skill",emptyList(),100.0,80.0))}
+        val rewind=CruiseShopServices.begin(s,f,strategy,progress,store,listOf(row),1000)?.action
+        assertEquals("plan_scroll_shop",rewind?.purpose)
+        assertTrue(rewind!!.dragY>0)
+        assertFalse(s.has("shopTransaction"))
+        assertNull(CruiseShopServices.begin(s,f,strategy,progress,store,listOf(row),1300)?.action)
+        store.put("scrollPosition",1.0)
+        assertEquals(91,CruiseShopServices.begin(s,f.copy(elapsed=2400),strategy,progress,store,listOf(row),2400)?.action?.control?.id)
+        assertEquals("enter",s.getJSONObject("shopTransaction").getString("phase"))
+    }
+    @Test fun skillListOwnsOffscreenButtonAndStopsIfGestureDoesNotMoveIt() {
+        val s=JSONObject().put("status","running")
+        val p=JSONObject()
+        val item=JSONObject().put("instance",42).put("centerY",120)
+        val store=shop().put("skillViewport",shop().put("scrollPosition",.2).put("entries",JSONArray().put(42)))
+        val start=CruiseShopScroll.prepareSkill(s,frame(),p,store,item,1000)
+        assertTrue(start!!.action!!.dragY>0)
+        for(t in 1..3)CruiseShopScroll.prepareSkill(s,frame(at=1000L+t*2000),p,store,item,1000L+t*2000)
+        assertTrue(p.optBoolean("skillDone_42"))
+        assertFalse(s.has("shopTransaction"))
+        assertEquals("running",s.optString("status"))
+    }
     private fun frame(w:Int=3200,h:Int=1440,at:Long=1000)=CruiseFrame(1,at,at,w,h,
         listOf(CruiseControl(80,"Shop/List",emptyList(),w*.68,h*.52,"shop_scroll")),"shop",JSONObject())
     private fun shop(w:Int=3200,h:Int=1440)=JSONObject().put("type","Dungeon.Shop.MirrorDungeonShopUIController")

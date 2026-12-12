@@ -5,6 +5,66 @@ import kotlin.math.abs
 
 /** A product may be active and on screen, yet clipped by its ScrollRect. */
 internal object CruiseShopScroll {
+    /** Product and skill lists can be separate or share a ScrollRect. Only steer a
+     * skill by its own content coordinates. For fixed services, return the product
+     * list to its top before leaving the buying phase. Never scroll a review. */
+    fun prepareSkill(s:JSONObject,f:CruiseFrame,p:JSONObject,shop:JSONObject,item:JSONObject,now:Long):CruiseFusionScroll.Step? {
+        val entry=item.optInt("instance")
+        if(entry==0||s.has("shopTransaction")||shop.has("confirm"))return null
+        val skill=shop.optJSONObject("skillViewport")
+        val ids=skill?.optJSONArray("entries")
+        val owned=ids!=null&&(0 until ids.length()).any{ids.optInt(it)==entry}
+        val viewport=if(owned)skill!! else shop
+        val pos=viewport.optDouble("scrollPosition")
+        val top=viewport.optDouble("scrollTop")
+        val bottom=viewport.optDouble("scrollBottom")
+        val height=bottom-top
+        val y=item.optDouble("centerY")
+        val target=CruisePlanRunner.button(f,item,"select")
+        fun skip():CruiseFusionScroll.Step {
+            p.put("skillDone_"+entry,true);p.remove("skillScroll")
+            s.remove("planNavigation");s.put("label","技能入口暂不可用，继续整理商店")
+            return CruiseFusionScroll.Step(null)
+        }
+        val previous=p.optJSONObject("skillScroll")?.takeIf{it.optInt("entry")==entry}
+        val count=previous?.optInt("attempts")?:0
+        val view=CruisePlanRunner.button(f,viewport,"scroll")?.takeIf{it.role=="shop_scroll"}
+        val valid=view!=null&&pos.isFinite()&&height>24&&top>=0&&bottom<=f.height&&
+            view.y>top&&view.y<bottom&&view.x>viewport.optDouble("scrollLeft")&&view.x<viewport.optDouble("scrollRight")
+        if(!valid||view==null||owned&&!y.isFinite())return if(owned||target==null)skip() else null
+        if(previous!=null) {
+            if(f.elapsed<=previous.optLong("frameAt"))return CruiseFusionScroll.Step(null)
+            val moved=abs(previous.optDouble("position")-pos)>.002||owned&&abs(previous.optDouble("y")-y)>2
+            if(!moved&&CruiseWaitClock.elapsed(s,previous.optLong("at"),now)<1400)
+                return CruiseFusionScroll.Step(null)
+            if(!moved&&previous.optInt("stalled")>=2)return skip()
+            s.remove("planNavigation")
+        }
+        val edge=height*.06
+        val direction=when {
+            !owned -> if(pos<.985)1 else 0
+            y<top+edge&&pos<.995 -> 1
+            y>bottom-edge&&pos>.005 -> -1
+            else -> 0
+        }
+        if(direction==0) {
+            p.remove("skillScroll")
+            return if(target==null||owned&&(y<=top||y>=bottom))skip() else null
+        }
+        if(count>=9)return skip()
+        val travel=if(direction>0)bottom-view.y-edge else view.y-top-edge
+        val distance=minOf(travel,height*.34,if(owned)abs(y-(top+bottom)/2) else height)
+        if(distance<4)return skip()
+        val action=CruisePlanRunner.send(s,f,view,if(owned)"定位技能替换" else "返回商店顶部",now,"plan_scroll_shop")
+            ?.copy(dragY=direction*distance/f.height)
+        if(action!=null) {
+            val stalled=if(previous==null||abs(previous.optDouble("position")-pos)>.002||owned&&abs(previous.optDouble("y")-y)>2)0 else previous.optInt("stalled")+1
+            p.put("skillScroll",JSONObject().put("entry",entry).put("position",pos).put("attempts",count+1)
+                .put("y",if(owned)y else 0.0).put("at",now).put("frameAt",f.elapsed).put("stalled",stalled))
+        }
+        return CruiseFusionScroll.Step(action)
+    }
+
     fun reveal(s:JSONObject,f:CruiseFrame,p:JSONObject,shop:JSONObject,item:JSONObject,now:Long,upgrade:Boolean=false):CruiseFusionScroll.Step? {
         if(!shop.optBoolean(if(upgrade)"upgradeViewportRequired" else "productViewportRequired"))return null // Older recorded frame format.
         val left=shop.optDouble("scrollLeft");val right=shop.optDouble("scrollRight")

@@ -5,6 +5,7 @@
 #include "LimbusManagedState.h"
 #include "LimbusCaptureBudget.h"
 #include "LimbusCruiseOutputs.h"
+#include <functional>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -909,6 +910,11 @@ void capture() {
             void *panel=element(panels,i);if(!visible(panel))continue;
             void *scroll=shop_product_scroll(panel),*viewport=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");
             if(scroll&&viewport)emit(scroll,true,"shop_scroll",viewport);
+            void *skills=shop_product_scroll(panel,true);
+            if(skills&&skills!=scroll) {
+                void *skill_view=get_ref(skills,"get_viewport","UnityEngine.RectTransform");
+                if(skill_view)emit(skills,true,"shop_scroll",skill_view);
+            }
         }
     }
     if(visible_paths.find("EgoGiftUpgradePanelUI")!=std::string::npos) {

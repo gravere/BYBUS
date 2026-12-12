@@ -120,6 +120,22 @@ internal object CruiseShopOcclusion {
             }
         }
         state.put(KEY,record)
+        // This optional *entry* was never touched. No popup, review, purchase or
+        // previously delivered action is eligible for this bounded skip.
+        val progress=state.optJSONObject("shopProgress")
+        val shop=CruisePlanRunner.data(frame,"Dungeon.Shop.MirrorDungeonShopUIController").singleOrNull()
+        if(count>=LIMIT&&progress!=null&&shop!=null&&shop.optBoolean("shopMode")&&!shop.has("confirm")&&
+            shop.optInt("instance")!=0&&shop.optInt("instance")==progress.optInt("instance")&&
+            tx?.optString("kind") in setOf("skill","skillSearch")&&tx!=null&&tx.optString("phase")=="enter"&&
+            !tx.has("before")&&!tx.has("price")&&!tx.has("review")&&!tx.has("selectionSent")&&!tx.has("portraitChosen")&&!tx.has("currencySwitchAt")&&
+            !CruiseShopServices.present(frame)&&CruisePlanRunner.data(frame,"Dungeon.Shop.EgoGiftPurchasePopupUI").isEmpty()&&
+            pending.optString("purpose")=="plan_navigate"&&sameEntry(frame,tx.optInt("entry"),tx.optString("kind"),pending.optInt("control"),path)) {
+            progress.put("skillDone_"+tx.getInt("entry"),true).remove("skillScroll")
+            state.remove("planNavigation");state.remove("navigationRetry")
+            record.put("skippedEntry",true)
+            state.put("label","技能替换入口被遮挡，本店跳过该入口")
+            return false
+        }
         if (count < LIMIT) return false
         // The raycast rejected DOWN. Preserve spend/receipt journals for ordinary resumption.
         state.put("status","paused").put("label","商店控件反复被遮挡，已暂停")

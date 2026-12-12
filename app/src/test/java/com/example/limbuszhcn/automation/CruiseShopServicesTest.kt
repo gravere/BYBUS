@@ -224,6 +224,26 @@ class CruiseShopServicesTest {
         requested.put("blocked",true)
         assertNull(CruiseShopServices.pending(JSONObject(),frame(requested,other),strategy,JSONObject(),shop(1000),tx,3000).action)
     }
+    @Test fun skillTierWithStockAndBudgetWinsAndReviewPriceCannotDrift() {
+        val rules=MirrorStrategy(shop=CruiseShopOptions(skillExchange=SkillExchange.TwoThenOne,skillPersonalities=listOf(10103)))
+        fun option(index:Int,from:Int,price:Int)=JSONObject().put("index",index).put("allowed",true)
+            .put("from",from).put("to",3).put("price",price)
+        for(noSkill in listOf(true,false)) {
+            val tx=JSONObject().put("kind","skill").put("phase","enter").put("entry",10).put("at",1000)
+            val s=JSONObject().put("shopTransaction",tx)
+            val progress=JSONObject()
+            val chosen=option(0,1,45)
+            val panel=model(CruiseShopServices.SKILL).put("personality",10103).put("usesCost",true).put("selected",0)
+                .put("confirm",3).put("close",5).put("confirming",false)
+                .put("skillPool",JSONArray(listOf(3,if(noSkill)0 else 2,1)))
+                .put("choices",JSONArray().put(chosen).put(option(1,2,if(noSkill)75 else 1500)))
+            assertEquals(3,CruiseShopServices.pending(s,frame(panel),rules,progress,shop(1000),tx,2000).action?.control?.id)
+            assertEquals("review",tx.getString("phase"))
+            chosen.put("price",60);panel.put("confirming",true)
+            assertEquals(5,CruiseShopServices.pending(s,frame(panel,generation=4),rules,progress,shop(1000),tx,3000).action?.control?.id)
+            assertFalse(tx.has("price"));assertEquals(0,progress.optInt("spent"))
+        }
+    }
     @Test fun skillCurrencySwitchRequiresReadbackAndNeverSpendsStarlight() {
         val strategy=MirrorStrategy(shop=CruiseShopOptions(skillExchange=SkillExchange.OneToThree,skillPersonalities=listOf(10103)))
         val tx=JSONObject().put("kind","skillSearch").put("phase","enter").put("at",1000)

@@ -92,10 +92,7 @@ internal object CruiseTeamBinding {
         val second=(FormationCode.read(b) as? FormationRead.Known)?.formation?:return false
         return first.members==second.members
     }
-    fun real(profile:AutomationProfile):Boolean = profile.kind!=AalcImportKind.ThemeWeights && runCatching {
-        val team=CruiseTeams.resolve(profile)
-        team.has("_gameFormationId")||code(team).isNotBlank()
-    }.getOrDefault(false)
+    fun real(profile:AutomationProfile):Boolean = profile.kind!=AalcImportKind.ThemeWeights&&CruiseTeams.isRealTeam(profile)
     fun pending(profile:AutomationProfile):Boolean=real(profile)&&
         (profile.configuration.optBoolean("_gameCreatePending")||profile.configuration.has("_pendingGameNameParts")||profile.configuration.has(CruiseTeamChanges.RESTORE))
     fun status(profile:AutomationProfile):String=when {

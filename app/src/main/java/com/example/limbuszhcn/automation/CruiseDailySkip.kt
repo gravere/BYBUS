@@ -42,6 +42,10 @@ internal object CruiseDailySkip {
                 tx.put("accounted",true)
                 s.put("modulesUsed",s.optInt("modulesUsed")+tx.getInt("cost"))
             } else return CruisePlanRunner.waitOrPause(s,now,"核对采光跳过结果")
+            if(result!=null&&tx.optInt("resultId",result.optInt("instance"))==result.optInt("instance")) {
+                tx.put("resultId",result.optInt("instance"))
+                CruiseEarnings.recordBattleResult(s,result,skip=true)
+            }
             return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,result,"confirm"),"收取${step.job.title}奖励",now)
         }
         val panel=CruisePlanRunner.data(f,PANEL).singleOrNull()

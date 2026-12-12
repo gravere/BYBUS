@@ -10,6 +10,23 @@ internal object CruiseInventory {
     data class Training(val level:Int,val sync:Int) {
         val stage:String get()=listOf("", "I", "II", "III", "IV", "V", "VI").getOrElse(sync){sync.toString()}
     }
+    data class Portraits(val owned:Set<Int>?,val training:Map<Int,Training>)
+    fun portraits(inventory:JSONObject?):Portraits {
+        val own=ids(inventory,"identities")?:return Portraits(null,emptyMap())
+        val rows=inventory?.optJSONArray("identityTraining")?:return Portraits(own,emptyMap())
+        if(rows.length()>4096)return Portraits(own,emptyMap())
+        val seen=HashSet<Int>()
+        val data=mutableMapOf<Int,Training>()
+        for(i in 0 until rows.length()) {
+            val row=rows.optJSONObject(i)?:continue
+            val id=row.optInt("id")
+            if(id !in own)continue
+            if(!seen.add(id)){data.remove(id);continue}
+            val level=row.optInt("level",-1);val sync=row.optInt("sync",-1)
+            if(level in 1..1000&&sync in 1..20)data[id]=Training(level,sync)
+        }
+        return Portraits(own,data)
+    }
     fun training(inventory:JSONObject?,id:Int):Training? {
         if(owned(inventory,id)!=true)return null
         val rows=inventory?.optJSONArray("identityTraining")?:return null

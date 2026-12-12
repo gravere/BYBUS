@@ -186,25 +186,11 @@ void *list_field(void *owner,const char *name,const char *element_type) {
        type!="System.Collections.Generic.List`1<"+std::string(element_type)+">")return nullptr;
     return api.field_object(f,owner);
 }
-// A typed, bounded read of the exact reward popup's displayed element data.
-std::string reward_receipt_items(void *view) {
+template<typename F> std::string displayed_reward_items(F visit) {
     constexpr int32_t MAX_ROWS=64;
-    const std::string inner="System.Collections.Generic.List<Element>";
-    const std::string inner_arity="System.Collections.Generic.List`1<Element>";
-    void *rows=list_field(view,"dataList","Element");
-    bool grouped=false;
-    if(!rows) {
-        rows=list_field(view,"dataList",inner.c_str());
-        if(!rows)rows=list_field(view,"dataList",inner_arity.c_str());
-        grouped=rows!=nullptr;
-    }
-    Root pinned(rows);int32_t count=0;
-    if(!pinned.valid()||!get_int(rows,"get_Count",count)||count<1||count>MAX_ROWS)return "null";
     void *element_class=api.klass("Element");
     const auto type_get=api.method(element_class,"get_Type","","ELEMENT_TYPE");
-    auto at=api.method(api.object_class(rows),"get_Item","System.Int32",grouped?inner.c_str():"Element");
-    if(!at&&grouped)at=api.method(api.object_class(rows),"get_Item","System.Int32",inner_arity.c_str());
-    if(!element_class||!type_get||!at)return "null";
+    if(!element_class||!type_get)return "null";
     int32_t written=0;std::ostringstream result;result<<'[';
     const auto started=millis();
     auto append=[&](void *e) {
@@ -222,21 +208,58 @@ std::string reward_receipt_items(void *view) {
         if(name!="null"&&name!="\"\"")result<<",\"name\":"<<name;
         result<<'}';return true;
     };
-    for(int32_t i=0;i<count;++i) {
-        void *args[]={&i};void *value=api.call(at,rows,args);Root group(value);
-        if(!group.valid())return "null";
-        if(!grouped) {if(!append(value))return "null";continue;}
-        int32_t n=0;
-        auto at_element=api.method(api.object_class(value),"get_Item","System.Int32","Element");
-        if(!at_element||!get_int(value,"get_Count",n)||n<1||n>MAX_ROWS-written)return "null";
-        for(int32_t j=0;j<n;++j) {
-            void *index[]={&j};
-            if(!append(api.call(at_element,value,index)))return "null";
-        }
-    }
-    int32_t checked=0;
-    if(written<1||!get_int(rows,"get_Count",checked)||checked!=count)return "null";
+    if(!visit(append,written)||written==0)return "null";
     result<<']';return result.str();
+}
+// A typed, bounded read of the exact reward popup's displayed element data.
+std::string reward_receipt_items(void *view) {
+    constexpr int32_t MAX_ROWS=64;
+    const std::string inner="System.Collections.Generic.List<Element>";
+    const std::string inner_arity="System.Collections.Generic.List`1<Element>";
+    void *rows=list_field(view,"dataList","Element");
+    bool grouped=false;
+    if(!rows) {
+        rows=list_field(view,"dataList",inner.c_str());
+        if(!rows)rows=list_field(view,"dataList",inner_arity.c_str());
+        grouped=rows!=nullptr;
+    }
+    Root pinned(rows);int32_t count=0;
+    if(!pinned.valid()||!get_int(rows,"get_Count",count)||count<1||count>MAX_ROWS)return "null";
+    auto at=api.method(api.object_class(rows),"get_Item","System.Int32",grouped?inner.c_str():"Element");
+    if(!at&&grouped)at=api.method(api.object_class(rows),"get_Item","System.Int32",inner_arity.c_str());
+    if(!at)return "null";
+    return displayed_reward_items([&](const std::function<bool(void*)> &append,int32_t &written) {
+        for(int32_t i=0;i<count;++i) {
+            void *args[]={&i};void *value=api.call(at,rows,args);Root group(value);
+            if(!group.valid())return false;
+            if(!grouped) {if(!append(value))return false;continue;}
+            int32_t n=0;
+            auto at_element=api.method(api.object_class(value),"get_Item","System.Int32","Element");
+            if(!at_element||!get_int(value,"get_Count",n)||n<1||n>MAX_ROWS-written)return false;
+            for(int32_t j=0;j<n;++j) {
+                void *index[]={&j};
+                if(!append(api.call(at_element,value,index)))return false;
+            }
+        }
+        int32_t checked=0;
+        if(written<1||!get_int(rows,"get_Count",checked)||checked!=count)return false;
+        return true;
+    });
+}
+// Read only active slots owned by the final result panel, including items
+// outside its scroll viewport. Other reward previews can share this prefab.
+std::string battle_reward_items(void *panel) {
+    auto slots=objects(api.klass("MainUI.BattleResultUIRewardSlot"));Root pin(slots);
+    if(!pin.valid()||length(slots)>160)return "null";
+    return displayed_reward_items([&](const std::function<bool(void*)> &append,int32_t &) {
+        for(int i=0;i<length(slots);++i) {
+            void *slot=element(slots,i);
+            if(!slot||!visible(slot)||!owned_by(slot,panel))continue;
+            void *reward=model_field(slot,"_elementData","Element");
+            if(reward&&!append(reward))return false;
+        }
+        return true;
+    });
 }
 std::string int_list(void *list,int maximum=200) {
     int32_t count=0;if(!get_int(list,"get_Count",count)||count<0||count>maximum)return "null";
@@ -812,6 +835,8 @@ std::string capture_models(const std::string &paths) {
         }
         add_button(s,o,"button_ok","confirm");add_active_object(s,o,"_victoryInfoObj","victory");
         add_active_object(s,o,"_defeatInfoObj","defeat");
+        auto *confirm=button_field(o,"button_ok");
+        if(confirm&&visible(confirm)&&owned_by(confirm,o))s<<",\"items\":"<<battle_reward_items(o);
     });
     if(paths.find("Formation")!=std::string::npos)visible_models(out,"MainUI.FormationUIPanel",[](std::ostringstream &s,void *o){
         add_button(s,o,"btn_deckCode","deckCode");
@@ -1071,6 +1096,7 @@ std::string capture_models(const std::string &paths) {
                     {"Dungeon.Shop.DungeonShopProduct_PersonalitySkill","skill"},
                     {"Dungeon.Shop.DungeonShopProduct_DetectPersonalitySkill","skillSearch"}})
                     if(api.object_class(item)==api.klass(entry.first))s<<",\"kind\":"<<quote(entry.second);
+                if(button_field(o,"btn_main"))add_fusion_slot_center(s,button_field(o,"btn_main"));
                 add_get_int(s,model_field(item,"_personalityData","PersonalityStaticData"),"get_ID","personality");
             }
         });

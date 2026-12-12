@@ -105,16 +105,17 @@ import androidx.compose.ui.text.style.TextAlign
             finally{loading=false}
         }
     }
+    val teams=remember(profiles){profiles.filter(CruiseTeamBinding::real)}
+    val visibleTeams=remember(teams,search){if(teams.size<=3||search.isBlank())teams else teams.filter{CruiseTeamLabels.matches(it,search)}}
     val state=rememberLazyStaggeredGridState()
     LaunchedEffect(tab,system,search,page) {state.scrollToItem(0)}
     LazyVerticalStaggeredGrid(columns=if(wide)StaggeredGridCells.Adaptive(340.dp*maxOf(1f,LocalDensity.current.fontScale)) else StaggeredGridCells.Fixed(1),modifier=Modifier.fillMaxSize(),state=state,
         contentPadding=PaddingValues(16.dp,8.dp,16.dp,24.dp),verticalItemSpacing=12.dp,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
         if(tab=="我的队伍")item(span=StaggeredGridItemSpan.FullLine) {
-            val teams=profiles.filter(CruiseTeamBinding::real)
             CruiseLibraryActions(teams.isEmpty(),teams.size,editable,profiles.any{it.kind!=AalcImportKind.ThemeWeights},
                 if(teams.isEmpty())onGameSync else onGameRefresh,{onCode(false)},onFile,{onCode(true)},onClear)
         }
-        if(tab!="我的队伍"||profiles.count(CruiseTeamBinding::real)>3)item(span=StaggeredGridItemSpan.FullLine) {OutlinedTextField(search,{search=it.take(120);page=1},Modifier.fillMaxWidth(),singleLine=true,
+        if(tab!="我的队伍"||teams.size>3)item(span=StaggeredGridItemSpan.FullLine) {OutlinedTextField(search,{search=it.take(120);page=1},Modifier.fillMaxWidth(),singleLine=true,
             shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
             textStyle=MaterialTheme.typography.bodyMedium,placeholder={Text(if(tab=="发现队伍")"搜索社区全部队伍" else "搜索队伍")},
             leadingIcon={CruiseGlyph(CruiseIcon.Search,C.Muted,Modifier.size(20.dp))})}
@@ -126,17 +127,16 @@ import androidx.compose.ui.text.style.TextAlign
         message?.let {text->item(span=StaggeredGridItemSpan.FullLine){Text(text,style=MaterialTheme.typography.bodyMedium,color=C.Accent)}}
         when(tab) {
             "我的队伍"->{
-                val teams=profiles.filter(CruiseTeamBinding::real)
-                val visible=teams.filter{teams.size<=3||CruiseTeamLabels.matches(it,search)}
-                items(visible,key={it.id}) {profile->
-                    ProfileCard(profile,profile.id==selected,Modifier.animateItemPlacement(),
+                val visible=visibleTeams
+                items(visible,key={it.id},contentType={"team"}) {profile->
+                    ProfileCard(profile,profile.id==selected,Modifier,
                         onSelect={if(editable)onSelect(profile)},onDelete={if(editable)onDelete(profile)},
                         onEdit={onEdit(profile)},onExport={onExport(profile)},editable=editable,onRemark={onRemark(profile)})
                 }
                 if(teams.isNotEmpty()&&visible.isEmpty())item{Text("没有匹配的队伍",color=C.Muted)}
                 if(profiles.any{it.kind==AalcImportKind.ThemeWeights})item(span=StaggeredGridItemSpan.FullLine){Text("主题权重",style=MaterialTheme.typography.titleSmall)}
                 items(profiles.filter{it.kind==AalcImportKind.ThemeWeights},key={it.id}) {profile->
-                    ProfileCard(profile,false,Modifier.animateItemPlacement(),onSelect={if(editable)onSelect(profile)},
+                    ProfileCard(profile,false,Modifier,onSelect={if(editable)onSelect(profile)},
                         onDelete={if(editable)onDelete(profile)},onEdit={},onExport={onExport(profile)},editable=editable)
                 }
             }
@@ -146,8 +146,8 @@ import androidx.compose.ui.text.style.TextAlign
                     TextButton({refresh++},enabled=!loading){Text("刷新")}
                 }}
                 val visible=rows
-                items(visible,key={it.id}) {team->
-                        CruisePanel(Modifier.animateItemPlacement()) {
+                items(visible,key={it.id},contentType={"community"}) {team->
+                        CruisePanel(Modifier) {
                             CommunityTeamArt(team)
                             Text(team.title,Modifier.fillMaxWidth().clickable{details(team.source)},style=MaterialTheme.typography.titleSmall)
                             Text("${team.author} · ${team.likes} 赞 · ${team.comments} 条讨论",style=MaterialTheme.typography.bodySmall,color=C.Muted)

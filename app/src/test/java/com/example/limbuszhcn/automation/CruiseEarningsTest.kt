@@ -18,6 +18,23 @@ class CruiseEarningsTest {
         JSONArray(listOf(JSONObject().put("id", id).put("amount", amount)
             .put("type", type).put("inventoryItem", inventory).apply { name?.let { put("name", it) } }))
 
+    @Test fun visibleBattleSlotsAreCountedOncePerBatchAndNoEmptyRowsAreInvented() {
+        val state=JSONObject()
+        val before=inventory(10,item(97,5))
+        CruiseEarnings.observe(state,before)
+        assertTrue(CruiseEarnings.summary(state).isEmpty())
+        val panel=JSONObject().put("instance",5).put("items",receipt(97,9,"限时凭证"))
+        assertFalse(CruiseEarnings.recordBattleResult(state,panel))
+        assertTrue(CruiseEarnings.recordBattleResult(state,panel.put("victory",true)))
+        assertFalse(CruiseEarnings.recordBattleResult(state,panel.put("instance",6)))
+        state.put("completedInStep",1)
+        assertTrue(CruiseEarnings.recordBattleResult(state,panel,skip=true))
+        CruiseEarnings.observe(state,inventory(11,item(97,23)))
+        assertEquals(listOf("到账 · 限时凭证" to "+18"),CruiseEarnings.summary(CruiseProgress.uiSnapshot(state)))
+        state.put("planStep",1)
+        assertFalse(CruiseEarnings.recordBattleResult(state,panel.put("defeat",true)))
+    }
+
     @Test fun reportsNewGameOwnedItemsByObservedIdsAndNamesNotAStaticRewardList() {
         val state = JSONObject()
         CruiseEarnings.observe(state, inventory(10, item(5001, 22), item(5002, 2)))

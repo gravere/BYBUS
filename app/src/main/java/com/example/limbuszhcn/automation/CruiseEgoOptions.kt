@@ -115,12 +115,22 @@ internal object CruiseEgoNames {
                                 CountOption("每场最多使用",rule.maxUses,1..30,true){edited=rule.copy(maxUses=it)}
                             }}
                             item{CruisePanel {
-                                ChoiceChips("释放方式",CruiseEgoMode.entries.map{it.title},rule.mode.ordinal){edited=rule.copy(mode=CruiseEgoMode.entries[it])}
+                                ChoiceChips("释放方式",CruiseEgoMode.entries.map{it.title},rule.mode.ordinal){val mode=CruiseEgoMode.entries[it]
+                                    edited=rule.copy(mode=mode,allowUnstableOverclock=mode==CruiseEgoMode.StableOverclock&&rule.allowUnstableOverclock,
+                                        shortage=if(mode==CruiseEgoMode.Awakening&&rule.shortage==CruiseEgoShortage.Awakening)CruiseEgoShortage.Skip else rule.shortage)
+                                }
+                                val overclock=rule.mode==CruiseEgoMode.StableOverclock
+                                val options=CruiseEgoShortage.entries.filter{overclock||it!=CruiseEgoShortage.Awakening}
+                                ChoiceChips("资源不足时",options.map{it.title},options.indexOf(rule.shortage).coerceAtLeast(0)){edited=rule.copy(shortage=options[it])}
+                                if(rule.shortage==CruiseEgoShortage.Retry)Text("只补放因资源不足错过的招式，可超过截止回合，本场有效。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                                 ToggleOption("忽略理智阈值",rule.ignoreSanityThreshold,true){edited=rule.copy(ignoreSanityThreshold=it)}
                                 if(!rule.ignoreSanityThreshold)NumberOption("使用后理智至少",rule.minSanityAfter,-45..45,true){edited=rule.copy(minSanityAfter=it)}
                                 else Text("只跳过 BYBUS 的理智检查，仍遵守游戏的可用条件。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
-                                ToggleOption("允许有友伤风险的 E.G.O",rule.allowFriendlyFire,true){edited=rule.copy(allowFriendlyFire=it)}
-                                Text("防御回合优先防御；稳定超频条件不足时不释放。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                                ToggleOption("允许有友伤风险的 E.G.O",rule.allowFriendlyFire,true){edited=rule.copy(allowFriendlyFire=it,allowUnstableOverclock=it&&rule.allowUnstableOverclock)}
+                                if(overclock) {
+                                    ToggleOption("允许不稳定超频",rule.allowUnstableOverclock,rule.allowFriendlyFire){edited=rule.copy(allowUnstableOverclock=it)}
+                                    Text(if(rule.allowFriendlyFire)"优先稳定超频。只有游戏明确允许时才会尝试不稳定超频，可能攻击队友。" else "开启允许友伤后，可选择不稳定超频。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                                }
                             }}
                         }
                     }

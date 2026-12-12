@@ -13,14 +13,16 @@ void *fusion_scroll(void *panel) {
     }
     return found;
 }
-void *shop_product_scroll(void *panel) {
+void *shop_product_scroll(void *panel,bool skills=false) {
     auto slots=objects(api.klass("Dungeon.Shop.MirrorDungeonShopItemSlot"));Root hold_slots(slots);
     if(!hold_slots.valid()||length(slots)>96)return nullptr;
     void *product=nullptr;
     for(int i=0;i<length(slots);++i) {
         void *slot=element(slots,i);
-        if(slot&&visible(slot)&&owned_by(slot,panel)&&
-            model_field(slot,"_item","Dungeon.Shop.DungeonShopProduct_EgoGift")) {product=slot;break;}
+        if(!slot||!visible(slot)||!owned_by(slot,panel))continue;
+        if(skills?(model_field(slot,"_item","Dungeon.Shop.DungeonShopProduct_PersonalitySkill")||
+                    model_field(slot,"_item","Dungeon.Shop.DungeonShopProduct_DetectPersonalitySkill")):
+                   model_field(slot,"_item","Dungeon.Shop.DungeonShopProduct_EgoGift")!=nullptr) {product=slot;break;}
     }
     if(!product)return nullptr;
     auto all=objects(api.klass("UnityEngine.UI.ScrollRect"));Root hold(all);
@@ -69,7 +71,19 @@ void add_scroll_viewport(std::ostringstream &s,void *scroll) {
 void add_fusion_viewport(std::ostringstream &s,void *panel) {add_scroll_viewport(s,fusion_scroll(panel));}
 void add_shop_viewport(std::ostringstream &s,void *panel) {
     s<<",\"productViewportRequired\":true";
-    add_scroll_viewport(s,shop_product_scroll(panel));
+    void *products=shop_product_scroll(panel),*skills=shop_product_scroll(panel,true);
+    add_scroll_viewport(s,products);
+    if(!skills)return;
+    void *content=get_ref(skills,"get_content","UnityEngine.RectTransform");
+    auto slots=objects(api.klass("Dungeon.Shop.MirrorDungeonShopItemSlot"));Root pin(slots);
+    if(!content||!pin.valid()||length(slots)>96)return;
+    s<<",\"skillViewport\":{\"entries\":[";bool first=true;
+    for(int i=0;i<length(slots);++i) {
+        void *slot=element(slots,i);
+        if(!slot||!visible(slot)||!owned_by(slot,content))continue;
+        if(!first)s<<',';first=false;s<<id_of(slot);
+    }
+    s<<']';add_scroll_viewport(s,skills);s<<'}';
 }
 void add_fusion_slot_center(std::ostringstream &s,void *slot) {
     Vector2 point{};bool centered=false;int32_t height=0;
@@ -296,7 +310,9 @@ void capture_shop_services(std::ostringstream &out) {
         add_shop_currency(s,d,"get_ProduceType");add_get_int(s,d,"GetOwnedCost","cost");
         void *personality=get_ref(d,"get_Data","DungeonShopPersonalitySkillProduct");add_get_int(s,personality,"GetPersonalityId","personality");
         add_get_bool(s,personality,"IsPurchased","purchased");
-        s<<",\"skillPool\":"<<int_list(formation_list(d,"GetSkillPoolCountList","System.Int32"));
+        void *pool=formation_list(d,"GetSkillPoolCountList","System.Int32");
+        if(!pool)pool=list_field(d,"_skillPool","System.Int32");
+        s<<",\"skillPool\":"<<int_list(pool);
         void *list=list_field(d,"_selectionList","Dungeon.Shop.MirrorDungeonShopChangeSkillSelectionUIData");int32_t count=0;
         if(get_int(list,"get_Count",count)&&count>=0&&count<=12) {
             auto item=api.method(api.object_class(list),"get_Item","System.Int32","Dungeon.Shop.MirrorDungeonShopChangeSkillSelectionUIData");
@@ -308,8 +324,9 @@ void capture_shop_services(std::ostringstream &out) {
                         limbus_shop::skill_exchange_tiers(raw_from,raw_to,from,to))
                     s<<",\"from\":"<<from<<",\"to\":"<<to;
                 void *price=model_field(choice,"price","Dungeon.Shop.DungeonShopPriceString");
-                bool hidden=true,question=true;
-                if(get_bool(price,"get_IsHideString",hidden)&&bool_field(price,"_isPriceQuestion",question)&&!hidden&&!question)add_get_int(s,price,"get_Price","price");
+                // DungeonShopPriceString is a boxed struct, shared with product/treatment prices.
+                Root price_hold(price);int32_t amount=0;
+                if(price_hold.valid()&&shop_price_value(price,amount))s<<",\"price\":"<<amount;
                 s<<'}';}s<<']';}
         }
     });

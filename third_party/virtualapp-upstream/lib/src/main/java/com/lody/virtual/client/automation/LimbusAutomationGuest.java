@@ -526,8 +526,12 @@ public final class LimbusAutomationGuest {
                     JSONArray models=frame.optJSONArray("models");JSONObject panel=null;
                     if(models!=null)for(int i=0;i<models.length();i++) {
                         JSONObject m=models.optJSONObject(i);
-                        if(m!=null&&m.optString("type").equals(panelType)&&m.optInt("scroll")==target.optInt("id")) {
-                            if(panel!=null)return;panel=m;
+                        if(m!=null&&m.optString("type").equals(panelType)) {
+                            JSONObject view=m;
+                            if(view.optInt("scroll")!=target.optInt("id")&&target.optString("role").equals("shop_scroll"))
+                                view=m.optJSONObject("skillViewport");
+                            if(view==null||view.optInt("scroll")!=target.optInt("id"))continue;
+                            if(panel!=null)return;panel=view;
                         }
                     }
                     if(panel==null||drag==0||dragX!=0)return;

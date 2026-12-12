@@ -68,7 +68,7 @@ int ego_hold_millis(void *owner,const char *name,int minimum=0) {
     return std::isfinite(seconds)&&seconds>=.1f&&seconds<=1.f?std::max(minimum,int(seconds*1000)+100):0;
 }
 void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,bool overclock) {
-    bool available=false,equip=false,stable=!overclock;int32_t changed=0,mp=0,cost=0,expected=0;
+    bool available=false,equip=false,stable=!overclock,unstable=false;int32_t changed=0,mp=0,cost=0,expected=0;
     bool erode=overclock;
     void *availability_args[]={&overclock,&erode};void *equip_args[]={ego,&overclock,&erode};
     bool availability_known=
@@ -106,14 +106,16 @@ void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,boo
         bool stable_known=api.value(api.method(api.object_class(ego),"GetExpectedOverClockStateIfOverClock","SinActionModel,SKILL_TYPE&","System.Boolean",false,true),ego,possible,args);
         availability_known=availability_known&&stable_known;
         stable=stable_known&&possible&&enum_is(changed,"SKILL_TYPE","EGO_EROSION_STABLE");
+        unstable=stable_known&&possible&&enum_is(changed,"SKILL_TYPE","EGO_EROSION_UNSTABLE");
         bool team_kill=true;void *current=get_ref(action,"get_CurrentBattleAction","BattleActionModel");void *kill_args[]={current};
         friendly_known=friendly_known&&current&&api.value(api.method(api.object_class(skill),"CanTeamKillOnStableOverclock","BattleActionModel","System.Boolean",false,true),skill,team_kill,kill_args);
-        friendly=friendly||team_kill;
+        friendly=unstable||friendly||team_kill;
     }
     out<<",\""<<(overclock?"overclock":"awakening")<<"\":{\"known\":"<<(availability_known&&sanity_known&&friendly_known?"true":"false")
         <<",\"availabilityKnown\":"<<(availability_known?"true":"false")
         <<",\"available\":"<<(availability_known&&skill&&available&&equip&&stable?"true":"false")
         <<",\"resourceAvailable\":"<<(available?"true":"false")<<",\"canEquip\":"<<(equip?"true":"false")
+        <<",\"unstableAvailable\":"<<(availability_known&&skill&&available&&equip&&unstable?"true":"false")
         <<",\"stable\":"<<(stable?"true":"false")
         <<",\"sanityKnown\":"<<(sanity_known?"true":"false")<<",\"friendlyFireKnown\":"<<(friendly_known?"true":"false");
     if(sanity_known)out<<",\"sanityAfter\":"<<(mp-(overclock?std::max(cost,expected):cost));
@@ -166,7 +168,8 @@ template<typename Emit> std::string capture_ego(void *controller,Emit emit,void 
             // 600ms delivered successfully but did not open; 850ms does on the same live control.
             <<",\"holdMs\":"<<ego_hold_millis(portrait,"TOUCHDOWN_OPENEGOPOPUP_TIME",850)<<",\"restore\":"<<id_of(ordinary)
             <<",\"selected\":"<<selected_id<<",\"mode\":"<<quote(type_known&&enum_is(skill_type,"SKILL_TYPE","EGO_AWAKEN")?"Awakening":
-                type_known&&enum_is(skill_type,"SKILL_TYPE","EGO_EROSION_STABLE")?"StableOverclock":"Unknown");
+                type_known&&enum_is(skill_type,"SKILL_TYPE","EGO_EROSION_STABLE")?"StableOverclock":
+                    type_known&&enum_is(skill_type,"SKILL_TYPE","EGO_EROSION_UNSTABLE")?"UnstableOverclock":"Unknown");
         if(unit_control_known)out<<",\"unitUncontrollable\":"<<(unit_uncontrollable?"true":"false");
         if(portrait_control_known)out<<",\"portraitUncontrollable\":"<<(portrait_uncontrollable?"true":"false");
         out<<",\"candidates\":[";
@@ -186,7 +189,8 @@ template<typename Emit> std::string capture_ego(void *controller,Emit emit,void 
             if(e++)out<<',';out<<"{\"id\":"<<id<<",\"equippedKnown\":"<<(equipped_known?"true":"false")
                 <<",\"equipped\":"<<(equipped?"true":"false")<<",\"equippedSlot\":"<<id_of(equipped_slot)<<",\"equippedSkill\":"<<equipped_skill
                 <<",\"equippedMode\":"<<quote(equipped_type_known&&enum_is(equipped_type,"SKILL_TYPE","EGO_AWAKEN")?"Awakening":
-                    equipped_type_known&&enum_is(equipped_type,"SKILL_TYPE","EGO_EROSION_STABLE")?"StableOverclock":"Unknown");
+                    equipped_type_known&&enum_is(equipped_type,"SKILL_TYPE","EGO_EROSION_STABLE")?"StableOverclock":
+                    equipped_type_known&&enum_is(equipped_type,"SKILL_TYPE","EGO_EROSION_UNSTABLE")?"UnstableOverclock":"Unknown");
             ego_candidate(out,unit,action,ego,false);ego_candidate(out,unit,action,ego,true);out<<'}';
         }
         out<<"]}";
@@ -223,14 +227,16 @@ template<typename Emit> std::string capture_ego(void *controller,Emit emit,void 
             void *slots=list_field(panel,"_egoSlotList","BattleUI.SelectUIEgoSlot");int32_t n=0;
             if(get_int(slots,"get_Count",n)&&n<=10)for(int32_t i=0;i<n;++i) {
                 void *slot=formation_item(slots,i,"BattleUI.SelectUIEgoSlot");bool enabled=false;
-                if(!slot||!visible(slot)||!bool_field(slot,"_isInteract",enabled)||!enabled)continue;
+                // A card can become disabled while its picker opens. Keep read-only
+                // eligibility evidence without ever emitting a touch for a disabled slot.
+                if(!slot||!visible(slot)||!bool_field(slot,"_isInteract",enabled))continue;
                 void *ego=get_ref(slot,"GetEgoModel","BattleEgoModel");int32_t ego_id=0;
                 if(!get_int(ego,"get_ID",ego_id))continue;
                 // The centre of _mainRect overlaps the skill-description area. That
                 // descendant can own pointer events; use the actual E.G.O image instead.
                 void *rect=ref_field(slot,"_egoSprite","UnityEngine.UI.Image");
                 if(!rect||!owned_by(rect,slot))continue;
-                if(choices++)out<<',';out<<"{\"action\":"<<action_id<<",\"ego\":"<<ego_id<<",\"control\":"<<id_of(slot)
+                if(choices++)out<<',';out<<"{\"action\":"<<action_id<<",\"ego\":"<<ego_id<<",\"control\":"<<(enabled?id_of(slot):0)
                     <<",\"holdMs\":"<<ego_hold_millis(slot,"TOUCHDOWN_EGOSELECT_LONGCLICK_TIME");
                 bool ready=false;int32_t state=0,type=0;
                 if(bool_field(slot,"_isEquipReady",ready))out<<",\"equipReady\":"<<(ready?"true":"false");
@@ -238,13 +244,14 @@ template<typename Emit> std::string capture_ego(void *controller,Emit emit,void 
                 if(bool_field(slot,"_currentIsOverClock",overclock))out<<",\"previewOverclock\":"<<(overclock?"true":"false");
                 if(api.value(api.method(api.object_class(slot),"GetCurrentSkillType","","SKILL_TYPE",false,true),slot,type))
                     out<<",\"skillType\":"<<type<<",\"mode\":"<<quote(enum_is(type,"SKILL_TYPE","EGO_AWAKEN")?"Awakening":
-                        enum_is(type,"SKILL_TYPE","EGO_EROSION_STABLE")?"StableOverclock":"Unknown");
+                        enum_is(type,"SKILL_TYPE","EGO_EROSION_STABLE")?"StableOverclock":
+                    enum_is(type,"SKILL_TYPE","EGO_EROSION_UNSTABLE")?"UnstableOverclock":"Unknown");
                 const void *state_field=api.field(api.object_class(slot),"_currentBattleEgoState");
                 if(state_field&&api.type(api.field_type(state_field))=="BATTLE_EGO_STATE"){api.field_value(slot,state_field,&state);out<<",\"equipState\":"<<state;}
                 void *unit=get_ref(action,"get_UnitModel","BattleUnitModel");
                 if(unit){ego_candidate(out,unit,action,ego,false);ego_candidate(out,unit,action,ego,true);}
                 out<<'}';
-                emit(slot,true,"battle_ego_choice",rect);
+                if(enabled)emit(slot,true,"battle_ego_choice",rect);
             }
         }
     }

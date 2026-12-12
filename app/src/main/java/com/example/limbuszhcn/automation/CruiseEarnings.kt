@@ -99,6 +99,16 @@ internal object CruiseEarnings {
         return true
     }
 
+    /** Caller already verified the result belongs to this batch. Retries, including
+     * a recreated panel, must keep the same key until the job advances. */
+    fun recordBattleResult(state: JSONObject, result: JSONObject, skip: Boolean = false): Boolean {
+        if(result.optInt("instance")==0 || result.optBoolean("defeat") ||
+            (!skip&&!result.optBoolean("victory")))return false
+        val rows=result.optJSONArray("items")?:return false
+        val key="daily:"+state.optInt("planStep")+":"+state.optInt("completedInStep")
+        return recordReceipt(state,key,rows)
+    }
+
     private fun actualGrants(state: JSONObject): List<Grant> {
         val receipts = state.optJSONObject("earningsReceipts") ?: return emptyList()
         if (receipts.length() > RECEIPT_LIMIT) return emptyList()
@@ -122,7 +132,14 @@ internal object CruiseEarnings {
             val gain = current - initial
             return if (gain >= 0) "+$gain $unit" else "$gain $unit"
         }
-        val rows = mutableListOf("通行证等级变化" to delta("passLevel", "级"))
+        val rows = mutableListOf<Pair<String,String>>()
+        fun increase(key:String,unit:String,title:String) {
+            if(interrupted)return
+            val base=integer(start?.opt(key))?:return
+            val current=integer(end?.opt(key))?:return
+            if(current>base)rows+=title to delta(key,unit)
+        }
+        increase("passLevel","级","通行证等级变化")
         val reported = actualGrants(state)
         val exactItems = reported.filter { it.inventoryItem }.map { it.id }.toSet()
         reported.forEach { grant ->
@@ -137,9 +154,9 @@ internal object CruiseEarnings {
                 if (change > 0 && id !in exactItems)
                     rows += ("库存净增 · " + (item.name ?: initial?.name ?: "道具 #$id")) to "+$change"
             }
-        } else if (exactItems.isEmpty()) {
-            rows += "经验卡" to delta("experienceTickets", "张")
-            rows += "纺锤" to delta("thread", "个")
+        } else if (reported.isEmpty()) {
+            increase("experienceTickets","张","经验卡")
+            increase("thread","个","纺锤")
         }
         return rows
     }

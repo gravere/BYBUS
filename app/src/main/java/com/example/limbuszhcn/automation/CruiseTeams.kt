@@ -17,6 +17,38 @@ internal object CruiseTeams {
             battleOptions = saved?.optJSONObject("battleOptions")?.let(CruiseBattleOptions::parse) ?: CruiseBattleOptions.fromAalc(team))
     }
 
+    fun hasTask(profile:AutomationProfile)=profile.kind==AalcImportKind.Configuration||
+        profile.configuration.optJSONObject("_bybus_plan")!=null
+
+    fun attachedTask(profile:AutomationProfile,defaultPolicy:String):CruisePresetSelection.Draft? {
+        if(!hasTask(profile))return null
+        val saved=profile.configuration.optJSONObject("_bybus_plan")?.let(CruisePlanSettings::parse)
+            ?:CruisePlanSettings.fromAalc(profile)
+        val policy=profile.configuration.optString("_bybus_policy").takeIf{it in setOf("winrate","damage")}?:defaultPolicy
+        return CruisePresetSelection.Draft(profile.id,policy,selectPlan(profile,saved))
+    }
+
+    /** A shared code is a proposal only. Reusing a saved formation must preview
+     * the incoming plan, without replacing that team's existing attachment. */
+    fun importOffer(saved:AutomationProfile,result:AalcImportResult):CruisePresetSelection.Draft? {
+        if(result.kind==AalcImportKind.ThemeWeights)return null
+        return attachedTask(saved.copy(kind=result.kind,configuration=result.data),"winrate")
+    }
+
+    /** Copy the itinerary, never another team's formation, position rules or E.G.O assignments. */
+    fun withTask(profile:AutomationProfile,draft:CruisePresetSelection.Draft):AutomationProfile {
+        require(CruiseTeamBinding.real(profile)){"请选择可用队伍"}
+        require(draft.policy in setOf("winrate","damage"))
+        val plan=editorPlan(profile,draft.profile,draft.plan)
+        plan.plan(profile.id)
+        val config=JSONObject(profile.configuration.toString())
+            .put("_bybus_plan",plan.json()).put("_bybus_policy",draft.policy)
+        config.remove("_importFingerprint")
+        if(profile.id==draft.profile)config.put("_bybus_team_plan",JSONObject()
+            .put("strategy",plan.strategy.json()).put("battleOptions",plan.battleOptions.json()))
+        return profile.copy(configuration=config)
+    }
+
     fun editorPlan(profile: AutomationProfile, selected: String?, current: CruisePlanSettings): CruisePlanSettings {
         if(profile.id==selected)return current
         return selectPlan(profile, current)
@@ -56,7 +88,8 @@ internal object CruiseTeams {
             .put("skill_replacement_select",listOf(1,3,7,12).indexOf(shop.skillSinnerCount).coerceAtLeast(0))
         return copy
     }
-    fun resolve(profile: AutomationProfile?): JSONObject {
+    private data class ValidTeam(val source:JSONObject,val code:String,val useCode:Boolean)
+    private fun validated(profile: AutomationProfile?):ValidTeam {
         requireNotNull(profile) { "请先选择本次使用的队伍" }
         require(profile.kind != AalcImportKind.ThemeWeights) { "主题包不是队伍，请先选择队伍" }
         val root = profile.configuration
@@ -77,6 +110,26 @@ internal object CruiseTeams {
                 formation.active.map { it.order }.distinct().size == formation.active.size) { "编队码无效或没有参战队员" }
         } else require(root.has("_gameFormationId")&&root.optInt("_gameFormationId") in 0..39) { "请先从游戏同步，或导入编队码" }
         CruiseSinners.order(team)
+        return ValidTeam(team,code,useCode)
+    }
+
+    // The list only needs roster data. Never serialize the embedded task, theme
+    // weights and E.G.O rules for every recycled card or for eligibility checks.
+    fun isRealTeam(profile:AutomationProfile):Boolean=runCatching {
+        val team=validated(profile)
+        profile.configuration.has("_gameFormationId")||team.useCode&&team.code.isNotEmpty()
+    }.getOrDefault(false)
+
+    fun rosterPreview(profile:AutomationProfile):Pair<String,List<Int>?> {
+        val (team,code,useCode)=validated(profile)
+        val requested=team.optString("_requestedCode").takeIf{it.isNotBlank()}
+        val display=requested?:if(useCode)code else profile.configuration.optString("_gameCode")
+        return display to CruiseSinners.order(team)
+    }
+
+    fun resolve(profile: AutomationProfile?): JSONObject {
+        val (team,code,useCode)=validated(profile)
+        val root=requireNotNull(profile).configuration
         return JSONObject(team.toString()).apply {
             // Only the profile root owns the remark. A nested imported team must
             // not resurrect an older value after the user clears it.

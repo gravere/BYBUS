@@ -171,12 +171,18 @@ internal object CruiseDiagnostics {
                 if(category in categories)evidence.put(prefix+"Category",category)
                 if(part in parts)evidence.put(prefix+"Part",part)
             }
-            out.put("shopOcclusion",select(guard,"pid displayEpoch generation at attempts")
+            out.put("shopOcclusion",select(guard,"pid displayEpoch generation at attempts","skippedEntry")
                 .put("evidence",evidence))
+        }
+        task?.optJSONObject("shopProgress")?.optJSONObject("skillScroll")?.let { scroll ->
+            out.put("skillScroll",select(scroll,"attempts stalled at"))
         }
         rows.singleOrNull{it.optString("type")==CruiseShopServices.SKILL}?.let { panel ->
             out.put("skillExchange",select(panel,"selected cost","usesCost confirming purchased")
                 .put("choiceCount",panel.optJSONArray("choices")?.length()?:0)
+                .put("tiers",org.json.JSONArray((0 until minOf(12,panel.optJSONArray("choices")?.length()?:0)).map {index->
+                    select(panel.optJSONArray("choices")?.optJSONObject(index),"index price from to","allowed")
+                }))
                 .put("poolSize",panel.optJSONArray("skillPool")?.length()?:0)
                 .put("targetMatches",task?.optJSONObject("shopTransaction")?.optInt("personality",-1)==panel.optInt("personality",-2)))
         }

@@ -96,7 +96,8 @@ internal object TeamArtwork {
             BitmapFactory.decodeFile(file.path, bounds)
             val sample = BitmapFactory.Options().apply {
                 inSampleSize = 1
-                while (bounds.outWidth / inSampleSize > 640 || bounds.outHeight / inSampleSize > 640) inSampleSize *= 2
+                val limit=if(id.startsWith("identity-"))384 else 640
+                while (bounds.outWidth / inSampleSize > limit || bounds.outHeight / inSampleSize > limit) inSampleSize *= 2
             }
             BitmapFactory.decodeFile(file.path, sample)?.also { memory.put(id, it) }
                 ?: run { file.delete(); null }
@@ -106,30 +107,29 @@ internal object TeamArtwork {
 }
 
 internal fun profileMembers(profile: AutomationProfile): List<FormationMember> {
-    val config = runCatching { CruiseTeams.resolve(profile) }.getOrNull() ?: return emptyList()
-    val code = CruiseTeams.displayCode(config)
+    val (code,order) = runCatching { CruiseTeams.rosterPreview(profile) }.getOrNull() ?: return emptyList()
     val formation = (FormationCode.read(code) as? FormationRead.Known)?.formation ?: return emptyList()
-    val order = runCatching { CruiseSinners.order(config) }.getOrNull()
     if(order != null)return order.mapNotNull { sinner -> formation.members.firstOrNull { CruiseSinners.index(it.identity)==sinner } }
     return formation.active.sortedBy { it.order }.ifEmpty { formation.members }.filter{it.identity>0}
 }
 
+internal val LocalTeamPortraits=androidx.compose.runtime.compositionLocalOf{CruiseInventory.portraits(null)}
 internal val LocalCruiseInventory=staticCompositionLocalOf<org.json.JSONObject?>{null}
 
 @Composable internal fun TeamPortrait(id: Int, modifier: Modifier = Modifier) {
     key(id) {
     val context = LocalContext.current.applicationContext
     val bitmap by produceState<Bitmap?>(TeamArtwork.cached(id), id) {
-        value = withContext(Dispatchers.IO) { TeamArtwork.load(context, id) }
+        if(value==null)value = withContext(Dispatchers.IO) { TeamArtwork.load(context, id) }
     }
     Box(modifier.clip(RoundedCornerShape(14.dp)).background(C.AccentSoft), contentAlignment = Alignment.Center) {
-        val inventory=LocalCruiseInventory.current
-        val unavailable=CruiseInventory.owned(inventory,id)==false
+        val index=LocalTeamPortraits.current
+        val unavailable=index.owned?.contains(id)==false
         if (bitmap != null) Image(bitmap!!.asImageBitmap(), "人格 $id", Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter,
             colorFilter=if(unavailable)androidx.compose.ui.graphics.ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix().apply{setToSaturation(0f)})else null,
             alpha=if(unavailable).45f else 1f)
         else CruiseGlyph(CruiseIcon.Crew, C.Accent.copy(alpha = .65f), Modifier.size(24.dp))
-        CruiseInventory.training(inventory,id)?.let { training ->
+        index.training[id]?.let { training ->
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val compact=maxWidth<70.dp
                 val size=if(compact)10.sp else 12.sp
@@ -150,7 +150,7 @@ internal val LocalCruiseInventory=staticCompositionLocalOf<org.json.JSONObject?>
 }
 
 @Composable internal fun TeamArtStrip(profile: AutomationProfile, modifier: Modifier = Modifier) {
-    val members = remember(profile.id, profile.configuration.toString()) { profileMembers(profile) }
+    val members = remember(profile.id, profile.configuration) { profileMembers(profile) }
     if(members.isNotEmpty()) {
         TeamArtGallery(members.map{it.identity},modifier)
         return

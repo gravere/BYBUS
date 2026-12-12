@@ -243,6 +243,7 @@ internal object CruisePlanRunner {
             val actual=outcome.optInt("progressCount",if(batch==1)1 else -1)
             if(actual!=batch || outcome.has("stage")&&outcome.optInt("stage")!=s.optInt("selectedStage"))
                 return pause(s,"游戏返回的采光完成次数与本批不符，进度已保留")
+            CruiseEarnings.recordBattleResult(s,outcome)
             s.put("jobState","result_seen").put("resultCount",actual)
             return action(s,f,result,"结束本场采光",now)
         }

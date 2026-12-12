@@ -72,7 +72,7 @@ internal object CruiseShop {
             // A new process/UI instance is not a new shop visit. Keep settled spending,
             // purchases and refresh counters even if the last rejected input had no journal.
             previous.put("key",key).put("instance",shop.getInt("instance"))
-            previous.remove("productScroll");s.remove("planNavigation")
+            previous.remove("skillScroll");previous.remove("productScroll");s.remove("planNavigation")
         } else if(previous!=null&&previous.optString("key")!=key&&pending!=null&&
             (canInspectUpgrade(s,f,previous,shop,pending)||canInspectFusion(s,f,previous,shop,pending))) {
             // A process/window identity is not the saved shop visit. Reopen only its read

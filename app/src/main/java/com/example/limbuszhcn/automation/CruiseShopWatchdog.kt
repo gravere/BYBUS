@@ -9,7 +9,7 @@ internal object CruiseShopWatchdog {
     private const val LIMIT = 120_000L
     private const val MAX_MILESTONES = 64
     private val counters = listOf("spent", "bought", "fused", "sold", "enhanced", "refresh", "keywordRefresh",
-        "healDone", "fusionDone", "sellDone", "enhanceDone", "restock", "search", "skill")
+        "healDone", "fusionDone", "sellDone", "enhanceDone", "restock", "search", "skill", "exchanged", "skillSearchDone")
     private val txFields = listOf("kind", "phase", "gift", "target", "personality", "entry")
     private val panels = setOf("Dungeon.Shop.MirrorDungeonShopUIController", "Dungeon.Shop.EgoGiftPurchasePopupUI",
         "EGOGift.EgoGiftCombinePanelUI", "EGOGift.EgoGiftCombineConfirmUI")

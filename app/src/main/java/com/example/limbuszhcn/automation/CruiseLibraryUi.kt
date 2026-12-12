@@ -4,7 +4,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -115,8 +116,8 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     if(identities.isEmpty())return
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val width=((maxWidth-6.dp*5)/6).coerceIn(42.dp,88.dp)
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            identities.forEach {TeamPortrait(it,Modifier.width(width).height(width*1.12f))}
+        LazyRow(Modifier.fillMaxWidth().height(width*1.12f),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            items(identities){TeamPortrait(it,Modifier.width(width).fillMaxHeight())}
         }
     }
 }
@@ -124,7 +125,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun ProfileCard(profile:AutomationProfile,selected:Boolean,modifier:Modifier,
     onSelect:()->Unit,onDelete:()->Unit,onEdit:()->Unit,onExport:()->Unit,editable:Boolean=true,onRemark:()->Unit={}) {
-    val members=remember(profile.id,profile.configuration.toString()){profileMembers(profile)}
+    val members=remember(profile.id,profile.configuration){profileMembers(profile)}
     var more by remember {mutableStateOf(false)}
     val outline by animateColorAsState(if(selected)C.Accent.copy(alpha=.55f) else C.Line.copy(alpha=.45f),label="队伍选择")
     val theme=profile.kind==AalcImportKind.ThemeWeights

@@ -70,6 +70,26 @@ class CruiseShopOcclusionTest {
         return CruiseShopOcclusion.rejected(s,f,p,receipt(p),t+500)
     }
 
+    @Test fun repeatedRejectionsSkipOnlyTheUnopenedOptionalSkillSlot() {
+        val progress=JSONObject().put("instance",44)
+        val state=JSONObject().put("status","running").put("shopProgress",progress)
+        for(i in 1..3) {
+            val f=frame(1000L*i).copy(controls=listOf(CruiseControl(20,"Shop/Skill",emptyList(),13.0,14.0)))
+            val rows=f.raw.getJSONArray("models")
+            rows.getJSONObject(0).put("instance",44).put("shopMode",true)
+            rows.put(JSONObject().put("type","Dungeon.Shop.MirrorDungeonShopItemSlot")
+                .put("instance",123).put("kind","skill").put("select",20))
+            val request=pending(f,"Shop/Skill").put("control",20)
+            val tx=JSONObject().put("kind","skill").put("phase","enter").put("entry",123)
+            state.put("shopTransaction",tx).put("pending",request)
+            assertFalse(CruiseShopOcclusion.rejected(state,f,request,receipt(request),i*1000L))
+            assertTrue(CruiseReceipts.settle(state,receipt(request)))
+            assertEquals(i==3,progress.optBoolean("skillDone_123"))
+        }
+        assertFalse(state.has("shopTransaction"))
+        assertEquals("running",state.getString("status"))
+    }
+
     @Test fun sameShopRoutePausesBeforeAnotherNavigationWithoutClearingResourceJournal() {
         val tx=JSONObject().put("kind","buy").put("phase","sent")
         val s=JSONObject().put("status","running").put("shopTransaction",tx).put("takeoverRequested",true)
