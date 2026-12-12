@@ -66,6 +66,7 @@ internal class CruiseOverlay(private val context:Context) {
         if(root==null||layoutKey!=key) {layoutKey=key;create(collapsed,horizontal)}
         setVisible(true)
         val headline=if(collapsed) "巡航" else if(!active)"巡航待命" else if(state.optString("status")=="paused")"巡航已暂停"
+            else if(state.optBoolean("smartOnly"))"战斗领航"
             else CruiseProgress.location(state)?:CruisePlanRunner.progress(state)?:
                 if(state.optString("status")=="waiting")"准备进入游戏" else "巡航进行中"
         title?.setChangedText(headline)

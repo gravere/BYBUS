@@ -540,7 +540,7 @@ class CruiseService : Service() {
             if(!quotePreview&&profile!=null&&CruiseTeamBinding.pending(profile))state.put("prepareTeams",true)
             if(plan!=null)state.put("plan",plan.json()).put("planStep",0).put("completedInStep",0)
                 .put("modulesUsed",0).put("lunacyUsed",0).put("refillsUsed",0)
-            if(soloBattle!=null)state.put("smartOnly",true).put("label","战斗领航 · 等待战斗")
+            if(soloBattle!=null)state.put("smartOnly",true).put("label","进入战斗后自动选招")
             state.put("battleOptions",(soloBattle?:plan?.battleOptions?:CruiseBattleOptions.fromAalc(team)).json())
             storage(context).write("cruise.json", state); invalidate(context)
             context.startForegroundService(Intent(context, CruiseService::class.java))

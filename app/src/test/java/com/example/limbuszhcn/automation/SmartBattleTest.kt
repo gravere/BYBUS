@@ -94,6 +94,31 @@ class SmartBattleTest {
         }
         assertTrue(SmartPlanner.plan(battle.put("slotCount",2),p).isEmpty())
     }
+    @Test fun ordinaryAndFocusedFightsShareLiveRulesWithEveryBattleJob() {
+        val jobs=listOf(AutomationJob.Experience,AutomationJob.Thread,AutomationJob.Mirror,AutomationJob.Battle)
+        for(job in jobs)for(focused in listOf(false,true)) {
+            val plan=AutomationPlan(listOf(AutomationStep(job,1)),AutomationBudget(),
+                battleOptions=CruiseBattleOptions(smart=auto))
+            val current=state().put("plan",plan.json()).put("status","running")
+            val battle=board(row(10415)).put("focused",focused).put("endEnabled",true)
+            val action=CruisePlanRunner.next(current,frame(battle),1000)
+            assertEquals("$job focused=$focused",SmartBattle.PURPOSE,action?.purpose)
+            assertEquals(101,action?.control?.id)
+            assertTrue(current.optBoolean("seenBattle"))
+            assertFalse(current.has("smartOnly"))
+        }
+    }
+
+    @Test fun standaloneNeverNavigatesOrClaimsAndCanWaitForAnotherBattle() {
+        val current=state().put("smartOnly",true).put("status","running")
+        val quiet=frame(JSONObject().put("active",false))
+        assertNull(CruiseBattle.next(current,quiet,1000))
+        assertNull(CruiseBattle.next(current,quiet,6000))
+        assertEquals("waiting",current.optString("status"))
+        assertFalse(current.has("battlePhase"))
+        assertTrue(SmartBattle.enabled(current))
+    }
+
     @Test fun oneSelectionAndFreshReceipts() {
         val r=row(10415);val b=board(r);val s=state()
         assertEquals(101,SmartBattle.next(s,frame(b),1000).action?.control?.id)
@@ -165,6 +190,48 @@ class SmartBattleTest {
         val user=SmartRule(10306,SmartMove.Keep)
         assertFalse(SmartPlanner.plan(battle,changed.copy(rules=listOf(user)+changed.rules)).any{it.identity==10306})
     }
+    @Test fun lineupTuningTracksDeployedPeopleNotSlotsAndKeepsOtherDefaults() {
+        val custom=SmartRule(identity=10115,move=SmartMove.Second,lineup=listOf(10115,10212),atLeast=2)
+        val family=standardRules.single{it.family==SmartFamily.Middle}
+        val changed=auto.copy(rules=listOf(custom)+standardRules.map{
+            if(it==family)it.copy(threshold=4,lineup=custom.lineup,atLeast=1)else it
+        })
+        val serialized=changed.json()
+        val delta=SmartPlanner.rows(serialized.getJSONArray("rules")).single{it.optString("default")=="Middle"}.getJSONObject("tuning")
+        assertEquals(setOf("threshold","lineup","atLeast"),delta.keys().asSequence().toSet())
+        assertEquals(changed,SmartPolicy.parse(JSONObject(serialized.toString())))
+        assertTrue(SmartPlanner.plan(board(row(10115),row(10115,2,1)),changed).none{it.source=="规则 1"})
+        assertEquals(12,SmartPlanner.plan(board(row(10115),row(10212,2)),changed).first{it.source=="规则 1"}.control)
+        assertThrows(IllegalArgumentException::class.java){custom.copy(lineup=listOf(10115,10116))}
+        delta.put("family","Personal")
+        assertThrows(IllegalArgumentException::class.java){SmartPolicy.parse(serialized)}
+    }
+
+    @Test fun ordinaryPreparesAllGuardsByScreenPositionBeforeBreakingChain() {
+        val left=row(10115);val right=row(10212,2)
+        val battle=board(right,left).put("focused",false)
+        val current=state(auto.copy(rules=listOf(SmartRule(move=SmartMove.Defense))))
+        fun step(gen:Long):Int? {
+            val f=frame(battle,gen)
+            val controls=f.controls+CruiseControl(102,"Battle/right",emptyList(),300.0,200.0,role="battle_defense_portrait")+
+                CruiseControl(202,"Battle/right-def",emptyList(),300.0,150.0,role="battle_defense_skill")
+            return SmartBattle.next(current,CruiseFrame(12,gen,3000,1600,720,controls,"battle",f.raw),gen*600).action?.control?.id
+        }
+        assertEquals(101,step(1))
+        left.put("equipped",true)
+        assertEquals(102,step(2))
+        right.put("equipped",true).put("selectedDefense",true)
+        assertEquals(201,step(3))
+        left.put("selectedDefense",true)
+        right.put("selectedDefense",false).put("picked",0)
+        battle.put("selectedAll",false)
+        assertEquals(202,step(4))
+        right.put("selectedDefense",true)
+        battle.put("selectedAll",true)
+        assertNull(step(5))
+        assertTrue(current.getString("smartEvidence").contains("confirmed=2"))
+    }
+
     @Test fun exportCodeRoundtrip() {
         val profile=AutomationProfile("team","test",AalcImportKind.Team,1,CruiseTestTeams.imported().data,emptyList())
         val p=auto.copy(rules=listOf(SmartRule(10415,SmartMove.Defense,solo=true),SmartRule(move=SmartMove.Affinity,color=7,need=4)))

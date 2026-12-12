@@ -74,17 +74,18 @@ internal object SmartPlanner {
         }
         return e?.optInt("action")?:0
     }
-    fun plan(b:JSONObject,p:SmartPolicy):List<Pick> {
-        val all=activeSlots(b)
+    fun plan(b:JSONObject,p:SmartPolicy,visibleOrder:List<JSONObject>?=null):List<Pick> {
+        val all=visibleOrder?:activeSlots(b)
         if(!p.enabled||!b.optBoolean("tactics")||!b.optBoolean("turnKnown")||!b.optBoolean("defenseComplete")||
             all.isEmpty()||all.size!=b.optInt("slotCount")||all.any{it.optInt("action")==0}||
             all.distinctBy{it.optInt("action")}.size!=all.size)return emptyList()
         val enemies=rows(b.optJSONArray("defenseTargets"))
         val one=all.all{it.optInt("unit")!=0&&it.optInt("unit")==all.first().optInt("unit")}
-        val middleRule=p.rules.firstOrNull{it.family==SmartFamily.Middle&&it.enabled}
-        val rules=p.rules.withIndex().filter{it.value.enabled&&it.value.family!=SmartFamily.Rabbit}
+        val deployed=all.mapTo(mutableSetOf()){it.optInt("identity")}
+        val rules=p.rules.withIndex().filter{it.value.enabled&&it.value.family!=SmartFamily.Rabbit&&it.value.appliesTo(deployed)}
+        val middleRule=rules.firstOrNull{it.value.family==SmartFamily.Middle}?.value
         // The visual order of equally fast slots is stable. Never sort by saved sinner order.
-        val order=if(all.all{it.has("speed")})all.sortedByDescending{it.optInt("speed")} else all
+        val order=if(visibleOrder==null&&all.all{it.has("speed")})all.sortedByDescending{it.optInt("speed")} else all
         val canCounter=mutableSetOf<Int>()
         order.groupBy{it.optInt("unit")}.values.forEach{group->
             group.take(middleRule?.limit?:0).filter{it.optInt("identity") in middle&&editable(it)}.forEach{canCounter+=it.optInt("action")}

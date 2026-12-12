@@ -1,6 +1,7 @@
 package com.example.limbuszhcn.automation
 
 import androidx.compose.foundation.clickable
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -19,7 +20,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     val saved=value.smart
     OutlinedButton({show=true},Modifier.fillMaxWidth(),enabled=editable) {
         Text("战斗领航",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
-        Text(if(!saved.enabled)"未启用" else "已开启 · ${saved.rules.count{it.enabled}} 条")
+        Text(if(!saved.enabled)"未启用 · 配置" else "已开启 · ${saved.rules.count{it.enabled}} 条")
     }
     if(!show)return
     var draft by remember{mutableStateOf(saved)}
@@ -63,7 +64,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                                 Column(Modifier.weight(1f).clickable{index=i;editing=r}) {
                                     val title=if(preset==null)(if(r.identity==0)"全队" else CruiseSinners.names[r.identity/100-101])+" · "+r.move.title else r.family.title
                                     Text("${i+1}   $title",style=MaterialTheme.typography.titleSmall)
-                                    Text(if(preset==null)"回合 ${r.from}–${r.to}  ·  "+r.target.title else r.family.tip,
+                                    Text(if(preset!=null&&preset==r)r.family.tip else ruleSummary(r),
                                         style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                                 }
                                 Switch(r.enabled,{on->draft=draft.copy(rules=draft.rules.toMutableList().apply{set(i,r.copy(enabled=on))})})
@@ -84,6 +85,20 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         }
     }
 }
+
+private fun ruleSummary(r:SmartRule)=buildList {
+    if(r.family!=SmartFamily.Personal)add("已微调")
+    if(r.atLeast>0)add("指定阵容 ≥ ${r.atLeast} 人")
+    if(r.from!=1||r.to!=99)add("第 ${r.from}–${r.to} 回合")
+    when(r.family) {
+        SmartFamily.Middle->add("共鸣 ≥ ${r.threshold} · 反击 ≤ ${r.limit}")
+        SmartFamily.Rabbit->add("空洞 ≤ ${r.limit} 次 · 理智 ≥ ${r.threshold}")
+        SmartFamily.Clash,SmartFamily.Index->add("胜率 ≥ ${r.threshold}%")
+        else->if(r.family!=SmartFamily.Personal)add(r.move.title)
+    }
+    if(r.move==SmartMove.Affinity)add(smartColors[r.color])
+    if(r.target!=SmartTarget.Game||isEmpty())add(r.target.title)
+}.joinToString("  ·  ")
 
 @Composable private fun SmartRuleForm(r:SmartRule,members:List<FormationMember>,update:(SmartRule)->Unit) {
     LazyColumn(contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
@@ -134,6 +149,28 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                 update(r.copy(target=SmartTarget.values()[it]))
             }
         }}
+        val pool=(members.map{it.identity}+r.lineup).filter{it>0}.distinct()
+        if(pool.isNotEmpty())item{CruisePanel {
+            Text("上场组合",style=MaterialTheme.typography.titleSmall)
+            Text(if(r.atLeast==0)"不限阵容" else "选中 ${r.lineup.size} 个人格 · 多个行动槽只计一人",color=C.Muted)
+            LazyRow(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                items(pool){id->
+                    val chosen=id in r.lineup
+                    Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.clickable(enabled=chosen||r.lineup.size<12){
+                        val next=if(chosen)r.lineup-id else r.lineup+id
+                        val n=next.distinctBy{it/100}.size
+                        update(r.copy(lineup=next,atLeast=if(n==0)0 else r.atLeast.coerceIn(1,n)))
+                    }) {
+                        TeamPortrait(id,Modifier.size(64.dp))
+                        Text((if(chosen)"✓ " else "")+CruiseSinners.names[id/100-101],
+                            color=if(chosen)C.Accent else C.Ink)
+                    }
+                }
+            }
+            if(r.atLeast>0)CountOption("至少同时上场",r.atLeast,1..r.lineup.distinctBy{it/100}.size,true){
+                update(r.copy(atLeast=it))
+            }
+        }}
         item{CruisePanel {
             ChoiceChips("战斗类型",CruiseEgoEncounter.values().map{it.title},r.encounter.ordinal){
                 update(r.copy(encounter=CruiseEgoEncounter.values()[it]))
@@ -143,9 +180,15 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             ToggleOption("只在单通时触发",r.solo,true){update(r.copy(solo=it))}
             CountOption("个人槽位 · 0 为全部",r.slot,0..12,true){update(r.copy(slot=it))}
             }
+            RangeSlider(value=r.from.toFloat()..r.to.toFloat(),onValueChange={
+                update(r.copy(from=it.start.roundToInt(),to=it.endInclusive.roundToInt()))
+            },valueRange=1f..99f,steps=97)
             CountOption("起始回合",r.from,1..r.to,true){update(r.copy(from=it))}
             CountOption("结束回合",r.to,r.from..99,true){update(r.copy(to=it))}
-            if(!rabbit)CountOption("每隔几回合执行",r.every,1..99,true){update(r.copy(every=it))}
+            if(!rabbit) {
+                Text("每 ${r.every} 回合执行一次")
+                Slider(r.every.toFloat(),{update(r.copy(every=it.roundToInt()))},valueRange=1f..99f,steps=97)
+            }
             if(!rabbit)ChoiceChips("手牌中缺少",listOf("不限","一技能","二技能","三技能"),r.missing){update(r.copy(missing=it))}
         }}
         if(!rabbit)item{CruisePanel {

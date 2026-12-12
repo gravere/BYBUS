@@ -33,9 +33,13 @@ internal data class SmartRule(
     val encounter:CruiseEgoEncounter=CruiseEgoEncounter.Any,
     val effect:String="",val minStacks:Int=0,val minCount:Int=0, val every:Int=1,
     val family:SmartFamily=SmartFamily.Personal,val enabled:Boolean=true,val threshold:Int=0,
-    val limit:Int=1,val release:Boolean=false,val threat:SmartThreat=SmartThreat.Any
+    val limit:Int=1,val release:Boolean=false,val threat:SmartThreat=SmartThreat.Any,
+    val lineup:List<Int> = emptyList(),val atLeast:Int=0
 ) {
     init {
+        require(lineup.size<=12&&lineup.distinct().size==lineup.size)
+        require(lineup.all{CruiseSinners.index(it)!=null&&it%100>0})
+        require(if(lineup.isEmpty())atLeast==0 else atLeast in 1..lineup.distinctBy{it/100}.size)
         require(threshold in 0..100&&limit in 1..12)
         require(move!=SmartMove.Adaptive||family!=SmartFamily.Personal)
         require(identity==0||CruiseSinners.index(identity)!=null&&identity%100>0)
@@ -45,7 +49,9 @@ internal data class SmartRule(
         require(effect.matches(Regex("[A-Za-z0-9_]{0,72}"))&&minStacks in 0..999&&minCount in 0..999)
         require(color>0||move!=SmartMove.Affinity&&need==0)
     }
+    fun appliesTo(deployed:Set<Int>)=atLeast==0||lineup.filter{it in deployed}.distinctBy{it/100}.size>=atLeast
     fun json()=JSONObject().apply {
+        if(lineup.isNotEmpty()){put("lineup",JSONArray(lineup));put("atLeast",atLeast)}
         put("family",family.name);put("enabled",enabled);put("threshold",threshold)
         put("limit",limit);put("release",release);put("threat",threat.name)
         put("identity",identity);put("move",move.name);put("target",target.name)
@@ -61,7 +67,11 @@ internal data class SmartRule(
             o.getInt("need"),o.getInt("missing"),o.getBoolean("solo"),CruiseEgoEncounter.valueOf(o.getString("encounter")),
             o.getString("effect"),o.getInt("minStacks"),o.getInt("minCount"),o.getInt("every"),
             SmartFamily.valueOf(o.optString("family","Personal")),o.optBoolean("enabled",true),o.optInt("threshold"),
-            o.optInt("limit",1),o.optBoolean("release"),SmartThreat.valueOf(o.optString("threat","Any")))
+            o.optInt("limit",1),o.optBoolean("release"),SmartThreat.valueOf(o.optString("threat","Any")),
+            if(o.has("lineup"))o.getJSONArray("lineup").let{ids->
+                require(ids.length() in 1..12)
+                List(ids.length()){ids.getInt(it)}
+            } else emptyList(),o.optInt("atLeast"))
     }
 }
 
@@ -95,9 +105,17 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
     }
     fun json()=JSONObject().put("enabled",enabled).apply {
         if(rules!=standardRules)put("rules",JSONArray(rules.map{r->
-            if(r.family!=SmartFamily.Personal&&r==standardRules.first{it.family==r.family})
-                JSONObject().put("default",r.family.name)
-            else r.json()
+            val base=standardRules.firstOrNull{it.family==r.family}
+            if(base==null)r.json() else JSONObject().put("default",r.family.name).apply {
+                // Keep only the overrides. Improvements to untouched defaults should also
+                // reach a saved team that changed just one condition or priority.
+                if(base!=r) {
+                    val defaults=base.json()
+                    val diff=r.json()
+                    for(key in defaults.keys())if(defaults.get(key)==diff.opt(key))diff.remove(key)
+                    put("tuning",diff)
+                }
+            }
         }))
     }
     companion object {
@@ -108,8 +126,18 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
             require(rows.length()<=64)
             return SmartPolicy(o.optBoolean("enabled"),(0 until rows.length()).map{
                 val row=rows.getJSONObject(it)
-                if(row.has("default"))requireNotNull(standardRules.firstOrNull{r->r.family.name==row.getString("default")}){"战斗领航规则版本不支持"}
-                else SmartRule.parse(row)
+                if(!row.has("default"))SmartRule.parse(row) else {
+                    val base=requireNotNull(standardRules.firstOrNull{r->r.family.name==row.getString("default")}){"战斗领航规则版本不支持"}
+                    if(!row.has("tuning"))base else {
+                        val tuned=base.json()
+                        val diff=row.getJSONObject("tuning")
+                        for(key in diff.keys()) {
+                            require(key!="family"&&(tuned.has(key)||key=="lineup"||key=="atLeast")){"无法识别的领航调整项"}
+                            tuned.put(key,diff.get(key))
+                        }
+                        SmartRule.parse(tuned)
+                    }
+                }
             })
         }
     }

@@ -44,7 +44,7 @@ internal object SmartBattle {
         finished(s)
         for(key in listOf("battlePhase","egoIntent","egoLedger","defenseRound","defenseRunScope",
             "defenseWaiting","smartAbsent","takeoverRequested",CruiseBattleReceipt.KEY))s.remove(key)
-        s.put("status","waiting").put("label","战斗领航 · 等待下一场")
+        s.put("status","waiting").put("label","等待下一场战斗")
     }
     fun clear(s:JSONObject) {
         s.remove(KEY);s.remove("smartInput")
@@ -52,13 +52,28 @@ internal object SmartBattle {
     fun rejected(s:JSONObject,p:JSONObject,r:JSONObject):Boolean {
         if(p.optString("purpose")!=PURPOSE||p.optString("id")!=r.optString("id")||r.optBoolean("delivered")||
             !r.has("attempted")||r.optBoolean("attempted"))return false
-        s.optJSONObject(KEY)?.put("skip",true)
+        val hand=s.optJSONObject(KEY)?:return false
+        if(r.optString("reason")=="occluded"&&hand.optString("stage")=="card"&&
+            hand.optInt("retryAt",-1)!=hand.optInt("at")) {
+            // The *undelivered* center hit may coincide with the skill drawer moving.
+            // Only try a fresh hit on the same slot, never replay an attempted touch.
+            hand.put("retryAt",hand.optInt("at")).put("retry",true)
+        } else hand.put("skip",true)
         return true
     }
 
     private fun queue(s:JSONObject,f:CruiseFrame,b:JSONObject,p:SmartPolicy):JSONObject {
-        val moves=SmartPlanner.plan(b,p)
-        val slots=rows(b,"defenseSlots").associateBy{it.optInt("action")}
+        // Unity pools action views. Its backing list may have a different order than
+        // the chain (especially at equal speed). Never edit to the left of an earlier edit.
+        val raw=rows(b,"defenseSlots")
+        val portraits=f.controls.filter{it.role=="battle_defense_portrait"}.groupBy{it.id}
+        val located=raw.mapNotNull{slot->
+            portraits[slot.optInt("portrait")]?.singleOrNull()?.x?.let{it to slot}
+        }
+        val visual=if(located.size==raw.size&&located.distinctBy{it.first}.size==raw.size)
+            located.sortedBy{it.first}.map{it.second} else null
+        val moves=SmartPlanner.plan(b,p,visual)
+        val slots=(visual?:raw).associateBy{it.optInt("action")}
         val plan=JSONArray()
         val desired=moves.associateBy{it.action}
         val last=slots.keys.indexOfLast{it in desired}
@@ -93,7 +108,7 @@ internal object SmartBattle {
         if(rule.encounter!=CruiseEgoEncounter.Any&&(!b.has("focused")||
             b.optBoolean("focused")!=(rule.encounter==CruiseEgoEncounter.Focused)))return false
         val ids=rows(b,"defenseSlots").map{it.optInt("identity")}.toSet()
-        if(10212 !in ids)return false
+        if(10212 !in ids||!rule.appliesTo(ids))return false
         val extras=mutableListOf<CruiseEgoRule>()
         for(id in ids.sortedBy{if(it==10212)0 else 1}) {
             if(opts.egoRules.any{it.identity==id})continue
@@ -145,18 +160,53 @@ internal object SmartBattle {
             val live=slots.firstOrNull{it.optInt("action")==step.optInt("action")}
             runCatching{android.util.Log.i("BybusCruise","Helm step="+hand.optInt("at")+
                 " phase="+hand.optString("stage","preset")+" guard="+step.optBoolean("guard")+
+                " equipped="+live?.optBoolean("equipped")+" defend="+live?.optBoolean("selectedDefense")+
                 " ok="+ok+" linked="+(live?.optInt("picked")!=0)+" rejected="+hand.optBoolean("skip"))}
             val field=if(ok)"verified" else "skipped"
             hand.put(field,hand.optInt(field)+1).put("at",hand.optInt("at")+1)
-            hand.remove("stage");hand.remove("skip");s.remove("smartInput")
+            hand.remove("stage");hand.remove("skip");hand.remove("retry");s.remove("smartInput")
             s.put("phaseSince",now)
+        }
+        // Ordinary fights hide the portrait strip as soon as a card is changed.
+        // Equip *all* requested defenses while the complete chain is still visible,
+        // then resolve the chain in screen order. The portrait can itself select
+        // defense, so we always re-read it and never issue a second toggle.
+        if(!b.optBoolean("focused")&&moves.length()>1&&!hand.optBoolean("prepared")) {
+            val previous=hand.optInt("preparing",-1)
+            if(previous>=0) {
+                val m=moves.getJSONObject(previous)
+                val live=slots.singleOrNull{it.optInt("action")==m.optInt("action")&&it.optInt("identity")==m.optInt("identity")}
+                if(!hand.optBoolean("skip")&&live!=null&&
+                    (f.generation<=hand.optLong("generation")||!live.optBoolean("equipped")&&!live.optBoolean("selectedDefense"))&&
+                    now-hand.optLong("since")<1600)return wait("核对守备")
+                hand.remove("preparing");hand.remove("skip");s.remove("smartInput")
+            }
+            if(b.optBoolean("selectedAll"))for(i in previous+1 until moves.length()) {
+                val m=moves.getJSONObject(i)
+                if(!m.optBoolean("guard"))continue
+                val live=slots.singleOrNull{it.optInt("action")==m.optInt("action")&&it.optInt("identity")==m.optInt("identity")}?:continue
+                if(!live.optBoolean("playable")||live.optBoolean("equipped")||live.optBoolean("selectedDefense"))continue
+                val control=f.controls.singleOrNull{it.id==live.optInt("portrait")&&it.role=="battle_defense_portrait"}?:continue
+                hand.put("preparing",i).put("generation",f.generation).put("since",now)
+                m.put("opened",true)
+                s.put("smartInput",JSONObject().put("stage","open").put("action",m.getInt("action"))
+                    .put("identity",m.getInt("identity")).put("picked",live.optInt("picked"))
+                    .put("skill",0).put("control",control.id).put("target",0))
+                    .put("label","准备守备 · "+m.getString("source")).put("phaseSince",now)
+                return CruiseDefense.Decision(true,CruiseBattle.Action(control,PURPOSE))
+            }
+            hand.put("prepared",true)
         }
         while(hand.optInt("at")<moves.length()) {
             val m=moves.getJSONObject(hand.getInt("at"))
             val row=slots.singleOrNull{it.optInt("action")==m.getInt("action")&&it.optInt("identity")==m.getInt("identity")}
             if(row==null||!row.optBoolean("playable")||hand.optBoolean("skip")){advance(false);continue}
-            val stage=hand.optString("stage")
             val elapsed=now-hand.optLong("since")
+            if(hand.optBoolean("retry")) {
+                if(elapsed<450||f.generation<=hand.optLong("generation")&&elapsed<1800)return wait("等待技能栏展开")
+                hand.remove("stage");hand.remove("retry");s.remove("smartInput")
+            }
+            val stage=hand.optString("stage")
             val guard=m.optBoolean("guard")
             val selected=if(guard)row.optBoolean("selectedDefense") else row.optInt("picked")==m.getInt("control")
             val preferred=m.optInt("preferred")
@@ -173,7 +223,7 @@ internal object SmartBattle {
                 s.put("smartInput",JSONObject().put("stage",kind).put("action",m.getInt("action"))
                     .put("identity",m.getInt("identity")).put("picked",row.optInt("picked"))
                     .put("skill",m.optInt("skill")).put("control",id).put("target",wanted?.optInt("action")?:0))
-                s.put("label","战斗领航 · "+m.getString("source")).put("phaseSince",now)
+                s.put("label",(if(s.optBoolean("smartOnly"))"" else "领航 · ")+m.getString("source")).put("phaseSince",now)
                 return CruiseDefense.Decision(true,CruiseBattle.Action(control,PURPOSE))
             }
             if(stage=="card"||stage=="target") {
@@ -183,7 +233,7 @@ internal object SmartBattle {
                 advance(false);continue
             }
             if(guard&&!row.optBoolean("equipped")) {
-                if(stage.isEmpty())send("open",row.optInt("portrait"),"battle_defense_portrait")?.let{return it}
+                if(stage.isEmpty()&&!m.optBoolean("opened"))send("open",row.optInt("portrait"),"battle_defense_portrait")?.let{return it}
                 if(stage=="open"&&elapsed<1600)return wait("等待守备技能")
                 advance(false);continue
             }
@@ -227,11 +277,18 @@ internal object SmartBattle {
         }
         if(!hand.optBoolean("logged")) {
             hand.put("logged",true)
-            val verified=hand.optInt("verified")
+            // Check the *final* board as well as each individual receipt. Re-selecting
+            // after a partial chain must never count a reverted guard as a success.
+            val verified=rows(hand,"moves").count{m->
+                val current=slots.singleOrNull{it.optInt("action")==m.optInt("action")&&it.optInt("identity")==m.optInt("identity")}
+                current!=null&&(if(m.optBoolean("guard"))current.optBoolean("selectedDefense")
+                    else current.optInt("picked")==m.optInt("control"))&&
+                    (!b.optBoolean("focused")||m.optInt("preferred")==0||m.optInt("preferred")==current.optInt("targetAction"))
+            }
             val note="turn="+b.optInt("round")+
                 " slots="+slots.size+" controllable="+slots.count{it.optBoolean("playable")}+
                 " cards="+slots.sumOf{rows(it,"hand").size}+" planned="+moves.length()+
-                " confirmed="+verified+" skipped="+hand.optInt("skipped")+" repaired="+hand.optBoolean("repaired")
+                " confirmed="+verified+" skipped="+(moves.length()-verified)+" repaired="+hand.optBoolean("repaired")
             s.put("smartEvidence",note)
             runCatching{android.util.Log.i("BybusCruise","SmartP "+note)}
         }

@@ -657,7 +657,9 @@ void capture() {
             const auto hit_started=millis();
             std::string hit_path="[]",centre_hit_path="[]",hit_types="[]",hit_ancestors="[]";int samples=0;
             const bool hittable=located&&centered&&enabled&&
-                find_button_hit(point,width,height,opening_dismiss||starting_gift||keyword_dismiss||(!*role&&!geometry)||std::string(role)=="battle_ego_slot"||std::string(role)=="network_retry",samples,
+                find_button_hit(point,width,height,opening_dismiss||starting_gift||keyword_dismiss||(!*role&&!geometry)||std::string(role)=="battle_ego_slot"||
+                    std::string(role)=="battle_smart_skill"||std::string(role)=="battle_defense_skill"||
+                    std::string(role)=="battle_defense_portrait"||std::string(role)=="network_retry",samples,
                     [&](Vector2 fraction,Vector2 &candidate) {
                         bool interior=false;
                         return position(button,candidate,interior,fraction.x,fraction.y)&&interior;

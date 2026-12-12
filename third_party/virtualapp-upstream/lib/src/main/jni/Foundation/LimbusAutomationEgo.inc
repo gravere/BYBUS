@@ -212,7 +212,10 @@ template<typename Emit> std::string capture_ego(void *controller,Emit emit,void 
             if(!item||!visible(item)||!get_int(sin,"get_SkillID",skill_id)||skill_id<=0)continue;
             if(entries++)out<<',';
             out<<"{\"control\":"<<id_of(item)<<",\"skill\":"<<skill_id<<'}';
-            emit(item,true,"battle_ego_slot");
+            // The defense observer already emits GetDefSlot. A second id/path
+            // would make one and the same guard impossible to validate at dispatch.
+            if(item!=get_ref(slot,"GetDefSlot","BattleUI.Operation.NewOperationSinSlot"))
+                emit(item,true,"battle_ego_slot");
         }
         out<<"]}";
     }
