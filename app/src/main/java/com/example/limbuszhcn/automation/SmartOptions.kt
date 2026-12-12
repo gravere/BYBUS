@@ -11,6 +11,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.unit.dp
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
@@ -23,6 +26,10 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         Text(if(!saved.enabled&&value.fixedGuard)"仅固定防御" else if(!saved.enabled)"未启用 · 配置" else if(value.fixedGuard)"已开启 · 固定防御优先" else "已开启 · ${saved.rules.count{it.enabled}} 条")
     }
     if(!show)return
+    val cache=LocalContext.current.filesDir
+    val book by produceState(SmartSkillBook.current,cache) {
+        this.value=withContext(Dispatchers.IO){SmartSkillBook.load(cache.toPath().resolve("translation-cache"))}
+    }
     var draft by remember{mutableStateOf(saved)}
     var battle by remember{mutableStateOf(value)}
     var expand by remember{mutableStateOf(value.fixedGuard)}
@@ -49,7 +56,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                             }
                         }
                     }
-                    if(edit!=null)SmartRuleForm(edit,members,battle.fixedGuard){editing=it}
+                    if(edit!=null)SmartRuleForm(edit,members,battle.fixedGuard,book){editing=it}
                     else LazyColumn(state=list,contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
                         item{CruisePanel {
                             ToggleOption("每回合自动选招并开战",draft.enabled,true){draft=draft.copy(enabled=it)}
@@ -80,7 +87,8 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                                 if(r.identity!=0)TeamPortrait(r.identity,Modifier.size(44.dp))
                                 Column(Modifier.weight(1f).clickable{index=i;editing=r}) {
-                                    val title=if(preset==null)(if(r.identity==0)"全队" else CruiseSinners.names[r.identity/100-101])+" · "+r.move.title else r.family.title
+                                    val title=if(preset==null)(if(r.identity==0)"全队" else CruiseSinners.names[r.identity/100-101])+" · "+(if(r.specificSkill==0)r.move.title else
+                                        book.skills[r.specificSkill]?.label?.takeIf{it.isNotBlank()}?:"指定招式") else r.family.title
                                     Text("${i+1}   $title",style=MaterialTheme.typography.titleSmall)
                                     Text(if(preset!=null&&preset==r)r.family.tip else ruleSummary(r),
                                         style=MaterialTheme.typography.bodyMedium,color=C.Muted)
@@ -106,10 +114,12 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 private fun ruleSummary(r:SmartRule)=buildList {
     if(r.family!=SmartFamily.Personal)add("已微调")
+    if(r.specificSkill!=0)add("手牌出现时使用 · "+r.specificSkill)
     if(r.venue!=SmartVenue.Any)add(r.venue.title)
     if(r.atLeast>0)add("指定阵容 ≥ ${r.atLeast} 人")
     if(r.from!=1||r.to!=99)add("第 ${r.from}–${r.to} 回合")
     when(r.family) {
+        SmartFamily.Allies->add("联携拼点 ≥ ${r.threshold}%")
         SmartFamily.Middle->add("共鸣 ≥ ${r.threshold} · 反击 ≤ ${r.limit}")
         SmartFamily.Response->add(if(r.cover)"援护胜率 ≥ ${r.threshold}%" else "只处理自身来招")
         SmartFamily.Rabbit->add("空洞 ≤ ${r.limit} 次 · 理智 ≥ ${r.threshold}")
@@ -121,13 +131,21 @@ private fun ruleSummary(r:SmartRule)=buildList {
     if(r.target!=SmartTarget.Game||isEmpty())add(r.target.title)
 }.joinToString("  ·  ")
 
-@Composable private fun SmartRuleForm(r:SmartRule,members:List<FormationMember>,fixedGuard:Boolean,update:(SmartRule)->Unit) {
+@Composable private fun SmartRuleForm(r:SmartRule,members:List<FormationMember>,fixedGuard:Boolean,book:SmartSkillBook.Book,update:(SmartRule)->Unit) {
     LazyColumn(contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
         val rabbit=r.family==SmartFamily.Rabbit
+        val joint=r.family==SmartFamily.Allies
         if(r.family!=SmartFamily.Personal)item{CruisePanel {
             Text(r.family.title,style=MaterialTheme.typography.titleMedium)
             Text(r.family.tip,color=C.Muted)
             when(r.family) {
+                SmartFamily.Allies->{
+                    ToggleOption("事务所联携",r.offices,true){update(r.copy(offices=it))}
+                    ToggleOption("红派与黑派",r.houses,true){update(r.copy(houses=it))}
+                    ToggleOption("其他阵营共鸣与支援",r.resonance,true){update(r.copy(resonance=it))}
+                    ToggleOption("同目标状态接力",r.relay,true){update(r.copy(relay=it))}
+                    CountOption("换牌后拼点胜率至少 %",r.threshold,0..100,true){update(r.copy(threshold=it))}
+                }
                 SmartFamily.Response->{
                     ToggleOption("集中战斗替队友接招",r.cover,true){update(r.copy(cover=it))}
                     if(r.cover)CountOption("接招胜率至少 %",r.threshold,0..100,true){update(r.copy(threshold=it))}
@@ -160,22 +178,42 @@ private fun ruleSummary(r:SmartRule)=buildList {
         if(!rabbit)item{CruisePanel {
             Text("适用人格",style=MaterialTheme.typography.titleSmall)
             LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
-                item{FilterChip(r.identity==0,{update(r.copy(identity=0))},{Text("全队")})}
+                item{FilterChip(r.identity==0,{update(r.copy(identity=0,specificSkill=0))},{Text("全队")})}
                 items((members.map{it.identity}+r.identity).filter{it>0}.distinct()){id->
-                    Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.clickable{update(r.copy(identity=id))}) {
+                    Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.clickable{update(r.copy(identity=id,specificSkill=if(id==r.identity)r.specificSkill else 0))}) {
                         TeamPortrait(id,Modifier.size(64.dp))
                         Text((if(r.identity==id)"✓ " else "")+CruiseSinners.names[id/100-101],
                             color=if(r.identity==id)C.Accent else C.Ink)
                     }
                 }
             }
+            if(r.family==SmartFamily.Personal&&r.identity!=0) {
+                val ids=(book.skills.keys.filter{it/100==r.identity&&it%100>0}+r.specificSkill)
+                    .filter{it>0}.distinct().sorted()
+                if(ids.isNotEmpty()) {
+                    Text("指定招式",style=MaterialTheme.typography.titleSmall)
+                    Text("只在当前手牌出现时使用，缺牌时继续向下判断。",color=C.Muted)
+                    LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        item{FilterChip(r.specificSkill==0,{update(r.copy(specificSkill=0))},{Text("按动作")})}
+                        items(ids){id->
+                            FilterChip(r.specificSkill==id,{update(r.copy(move=SmartMove.Keep,specificSkill=id))},{
+                                Text("＃"+id%100+" "+(book.skills[id]?.label?.take(20)?:"已保存招式"))
+                            })
+                        }
+                    }
+                }
+            }
+            if(!joint) {
+            if(r.specificSkill==0) {
             val moves=SmartMove.values().filter{it!=SmartMove.Adaptive||r.family!=SmartFamily.Personal}
             ChoiceChips("优先动作",moves.map{it.title},moves.indexOf(r.move)){
                 val move=moves[it]
                 update(r.copy(move=move,color=if(move==SmartMove.Affinity&&r.color==0)7 else r.color))
             }
+            }
             ChoiceChips("集中战斗目标",SmartTarget.values().map{it.title},r.target.ordinal){
                 update(r.copy(target=SmartTarget.values()[it]))
+            }
             }
         }}
         val pool=(members.map{it.identity}+r.lineup).filter{it>0}.distinct()
@@ -210,7 +248,7 @@ private fun ruleSummary(r:SmartRule)=buildList {
             if(rabbit)ToggleOption("仅单人上场时启用",r.solo,true){update(r.copy(solo=it))}
             if(!rabbit){
             ChoiceChips("敌方行动",SmartThreat.values().map{it.title},r.threat.ordinal){update(r.copy(threat=SmartThreat.values()[it]))}
-            ToggleOption("只在单通时触发",r.solo,true){update(r.copy(solo=it))}
+            if(!joint)ToggleOption("只在单通时触发",r.solo,true){update(r.copy(solo=it))}
             CountOption("个人槽位 · 0 为全部",r.slot,0..12,true){update(r.copy(slot=it))}
             }
             RangeSlider(value=r.from.toFloat()..r.to.toFloat(),onValueChange={

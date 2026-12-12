@@ -19,6 +19,7 @@ class CruiseService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loop: Job? = null
     private var lastFrame: CruiseFrame? = null
+    private var nextSkillRefresh=0L
     private var lastWindow: JSONObject? = null
     private var userInputAt = 0L
     @Volatile private var lastNotice = ""
@@ -104,6 +105,10 @@ class CruiseService : Service() {
             end(this); stopSelf(); return@synchronized
         }
         var now = SystemClock.elapsedRealtime()
+        if(now>=nextSkillRefresh&&(nextSkillRefresh==0L||SmartBattle.enabled(state))){
+            nextSkillRefresh=now+30_000L
+            scope.launch { SmartSkillBook.refresh(filesDir.toPath().resolve("translation-cache")) }
+        }
         if (!CruiseRecovery.unfinished(state)) {
             gameBinding.update(false,observations.read(),now)
             if (state.optString("status") == "done" && completedId!=state.optString("id")) finishTask(state)

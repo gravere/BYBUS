@@ -36,6 +36,7 @@ internal enum class SmartFamily(val title:String,val tip:String) {
     Reload("拇指 · 装填","默尔索没有强化弹药和三技能时装填"),
     Rescue("黑派 · 援护","队友受击且自身没有援护时反击"),
     Shift("红派 · 变身","优先使用变身和强化技能"),
+    Allies("队伍 · 协同选招","比较队友联携、阵营共鸣和同一目标上的状态接力，优先保住关键拼点"),
     Clash("通用 · 拼点与输出","逐轮估算拼点胜率，空闲时按目标抗性和手牌估算伤害"),
     Color("通用 · 罪孽","全队可选槽位达标时优先使用指定罪孽"),
     Power("通用 · 威力","用当前理智与硬币数估计基础威力")
@@ -52,9 +53,13 @@ internal data class SmartRule(
     val family:SmartFamily=SmartFamily.Personal,val enabled:Boolean=true,val threshold:Int=0,
     val limit:Int=1,val release:Boolean=false,val threat:SmartThreat=SmartThreat.Any,
     val lineup:List<Int> = emptyList(),val atLeast:Int=0,val cover:Boolean=true,
-    val venue:SmartVenue=SmartVenue.Any,val soloBurst:Boolean=true
+    val venue:SmartVenue=SmartVenue.Any,val soloBurst:Boolean=true,
+    val offices:Boolean=true,val houses:Boolean=true,val resonance:Boolean=true,val relay:Boolean=true,
+    val specificSkill:Int=0
 ) {
     init {
+        require(specificSkill==0||(family==SmartFamily.Personal&&identity!=0&&specificSkill/100==identity&&
+            specificSkill%100>0&&move==SmartMove.Keep))
         require(lineup.size<=12&&lineup.distinct().size==lineup.size)
         require(lineup.all{CruiseSinners.index(it)!=null&&it%100>0})
         require(if(lineup.isEmpty())atLeast==0 else atLeast in 1..lineup.distinctBy{it/100}.size)
@@ -70,6 +75,10 @@ internal data class SmartRule(
     fun appliesTo(deployed:Set<Int>)=atLeast==0||lineup.filter{it in deployed}.distinctBy{it/100}.size>=atLeast
     fun json()=JSONObject().apply {
         if(lineup.isNotEmpty()){put("lineup",JSONArray(lineup));put("atLeast",atLeast)}
+        if(specificSkill>0)put("specificSkill",specificSkill)
+        if(family==SmartFamily.Allies){
+            put("offices",offices);put("houses",houses);put("resonance",resonance);put("relay",relay)
+        }
         put("venue",venue.name);put("soloBurst",soloBurst)
         put("cover",cover);put("family",family.name);put("enabled",enabled);put("threshold",threshold)
         put("limit",limit);put("release",release);put("threat",threat.name)
@@ -91,7 +100,8 @@ internal data class SmartRule(
                 require(ids.length() in 1..12)
                 List(ids.length()){ids.getInt(it)}
             } else emptyList(),o.optInt("atLeast"),o.optBoolean("cover",true),
-            SmartVenue.valueOf(o.optString("venue","Any")),o.optBoolean("soloBurst",true))
+            SmartVenue.valueOf(o.optString("venue","Any")),o.optBoolean("soloBurst",true),
+            o.optBoolean("offices",true),o.optBoolean("houses",true),o.optBoolean("resonance",true),o.optBoolean("relay",true),o.optInt("specificSkill"))
     }
 }
 
@@ -99,7 +109,7 @@ internal val standardRules:List<SmartRule> by lazy {
     SmartFamily.values().filter{it!=SmartFamily.Personal}.map{family->
         val r=SmartRule(family=family,move=SmartMove.Adaptive)
         when(family) {
-            SmartFamily.Response->r.copy(threshold=65)
+            SmartFamily.Response,SmartFamily.Allies->r.copy(threshold=65)
             SmartFamily.Rabbit->r.copy(to=2,limit=2)
             SmartFamily.Shield->r.copy(identity=11115,hpAtMost=70)
             SmartFamily.Middle->r.copy(threshold=6,limit=2)
@@ -162,10 +172,15 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
             }.toMutableList()
             // Rebase a complete, previously tuned policy. Do not turn a custom
             // subset into the default policy, or displace the user's first rules.
-            val old=standardRules.filterNot{it.family==SmartFamily.Response}.map{it.family}.toSet()
-            if(parsed.size<64&&parsed.map{it.family}.filterNot{it==SmartFamily.Personal}.toSet()==old){
-                parsed.add(parsed.indexOfFirst{it.family!=SmartFamily.Personal},
-                    standardRules.single{it.family==SmartFamily.Response})
+            val present=parsed.map{it.family}.filterNot{it==SmartFamily.Personal}.toMutableSet()
+            val legacy=standardRules.map{it.family}.toSet()-SmartFamily.Allies-SmartFamily.Response
+            if(present.containsAll(legacy)) {
+                if(parsed.size<64&&present.add(SmartFamily.Response))
+                    parsed.add(parsed.indexOfFirst{it.family!=SmartFamily.Personal},
+                        standardRules.single{it.family==SmartFamily.Response})
+                if(parsed.size<64&&present.add(SmartFamily.Allies))
+                    parsed.add(parsed.indexOfFirst{it.family==SmartFamily.Clash},
+                        standardRules.single{it.family==SmartFamily.Allies})
             }
             return SmartPolicy(o.optBoolean("enabled"),parsed)
         }

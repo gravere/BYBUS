@@ -99,7 +99,7 @@ internal object SmartBattle {
         val visual=if(located.size==raw.size&&located.distinctBy{it.first}.size==raw.size)
             located.sortedBy{it.first}.map{it.second} else null
         val held=reserved(s,f,b)
-        val moves=SmartPlanner.plan(b,p,visual).filterNot{it.action in held}
+        val moves=SmartPlanner.plan(b,p,visual,held).filterNot{it.action in held}
         val slots=(visual?:raw).associateBy{it.optInt("action")}
         val plan=JSONArray()
         val desired=moves.associateBy{it.action}
@@ -133,7 +133,14 @@ internal object SmartBattle {
             " duel="+enemies.count{it.has("duel")}+" mutual="+enemies.count{it.optBoolean("clashing")}+
             " green="+enemies.count(CruiseSmartClash::green)+" red="+enemies.count(CruiseSmartClash::red)+
             " resist="+samples.count{it.has("physicalResist")}+" aid="+moves.count{it.cover}
-        runCatching{android.util.Log.i("BybusCruise","Helm read "+received)}
+        val book=SmartSkillBook.current
+        val hints=cards.map{it.optInt("skill")}.filter{it in 1010101..1129999}
+            .filter{book.skills[it]?.unknown==true||SmartSkillBook.newer(it/100)&&!book.skills.containsKey(it)}
+            .distinct().take(8)
+        runCatching{com.example.limbuszhcn.PersistentDiagnosticLog.info("BybusCruise",
+            "Helm read "+received+" book="+book.skills.size+
+                " joint="+moves.count{it.source==SmartFamily.Allies.title}+
+                " unmodeled="+hints.joinToString(","))}
         return JSONObject().put("scope",scope(f,b)).put("links",links).put("moves",plan).put("observation",received).put("at",0)
             .also{s.put(KEY,it)}
     }
@@ -366,7 +373,7 @@ internal object SmartBattle {
                 " cards="+slots.sumOf{rows(it,"hand").size}+" planned="+moves.length()+
                 " confirmed="+verified+" skipped="+(moves.length()-verified)+" repaired="+hand.optBoolean("repaired")
             s.put("smartEvidence",note)
-            runCatching{android.util.Log.i("BybusCruise","SmartP "+note)}
+            runCatching{com.example.limbuszhcn.PersistentDiagnosticLog.info("BybusCruise","SmartP "+note)}
         }
         return pass
     }

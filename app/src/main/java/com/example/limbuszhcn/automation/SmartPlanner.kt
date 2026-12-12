@@ -80,7 +80,8 @@ internal object SmartPlanner {
         }
         return e?.optInt("action")?:0
     }
-    fun plan(b:JSONObject,p:SmartPolicy,visibleOrder:List<JSONObject>?=null):List<Pick> {
+    @JvmOverloads
+    fun plan(b:JSONObject,p:SmartPolicy,visibleOrder:List<JSONObject>?=null,held:Set<Int> = emptySet()):List<Pick> {
         val all=visibleOrder?:activeSlots(b)
         if(!p.enabled||!b.optBoolean("tactics")||!b.optBoolean("turnKnown")||!b.optBoolean("defenseComplete")||
             all.isEmpty()||all.size!=b.optInt("slotCount")||all.any{it.optInt("action")==0}||
@@ -116,7 +117,10 @@ internal object SmartPlanner {
             SmartEncounter.cover(all,enemies,eligible,response.value.threshold)
         }else emptyMap()
         val slotCount=mutableMapOf<Int,Int>()
-        return order.mapIndexedNotNull { _,row->
+        val catalog=SmartSkillBook.current
+        val joint=rules.firstOrNull{it.value.family==SmartFamily.Allies}?.value
+        val free=mutableSetOf<Int>()
+        val planned=order.mapIndexedNotNull { _,row->
             val id=row.optInt("identity")
             val action=row.optInt("action")
             val ordinal=(slotCount[row.optInt("unit")]?:0)+1
@@ -127,6 +131,10 @@ internal object SmartPlanner {
             val picked=hand.firstOrNull{it.optInt("id")==row.optInt("picked")}
             if(row.optInt("picked")!=0&&picked==null)return@mapIndexedNotNull null // locked, E.G.O or stale
             if(picked!=null&&CruiseSmartClash.forbidden(picked))return@mapIndexedNotNull null
+            val unknown=hand.any{card->
+                val trait=catalog.skills[card.optInt("skill")]
+                (trait==null&&card.optInt("skill")/100==id&&SmartSkillBook.newer(id))||trait?.unknown==true
+            }
             val sp=row.optInt("sanity")
             val threat=rows(row.optJSONArray("threats")).firstOrNull{it.optInt("action")==row.optInt("targetAction")}
             val clashes by lazy(LazyThreadSafetyMode.NONE) {
@@ -138,6 +146,7 @@ internal object SmartPlanner {
             val echo=enemies.firstOrNull{has(it,"SojiRyoshuEchoFuture")}?.optInt("action")?:0
             for((n,r) in rules) {
                 if(!matches(r,row,b,ordinal,one,all))continue
+                if(unknown&&r.family!=SmartFamily.Personal&&r.family!=SmartFamily.Response)continue
                 var guard=false
                 var choice:JSONObject?=null
                 var preferred=0
@@ -149,6 +158,12 @@ internal object SmartPlanner {
                     preferred=answer.target
                 } else when(r.family) {
                     SmartFamily.Response,SmartFamily.Personal,SmartFamily.Color,SmartFamily.Power->Unit
+                    SmartFamily.Allies->{
+                        // Only actions left by higher-priority rules may participate in
+                        // a swap. The later individual rules supply the comparison hand.
+                        if(action !in held)free+=action
+                        continue
+                    }
                     SmartFamily.Rabbit->continue // evaluated before the E.G.O selector
                     SmartFamily.Shield->{
                         if(all.any{it.optInt("identity")==id&&it.optBoolean("equipped")}||
@@ -192,7 +207,9 @@ internal object SmartPlanner {
                             all.none{it.optInt("unit")!=row.optInt("unit")&&it.optInt("incoming")>0})continue
                         guard=true
                     }
-                    SmartFamily.Shift->choice=hand.firstOrNull{it.optInt("skill") in 1101610..1101611}?:continue
+                    SmartFamily.Shift->choice=hand.firstOrNull{
+                        it.optInt("skill") in 1101610..1101611&&SmartAllies.safeCost(it.optInt("skill"),row,all)
+                    }?:continue
                     SmartFamily.Index->{
                         val mark=hand.singleOrNull{it.optBoolean("ordered")}
                         if(mark==null&&id !in setOf(10115,10214,10314))continue
@@ -235,15 +252,19 @@ internal object SmartPlanner {
                     return@mapIndexedNotNull base.copy(guard=true,source=why,target=t)
                 val c=when(r.move) {
                     SmartMove.Adaptive,SmartMove.Response->choice
-                    SmartMove.Keep->picked
+                    SmartMove.Keep->if(r.specificSkill==0)picked else hand.singleOrNull{it.optInt("skill")==r.specificSkill}
                     SmartMove.Clash->bestClash?.first
                     else->best(hand,r.move,r.color,sp)
                 }?:continue
                 if(CruiseSmartClash.forbidden(c))continue
+                if(r.family!=SmartFamily.Personal&&c!==picked&&c.optInt("skill")/100==id&&
+                    !SmartAllies.safeCost(c.optInt("skill"),row,all))continue
                 if(c===picked&&(t==0||t==row.optInt("targetAction")))return@mapIndexedNotNull null
                 return@mapIndexedNotNull base.copy(skill=c.getInt("skill"),target=t,source=why,control=c.getInt("id"),cover=cover)
             }
             null
         }
+        return if(joint==null||free.isEmpty()||one)planned
+            else SmartAllies.coordinate(order,planned,free,held,joint)
     }
 }
