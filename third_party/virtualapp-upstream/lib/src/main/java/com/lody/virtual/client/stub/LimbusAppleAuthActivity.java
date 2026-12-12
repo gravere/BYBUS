@@ -35,7 +35,8 @@ import com.lody.virtual.helper.compat.LimbusAppleNavigation;
 public final class LimbusAppleAuthActivity extends Activity {
     private WebView browser;
     private TextView status, slowStatus;
-    private Button componentSettings;
+    private Button componentSettings, retry;
+    private LimbusAppleFirstLoad firstLoad;
     private PackageInfo providerBefore;
     private boolean pageCommitted;
     private String event, initialHost;
@@ -58,6 +59,7 @@ public final class LimbusAppleAuthActivity extends Activity {
         scriptFailures = saved == null ? 0 : saved.getInt("scriptFailures",0) & 3;
         if (delivered) { finish(); return; }
         pageFeedback = new LimbusApplePageFeedback(saved == null ? null : saved.getString("pageFailure"));
+        firstLoad = new LimbusAppleFirstLoad(SystemClock.elapsedRealtime(),saved!=null);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.rgb(248, 248, 242));
@@ -84,6 +86,10 @@ public final class LimbusAppleAuthActivity extends Activity {
         slowStatus.setPadding(dp(16),dp(8),dp(16),dp(8));
         slowStatus.setVisibility(View.GONE);
         root.addView(slowStatus);
+        retry=new Button(this);
+        retry.setText("重新打开登录页");
+        retry.setVisibility(View.GONE);
+        root.addView(retry);
         componentSettings = new Button(this);
         componentSettings.setText("查看网页组件设置");
         componentSettings.setVisibility(View.GONE);
@@ -91,10 +97,32 @@ public final class LimbusAppleAuthActivity extends Activity {
         root.addView(componentSettings);
         ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100); root.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
+        retry.setOnClickListener(v -> {
+            retry.setVisibility(View.GONE);
+            if (!visible || delivered || isFinishing() || !event.equals(LimbusAppleAuthPolicy.event(url))
+                    || !firstLoad.consume(SystemClock.elapsedRealtime())) {
+                status.setText("请返回游戏重新发起登录");
+                return;
+            }
+            disposeBrowser(root);
+            pageFeedback=new LimbusApplePageFeedback(null);
+            navigation=new LimbusAppleNavigation(initialHost);
+            scriptFailures=0;
+            status.setText("Apple 账号登录");
+            slowStatus.setVisibility(View.GONE);
+            componentSettings.setVisibility(View.GONE);
+            progress.setProgress(0);
+            progress.setVisibility(View.VISIBLE);
+            openWindow(root,progress,url,null);
+        });
+        setContentView(root);
+        openWindow(root,progress,url,saved);
+    }
+
+    private void openWindow(LinearLayout root,ProgressBar progress,String url,Bundle saved) {
         LimbusApplePageFeedback.Entry entry = pageFeedback.entry(saved != null);
         if (entry == LimbusApplePageFeedback.Entry.RETURN_ONLY) {
             progress.setVisibility(View.GONE);
-            setContentView(root);
             updateComponentRecovery();
             return;
         }
@@ -110,13 +138,12 @@ public final class LimbusAppleAuthActivity extends Activity {
             ContainerRuntimeEvent.APPLE_WEBVIEW_SETUP_FAILED.record(
                     LimbusAppleWebViewDiagnostics.failureCode(setupStage, unavailable));
             disposeBrowser(root);
+            firstLoad.failedBeforeConnection();
             pageFailed(LimbusApplePageFeedback.Failure.WEB_COMPONENT);
             progress.setVisibility(View.GONE);
-            setContentView(root);
             return;
         }
         root.addView(browser, new LinearLayout.LayoutParams(-1, 0, 1));
-        setContentView(root);
         android.util.Log.i("LimbusVA", "Apple OAuth window ready");
         ContainerRuntimeEvent.APPLE_WINDOW_OPENED.record(0);
         if (entry == LimbusApplePageFeedback.Entry.FRESH) {
@@ -149,6 +176,9 @@ public final class LimbusAppleAuthActivity extends Activity {
     }
 
     private void configureBrowser(LinearLayout root, ProgressBar progress) {
+        final WebView owner=browser;
+        final LimbusAppleNavigation sessionNavigation=navigation;
+        final String firstUrl=getIntent().getDataString();
         WebSettings settings = browser.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -163,10 +193,11 @@ public final class LimbusAppleAuthActivity extends Activity {
         settings.setSupportMultipleWindows(false);
         browser.setWebChromeClient(new WebChromeClient() {
             @Override public void onProgressChanged(WebView view, int value) {
+                if (view!=browser) return;
                 progress.setProgress(value); progress.setVisibility(value == 100 ? View.INVISIBLE : View.VISIBLE);
             }
             @Override public boolean onConsoleMessage(android.webkit.ConsoleMessage message) {
-                if(delivered||message==null||message.messageLevel()!=android.webkit.ConsoleMessage.MessageLevel.ERROR)return true;
+                if(owner!=browser||delivered||message==null||message.messageLevel()!=android.webkit.ConsoleMessage.MessageLevel.ERROR)return true;
                 int code=LimbusAppleWebViewDiagnostics.scriptFailure(message.message());
                 if(code!=0&&(scriptFailures&code)==0) {
                     scriptFailures|=code;
@@ -180,7 +211,11 @@ public final class LimbusAppleAuthActivity extends Activity {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 // shouldOverrideUrlLoading is not called for POST. Record only the top-frame
                 // URL's allowlisted origin/path, never headers, cookies, payload or query values.
-                if (request.isForMainFrame()) navigation.requested(request.getUrl().toString());
+                if (request.isForMainFrame()) {
+                    String target=request.getUrl().toString();
+                    if (!"GET".equals(request.getMethod()) || !firstUrl.equals(target)) firstLoad.block();
+                    sessionNavigation.requested(target);
+                }
                 return null;
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -188,31 +223,40 @@ public final class LimbusAppleAuthActivity extends Activity {
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, String target) { return navigate(view, target); }
             @Override public void onPageFinished(WebView view, String target) {
+                if (view!=browser) return;
                 com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_PAGE_FINISHED.record(0);
                 // A finish can be an error page. It does not certify the page or the login.
             }
             @Override public void onPageCommitVisible(WebView view, String target) {
                 if (view != browser || delivered || !pageFeedback.canShowPageHost()
                         || !LimbusAppleAuthPolicy.navigation(target, initialHost)) return;
+                firstLoad.block();
                 pageCommitted = true;
                 ContainerRuntimeEvent.APPLE_PAGE_COMMITTED.record(0);
                 finishLoadFeedback();
                 updateComponentRecovery();
             }
             @Override public void onPageStarted(WebView view, String target, android.graphics.Bitmap icon) {
+                if (view!=browser) return;
+                if (!firstUrl.equals(target)) firstLoad.block();
                 com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_PAGE_STARTED.record(0);
                 pageCommitted = false;
                 navigation.requested(target);
                 if (!delivered && pageFeedback.canShowPageHost()) beginLoadFeedback();
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) {
+                if (view==browser && request.isForMainFrame()) {
+                    if ("GET".equals(request.getMethod()) && firstUrl.equals(request.getUrl().toString())
+                            && (error.getErrorCode()==ERROR_HOST_LOOKUP || error.getErrorCode()==ERROR_CONNECT))
+                        firstLoad.failedBeforeConnection();
+                    else firstLoad.block();
                     com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_PAGE_FAILED.record(error.getErrorCode());
                     pageFailed(LimbusApplePageFeedback.Failure.PAGE_LOAD);
                 }
             }
             @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, android.webkit.WebResourceResponse response) {
-                if (request.isForMainFrame()) {
+                if (view==browser && request.isForMainFrame()) {
+                    firstLoad.block();
                     com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_PAGE_FAILED.record(response.getStatusCode());
                     pageFailed(LimbusApplePageFeedback.Failure.HTTP);
                 }
@@ -220,6 +264,7 @@ public final class LimbusAppleAuthActivity extends Activity {
             @Override public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
                 ContainerRuntimeEvent.APPLE_RENDERER_EXITED.record(detail.didCrash() ? 1 : 0);
                 if (view == browser) {
+                    firstLoad.block();
                     disposeBrowser(root);
                     progress.setVisibility(View.GONE);
                     pageFailed(LimbusApplePageFeedback.Failure.RENDERER);
@@ -230,6 +275,7 @@ public final class LimbusAppleAuthActivity extends Activity {
                     android.net.http.SslError error) {
                 // Retain Android's reject-by-default behavior. Do not log certificates or URLs.
                 handler.cancel();
+                if (view==browser) firstLoad.block();
                 if (view == browser && error != null && error.getUrl() != null
                         && error.getUrl().equals(view.getUrl())) {
                     ContainerRuntimeEvent.APPLE_PAGE_FAILED.record(WebViewClient.ERROR_FAILED_SSL_HANDSHAKE);
@@ -261,6 +307,8 @@ public final class LimbusAppleAuthActivity extends Activity {
     private void updateComponentRecovery() {
         if (componentSettings == null || delivered) return;
         boolean failed=pageFeedback.failure()!=LimbusApplePageFeedback.Failure.NONE;
+        boolean canRetry=failed && firstLoad.available(SystemClock.elapsedRealtime());
+        retry.setVisibility(canRetry ? View.VISIBLE : View.GONE);
         if(!failed&&scriptFailures==0)return;
         componentSettings.setVisibility(View.VISIBLE);
         showPageFailure();
@@ -270,6 +318,10 @@ public final class LimbusAppleAuthActivity extends Activity {
         slowStatus.setText((scriptFailures!=0?"页面脚本未能正常运行。":"")+
                 "当前网页组件："+version+"。可检查组件更新，再返回游戏重新发起登录；这不会退出游戏账号。");
         slowStatus.setVisibility(View.VISIBLE);
+        if (canRetry) {
+            status.setText("登录页未能打开");
+            slowStatus.setText("请检查网络或网页组件，然后重新打开登录页。");
+        }
     }
 
     private void showComponentSettings() {
@@ -296,7 +348,8 @@ public final class LimbusAppleAuthActivity extends Activity {
     }
 
     private boolean navigate(WebView view, String url) {
-        if (delivered) return true;
+        if (view!=browser || delivered || url==null) return true;
+        firstLoad.block();
         if (url.startsWith("intent:") || url.startsWith("genericidp:")) {
             // Only the official Firebase handler may deliver a result to this bound session.
             String current = view.getUrl();

@@ -322,6 +322,9 @@ public final class VirtualCore {
             //////////////////////////////
 
             detectProcessType();
+            if (isVAppProcess()) {
+                com.lody.virtual.helper.compat.LimbusAppleAuthBridge.rememberWindow(unHookPackageManager, packageName);
+            }
             if (isServerProcess() || isVAppProcess()) {
                 mainThread = ActivityThread.currentActivityThread.call();
             }

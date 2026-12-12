@@ -8,6 +8,23 @@ internal object CruiseShopOcclusion {
     private const val LIMIT = 3
     private const val RESET_AFTER_MS = 30_000L
 
+    private fun visitKey(s:JSONObject) =
+        "${s.optInt("planStep")}:${s.optInt("completedInStep")}:${s.optString("shopVisit").take(48)}"
+
+    private fun sameEntry(f:CruiseFrame, entry:Int, kind:String, control:Int, path:String):Boolean {
+        if(entry==0 || control==0)return false
+        val slot=CruisePlanRunner.data(f,"Dungeon.Shop.MirrorDungeonShopItemSlot").singleOrNull {
+            it.optInt("instance")==entry && it.optString("kind")==kind && !it.optBoolean("sold")
+        }?:return false
+        val button=CruisePlanRunner.button(f,slot,"select")?:return false
+        return button.id==control && button.path==path
+    }
+
+    fun hasRecovery(s:JSONObject,p:JSONObject):Boolean {
+        val record=s.optJSONObject(KEY)?:return false
+        return record.optString("id")==p.optString("id") && record.has("blockedService")
+    }
+
     /** Close only a known leftover management panel, never a payment confirmation
      * or a panel that owns the saved transaction. The touch still needs a fresh raycast. */
     internal fun coveringPanel(frame:CruiseFrame, tx:JSONObject?, evidence:JSONObject?):JSONObject? {
@@ -39,7 +56,15 @@ internal object CruiseShopOcclusion {
         if(rejected.optInt("pid")!=frame.pid || rejected.optLong("displayEpoch")!=frame.raw.optLong("displayEpoch") ||
             now-rejected.optLong("at") !in 0..15_000 || frame.raw.optBoolean("displayTransition") ||
             frame.raw.optBoolean("touchActive"))return null
-        val panel=coveringPanel(frame,state.optJSONObject("shopTransaction"),rejected.optJSONObject("evidence"))?:return null
+        if(state.has("shopTransaction") || state.has("pending") || frame.raw.optBoolean("truncated") ||
+            frame.raw.optJSONObject("battle")?.optBoolean("active")==true || !CruiseShop.present(frame) ||
+            rejected.optString("visit")!=visitKey(state) || frame.generation<rejected.optLong("generation") ||
+            (frame.raw.optJSONObject("lastUserInput")?.optLong("at")?:0)>rejected.optLong("createdAt"))return null
+        val kind=rejected.optString("blockedService")
+        if(!sameEntry(frame,rejected.optInt("entry"),kind,rejected.optInt("control"),rejected.optString("path")))return null
+        val target=JSONObject().put("phase","enter").put("kind",kind)
+        val panel=coveringPanel(frame,target,rejected.optJSONObject("evidence"))?:return null
+        if(panel.optInt("hitOwner")!=rejected.optInt("owner"))return null
         val visit="${frame.pid}:${frame.raw.optLong("displayEpoch")}:${rejected.optString("visit")}:${panel.optInt("hitOwner")}"
         val previous=state.optJSONObject("shopOcclusionClose")
         val attempts=if(previous?.optString("visit")==visit)previous.optInt("attempts") else 0
@@ -72,7 +97,7 @@ internal object CruiseShopOcclusion {
             path.isBlank() || path.length > 2048 || !CruiseShop.present(frame) ||
             frame.raw.optJSONObject("battle")?.optBoolean("active") == true) return false
 
-        val visit = "${state.optInt("planStep")}:${state.optInt("completedInStep")}:${state.optString("shopVisit").take(48)}"
+        val visit = visitKey(state)
         val previous = state.optJSONObject(KEY)
         if (previous?.optString("id") == id) return false
         val same = previous != null && previous.optString("path") == path &&
@@ -84,6 +109,16 @@ internal object CruiseShopOcclusion {
             .put("pid",frame.pid).put("displayEpoch",display).put("generation",generation).put("at",now)
             .put("attempts",count.coerceAtMost(LIMIT))
         receipt.optJSONObject("occlusionEvidence")?.let { record.put("evidence",it) }
+        // settle() drops unsubmitted entries. Keep only the verified route, never replay a transaction.
+        val tx=state.optJSONObject("shopTransaction")
+        if(pending.optString("purpose")=="plan_navigate" && tx?.optString("phase")=="enter" &&
+            sameEntry(frame,tx.optInt("entry"),tx.optString("kind"),pending.optInt("control"),path)) {
+            coveringPanel(frame,tx,record.optJSONObject("evidence"))?.let { panel ->
+                record.put("blockedService",tx.getString("kind")).put("entry",tx.getInt("entry"))
+                    .put("control",pending.getInt("control")).put("owner",panel.getInt("hitOwner"))
+                    .put("createdAt",pending.optLong("createdAt"))
+            }
+        }
         state.put(KEY,record)
         if (count < LIMIT) return false
         // The raycast rejected DOWN. Preserve spend/receipt journals for ordinary resumption.

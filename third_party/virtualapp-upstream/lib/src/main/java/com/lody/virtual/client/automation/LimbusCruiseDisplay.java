@@ -68,7 +68,8 @@ final class LimbusCruiseDisplay {
         if(status.equals("idle"))status="ready";
     }
     static void leaving(Activity a) {
-        if(!armed(a)||background||transitioning())return;
+        if(!armed(a))return;
+        if(background||transitioning()){if(!audioMuteRequested)mute(true);return;}
         mute(true);
         handoffUntil=SystemClock.elapsedRealtime()+6500;status="preparing";
         MAIN.postDelayed(()->enter(a),200);
@@ -224,7 +225,7 @@ final class LimbusCruiseDisplay {
     }
     /** Resume arrives before focus and may be followed by a modal or another task. */
     static void foregroundFocused(Activity a) {
-        if(a!=null && !a.isDestroyed() && LimbusCruiseLifecycle.foregroundAudio(a.hasWindowFocus(),guestWindow,background,resumedPlayer.get()==a)
+        if(a!=null && !a.isDestroyed() && !transitioning() && LimbusCruiseLifecycle.foregroundAudio(a.hasWindowFocus(),guestWindow,background,resumedPlayer.get()==a)
                 && audioMuteRequested) mute(false);
     }
     static void paused(Activity a) { if(a!=null&&resumedPlayer.get()==a)resumedPlayer.clear(); }
@@ -242,7 +243,7 @@ final class LimbusCruiseDisplay {
                 if(pause!=null)try{pause.invoke(player);}catch(Exception ignored){}
                 if(unity.getParent() instanceof ViewGroup)((ViewGroup)unity.getParent()).removeView(unity);
                 originalParent.addView(unity,Math.min(originalIndex,originalParent.getChildCount()),originalLayout);epoch++;
-                if(a!=null&&!a.isDestroyed()&&(foreground||a.hasWindowFocus())){resume.invoke(player);focus.invoke(player,a.hasWindowFocus());}
+                if(a!=null&&!a.isDestroyed()&&resumedPlayer.get()==a&&(foreground||a.hasWindowFocus())){resume.invoke(player);focus.invoke(player,a.hasWindowFocus());}
             }
         }catch(Exception e){Log.w("BybusCruise","Restore Unity view failed: "+e.getClass().getSimpleName());}
         finally {

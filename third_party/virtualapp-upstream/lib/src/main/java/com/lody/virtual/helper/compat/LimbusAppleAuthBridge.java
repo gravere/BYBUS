@@ -2,6 +2,8 @@ package com.lody.virtual.helper.compat;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import com.lody.virtual.client.core.VirtualCore;
@@ -11,7 +13,21 @@ import java.lang.ref.WeakReference;
 public final class LimbusAppleAuthBridge {
     public static final String WINDOW = "com.lody.virtual.client.stub.LimbusAppleAuthActivity";
     private static volatile WeakReference<Activity> pending = new WeakReference<>(null);
+    private static volatile ActivityInfo hostWindow;
     private LimbusAppleAuthBridge() {}
+
+    // Resolve the real, private host declaration while PackageManager still sees
+    // the host. Firebase probes ACTION_VIEW without any URL before launching.
+    public static void rememberWindow(PackageManager pm, String host) {
+        try {
+            ActivityInfo info=pm.getActivityInfo(new android.content.ComponentName(host,WINDOW),0);
+            if (info != null && info.enabled && !info.exported && WINDOW.equals(info.name)
+                    && host.equals(info.packageName) && info.applicationInfo != null && info.applicationInfo.enabled
+                    && info.applicationInfo.uid == android.os.Process.myUid()) hostWindow=new ActivityInfo(info);
+        } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
+            // A later probe may still resolve it. Do not fail guest startup.
+        }
+    }
 
     public static String forLog(Intent intent) {
         if (intent == null) return "null";
@@ -23,17 +39,18 @@ public final class LimbusAppleAuthBridge {
     }
 
     public static void created(Activity activity) {
+        if (!LimbusAppleAuthPolicy.ACTIVITY.equals(activity.getClass().getName())) return;
+        pending = new WeakReference<>(null);
         Intent intent = activity.getIntent();
-        if (LimbusAppleAuthPolicy.ACTIVITY.equals(activity.getClass().getName())) {
-            boolean guest = LimbusAppleAuthPolicy.GAME.equals(activity.getPackageName());
-            boolean apple = intent != null && "apple.com".equals(intent.getStringExtra("com.google.firebase.auth.KEY_PROVIDER_ID"));
-            ContainerRuntimeEvent.APPLE_SDK_CREATED.record((guest ? 1 : 0) | (apple ? 2 : 0));
-        }
-        if (LimbusAppleAuthPolicy.ACTIVITY.equals(activity.getClass().getName()) &&
-                LimbusAppleAuthPolicy.GAME.equals(activity.getPackageName()) && intent != null &&
-                "apple.com".equals(intent.getStringExtra("com.google.firebase.auth.KEY_PROVIDER_ID"))) {
-            pending = new WeakReference<>(activity);
-        }
+        boolean guest = LimbusAppleAuthPolicy.GAME.equals(activity.getPackageName());
+        boolean apple = intent != null && "apple.com".equals(intent.getStringExtra("com.google.firebase.auth.KEY_PROVIDER_ID"));
+        ContainerRuntimeEvent.APPLE_SDK_CREATED.record((guest ? 1 : 0) | (apple ? 2 : 0));
+        if (guest && apple) pending = new WeakReference<>(activity);
+    }
+
+    public static void beforeResume(Activity activity) {
+        if (LimbusAppleAuthPolicy.ACTIVITY.equals(activity.getClass().getName()) && pending.get()!=activity)
+            created(activity);
     }
 
     public static boolean active() {
@@ -45,13 +62,21 @@ public final class LimbusAppleAuthBridge {
         if (!active() || intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) ||
                 intent.getData() != null || intent.getType() != null || intent.getComponent() != null ||
                 intent.getPackage() != null || intent.getSelector() != null) return null;
-        ContainerRuntimeEvent.APPLE_BROWSER_PROBE.record(0);
-        try {
-            ResolveInfo result = new ResolveInfo();
-            result.activityInfo = VirtualCore.get().getUnHookPackageManager().getActivityInfo(
-                    new android.content.ComponentName(VirtualCore.get().getHostPkg(), WINDOW), 0);
-            return result;
-        } catch (Exception ignored) { ContainerRuntimeEvent.APPLE_BROWSER_PROBE.record(-1); return null; }
+        String host=VirtualCore.get().getHostPkg();
+        ActivityInfo info=hostWindow;
+        boolean cached=info!=null;
+        if (!cached) {
+            rememberWindow(VirtualCore.get().getUnHookPackageManager(),host);
+            info=hostWindow;
+        }
+        if (info==null || !info.packageName.equals(host)) {
+            ContainerRuntimeEvent.APPLE_BROWSER_PROBE.record(-1);
+            return null;
+        }
+        ContainerRuntimeEvent.APPLE_BROWSER_PROBE.record(cached?1:0);
+        ResolveInfo result=new ResolveInfo();
+        result.activityInfo=new ActivityInfo(info);
+        return result;
     }
 
     public static void requested(String caller, Intent intent) {

@@ -4,6 +4,7 @@
 #include "LimbusCodeIntegrityCompat.h"
 #include "LimbusManagedState.h"
 #include "LimbusCaptureBudget.h"
+#include "LimbusCruiseOutputs.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -24,10 +25,13 @@ using Clock = std::chrono::steady_clock;
 int64_t millis() { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count(); }
 std::atomic<bool> available{false};
 std::atomic<bool> background_muted{false};
-bool audio_owned=false,audio_previous=false;
-bool audio_known=false,audio_current=false;
+CruiseMixer<bool> fmod_mixer;
+CruiseMixer<float> unity_mixer;
+bool last_mute_request=false;
+int background_frame_limit=0;
 int64_t audio_checked=0;
 Method audio_get=nullptr,audio_set=nullptr;
+Method volume_get=nullptr,volume_set=nullptr;
 std::atomic<int64_t> lease_until{0};
 std::atomic<int32_t> requested_target{0};
 std::atomic<int64_t> input_until{0};
@@ -608,7 +612,9 @@ void capture() {
     std::ostringstream json;
     json<<"{\"schema\":1,\"status\":\"observing\",\"pid\":"<<getpid()
         <<",\"audioMuteAvailable\":"<<(audio_get&&audio_set?"true":"false")
-        <<",\"audioMuteKnown\":"<<(audio_known?"true":"false")<<",\"audioMuted\":"<<(audio_current?"true":"false")
+        <<",\"audioMuteKnown\":"<<(fmod_mixer.known?"true":"false")<<",\"audioMuted\":"<<(fmod_mixer.muted?"true":"false")
+        <<",\"unityAudioKnown\":"<<(unity_mixer.known?"true":"false")<<",\"unityAudioMuted\":"<<(unity_mixer.muted?"true":"false")
+        <<",\"backgroundFrameLimit\":"<<background_frame_limit
         <<",\"generation\":"<<++generation<<",\"capturedMs\":"<<started
         <<",\"width\":"<<width<<",\"height\":"<<height<<",\"hitTestTarget\":"<<hit_target
         <<",\"geometry\":"<<geometry_capabilities()<<",\"controls\":[";
@@ -1053,16 +1059,20 @@ int fps_owned=0;
 int32_t fps_previous=-1;
 int64_t fps_checked=0;
 int fps_last_request=-1;
-void apply_frame_limit(int64_t now) {
-    const int request=requested_fps.load();
-    if((request==0&&fps_owned==0)||!fps_get||!fps_set)return;
-    if(request==fps_last_request&&now-fps_checked<500)return;
+void apply_frame_limit(int64_t now, bool background) {
+    const int user=requested_fps.load();
+    const int mode=background ? -2 : user;
+    if(!background)background_frame_limit=0;
+    if((mode==0&&fps_owned==0)||!fps_get||!fps_set)return;
+    if(mode==fps_last_request&&now-fps_checked<500)return;
     fps_checked=now;
-    fps_last_request=request;
+    fps_last_request=mode;
+    background_frame_limit=0;
     int32_t current=0;
     if(!api.value(fps_get,nullptr,current))return;
     // Preserve a newer game-selected target, including on the way to restore.
     if(fps_owned==0||current!=fps_owned)fps_previous=current;
+    const int request=cruise_frame_target(background,user,fps_previous);
     int32_t desired=request!=0?request:fps_previous;
     if(current!=desired) {
         void *args[]={&desired};void *error=nullptr;
@@ -1076,27 +1086,29 @@ void apply_frame_limit(int64_t now) {
         fps_owned=request;
         __android_log_print(ANDROID_LOG_INFO,"BybusFrameRate","applied requested=%d unityTarget=%d",request,current);
     }
+    if(background)background_frame_limit=current;
+}
+template<class T>
+void update_mixer(CruiseMixer<T>& mixer, Method get, Method set, bool mute, T silent) {
+    if(!get||!set)return;
+    mixer.reconcile(mute,silent,[get](T& out){return api.value(get,nullptr,out);},
+        [set](T desired){
+            void *args[]={&desired};void *error=nullptr;
+            api.invoke_boxed(set,nullptr,args,&error);
+            return !error;
+        });
 }
 void render(Method method) {
     original_render(method);
     // FMOD belongs to this game's process; Android media volume is untouched.
     const bool mute=background_muted.load();
     const int64_t now=millis();
-    apply_frame_limit(now);
-    if(audio_get&&audio_set&&(mute||audio_owned)&&(mute!=audio_owned||now-audio_checked>=500)) {
+    apply_frame_limit(now,mute);
+    if(mute!=last_mute_request||((mute||fmod_mixer.owned||unity_mixer.owned)&&now-audio_checked>=500)) {
         audio_checked=now;
-        bool current=false;
-        if(api.value(audio_get,nullptr,current)) {
-            audio_known=true;audio_current=current;
-            if(mute&&!audio_owned){audio_previous=current;audio_owned=true;}
-            bool desired=mute?true:audio_previous;
-            if(current!=desired) {
-                void *args[]={&desired};void *error=nullptr;
-                api.invoke_boxed(audio_set,nullptr,args,&error);
-                if(!error)audio_current=desired;
-                if(!error&&!mute)audio_owned=false;
-            } else if(!mute)audio_owned=false;
-        }
+        last_mute_request=mute;
+        update_mixer(fmod_mixer,audio_get,audio_set,mute,true);
+        update_mixer(unity_mixer,volume_get,volume_set,mute,0.0f);
     }
     if(!available.load()||lease_until.load()==0)return;
     if(now>lease_until.load())return;
@@ -1222,6 +1234,8 @@ void initialize(const limbus_runtime::Symbols &symbols) {
     fps_set=method("UnityEngine.Application","set_targetFrameRate","System.Int32","System.Void",true);
     audio_get=method("FMODUnity.RuntimeManager","get_IsMuted","","System.Boolean",true);
     audio_set=method("FMODUnity.RuntimeManager","MuteAllEvents","System.Boolean","System.Void",true);
+    volume_get=method("UnityEngine.AudioListener","get_volume","","System.Single",true);
+    volume_set=method("UnityEngine.AudioListener","set_volume","System.Single","System.Void",true);
     find_objects=method("UnityEngine.Object","FindObjectsOfType","System.Type,System.Boolean","UnityEngine.Object[]",true);
     find_objects_unsorted=method("UnityEngine.Object","FindObjectsByType","System.Type,UnityEngine.FindObjectsInactive,UnityEngine.FindObjectsSortMode","UnityEngine.Object[]",true);
     auto enum_literal=[](const char *type,const char *name,int32_t &value) {

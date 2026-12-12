@@ -535,6 +535,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
     public void callActivityOnResume(Activity activity) {
         applyLimbusThreadContextClassLoader(mirror.android.app.Activity.mActivityInfo.get(activity), "callActivityOnResume");
         com.lody.virtual.helper.compat.GoogleAuthDiagnostics.activity(activity, "RESUME");
+        com.lody.virtual.helper.compat.LimbusAppleAuthBridge.beforeResume(activity);
         super.callActivityOnResume(activity);
         com.lody.virtual.client.automation.LimbusGameResolution.resumed(activity);
         // Do not depend only on callbacks registered on the original guest
