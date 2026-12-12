@@ -7,6 +7,38 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CruiseBackgroundLifecycleTest {
+    private fun background(pid:Int=13)=JSONObject().put("pid",pid).put("receivedElapsed",10000L)
+        .put("privateDisplay",true)
+
+    @Test fun automaticBackgroundPauseKeepsOnlyAnExistingLeaseWithAFixedDeadline() {
+        val w=CruiseBackgroundPauseWindow()
+        assertFalse(w.keep("a",13,null,null,10000L))
+        w.arm("a",13,background(),10000L)
+        assertTrue(w.keep("a",13,parked(13,11000L),null,14000L))
+        assertTrue(w.keep("a",13,null,null,135000L))
+        w.arm("a",13,background().put("receivedElapsed",180000L),180000L)
+        assertTrue(w.keep("a",13,null,null,309999L))
+        assertFalse(w.keep("a",13,null,null,310000L))
+    }
+    @Test fun noLeaseForWrongProcessForegroundOrStalePause() {
+        for(f in listOf(null,background(14),background().put("privateDisplay",false),
+            background().put("displayTransition",true),background().put("receivedElapsed",10))) {
+            val w=CruiseBackgroundPauseWindow()
+            w.arm("a",13,f,10000L)
+            assertFalse(w.keep("a",13,null,null,15000L))
+        }
+    }
+    @Test fun pauseProtectionStopsOnUserReturnChangeStopOrDisconnect() {
+        val w=CruiseBackgroundPauseWindow()
+        w.arm("a",13,background(),10000L)
+        assertFalse(w.keep("b",13,null,null,11000L))
+        assertFalse(w.keep("",13,null,null,11000L))
+        assertFalse(w.keep("a",14,null,null,11000L))
+        assertFalse(w.keep("a",13,background(14),null,11000L))
+        assertFalse(w.keep("a",13,null,JSONObject().put("pid",13).put("observedElapsed",11000L).put("foreground",true),11000L))
+        w.reset()
+        assertFalse(w.keep("a",13,null,null,12000L))
+    }
     @Test fun resumeWithoutFocusCannotRestoreAudioOverAnotherTaskOrModal() {
         assertFalse(LimbusCruiseLifecycle.foregroundAudio(false,false,false,true))
         assertFalse(LimbusCruiseLifecycle.foregroundAudio(true,true,false,true))

@@ -32,10 +32,20 @@ internal object GameMemoryDiagnostics {
         val pendingTrim = AtomicBoolean()
         val trimLevel = AtomicInteger()
         var lastNetwork = ""
+        var lastFullSample = since
         fun sample(cause: String) {
             runCatching {
+                val now=SystemClock.elapsedRealtime()
+                // A full PSS walk of a large Unity process can consume a sizeable
+                // fraction of a background CPU interval. Retain startup and trim
+                // evidence, plus RSS and system pressure at the normal cadence.
+                val importance=ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState).importance
+                val light=cause=="periodic" && now-since>=90_000L && now-lastFullSample in 0 until 120_000L &&
+                    importance>ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+                val memory=if(light) "pid=${Process.myPid()} importance=$importance rssKb=${rssKb()} pssDeferred=true ${systemSnapshot(context)}"
+                    else snapshot(context,importance).also{lastFullSample=now}
                 PersistentDiagnosticLog.info("GameMemory",
-                    "cause=$cause ageMs=${SystemClock.elapsedRealtime() - since} ${snapshot(context)}")
+                    "cause=$cause ageMs=${now-since} $memory")
                 val network = gameNetworkSnapshot(context)
                 if (network != lastNetwork) {
                     lastNetwork = network
@@ -90,11 +100,10 @@ internal object GameMemoryDiagnostics {
         }.onFailure { faultExecutor.shutdownNow() }
     }
 
-    internal fun snapshot(context: Context): String {
+    internal fun snapshot(context: Context, importance:Int=ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState).importance): String {
         val memory = Debug.MemoryInfo()
         Debug.getMemoryInfo(memory)
         val runtime = Runtime.getRuntime()
-        val importance = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState).importance
         return "pid=${Process.myPid()} importance=$importance pssKb=${memory.totalPss} " +
             "privateDirtyKb=${memory.totalPrivateDirty} rssKb=${rssKb()} " +
             "${breakdown(memory)} " +

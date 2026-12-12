@@ -19,14 +19,26 @@ internal class CruiseProcessBinding(private val context:Context,private val writ
     private var boundAt=0L
     private var errorClass=""
     private val drain=CruiseBindingDrain()
+    private val pauseWindow=CruiseBackgroundPauseWindow()
 
-    @Synchronized fun update(active:Boolean,frame:JSONObject?,now:Long,window:JSONObject?=null) {
+    @Synchronized fun onAutomaticPause(task:String,frame:JSONObject?,now:Long) {
+        if(state=="bound" && connection!=null && binder?.isBinderAlive==true)
+            pauseWindow.arm(task,pid,frame,now)
+    }
+
+    @Synchronized fun update(active:Boolean,frame:JSONObject?,now:Long,window:JSONObject?=null,pausedTask:String="") {
         if(!active){
             if(drain.holdExisting(connection!=null,pid,frame,now)) {
                 if(state!="parking"){state="parking";publish(now)}
+            } else if(connection!=null && binder?.isBinderAlive==true &&
+                pauseWindow.keep(pausedTask,pid,frame,window,now)) {
+                // Keep only this already connected service while the player responds.
+                // No wake lock, render lease, input, rebind, or deadline renewal.
+                if(state!="awaiting_user"){state="awaiting_user";publish(now)}
             } else close()
             return
         }
+        pauseWindow.reset()
         if(drain.reset()) {
             if(binder!=null)state="bound" else if(connection!=null)state="binding"
             nextCheck=0
@@ -85,6 +97,7 @@ internal class CruiseProcessBinding(private val context:Context,private val writ
             .put("at",now).put("boundAt",boundAt).put("state",state).put("importance",importance).put("errorClass",errorClass))
     }
     private fun release() {
+        pauseWindow.reset()
         val previous=connection;connection=null;binder=null;pid=0;importance=-1
         if(previous!=null)runCatching{context.unbindService(previous)}
     }
@@ -92,6 +105,30 @@ internal class CruiseProcessBinding(private val context:Context,private val writ
         drain.reset()
         if(state=="idle"&&connection==null)return
         release();state="idle";nextCheck=0;publish(SystemClock.elapsedRealtime())
+    }
+}
+
+/** A queued user decision can outlive the short renderer shutdown. This is
+ * in-memory only and can never create or resurrect a guest process. */
+internal class CruiseBackgroundPauseWindow {
+    private var task=""
+    private var pid=0
+    private var start=0L
+
+    fun reset(){task="";pid=0;start=0L}
+    fun arm(id:String,boundPid:Int,frame:JSONObject?,now:Long) {
+        if(pid!=0 || id.isBlank() || boundPid<=0 || frame==null || frame.optInt("pid")!=boundPid ||
+            !frame.optBoolean("privateDisplay") || frame.optBoolean("displayTransition") ||
+            !frame.has("receivedElapsed") || now-frame.optLong("receivedElapsed") !in 0..5_000L)return
+        task=id;pid=boundPid;start=now
+    }
+    fun keep(id:String,boundPid:Int,frame:JSONObject?,window:JSONObject?,now:Long):Boolean {
+        if(pid==0 || boundPid!=pid || id!=task || now-start !in 0 until 300_000L)return false
+        if(frame!=null && frame.optLong("receivedElapsed",-1)>=start &&
+            (frame.optInt("pid")!=pid || frame.optBoolean("focused")))return false
+        if(window!=null && window.optLong("observedElapsed",-1)>=start &&
+            (window.optInt("pid")!=pid || window.optBoolean("foreground")))return false
+        return true
     }
 }
 

@@ -139,7 +139,7 @@ class CruiseService : Service() {
             data.write("observe.json", JSONObject().put("schema", 1).put("untilElapsed", now + 120_000)); leaseAt = now
         }
         if(!active)leaseAt=0
-        gameBinding.update(active,raw,now,lastWindow)
+        gameBinding.update(active,raw,now,lastWindow,if(status=="paused")state.optString("id") else "")
         keepAwake(active||gameBinding.parking(),now)
         val lastTouch = raw?.optJSONObject("lastUserInput")
         val touchAt = lastTouch?.optLong("at", 0) ?: 0
@@ -296,7 +296,10 @@ class CruiseService : Service() {
         val alert=CruiseAlertPolicy.observe(status,state,frame?.let(CruisePopups::networkErrorPresent),now)
         if (previousState != state.toString()) {
             if(state.optString("status")=="paused"&&status!="paused"&&
-                state.optString("label") !in setOf("已暂停","已暂停 · 你正在操作游戏"))state.put("failureReason",state.optString("label"))
+                state.optString("label") !in setOf("已暂停","已暂停 · 你正在操作游戏")) {
+                state.put("failureReason",state.optString("label"))
+                if(active)gameBinding.onAutomaticPause(state.optString("id"),raw,now)
+            }
             if(state.optString("status") in setOf("running","recovering"))state.remove("failureReason")
             state.put("updatedAt", System.currentTimeMillis()); data.write("cruise.json", state)
         }
