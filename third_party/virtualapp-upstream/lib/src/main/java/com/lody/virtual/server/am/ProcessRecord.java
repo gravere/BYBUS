@@ -3,6 +3,7 @@ package com.lody.virtual.server.am;
 import android.content.pm.ApplicationInfo;
 import android.os.Binder;
 import android.os.ConditionVariable;
+import android.os.IBinder;
 import android.os.IInterface;
 import android.os.Process;
 import android.text.TextUtils;
@@ -42,6 +43,19 @@ final class ProcessRecord extends Binder {
         this.callingVUid = callingVUid;
         this.processName = processName;
         this.is64bit = is64bit;
+    }
+
+    // Process lifecycle notifications need attached sibling membership, not
+    // Application.onCreate state. Never call back into a starting/dying client
+    // while the server is holding its process lock.
+    boolean hasLiveSibling(Iterable<ProcessRecord> records) {
+        for (ProcessRecord other : records) {
+            if (other == this || other.userId != userId || other.client == null
+                    || !info.packageName.equals(other.info.packageName)) continue;
+            IBinder binder = other.client.asBinder();
+            if (binder != null && binder.isBinderAlive()) return true;
+        }
+        return false;
     }
 
     public int getCallingVUid() {

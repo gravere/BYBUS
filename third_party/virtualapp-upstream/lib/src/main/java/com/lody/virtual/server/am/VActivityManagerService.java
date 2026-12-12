@@ -478,37 +478,31 @@ public class VActivityManagerService extends IActivityManager.Stub {
         } catch (RemoteException alreadyDead) {
             return false;
         }
-        app.client = client;
-        notifyAppProcessStatus(app, 0, true);
         try {
             app.appThread = ApplicationThreadCompat.asInterface(client.getAppThread());
-        } catch (RemoteException e) {
-            e.printStackTrace();
+        } catch (RemoteException gone) {
+            return false;
         }
+        if (!clientBinder.isBinderAlive()) return false;
+        app.client = client;
+        notifyAppProcessStatus(app, true);
         return true;
     }
 
-    //xdja
-    private void notifyAppProcessStatus(ProcessRecord app, int uid, boolean status){
-        try{
-            if(status == true) {
+    private void notifyAppProcessStatus(ProcessRecord app, boolean started) {
+        final boolean sibling;
+        synchronized (mProcessLock) {
+            sibling = app.hasLiveSibling(mPidsSelfLocked);
+        }
+        try {
+            if (started) {
                 controllerManager.get().getService().appProcessStart(app.info.packageName, app.processName, app.pid);
-                {
-                    if (!isAppRunning(app.info.packageName, uid, false)) {
-                        controllerManager.get().getService().appStart(app.info.packageName);
-                    }
-                }
-            }else {
+                if (!sibling) controllerManager.get().getService().appStart(app.info.packageName);
+            } else {
                 controllerManager.get().getService().appProcessStop(app.info.packageName, app.processName, app.pid);
-                {
-//                    controllerManager.get().getService().appStop(app.info.packageName);
-                    if (!isAppRunning(app.info.packageName, uid, false)) {
-                        controllerManager.get().getService().appStop(app.info.packageName);
-                    }
-
-                }
+                if (!sibling) controllerManager.get().getService().appStop(app.info.packageName);
             }
-        }catch (RemoteException e){
+        } catch (RemoteException e) {
             e.printStackTrace();
         }
     }
@@ -518,8 +512,8 @@ public class VActivityManagerService extends IActivityManager.Stub {
             mProcessNames.removeIfCurrent(record.processName, record.vuid, record);
             mPidsSelfLocked.removeIf(candidate -> candidate == record);
         }
-        //xdja
-        notifyAppProcessStatus(record, 0, false);
+        com.lody.virtual.helper.compat.ContainerRuntimeEvent.PROCESS_DISCONNECTED.record(record.vpid);
+        if (record.client != null) notifyAppProcessStatus(record, false);
         processDied(record);
         ActivityCounterManager.get().cleanProcess(record.pid);
         //xdja
@@ -705,6 +699,7 @@ public class VActivityManagerService extends IActivityManager.Stub {
                 com.lody.virtual.helper.compat.ContainerRuntimeEvent.PROCESS_EMPTY_REPLY.record(app.vpid);
                 return false;
             }
+            com.lody.virtual.helper.compat.ContainerRuntimeEvent.PROCESS_PROVIDER_REPLIED.record(app.vpid);
             app.pid = res.getInt("_VA_|_pid_");
             IBinder clientBinder = BundleCompat.getBinder(res, "_VA_|_client_");
             boolean attached = attachClient(app, clientBinder);
