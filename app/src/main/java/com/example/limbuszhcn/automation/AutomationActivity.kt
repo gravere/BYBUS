@@ -142,6 +142,8 @@ class AutomationActivity : ComponentActivity() {
         val selected=draft.profile
         val policy=draft.policy
         val nextPlan=draft.plan
+        // The allowance belongs to exactly this draft, not to a saved team or a shared code.
+        var settlementLimit by remember(draft) { mutableIntStateOf(0) }
         DisposableEffect(settings) {
             val listener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
                 if(CruisePresetSelection.affectsDraft(key))draft=CruisePresetSelection.load(this@AutomationActivity)
@@ -248,6 +250,20 @@ class AutomationActivity : ComponentActivity() {
         }}
         val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){ granted ->
             if(granted)beginCruise() else {plannedStart=null;error="允许通知后即可开始，暂停和结束按钮会显示在通知中。"}
+        }
+        fun launchDraft(readOnly:Boolean) {
+            if(!settings.enabled){error="请先启用巡航";return}
+            runCatching {
+                val plan=if(readOnly)CruisePlanSettings(mirror=true,hard=nextPlan.hard,battle=false).plan(selected)
+                    else nextPlan.plan(selected)
+                CruiseSettlementConsent.freeze(plan,settlementLimit,readOnly)
+            }.onSuccess {
+                plannedStart=policy to it
+                settlementLimit=0
+                if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                else beginCruise()
+            }.onFailure{error=it.message?:"无法开始巡航"}
         }
         suspend fun refresh() {
             nameCatalog=withContext(Dispatchers.IO){FormationNameCatalog.parse(runtime.read("formation-names.json")?.optJSONObject("catalog"))}
@@ -407,7 +423,9 @@ class AutomationActivity : ComponentActivity() {
                                                     .onSuccess{if(enabled)confirmPlan=true else error="请先启用巡航"}.onFailure{error=it.message}
                                             })
                                     }
-                                    cruiseTaskOptions(nextPlan,!active&&!busy,wide,dailyCatalog,{if(enabled)requestDailyRead=true else error="请先启用巡航"}) {
+                                    cruiseTaskOptions(nextPlan,!active&&!busy,wide,dailyCatalog,{if(enabled)requestDailyRead=true else error="请先启用巡航"},
+                                        settlementLimit,{settlementLimit=it},{launchDraft(true)},
+                                        profiles.firstOrNull{it.id==selected&&it.kind!=AalcImportKind.ThemeWeights}?.let{(FormationCode.read(CruiseTeams.displayCode(it.configuration)) as? FormationRead.Known)?.formation?.members}.orEmpty()) {
                                         saveDraft(draft.copy(plan=it))
                                     }
                                     item("run"){CruisePanel {
@@ -613,15 +631,8 @@ class AutomationActivity : ComponentActivity() {
                 } else null
             }
             CruiseStartDialog(nextPlan,profiles.firstOrNull{it.id==selected},inventory,
-            dismiss={confirmPlan=false},start={},openingWarning=openingWarning,settlement={limit,preview->
-                confirmPlan=false
-                runCatching{CruiseSettlementConsent.freeze(nextPlan.plan(selected),limit,preview)}.onSuccess {
-                    plannedStart=policy to it
-                    if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
-                        permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                    else beginCruise()
-                }.onFailure{error=it.message?:"无法开始巡航"}
-            })
+                dismiss={confirmPlan=false},start={confirmPlan=false;launchDraft(false)},
+                openingWarning=openingWarning,settlementLimit=settlementLimit)
         }
         if(pendingEnd)BybusDialog(onDismissRequest={pendingEnd=false},title={Text("结束本次巡航？")},
             text={Text("游戏会保持当前页面，队伍和配置仍会保留。")},

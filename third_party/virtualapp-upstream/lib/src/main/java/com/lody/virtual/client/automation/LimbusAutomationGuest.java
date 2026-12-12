@@ -242,7 +242,8 @@ public final class LimbusAutomationGuest {
             for(int i=0;i<selectedEgos.length/2;i++){JSONObject rule=egoRules.optJSONObject(i);
                 if(rule!=null){selectedEgos[2*i]=rule.optInt("identity");selectedEgos[2*i+1]=rule.optInt("ego");}}
             NativeEngine.nativeLimbusBattleFeatures(running&&battleOptions!=null?
-                ((egoRules!=null&&egoRules.length()>0?1:0)|(battleOptions.optBoolean("accelerateEgo")?2:0)):0,selectedEgos);
+                ((egoRules!=null&&egoRules.length()>0?1:0)|(battleOptions.optBoolean("accelerateEgo")?2:0)|
+                (battleOptions.optJSONObject("smart")!=null&&battleOptions.optJSONObject("smart").optBoolean("enabled")?4:0)):0,selectedEgos);
             if(!requested) {
                 synchronized (LimbusAutomationGuest.class) { nextPollAt=SystemClock.elapsedRealtime()+2500; }
             }
@@ -424,6 +425,10 @@ public final class LimbusAutomationGuest {
                     if ("plan_navigate".equals(request.optString("purpose")))
                         occlusionEvidence = LimbusShopOcclusionEvidence.capture(frame,target);
                     return;
+                }
+                if ("battle_smart".equals(request.optString("purpose"))) {
+                    rejection="battle_hand_changed";
+                    if (!LimbusSmartInput.matches(task,frame,request,target)) return;
                 }
                 if (request.has("paidOpeningGrace")) {
                     rejection = "opening_grace_quote_changed";

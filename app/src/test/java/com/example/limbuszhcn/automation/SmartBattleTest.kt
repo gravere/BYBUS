@@ -1,0 +1,139 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class SmartBattleTest {
+    private val auto=SmartPolicy(enabled=true)
+    private fun row(id:Int,i:Int=1,unit:Int=i)=JSONObject().apply{
+        put("action",i);put("unit",unit);put("identity",id);put("playable",true)
+        put("incoming",1);put("picked",i*10+1);put("portrait",100+i);put("defense",200+i)
+        put("hp",80);put("maxHp",100);put("sanity",35)
+        put("hand",JSONArray((1..2).map{tier->JSONObject().put("id",i*10+tier)
+            .put("skill",id*100+tier).put("tier",tier).put("power",tier*2)
+            .put("scale",2).put("coins",tier).put("color",if(tier==2)7 else 1)}))
+    }
+    private fun board(vararg slots:JSONObject)=JSONObject().put("active",true).put("supported",true)
+        .put("turnKnown",true).put("round",1).put("controllerId",54).put("tactics",true)
+        .put("defenseComplete",true).put("selectedAll",true).put("slotCount",slots.size)
+        .put("defenseSlots",JSONArray(slots.toList()))
+    private fun state(opts:SmartPolicy=auto)=JSONObject()
+        .put("battleOptions",CruiseBattleOptions(smart=opts).json()).put("battlePhase","selecting")
+    private fun frame(b:JSONObject,gen:Long=5)=CruiseFrame(12,gen,3000,1600,720,
+        listOf(101 to "battle_defense_portrait",201 to "battle_defense_skill",12 to "battle_smart_skill",
+            402 to "battle_defense_target",500 to "battle_start",501 to "battle_winrate")
+            .map{(i,role)->CruiseControl(i,"Battle/$i",emptyList(),100.0,200.0,role=role)},
+        "battle",JSONObject().put("battle",b))
+    @Test fun resonanceAndSpeed() {
+        assertEquals(6,SmartPlanner.resonant(listOf(true,true,true,false,true,true,true)).size)
+        assertTrue(SmartPlanner.resonant(listOf(true,true,false,true,true,false,true,true)).isEmpty())
+        val rows=listOf(11115,10715,10814,11012,10306,10507).mapIndexed{i,id->row(id,i+1)}
+        val b=board(*rows.toTypedArray())
+        val moves=SmartPlanner.plan(b,auto)
+        assertEquals(5,moves.count{it.guard})
+        assertEquals(1050702,moves.single{it.identity==10507}.skill)
+        rows.forEach{it.put("incoming",0)}
+        assertTrue(SmartPlanner.plan(b,auto).isEmpty())
+        rows.first().put("incoming",1)
+        rows.last().put("playable",false)
+        assertTrue(SmartPlanner.plan(b,auto).isEmpty())
+    }
+    @Test fun mixedAndMultiSlot() {
+        val team=listOf(10715,10715,10715,10814,11012,10101).mapIndexed{i,id->row(id,i+1,id)}
+        val moves=SmartPlanner.plan(board(*team.toTypedArray()),auto)
+        assertEquals(2,moves.count{it.guard&&it.identity==10715})
+        assertEquals(1010102,moves.single{it.identity==10101}.skill)
+        assertFalse(moves.single{it.action==3}.guard)
+    }
+    @Test fun soloProtectsSlash() {
+        val r=row(10415)
+        assertTrue(SmartPlanner.plan(board(r),auto).single().guard)
+        val r2=row(10415,2,1)
+        r2.getJSONArray("hand").getJSONObject(1).put("skill",1041507).put("tier",3)
+        val plan=SmartPlanner.plan(board(r,r2),auto)
+        assertEquals(1,plan.count{it.guard})
+        assertEquals(1041507,plan.single{!it.guard}.skill)
+        assertTrue(SmartPlanner.plan(board(r,row(10101,2)),auto).isEmpty())
+    }
+    @Test fun rabbitConsentRulesAreEphemeral() {
+        val b=board(row(10212),row(10512,2),row(10115,3))
+        val s=state()
+        assertFalse(SmartBattle.prepareEgos(s,b,SmartBattle.explicit(s)))
+        val explicit=CruiseEgoRule(10115,20107,fromTurn=3,toTurn=3)
+        val options=CruiseBattleOptions(egoRules=listOf(explicit),smart=auto.copy(style=SmartStyle.Rabbit))
+        s.put("battleOptions",options.json())
+        assertTrue(SmartBattle.prepareEgos(s,b,options))
+        val out=CruiseBattleOptions.parse(s.getJSONObject("battleOptions"))
+        assertEquals(listOf(20107,20211,20510),out.egoRules.map{it.ego})
+        assertTrue(out.egoRules.drop(1).all{it.shortage==CruiseEgoShortage.Retry&&!it.allowFriendlyFire&&!it.allowUnstableOverclock})
+        assertFalse(SmartBattle.prepareEgos(s,b,out))
+        SmartBattle.finished(s)
+        assertEquals(options,CruiseBattleOptions.parse(s.getJSONObject("battleOptions")))
+    }
+    @Test fun futureIdentityConditionalRuleAndFallthrough() {
+        val slot=row(11297).put("effects",JSONArray().put(JSONObject().put("key","Other").put("stack",3)))
+        val rule=SmartRule(11297,SmartMove.Second,from=2,every=2,minSanity=30,hpAtMost=80,missing=3,effect="Other",minStacks=3)
+        val p=auto.copy(style=SmartStyle.Custom,rules=listOf(SmartRule(move=SmartMove.Third),rule))
+        val battle=board(slot)
+        assertTrue(SmartPlanner.plan(battle,p).isEmpty())
+        assertEquals(1129702,SmartPlanner.plan(battle.put("round",4),p).single().skill)
+        for(k in listOf("sanity","hp","effects","playable")) {
+            val old=slot.remove(k);assertTrue(SmartPlanner.plan(battle,p).isEmpty());slot.put(k,old)
+        }
+        assertTrue(SmartPlanner.plan(battle.put("slotCount",2),p).isEmpty())
+    }
+    @Test fun oneSelectionAndFreshReceipts() {
+        val r=row(10415);val b=board(r);val s=state()
+        assertEquals(101,SmartBattle.next(s,frame(b),1000).action?.control?.id)
+        r.put("equipped",true)
+        assertNull(SmartBattle.next(s,frame(b),1200).action)
+        assertEquals(201,SmartBattle.next(s,frame(b,6),1320).action?.control?.id)
+        r.put("selectedDefense",true)
+        assertFalse(SmartBattle.next(s,frame(b,7),1500).handled)
+        assertTrue(s.getString("smartEvidence").contains("confirmed=1"))
+        assertFalse(SmartBattle.next(s,frame(b,8),1700).handled)
+    }
+    @Test fun focusedTargetAndStaleReceipt() {
+        val b=board(row(10415)).put("focused",true).put("defenseTargets",JSONArray()
+            .put(JSONObject().put("action",52).put("control",402).put("hp",42)))
+        val s=state(auto.copy(rules=listOf(SmartRule(move=SmartMove.Second,target=SmartTarget.Weak))))
+        val pending=JSONObject().put("id","1").put("purpose",SmartBattle.PURPOSE)
+        assertEquals(12,SmartBattle.next(s,frame(b),1000).action?.control?.id)
+        assertFalse(SmartBattle.rejected(s,pending,JSONObject().put("id","2").put("attempted",false)))
+        assertEquals(402,SmartBattle.next(s,frame(b.put("selectedAll",false),6),1400).action?.control?.id)
+        b.getJSONArray("defenseSlots").getJSONObject(0).put("targetAction",52).put("picked",12)
+        assertFalse(SmartBattle.next(s,frame(b.put("selectedAll",true),7),1700).handled)
+        assertEquals(1,s.getJSONObject("smartHand").getInt("verified"))
+    }
+    @Test fun neverLoopOnRejectedOrMissingControl() {
+        val s=state();val b=board(row(10415))
+        SmartBattle.next(s,frame(b),1000)
+        val p=JSONObject().put("purpose",SmartBattle.PURPOSE).put("id","x")
+        assertFalse(SmartBattle.rejected(s,p,JSONObject().put("attempted",false)))
+        assertTrue(SmartBattle.rejected(s,p,JSONObject().put("id","x").put("attempted",false)))
+        assertFalse(SmartBattle.next(s,frame(b,6),1200).handled)
+        assertFalse(SmartBattle.next(s,frame(b,7),5500).handled)
+        assertFalse(SmartBattle.next(state(),frame(board(row(10415,8))),1000).handled)
+    }
+    @Test fun liveChangeWaitsForInput() {
+        val s=state().put("pending",JSONObject()).put("smartNext",auto.copy(style=SmartStyle.Middle).json())
+        SmartBattle.applyChange(s)
+        assertEquals(auto,SmartBattle.explicit(s).smart)
+        s.remove("pending");SmartBattle.applyChange(s)
+        assertEquals(SmartStyle.Middle,SmartBattle.explicit(s).smart.style)
+        assertFalse(s.has("smartNext"))
+    }
+    @Test fun exportCodeRoundtrip() {
+        val profile=AutomationProfile("team","test",AalcImportKind.Team,1,CruiseTestTeams.imported().data,emptyList())
+        val p=auto.copy(rules=listOf(SmartRule(10415,SmartMove.Defense,solo=true),SmartRule(move=SmartMove.Affinity,color=7,need=4)))
+        val plan=CruisePlanSettings(daily=true,exp=1,battleOptions=CruiseBattleOptions(smart=p))
+        val file=CruiseConfigExport.build(profile,plan,"winrate",false)
+        assertEquals(11,JSONObject(file.text).getInt("version"))
+        val data=AalcImport(JSONObject()).read(CruiseShareCode.encode(file.text).toByteArray()).data
+        assertEquals(plan,CruisePlanSettings.parse(data.getJSONObject("_bybus_plan")))
+        assertFalse(CruiseBattleOptions().json().has("smart"))
+        assertThrows(IllegalArgumentException::class.java){SmartPolicy.parse(p.json().put("minimum",13))}
+    }
+}

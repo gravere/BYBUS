@@ -110,6 +110,7 @@ import org.json.JSONObject
                         item("battle"){CruisePanel {
                             SectionTitle(CruiseIcon.Start,"战斗与单通")
                             CruiseDefenseOptions(plan.battleOptions,true){plan=plan.copy(battleOptions=it)}
+                            SmartOptions(plan.battleOptions,(FormationCode.read(CruiseTeams.displayCode(team)) as? FormationRead.Known)?.formation?.members.orEmpty()){plan=plan.copy(battleOptions=it)}
                             CruiseEgoOptions(plan.battleOptions,(FormationCode.read(CruiseTeams.displayCode(team)) as? FormationRead.Known)?.formation?.members.orEmpty()){plan=plan.copy(battleOptions=it)}
                         }}
                         item("opening"){CruisePanel {

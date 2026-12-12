@@ -4,13 +4,14 @@ import org.json.JSONObject
 import org.json.JSONArray
 
 internal data class CruiseBattleOptions(val firstRoundDefense:Boolean=false,val soloDefenseTurns:Int=0,val requireEvade:Boolean=false,
-    val egoRules:List<CruiseEgoRule> = emptyList(),val accelerateEgo:Boolean=false) {
+    val egoRules:List<CruiseEgoRule> = emptyList(),val accelerateEgo:Boolean=false,val smart:SmartPolicy=SmartPolicy()) {
     init{require(soloDefenseTurns in 0..30&&egoRules.size<=24)}
     fun json()=JSONObject().put("firstRoundDefense",firstRoundDefense).put("soloDefenseTurns",soloDefenseTurns).put("requireEvade",requireEvade)
+        .apply{if(smart!=SmartPolicy())put("smart",smart.json())}
         .put("egoRules",JSONArray(egoRules.map{it.json()})).put("accelerateEgo",accelerateEgo)
     companion object {
         fun parse(o:JSONObject?)=if(o==null)CruiseBattleOptions() else CruiseBattleOptions(o.optBoolean("firstRoundDefense"),o.optInt("soloDefenseTurns"),o.optBoolean("requireEvade"),
-            o.optJSONArray("egoRules")?.let{a->require(a.length()<=24);(0 until a.length()).map{CruiseEgoRule.parse(a.getJSONObject(it))}}.orEmpty(),o.optBoolean("accelerateEgo"))
+            o.optJSONArray("egoRules")?.let{a->require(a.length()<=24);(0 until a.length()).map{CruiseEgoRule.parse(a.getJSONObject(it))}}.orEmpty(),o.optBoolean("accelerateEgo"),SmartPolicy.parse(o.optJSONObject("smart")))
         fun fromAalc(o:JSONObject)=CruiseBattleOptions(o.optBoolean("defense_first_round"),
             if(o.optBoolean("defense_for_solo"))o.optInt("defense_for_solo_turns",5).also{require(it in 1..30)} else 0)
     }

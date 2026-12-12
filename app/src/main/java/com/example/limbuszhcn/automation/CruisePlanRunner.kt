@@ -101,7 +101,7 @@ internal object CruisePlanRunner {
             s.remove("battleRetry");s.remove("battleRetries")
             // Unity can reuse the same controller, including after a one-turn fight.
             // Only an observed result/map resets per-battle E.G.O limits, never an animation.
-            s.remove("egoLedger");s.remove("egoIntent")
+            SmartBattle.finished(s);s.remove("egoLedger");s.remove("egoIntent")
         }
         if(CruiseMirrorScenes.giftNoticePresent(f))return CruiseMirrorScenes.giftNotice(s,f,now)
         s.remove("giftNoticeState")

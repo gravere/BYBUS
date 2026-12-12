@@ -584,6 +584,7 @@ bool navigation_close_name(const std::string &name) {
 }
 
 #include "LimbusAutomationModels.inc"
+#include "LimbusAutomationTactics.inc"
 #include "LimbusAutomationDefense.inc"
 #include "LimbusAutomationEgo.inc"
 
@@ -1156,6 +1157,7 @@ void request_frame_limit(int limit) {
 void background_audio(bool muted) {background_muted.store(muted&&available.load());}
 void battle_feature_flags(int flags,const std::vector<int32_t> &rules) {
     {std::lock_guard<std::mutex> lock(ego_rules_lock);ego_requested_rules=rules.size()<=48?rules:std::vector<int32_t>{};}
+    smart_observation.store(available.load()?(flags&4):0);
     battle_features.store(available.load()?(flags&3):0);if(!(flags&2))ego_animation_id=0;
 }
 int64_t input_frame(int lease) {

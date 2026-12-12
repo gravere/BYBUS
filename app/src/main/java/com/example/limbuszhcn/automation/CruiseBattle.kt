@@ -22,6 +22,11 @@ internal object CruiseBattle {
     }
 
     fun next(state: JSONObject, frame: CruiseFrame, now: Long): Action? {
+        if(state.optBoolean("smartOnly") && (CruiseDefeat.present(frame) ||
+            CruisePlanRunner.data(frame,"MainUI.BattleResultUIPanel").isNotEmpty())) {
+            state.put("status","done").put("label","本场战斗已结束")
+            return null
+        }
         if(CruiseDefeat.present(frame))return CruiseDefeat.next(state,frame,now)
         if (!CruisePlanRunner.hasPlan(state) && finishedAtMap(state, frame)) return null
         val battle = frame.raw.optJSONObject("battle")
@@ -65,7 +70,7 @@ internal object CruiseBattle {
         val phase = state.optString("battlePhase", "ready")
         CruiseEgo.acceleration(state,frame)?.let {
             if(phase=="await_transition") {
-                CruiseDefense.transitioned(state);CruiseEgo.transitioned(state)
+                CruiseDefense.transitioned(state);CruiseEgo.transitioned(state);SmartBattle.clear(state)
                 state.put("battlePhase","ready")
             }
             return it
@@ -77,7 +82,7 @@ internal object CruiseBattle {
             // bar has already closed then; a retained flag is not a failed start.
             if (!active || !selected || !endEnabled || !operationBarVisible) {
                 CruiseDefense.transitioned(state)
-                CruiseEgo.transitioned(state)
+                CruiseEgo.transitioned(state);SmartBattle.clear(state)
                 state.put("battlePhase", "ready").put("label", "等待下个回合")
             } else if (now - state.optLong("phaseSince", now) > 8000) {
                 state.put("status", "paused").put("label", "战斗尚未开始，请确认画面后继续")
@@ -88,6 +93,8 @@ internal object CruiseBattle {
         val defense=CruiseDefense.next(state,frame,now)
         if(defense.handled)return defense.action
         if (phase == "selecting") {
+            val smart=SmartBattle.next(state,frame,now)
+            if(smart.handled)return smart.action
             val ego=CruiseEgo.next(state,frame,now);if(ego.handled)return ego.action
             val start = CruiseNavigation.battleControl(frame, state.optString("policy", "winrate"), true)
             if (start != null) {

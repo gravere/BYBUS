@@ -17,6 +17,8 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, editable:Boolean, wide:Boolean,
     catalog:org.json.JSONObject?=null,onReadCatalog:()->Unit={},
+    settlementLimit:Int=0,onLimit:((Int)->Unit)?=null,onCheckRewards:(()->Unit)?=null,
+    smartMembers:List<FormationMember> = emptyList(),
     onChange:(CruisePlanSettings)->Unit) {
     val daily:@Composable ()->Unit={
         TaskOption(CruiseIcon.Daily,"每日采光",value.daily,editable,{onChange(value.copy(daily=it))},
@@ -82,6 +84,22 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
             Text("启动前发现未完成探索",style=MaterialTheme.typography.titleSmall)
             ExistingMirrorPicker(value.existingMirror,editable){onChange(value.copy(existingMirror=it))}
             ExistingMirrorSummary(value.existingMirror)
+            if(onLimit!=null && onCheckRewards!=null) {
+                HorizontalDivider(color=C.Line.copy(alpha=.35f))
+                Text("领奖与星芒",style=MaterialTheme.typography.titleSmall,color=C.Accent)
+                if(!value.saveRewards || value.existingMirror==ExistingMirrorAction.Claim) {
+                    NumberOption("本次领奖最多扣除",settlementLimit,0..CruiseSettlementConsent.MAX,editable,onLimit)
+                    Text(when {
+                        settlementLimit==0 -> "0 表示只接受已核实的开局和观测费用。"
+                        value.saveRewards -> "仅限领取上次探索的奖励，最多扣 $settlementLimit 星芒。"
+                        else -> "本次巡航所有轮次合计最多扣 $settlementLimit 星芒，超出会暂停。"
+                    },style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                }
+                OutlinedButton(onCheckRewards,enabled=editable,modifier=Modifier.fillMaxWidth()) {
+                    Text("查看当前结算的星芒和模块")
+                }
+                Text("在游戏结算页使用。只查看费用，不领奖，也不执行其他任务。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
+            }
         }
     }
     val energy:@Composable ()->Unit={
@@ -117,6 +135,10 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
     item("jobs-energy"){energy()}
     item("jobs-mirror"){mirror()}
     item("jobs-rewards"){rewards()}
+    item("jobs-smart"){CruisePanel {
+        SectionTitle(CruiseIcon.Compass,"战斗策略")
+        SmartOptions(value.battleOptions,smartMembers,editable){onChange(value.copy(battleOptions=it))}
+    }}
      item("jobs-budget") {CruisePanel {
         if(!value.daily&&!value.mirror&&!value.modules&&!value.refill&&!value.boxes&&!value.missions&&!value.pass&&!value.mail)
             ToggleOption("仅协助当前战斗",value.battle,editable){onChange(value.copy(battle=it))}

@@ -197,7 +197,8 @@ class CruiseService : Service() {
             }
         } else when (if(teamChangeBlocked)"team_changed" else state.optString("status")) {
             "waiting" -> if (frame != null && executable(frame) && CruiseTeamRestoration.ready(state,frame) &&
-                (CruisePopups.present(frame) || CruiseLogin.present(frame) || if(state.optBoolean("inventoryOnly")||state.optBoolean("syncOnly")||state.optBoolean("catalogOnly")||state.optBoolean("teamSyncOnly")||state.optBoolean("prepareTeams")||CruisePlanRunner.hasPlan(state))CruisePlanRunner.ready(frame)
+                (if(state.optBoolean("smartOnly")) frame.raw.optJSONObject("battle")?.optBoolean("active")==true
+                    else CruisePopups.present(frame) || CruiseLogin.present(frame) || if(state.optBoolean("inventoryOnly")||state.optBoolean("syncOnly")||state.optBoolean("catalogOnly")||state.optBoolean("teamSyncOnly")||state.optBoolean("prepareTeams")||CruisePlanRunner.hasPlan(state))CruisePlanRunner.ready(frame)
                     else CruiseBattle.readyToBegin(frame, state.optString("policy", "winrate")))) {
                 state.put("status", "running").put("checkpoint", frame.checkpoint())
                     .put("label", if(CruisePlanRunner.hasPlan(state))"准备执行任务" else "等待进入战斗")
@@ -220,7 +221,7 @@ class CruiseService : Service() {
                         .put("at",result.optLong("at",now)).put("pid",frame.pid)
                         .put("epoch",state.optLong("inputEpochStartedAt",state.optLong("startedElapsed"))))
                     val checkBattle=CruiseBattleReceipt.begin(state,frame,result,now)
-                    val retryNavigation=checkBattle||CruiseEgo.receipt(state,result)||CruisePopups.deferInterruptedInput(state,frame,result,now)||CruisePopups.retry(state,frame,result,now)||CruiseResume.retry(state,result,now)||CruiseReceipts.retryHandoff(state,frame,result,now)||
+                    val retryNavigation=checkBattle||SmartBattle.rejected(state,pending,result)||CruiseEgo.receipt(state,result)||CruisePopups.deferInterruptedInput(state,frame,result,now)||CruisePopups.retry(state,frame,result,now)||CruiseResume.retry(state,result,now)||CruiseReceipts.retryHandoff(state,frame,result,now)||
                         CruiseReceipts.retryNavigation(state,frame,result,now)||CruiseReceipts.retryBattle(state,frame,result,now)
                     val shopOcclusionAlarm = CruiseShopOcclusion.rejected(state,frame,pending,result,now)
                     CruiseReceipts.settle(state, result)
@@ -247,6 +248,7 @@ class CruiseService : Service() {
                     CruiseTakeover.request(state,"正在核对上次操作并重新定位")
                 }
             } else if (executable(frame) && !frame.raw.optBoolean("touchActive") && !frame.raw.optBoolean("displayTransition") && now >= state.optLong("nextActionAt") && CruisePacing.fresh(state,frame)) {
+                SmartBattle.applyChange(state)
                 val popup=CruisePopups.next(state,frame,now)
                 CruisePopups.holdNavigationClock(state,popup.handled,now)
                 if(popup.handled) {
@@ -264,7 +266,8 @@ class CruiseService : Service() {
                 }
                 else {
                     state.put("checkpoint", frame.checkpoint())
-                    (if(CruiseLogin.present(frame))CruiseLogin.next(state,frame,now)
+                    (if(state.optBoolean("smartOnly"))CruiseBattle.next(state,frame,now)
+                        else if(CruiseLogin.present(frame))CruiseLogin.next(state,frame,now)
                         else if(state.optBoolean("inventoryOnly")) {
                             val i=frame.raw.optJSONObject("inventory")
                             if(i?.optBoolean("complete")==true&&CruiseStarlight.fresh(frame)&&CruiseStarlight.balance(i)!=null&&CruiseStarlight.cost(i,1)!=null)
@@ -395,7 +398,8 @@ class CruiseService : Service() {
             .put("width", frame.width).put("height", frame.height).put("control", control.id).put("path", control.path)
             .put("displayEpoch",frame.raw.optLong("displayEpoch"))
             .put("createdAt", now).put("expires", now + com.lody.virtual.client.automation.LimbusGestureFrames.START_WINDOW_MS).put("purpose", purpose)
-        if (purpose in setOf("select", "start")||purpose.startsWith("battle_ego_")) frame.raw.optJSONObject("battle")?.let {
+        if (purpose==SmartBattle.PURPOSE) request.put("smartInput",state.getJSONObject("smartInput"))
+        if (purpose in setOf("select", "start",SmartBattle.PURPOSE)||purpose.startsWith("battle_ego_")) frame.raw.optJSONObject("battle")?.let {
             request.put("battleController", it.optInt("controllerId"))
             if (it.optBoolean("turnKnown")) request.put("battleRound", it.optInt("round"))
         }
@@ -408,7 +412,8 @@ class CruiseService : Service() {
                     })
             }
         }
-        if (battleStartReplan) {
+        if (battleStartReplan || purpose=="start" && SmartBattle.enabled(state) &&
+            request.has("battleRound") && request.optInt("battleController")!=0) {
             require(purpose == "start" && request.has("battleRound") && request.optInt("battleController") != 0)
             request.put("battleStartReplan", true)
         }
@@ -486,12 +491,37 @@ class CruiseService : Service() {
                 }
             }
         }.getOrNull() }
-        internal fun begin(context: Context, policy: String, plan: AutomationPlan? = null) = synchronized(lock) {
+        internal fun switchSmart(context:Context,expected:String?,mode:SmartStyle?) = synchronized(lock) {
+            val state=snapshot(context)
+            if(!CruiseRecovery.unfinished(state)) {
+                require(expected==null && mode!=null){"本轮任务已结束"}
+                val draft=CruisePresetSelection.load(context)
+                val options=draft.plan.battleOptions
+                require(mode!=SmartStyle.Custom||options.smart.rules.isNotEmpty()){"请先添加自定义规则"}
+                begin(context,draft.policy,soloBattle=options.copy(smart=options.smart.copy(enabled=true,style=mode)))
+            } else {
+                require(state!=null && expected==state.optString("id") && state.has("battleOptions") &&
+                    CruiseSettlementConsent.previewStep(state)==null &&
+                    (state.has("plan")||state.optBoolean("smartOnly"))){"当前任务无法切换战斗策略"}
+                if(mode==null&&state.optBoolean("smartOnly")) {
+                    end(context)
+                } else {
+                    val old=SmartBattle.explicit(state).smart
+                    require(mode!=SmartStyle.Custom||old.rules.isNotEmpty()){"请先添加自定义规则"}
+                    val next=old.copy(enabled=mode!=null,style=mode?:old.style)
+                    state.put("smartNext",next.json())
+                    SmartBattle.applyChange(state)
+                    storage(context).write("cruise.json",state)
+                }
+            }
+        }
+        internal fun begin(context: Context, policy: String, plan: AutomationPlan? = null,
+                           soloBattle:CruiseBattleOptions?=null) = synchronized(lock) {
             require(BuildConfig.CRUISE_AVAILABLE && CruiseSettings(context).enabled)
             require(policy in setOf("winrate", "damage"))
-            val profileId = plan?.profileId ?: CruiseSettings(context).selected
+            val profileId = if(soloBattle!=null)null else plan?.profileId ?: CruiseSettings(context).selected
             val profile=AutomationStore(File(context.filesDir,"automation")).profiles().firstOrNull{it.id==profileId}
-            val quotePreview=plan?.steps?.singleOrNull()?.options?.optBoolean(CruiseSettlementConsent.PREVIEW)==true
+            val quotePreview=soloBattle!=null||plan?.steps?.singleOrNull()?.options?.optBoolean(CruiseSettlementConsent.PREVIEW)==true
             require(quotePreview||profile?.configuration?.has(CruiseTeamChanges.SAVED)!=true){"请先确认游戏编队的变动"}
             val team = if(quotePreview)JSONObject() else CruiseTeams.resolve(profile)
             val current = snapshot(context)
@@ -505,7 +535,8 @@ class CruiseService : Service() {
             if(!quotePreview&&profile!=null&&CruiseTeamBinding.pending(profile))state.put("prepareTeams",true)
             if(plan!=null)state.put("plan",plan.json()).put("planStep",0).put("completedInStep",0)
                 .put("modulesUsed",0).put("lunacyUsed",0).put("refillsUsed",0)
-            state.put("battleOptions",(plan?.battleOptions?:CruiseBattleOptions.fromAalc(team)).json())
+            if(soloBattle!=null)state.put("smartOnly",true).put("label","智能 P · 等待战斗")
+            state.put("battleOptions",(soloBattle?:plan?.battleOptions?:CruiseBattleOptions.fromAalc(team)).json())
             storage(context).write("cruise.json", state); invalidate(context)
             context.startForegroundService(Intent(context, CruiseService::class.java))
         }

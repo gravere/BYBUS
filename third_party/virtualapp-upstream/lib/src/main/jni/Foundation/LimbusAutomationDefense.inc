@@ -24,6 +24,7 @@ template<typename Emit> std::string capture_defense(void *controller,Emit emit) 
     void *list=list_field(controller,"_sinActionSlotList","BattleUI.Operation.NewOperationSinActionSlot");
     int32_t count=0;bool complete=get_int(list,"get_Count",count)&&count>0&&count<=64;
     Method item=list?api.method(api.object_class(list),"get_Item","System.Int32","BattleUI.Operation.NewOperationSinActionSlot"):nullptr;
+    const bool tactics=smart_observation.load()!=0;
     int emitted=0;
     if(complete&&item)for(int i=0;i<count;++i) {
         void *args[]={&i};void *slot=api.call(item,list,args);if(!slot||!visible(slot))continue;
@@ -53,7 +54,9 @@ template<typename Emit> std::string capture_defense(void *controller,Emit emit) 
             <<",\"selectedDefense\":"<<(defense?"true":"false")
             <<",\"unit\":"<<unit_id<<",\"evade\":"<<(kind_known&&enum_is(kind,"DEFENSE_TYPE","EVADE")?"true":"false")
             <<",\"portrait\":"<<id_of(portrait)<<",\"defense\":"<<id_of(def)
-            <<",\"targetAction\":"<<target_id<<'}';
+            <<",\"targetAction\":"<<target_id;
+        if(tactics)tactics_hand(out,slot,get_ref(action,"get_UnitModel","BattleUnitModel"),selected,portrait,emit);
+        out<<'}';
         // Pointer handlers are resolved as capability checks only. All actions use normal input.
         if(portrait&&api.method(api.object_class(portrait),"OnPointerUp","UnityEngine.EventSystems.PointerEventData","System.Void",false,true))
             emit(portrait,true,"battle_defense_portrait");
@@ -73,9 +76,18 @@ template<typename Emit> std::string capture_defense(void *controller,Emit emit) 
             void *rect=get_ref(slot,"get_Rect_Slot","UnityEngine.RectTransform");
             if(!rect||!visible(rect)||!id_of(rect))continue;
             if(targets++)out<<',';
-            out<<"{\"action\":"<<action_id<<",\"control\":"<<id_of(rect)<<'}';
+            out<<"{\"action\":"<<action_id<<",\"control\":"<<id_of(rect);
+            if(tactics){
+                void *enemy=get_ref(action,"get_UnitModel","BattleUnitModel");
+                add_get_int(out,enemy,"get_Hp","hp");
+                add_get_int(out,action,"GetCurrentSpeed","speed");
+                tactics_status(out,enemy);
+            }
+            out<<'}';
             emit(rect,true,"battle_defense_target");
         }
     }
-    out<<']';return out.str();
+    out<<']';
+    if(tactics)out<<",\"tactics\":true,\"focused\":"<<(abnormal?"true":"false");
+    return out.str();
 }

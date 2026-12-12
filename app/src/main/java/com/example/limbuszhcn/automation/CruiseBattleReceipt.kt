@@ -44,7 +44,7 @@ internal object CruiseBattleReceipt {
                 s.put("turns",s.optInt("turns")+1).put("selected",false).put("battlePhase","ready")
                     .put("phaseSince",now).put("label","回合状态已确认")
                 CruiseDefense.transitioned(s)
-                CruiseEgo.transitioned(s)
+                CruiseEgo.transitioned(s);SmartBattle.clear(s)
                 s.remove(KEY)
                 return null
             }

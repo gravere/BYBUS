@@ -15,8 +15,7 @@ import org.json.JSONObject
 /** A review of the frozen next run. Resource consent stays visible and explicit. */
 @Composable internal fun CruiseStartDialog(plan: CruisePlanSettings, profile: AutomationProfile?,
     inventory: JSONObject?, dismiss: () -> Unit, start: () -> Unit,
-    openingWarning:String?=null, settlement: ((Int,Boolean) -> Unit)?=null) {
-    var limit by remember {mutableIntStateOf(0)}
+    openingWarning:String?=null, settlementLimit:Int=0) {
     BybusDialog(onDismissRequest = dismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -73,19 +72,12 @@ import org.json.JSONObject
                             if(!spend)Text(openingWarning ?: "按本局编队的免费星芒选恩惠。若点数不够，BYBUS 会在开局提醒，不扣库存。",
                                 style=MaterialTheme.typography.bodySmall,color=if(openingWarning==null)C.Muted else C.Error)
                         }
+                        if(settlementLimit>0 && plan.mirror && (!plan.saveRewards || plan.existingMirror==ExistingMirrorAction.Claim))
+                            ResourceRow("本次领奖", "最多扣 $settlementLimit 星芒",true)
                         if (plan.mirror) ResourceRow("已有探索",plan.existingMirror.title,plan.existingMirror==ExistingMirrorAction.Discard)
                         if (plan.mirror && !plan.saveRewards) ResourceRow("每周加成",
                             if (plan.weeklyBonus == 0) "不使用" else "每轮 ${plan.weeklyBonus} 次")
                     }
-                }
-                if(settlement!=null && plan.mirror) {
-                    HorizontalDivider(color=C.Line)
-                    NumberOption("本次净扣星芒上限",limit,0..CruiseSettlementConsent.MAX,true){limit=it}
-                    Text("只用于本次巡航结算，不增加开局或观测预算。0 保留原有校验，不额外授权。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
-                    if(limit>0&&plan.saveRewards)Text(
-                        if(plan.existingMirror==ExistingMirrorAction.Claim)"授权只适用于明确选择领取的旧探索；新探索仍保留奖励。"
-                        else "当前设置为不结算，上限只用于下方报价核对。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
-                    TextButton({settlement(limit,true)},Modifier.fillMaxWidth()){Text("只核对当前结算报价，不领取")}
                 }
                 profile?.let {
                     val missing = CruiseInventory.missing(CruiseTeams.resolve(it), inventory)
@@ -94,7 +86,7 @@ import org.json.JSONObject
                 }
             }
         }, confirmButton = {
-            Button({if(settlement==null)start() else settlement(limit,false)}, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) { Text("开始巡航") }
+            Button(start, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) { Text("开始巡航") }
         }, dismissButton = {
             TextButton(dismiss, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) { Text("取消") }
         })
