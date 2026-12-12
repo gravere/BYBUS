@@ -808,6 +808,13 @@ std::string capture_models(const std::string &paths) {
     }
     if(paths.find("MirrorDungeonEntranceScrollUIPanel")!=std::string::npos)visible_models(out,"MainUI.MirrorDungeonEntranceScrollUIPanel",[](std::ostringstream &s,void *o){
         add_mirror_save(s,get_ref(o,"GetSaveData","UserMirrorDungeonSaveData"));
+        // This counter is a weekly balance, not the award for the current run.
+        void *limit=model_field(o,"tmp_weeklyRewardLimit","TMPro.TMP_Text");
+        if(limit&&visible(limit)) {
+            void *label=get_ref(limit,"GetParsedText","System.String");
+            if(label&&api.string_length(label)>0&&api.string_length(label)<=32)
+                s<<",\"weeklyProjection\":"<<managed_json(label,32);
+        }
         void *entry=model_field(o,"_entranceButton","MainUI.MirrorDungeonEntranceUIObject");
         add_button(s,entry,"btn_main","enter");
         void *mode=model_field(o,"_infinityFloorModBtn","InfinityFloorModButton");
@@ -1205,6 +1212,11 @@ std::string capture_models(const std::string &paths) {
             void *reward=get_ref(data,"GetRewardData","MirrorDungeonRewardData");
             add_get_int(s,reward,"get_ModuleConsumption","moduleCost");
             add_get_int(s,reward,"get_useChanceCount","rewardBonus");
+            // The acquired count already excludes the amount lost to the weekly cap.
+            // Never substitute the nominal reward, a prediction, or the current balance.
+            add_get_int(s,reward,"get_AcquiredMdPassCount","projectionGain");
+            add_get_int(s,reward,"get_battlePassCount","passGain");
+            add_get_int(s,reward,"get_userExpCount","accountGain");
             add_get_int(s,reward,"get_StarlightConsumption","starlightCost");
             add_get_bool(s,reward,"IsConfirmable","confirmable");
             void *expected=get_ref(data,"GetAskingBeforeReceiveText","System.String");

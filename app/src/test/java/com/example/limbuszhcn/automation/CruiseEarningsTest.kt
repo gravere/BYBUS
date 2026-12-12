@@ -6,6 +6,40 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CruiseEarningsTest {
+    @Test fun mirrorCapResetAndRetriesUseAcquiredAmountsWithoutDoubleCounting() {
+        val state=JSONObject()
+        val tx=JSONObject().put("pid",7).put("claimGeneration",3).put("at",4000).put("phase","sent")
+        val panel=JSONObject().put("projectionGain",0).put("passGain",45).put("accountGain",4)
+        CruiseMirrorEarnings.capture(tx,panel)
+        CruiseMirrorEarnings.settle(state,tx,null)
+        assertTrue(CruiseEarnings.summary(state).isEmpty())
+        val entrance=JSONObject().put("running",false).put("weeklyProjection","1000 / 1000")
+        repeat(2){CruiseMirrorEarnings.settle(state,tx.put("observed",true),entrance)}
+        assertEquals("+0 点",CruiseEarnings.summary(state).toMap()["镜像投影度"])
+        assertEquals("+45 点",CruiseEarnings.summary(state).toMap()["迷宫通行证经验"])
+        CruiseMirrorEarnings.capture(tx.put("at",5000),panel.put("projectionGain",25))
+        CruiseMirrorEarnings.settle(state,tx,entrance.put("weeklyProjection","25/1000"))
+        val rows=CruiseEarnings.summary(CruiseProgress.uiSnapshot(state)).toMap()
+        assertEquals("+25 点",rows["镜像投影度"])
+        assertEquals("25 / 1000",rows["本周投影进度"])
+        assertEquals("+90 点",rows["迷宫通行证经验"])
+        assertEquals("+8 点",rows["迷宫账号经验"])
+    }
+    @Test fun missingOrMalformedMirrorValuesDoNotFabricateGainsOrCarryOldWeeklyBalance() {
+        val state=JSONObject()
+        val tx=JSONObject().put("phase","sent").put("observed",true)
+        val panel=JSONObject().put("projectionGain",23)
+        CruiseMirrorEarnings.capture(tx,panel)
+        CruiseMirrorEarnings.settle(state,tx.put("at",1),null)
+        CruiseMirrorEarnings.entrance(state,JSONObject().put("weeklyProjection","135 / 1000"))
+        CruiseMirrorEarnings.capture(tx,panel.put("projectionGain",-1).put("passGain","100").put("accountGain",3.3))
+        CruiseMirrorEarnings.settle(state,tx.put("at",2),null)
+        listOf("1001/1000","0/0","x","3 / 3 / 3","-1/70").forEach {
+            CruiseMirrorEarnings.entrance(state,JSONObject().put("weeklyProjection",it))
+        }
+        assertEquals(listOf("镜像投影度（已核对）" to "+23 点"),CruiseEarnings.summary(state))
+    }
+
     private fun item(id: Int, count: Int, name: String? = null) =
         JSONObject().put("id", id).put("count", count).apply { name?.let { put("name", it) } }
 

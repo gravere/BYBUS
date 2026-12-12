@@ -53,6 +53,7 @@ internal object CruiseMirror {
             return CruiseShop.next(s,f,if(skip)strategy.copy(buy=false,fusion=FusionPolicy.Off,fusionGoals=emptyList(),shop=CruiseShopOptions()) else strategy,now)
         }
         val entrance=CruisePlanRunner.data(f,"MainUI.MirrorDungeonEntranceScrollUIPanel").singleOrNull()
+        if(entrance!=null)CruiseMirrorEarnings.entrance(s,entrance)
         val finished=CruisePlanRunner.data(f,"MainUI.MirrorDungeonFinishedPanel").singleOrNull()
         val terminalRewards=CruisePlanRunner.data(f,"MainUI.MirrorDungeonRewardPopup_Season4")
         if(terminalRewards.size>1)return CruisePlanRunner.stop(s,"无法核对通关奖励页面，奖励已保留")

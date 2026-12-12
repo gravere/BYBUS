@@ -139,6 +139,7 @@ internal object CruiseEarnings {
             val current=integer(end?.opt(key))?:return
             if(current>base)rows+=title to delta(key,unit)
         }
+        rows += CruiseMirrorEarnings.summary(state)
         increase("passLevel","级","通行证等级变化")
         val reported = actualGrants(state)
         val exactItems = reported.filter { it.inventoryItem }.map { it.id }.toSet()

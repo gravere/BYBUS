@@ -130,6 +130,8 @@ internal object CruiseMirrorRewards {
                 s.put("weeklyBonusesUsed",s.optInt("weeklyBonusesUsed")+wanted)
                 s.put("mirrorBonusRemaining",tx.optInt("remainingBonus",wanted)-wanted)
                 s.put("settledObservationSpent",s.optLong("observationSpent"))
+                CruiseMirrorEarnings.settle(s,tx,
+                    CruisePlanRunner.data(f,"MainUI.MirrorDungeonEntranceScrollUIPanel").singleOrNull())
                 s.remove("mirrorRewardTx")
                 if(step.options.optBoolean("settleExisting"))CruiseExistingMirror.finish(s) else CruisePlanRunner.finishStep(s,step)
                 return null
@@ -148,6 +150,7 @@ internal object CruiseMirrorRewards {
                     if(tx.has("starBefore")&&CruiseStarlight.balance(f.raw.optJSONObject("inventory"))!=tx.getInt("starBefore"))
                         return CruisePlanRunner.stop(s,"结算信息已变化，未确认领取")
                     return CruisePlanRunner.send(s,f,receive,"领取镜像迷宫奖励",now,"plan_mirror_receive")?.also {
+                        CruiseMirrorEarnings.capture(tx,panel)
                         tx.put("phase","sent").put("at",now).put("claimGeneration",f.generation)
                             .put("claimTouch", f.raw.optJSONObject("lastUserInput")?.optLong("at") ?: 0L)
                     }
