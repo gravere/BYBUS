@@ -47,6 +47,10 @@ Firebase Auth 23.2.0 的 `GenericIdpActivity.onNewIntent` 只保存 Intent，实
 
 Apple 授权窗口独立允许登录所需 Cookie；仅跟踪允许的顶层导航，不读取 Cookie 或网页内容。回跳判定以已观察到的官方 handler 请求为准，不只依赖 WebView 尚未更新的 getUrl；结果仍须绑定原事件并交还原 Firebase SDK 验证。取消、网页故障和无效结果必须有可返回的状态，不能静默吞掉回跳。
 
+旧网页组件的脚本兼容错误可能不会触发主文档加载失败。授权页对 SyntaxError 和 ReferenceError 仅记录固定分类，最多各一次，不输出控制台内容、来源地址或调用栈；同时显示实际组件版本和系统设置入口。该提示不取消正常导航，也不代表账号校验失败。组件异常、网页失败、渲染退出和长时间加载均可进入组件设置；更新后由用户返回游戏重新发起原登录或绑定操作，不重放过期授权。
+
+外部浏览器备用仍有未解决的回调限制，当前不作为可用登录方式。游戏 Firebase Android handler 依据原 `apn` 生成指定原版游戏包的返回 Intent；直接交给系统浏览器会离开容器。Chrome Auth Tab 将自定义 scheme 回传为 URI，不保留这条返回所需的 event/link extras。增加 `redirectUrl` 也不会覆盖 Android 原生分支，且自定义域须由原 Firebase 项目授权。不能为实现跳转而替换原包、证书、会话或加密字段；必须先验证完整的同会话返回及 SDK 消费结果，再开放备用入口。
+
 授权入口诊断使用固定阶段：`APPLE_SDK_REQUESTED`、`APPLE_SDK_CREATED`、`APPLE_BROWSER_PROBE`、`APPLE_BROWSER_REQUEST`、`APPLE_WINDOW_DISPATCHED`、`APPLE_PAGE_STARTED/FINISHED/FAILED`。SDK 创建值的位 0/1 分别表示游戏包与 Apple provider 匹配；浏览器请求值的位 0/1/2 分别表示原授权页存活、无 selector、现有认证策略匹配。页面失败只记录 WebView 错误码或 HTTP 状态码，不记录 URL、查询参数、账号或令牌。不出现阶段记录只说明没有捕获到该阶段，不能据此认定用户未点击，更不能把窗口打开视为绑定成功。
 
 microG 添加账号可能调用 finishAndRemoveTask。若 LoginActivity 是当前游戏/登录任务中的子页面，只结束该登录页并保留真实账号回调及父页面；独立任务的退出行为不变。Android 12+ 的 ActivityClient 和旧 ActivityManager 路径须共用同一判断，不修改账号结果或自动创建账号。

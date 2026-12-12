@@ -50,6 +50,23 @@ class CruiseProbeReceiver : BroadcastReceiver() {
                             JSONObject().put("schema",1).put("untilElapsed",android.os.SystemClock.elapsedRealtime()+15*60_000))
                     }
                     "pause" -> CruiseService.pause(context, "已暂停")
+                    "existing-check" -> {
+                        // Preview production decisions against a live frame. No input,
+                        // task write, resource action or altered game model is permitted.
+                        val storage=AutomationStore(File(context.filesDir,"automation-runtime"))
+                        val now=android.os.SystemClock.elapsedRealtime()
+                        val frame=CruiseFrame.read(storage.read("snapshot.json"),now)
+                        val saved=CruiseService.snapshot(context)
+                        if(frame!=null&&saved!=null) {
+                            val copy=JSONObject(saved.toString()).put("status","running")
+                            val action=CruiseExistingMirror.next(copy,frame,now)
+                            result.put("existingCheck",JSONObject().put("checked",copy.optBoolean("existingMirrorChecked"))
+                                .put("label",copy.optString("label")).put("status",copy.optString("status"))
+                                .put("pid",frame.pid).put("frameAt",frame.elapsed)
+                                .put("action",action?.let{JSONObject().put("path",it.control.path)
+                                    .put("x",it.control.x).put("y",it.control.y).put("purpose",it.purpose)}))
+                        }
+                    }
                     "resume" -> result.put("accepted", CruiseService.resume(context))
                     "end" -> CruiseService.end(context)
                     "reset-consent" -> if (CruiseService.snapshot(context)?.optString("status") !in setOf("waiting", "running", "paused", "recovering")) {

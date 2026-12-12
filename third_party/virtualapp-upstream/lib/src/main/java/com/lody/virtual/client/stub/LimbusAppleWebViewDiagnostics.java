@@ -23,4 +23,12 @@ final class LimbusAppleWebViewDiagnostics {
     static String version(String input) {
         return input != null && input.length() <= 48 && VERSION.matcher(input).matches() ? input : "unknown";
     }
+
+    /** Inspect in memory only; never retain a console message, source URL or stack. */
+    static int scriptFailure(String message) {
+        if(message==null)return 0;
+        if(message.startsWith("Uncaught SyntaxError:")||message.startsWith("SyntaxError:"))return 1;
+        if(message.startsWith("Uncaught ReferenceError:")||message.startsWith("ReferenceError:"))return 2;
+        return 0;
+    }
 }

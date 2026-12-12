@@ -45,6 +45,7 @@ public final class LimbusAppleAuthActivity extends Activity {
     private final LimbusAppleSlowLoad slowLoad = new LimbusAppleSlowLoad();
     private final Handler feedbackHandler = new Handler(Looper.getMainLooper());
     private boolean visible;
+    private int scriptFailures;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -54,6 +55,7 @@ public final class LimbusAppleAuthActivity extends Activity {
         initialHost = Uri.parse(url).getHost();
         navigation = new LimbusAppleNavigation(initialHost);
         delivered = saved != null && saved.getBoolean("resultDelivered", false);
+        scriptFailures = saved == null ? 0 : saved.getInt("scriptFailures",0) & 3;
         if (delivered) { finish(); return; }
         pageFeedback = new LimbusApplePageFeedback(saved == null ? null : saved.getString("pageFailure"));
         LinearLayout root = new LinearLayout(this);
@@ -78,6 +80,8 @@ public final class LimbusAppleAuthActivity extends Activity {
         slowStatus = new TextView(this);
         slowStatus.setText("Apple 授权页加载较慢，可继续等待，或返回游戏后重试");
         slowStatus.setTextColor(Color.rgb(31, 67, 56));
+        slowStatus.setTextSize(13);
+        slowStatus.setPadding(dp(16),dp(8),dp(16),dp(8));
         slowStatus.setVisibility(View.GONE);
         root.addView(slowStatus);
         componentSettings = new Button(this);
@@ -161,6 +165,16 @@ public final class LimbusAppleAuthActivity extends Activity {
             @Override public void onProgressChanged(WebView view, int value) {
                 progress.setProgress(value); progress.setVisibility(value == 100 ? View.INVISIBLE : View.VISIBLE);
             }
+            @Override public boolean onConsoleMessage(android.webkit.ConsoleMessage message) {
+                if(delivered||message==null||message.messageLevel()!=android.webkit.ConsoleMessage.MessageLevel.ERROR)return true;
+                int code=LimbusAppleWebViewDiagnostics.scriptFailure(message.message());
+                if(code!=0&&(scriptFailures&code)==0) {
+                    scriptFailures|=code;
+                    ContainerRuntimeEvent.APPLE_SCRIPT_FAILED.record(code);
+                    updateComponentRecovery();
+                }
+                return true; // Do not forward web console contents to logcat.
+            }
         });
         browser.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -183,6 +197,7 @@ public final class LimbusAppleAuthActivity extends Activity {
                 pageCommitted = true;
                 ContainerRuntimeEvent.APPLE_PAGE_COMMITTED.record(0);
                 finishLoadFeedback();
+                updateComponentRecovery();
             }
             @Override public void onPageStarted(WebView view, String target, android.graphics.Bitmap icon) {
                 com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_PAGE_STARTED.record(0);
@@ -244,9 +259,17 @@ public final class LimbusAppleAuthActivity extends Activity {
     }
 
     private void updateComponentRecovery() {
-        if (componentSettings == null || pageFeedback.failure() != LimbusApplePageFeedback.Failure.WEB_COMPONENT) return;
+        if (componentSettings == null || delivered) return;
+        boolean failed=pageFeedback.failure()!=LimbusApplePageFeedback.Failure.NONE;
+        if(!failed&&scriptFailures==0)return;
         componentSettings.setVisibility(View.VISIBLE);
         showPageFailure();
+        PackageInfo provider=currentProvider();
+        if(provider==null)provider=providerBefore;
+        String version=provider==null?"未能读取":LimbusAppleWebViewDiagnostics.version(provider.versionName);
+        slowStatus.setText((scriptFailures!=0?"页面脚本未能正常运行。":"")+
+                "当前网页组件："+version+"。可检查组件更新，再返回游戏重新发起登录；这不会退出游戏账号。");
+        slowStatus.setVisibility(View.VISIBLE);
     }
 
     private void showComponentSettings() {
@@ -311,6 +334,7 @@ public final class LimbusAppleAuthActivity extends Activity {
         if (!visible || delivered || isFinishing() || browser == null || !pageFeedback.canShowPageHost()) return;
         if (slowLoad.showHintIfDue(SystemClock.uptimeMillis())) {
             slowStatus.setVisibility(View.VISIBLE);
+            componentSettings.setVisibility(View.VISIBLE);
         } else {
             scheduleLoadFeedback();
         }
@@ -381,6 +405,7 @@ public final class LimbusAppleAuthActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean("resultDelivered", delivered);
+        state.putInt("scriptFailures",scriptFailures);
         if (pageFeedback != null) state.putString("pageFailure", pageFeedback.failure().name());
         state.putLong("loadStartedAtUptime", slowLoad.startedAt());
         if (browser != null) {

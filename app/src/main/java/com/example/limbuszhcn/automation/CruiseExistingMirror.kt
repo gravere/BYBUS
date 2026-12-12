@@ -49,8 +49,23 @@ internal object CruiseExistingMirror {
                 .put("at",now).put("phase","navigate")
             s.put("existingMirrorTx",tx)
         }
-        if(tx.optInt("pid")!=f.pid)return CruisePlanRunner.stop(s,"游戏已重启，请核对旧探索结果后重新开始巡航")
         if(tx.optString("mode")!=mode.name)return CruisePlanRunner.stop(s,"旧探索处理选项已变化，请重新开始巡航")
+        // Ending can return directly to the lobby (including an already-abandoned
+        // exploration). Re-open the entrance to obtain a server-backed save, not a
+        // lobby singleton. This branch never submits give-up, discard or a claim.
+        if(tx.optString("phase")=="ending" && reward==null && !s.has("mirrorRewardTx") &&
+            !CruiseMirrorSummary.present(f) && CruisePlanRunner.data(f,"MainUI.BattleResultUIPanel").isEmpty()) {
+            val entrance=CruisePlanRunner.data(f,"MainUI.MirrorDungeonEntranceScrollUIPanel").singleOrNull()
+            if(entrance?.has("running")==true) {
+                if(!entrance.getBoolean("running")){finish(s);return null}
+                if(saved?.optBoolean("ended")==true && saved.has("hard") && saved.getBoolean("hard")==tx.getBoolean("hard"))
+                    return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,entrance,"enter"),"返回旧探索结算",now)
+                return CruisePlanRunner.waitOrPause(s,now,"核对旧探索结束结果")
+            }
+            val safeEntry=f.controls.any{it.path.contains("MainLobbyUIPanel/")||it.path.contains("EnterMirrorDungeon")}
+            if(safeEntry)return CruisePlanRunner.goDrive(s,f,"mirror",now)
+        }
+        if(tx.optInt("pid")!=f.pid)return CruisePlanRunner.stop(s,"游戏已重启，请核对旧探索结果后重新开始巡航")
         if(mode==ExistingMirrorAction.Claim && (reward!=null||s.has("mirrorRewardTx"))) {
             val options=JSONObject(original.options.toString()).put("hard",tx.getBoolean("hard"))
                 .put("constraints",0).put("saveRewards",false).put("weeklyBonus",0).put("settleExisting",true)

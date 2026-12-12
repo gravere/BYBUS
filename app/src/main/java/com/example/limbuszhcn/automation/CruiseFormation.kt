@@ -23,7 +23,7 @@ internal object CruiseFormation {
         if(items.count{it.optBoolean("selected")}!=m.optInt("selectedCount",-1))return null
         if(m.has("dataSelectedCount")&&m.getInt("dataSelectedCount")!=m.optInt("selectedCount",-1))return null
         desired(s,f,maximum)?.let {wanted->
-            if(wanted.isEmpty()||wanted.any{id->items.none{it.optInt("identity")==id}})return null
+            if(wanted.any{id->items.none{it.optInt("identity")==id}})return null
             return wanted.size
         }
         return minOf(maximum,items.count{it.optBoolean("selected")||(!it.optBoolean("blocked")&&CruisePlanRunner.button(f,it,"select")!=null)})
@@ -31,14 +31,21 @@ internal object CruiseFormation {
     private fun desired(s:JSONObject,f:CruiseFrame,maximum:Int):List<Int>? {
         if(maximum !in 1..12)return null
         val team=s.optJSONObject("teamSnapshot")?:JSONObject()
-        val wanted=CruiseSinners.identities(team,portraits(f),maximum)?:return null
+        val items=portraits(f)
+        // Select from the entire saved priority list before applying this encounter's
+        // cap. A fallen/restricted member must not displace a later selected reserve.
+        val wanted=CruiseSinners.identities(team,items,12)?:return null
         val formation=CruisePlanRunner.data(f,"MainUI.FormationUIPanel").singleOrNull()
         val step=s.optJSONObject("plan")?.optJSONArray("steps")?.optJSONObject(s.optInt("planStep"))
         if(step?.optString("job")=="Mirror"&&formation?.optBoolean("battle")==true&&
             formation.optBoolean("mirrorFormation")&&formation.has("showDeck")&&!formation.getBoolean("showDeck")&&
-            step.optJSONObject("options")?.optJSONObject("strategy")?.optBoolean("useAvailableSubstitutes")==true)
-            return CruiseSinners.withAvailableSubstitutes(wanted,portraits(f))
-        return wanted
+            items.size==12&&items.all{it.has("blocked")}) {
+            val available=wanted.filter{id->items.single{it.optInt("identity")==id}.getBoolean("blocked").not()}
+            return if(step.optJSONObject("options")?.optJSONObject("strategy")?.optBoolean("useAvailableSubstitutes")==true)
+                CruiseSinners.withAvailableSubstitutes(wanted,items).take(maximum)
+            else available.take(maximum)
+        }
+        return wanted.take(maximum)
     }
     private fun ordered(items:List<JSONObject>):List<JSONObject>? {
         val selected=items.filter{it.optBoolean("selected")}
@@ -64,7 +71,8 @@ internal object CruiseFormation {
         val selected=items.filter{it.optBoolean("selected")}
         s.put("formationCheck",JSONObject().put("maximum",limit).put("activeMaximum",m.optInt("activeMaximum",-1))
             .put("selected",selected.size).put("dataSelected",dataCount).put("displaySelected",m.optInt("selectedCount",-1))
-            .put("dailyKind",m.optString("dailyKind")))
+            .put("dailyKind",m.optString("dailyKind"))
+            .put("blocked",items.count{it.optBoolean("blocked")}).put("visible",items.size))
         // A saved mirror roster can exceed a daily stage's cap. Some game builds
         // suppress/clamp the label in this invalid state; the typed selected roster
         // still proves which surplus member to remove. Never use it to start a battle.
@@ -100,6 +108,7 @@ internal object CruiseFormation {
             ?:return CruisePlanRunner.waitOrPause(s,now,"等待编队人数核对")
         if(target<=0)return CruisePlanRunner.stop(s,"没有可参战的队员，已暂停")
         val wanted=desired(s,f,limit)
+        s.getJSONObject("formationCheck").put("wanted",wanted?.size?:target)
         if(wanted!=null) {
             val current=portraits(f)
             val sequence=ordered(current)?:return CruisePlanRunner.waitOrPause(s,now,"等待核对上场顺序")

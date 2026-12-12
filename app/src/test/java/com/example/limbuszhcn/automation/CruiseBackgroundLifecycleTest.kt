@@ -8,10 +8,11 @@ import org.junit.Test
 
 class CruiseBackgroundLifecycleTest {
     @Test fun resumeWithoutFocusCannotRestoreAudioOverAnotherTaskOrModal() {
-        assertFalse(LimbusCruiseLifecycle.foregroundAudio(false,false,false))
-        assertFalse(LimbusCruiseLifecycle.foregroundAudio(true,true,false))
-        assertFalse(LimbusCruiseLifecycle.foregroundAudio(true,false,true))
-        assertTrue(LimbusCruiseLifecycle.foregroundAudio(true,false,false))
+        assertFalse(LimbusCruiseLifecycle.foregroundAudio(false,false,false,true))
+        assertFalse(LimbusCruiseLifecycle.foregroundAudio(true,true,false,true))
+        assertFalse(LimbusCruiseLifecycle.foregroundAudio(true,false,true,true))
+        assertFalse(LimbusCruiseLifecycle.foregroundAudio(true,false,false,false))
+        assertTrue(LimbusCruiseLifecycle.foregroundAudio(true,false,false,true))
     }
     private fun parked(pid:Int,at:Long) = JSONObject().put("pid",pid).put("receivedElapsed",at)
         .put("displayState","parked").put("privateDisplay",false).put("displayTransition",false)

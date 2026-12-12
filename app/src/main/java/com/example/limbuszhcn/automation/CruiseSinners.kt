@@ -42,7 +42,8 @@ internal object CruiseSinners {
         }
         val available=visible.filter{!it.getBoolean("blocked")}.map{it.getInt("identity")}
         val ordered=wanted.filter{it in available}+available.filter{it !in wanted}.sortedBy{index(it)}
-        require(ordered.size>=wanted.size){"可用队员不足，未减少参战人数"}
+        // The formation's actual canStart gate decides its minimum, independently
+        // of the maximum/reserve count. Never select a blocked member to fill it.
         return ordered.take(wanted.size)
     }
 }

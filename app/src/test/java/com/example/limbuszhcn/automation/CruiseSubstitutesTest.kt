@@ -33,8 +33,8 @@ class CruiseSubstitutesTest {
         assertThrows(IllegalArgumentException::class.java){CruiseSinners.withAvailableSubstitutes(listOf(10101),roster)}
         assertThrows(IllegalArgumentException::class.java){CruiseSinners.withAvailableSubstitutes(listOf(10199),roster())}
     }
-    @Test fun insufficientPartyNeverSilentlyReducesCount() {
-        assertThrows(IllegalArgumentException::class.java){CruiseSinners.withAvailableSubstitutes(listOf(10101,10201),roster((1..11).toSet()))}
+    @Test fun fewerSurvivorsRemainAvailableForTheGamesStartGate() {
+        assertEquals(listOf(10101),CruiseSinners.withAvailableSubstitutes(listOf(10101,10201),roster((1..11).toSet())))
     }
     @Test fun actualSelectionRequiresExplicitLockedMirrorOption() {
         val members=(1..12).map{FormationMember(it,10000+it*100+1,if(it<=2)it else 0,listOf(20000+it*100+1,0,0,0,0))}

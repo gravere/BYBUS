@@ -81,7 +81,7 @@ public final class LimbusAutomationGuest {
             main.post(() -> {windowActivity.clear();main.removeCallbacks(windowHeartbeat);writeWindow(null);});
             return;
         }
-        if (!enabled(directory)) { shutdown(); return; }
+        if (!enabled(directory)) { LimbusCruiseDisplay.foregrounded(activity); shutdown(); return; }
         // Application callbacks and Instrumentation can both report resume.
         // Do not reset a healthy observer or invalidate an in-flight input.
         if (!resumedWindow.enter(activity, polling != null && !polling.isDone())) return;
@@ -107,6 +107,8 @@ public final class LimbusAutomationGuest {
         resumedWindow.leave(activity);
         if (foreground.get() != activity) return;
         gestures.endManual();
+        armBeforeLeaving(activity);
+        LimbusCruiseDisplay.paused(activity);
         // onUserLeaveHint is absent for screen-off and some task switches. Keep the
         // observer alive until the same game's private-display handoff is resolved.
         if(LimbusCruiseDisplay.armed(activity))LimbusCruiseDisplay.leaving(activity);
@@ -135,7 +137,21 @@ public final class LimbusAutomationGuest {
     }
 
     public static void leaving(Activity activity) {
-        if(directory!=null&&isGame(activity))LimbusCruiseDisplay.leaving(activity);
+        if(directory!=null&&isGame(activity)) {
+            armBeforeLeaving(activity);
+            LimbusCruiseDisplay.leaving(activity);
+        }
+    }
+    /** HOME can arrive before the first asynchronous observer tick after Start.
+     * Read only the existing durable task; never create or resume a paused task. */
+    private static void armBeforeLeaving(Activity activity) {
+        File dir=directory;
+        if(dir==null||activity==null||foreground.get()!=activity||LimbusCruiseDisplay.armed(activity))return;
+        File file=new File(dir,"cruise.json");
+        if(!file.isFile()||file.length()>256*1024||!enabled(dir))return;
+        JSONObject task=read(dir,"cruise.json");
+        if(task!=null&&LimbusCruiseLifecycle.active(task.optString("status")))
+            LimbusCruiseDisplay.prepare(activity,task.optString("id"));
     }
     public static void stopped(Activity activity) {
         if(directory!=null&&isGame(activity))LimbusCruiseDisplay.stopped(activity);

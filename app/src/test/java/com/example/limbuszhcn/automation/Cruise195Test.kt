@@ -172,7 +172,7 @@ class Cruise195Test {
             .put("mirrorRewardTx",JSONObject().put("pid",7).put("at",1000).put("before",50).put("cost",5).put("phase","sent").put("remainingBonus",3))
         val f=frame(run(false),JSONObject().put("type","Cruise.UserResources").put("modules",45))
         CruiseExistingMirror.next(s,f,3000)
-        CruiseExistingMirror.next(s,f.copy(generation=5),7000)
+        CruiseExistingMirror.next(s,f.copy(generation=5,elapsed=7000),7000)
         assertTrue(s.optBoolean("existingMirrorChecked"));assertEquals(0,s.optInt("planStep"))
         assertEquals(0,s.optInt("mirrorRoundsDone"));assertEquals(0,s.optInt("weeklyBonusesUsed"))
         assertEquals(5,s.optInt("modulesUsed"));assertEquals(3,s.optInt("mirrorBonusRemaining"))
