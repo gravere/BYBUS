@@ -15,6 +15,22 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+/** Suppress redundant expensive work while a game process is in the background.
+ * Keep the first minute of startup and all foreground error collection unchanged. */
+internal object GameDiagnosticCadence {
+    fun lightMemory(cause: String, age: Long, interval: Long, importance: Int): Boolean {
+        if (cause == "periodic" && age < 5_000) return true
+        if (age < 90_000 || importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return false
+        // OEMs can dispatch several consecutive trims in the same pressure event.
+        // Each still gets an RSS/pressure record, without walking the entire heap again.
+        return if (cause.startsWith("trim_")) interval in 0 until 30_000L
+            else cause == "periodic" && interval in 0 until 120_000L
+    }
+
+    fun faultIntervalSeconds(age: Long, importance: Int) =
+        if (age >= 90_000 && importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED) 30 else 5
+}
+
 /** Numeric, own-process observations only. No foreground service or wake lock. */
 internal object GameMemoryDiagnostics {
     private var started = false
@@ -33,6 +49,8 @@ internal object GameMemoryDiagnostics {
         val trimLevel = AtomicInteger()
         var lastNetwork = ""
         var lastFullSample = since
+        var lastCpu = Process.getElapsedCpuTime()
+        var lastWall = since
         fun sample(cause: String) {
             runCatching {
                 val now=SystemClock.elapsedRealtime()
@@ -42,13 +60,15 @@ internal object GameMemoryDiagnostics {
                 val importance=ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState).importance
                 // Do not walk all of Unity's memory maps while its first Activity is binding.
                 // Keep immediate RSS/pressure, then full PSS from the five-second sample or trim.
-                val light = cause == "periodic" && (now - since < 5_000L ||
-                    (now - since >= 90_000L && now - lastFullSample in 0 until 120_000L &&
-                        importance > ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND))
+                val light = GameDiagnosticCadence.lightMemory(cause, now - since, now - lastFullSample, importance)
+                val cpu = Process.getElapsedCpuTime()
+                val cost = "cpuDeltaMs=${cpu - lastCpu} wallDeltaMs=${now - lastWall}"
+                lastCpu = cpu
+                lastWall = now
                 val memory=if(light) "pid=${Process.myPid()} importance=$importance rssKb=${rssKb()} pssDeferred=true ${systemSnapshot(context)}"
                     else snapshot(context,importance).also{lastFullSample=now}
                 PersistentDiagnosticLog.info("GameMemory",
-                    "cause=$cause ageMs=${now-since} $memory")
+                    "cause=$cause ageMs=${now-since} $memory $cost")
                 val network = gameNetworkSnapshot(context)
                 if (network != lastNetwork) {
                     lastNetwork = network
@@ -96,9 +116,18 @@ internal object GameMemoryDiagnostics {
         runCatching {
             val faults = GameFaultDiagnostics(context)
             val startup = GameStartupThreads()
+            var lastFaultAt = 0L
             faultExecutor.scheduleWithFixedDelay({
                 runCatching { startup.sample() }
-                runCatching { faults.sample() }
+                runCatching {
+                    val now = SystemClock.elapsedRealtime()
+                    val importance = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState).importance
+                    val interval = GameDiagnosticCadence.faultIntervalSeconds(now - since, importance)
+                    if (interval == 5 || now - lastFaultAt >= interval * 1000L) {
+                        lastFaultAt = now
+                        faults.sample(interval)
+                    }
+                }
             }, 0, 5, TimeUnit.SECONDS)
         }.onFailure { faultExecutor.shutdownNow() }
     }

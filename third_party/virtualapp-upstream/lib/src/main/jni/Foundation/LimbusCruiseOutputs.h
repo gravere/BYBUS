@@ -9,6 +9,23 @@ inline int cruise_frame_target(bool background, int user, int previous) {
     return target > 0 && target < 15 ? target : 15;
 }
 
+// The line-up and owned inventory do not drive an already active turn.
+// Omit them between checks, never publish a previous account's rows as a new sample.
+struct BattleRosterCadence {
+    int controller = 0;
+    long long at = 0;
+    bool defer(bool background, int active_controller, bool settlement, long long now) {
+        if (!background || !active_controller || settlement) {
+            controller = 0;
+            return false;
+        }
+        if (controller == active_controller && now >= at && now - at < 12000) return true;
+        controller = active_controller;
+        at = now;
+        return false;
+    }
+};
+
 template <class T> struct CruiseMixer {
     T previous{};
     bool owned = false, known = false, muted = false;

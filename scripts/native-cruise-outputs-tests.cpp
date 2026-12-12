@@ -10,6 +10,20 @@ int main() {
     assert(cruise_frame_target(true,120,60)==15);
     assert(cruise_frame_target(true,0,10)==10);
 
+    BattleRosterCadence roster;
+    assert(!roster.defer(true,44,false,100));
+    assert(roster.defer(true,44,false,850));
+    assert(roster.defer(true,44,false,12099));
+    assert(!roster.defer(true,44,false,12100));
+    assert(!roster.defer(true,45,false,12200));
+    assert(!roster.defer(true,45,true,12300));
+    assert(!roster.defer(true,45,false,12500));
+    assert(!roster.defer(false,45,false,13000));
+    assert(!roster.defer(true,45,false,13100));
+    assert(!roster.defer(true,0,false,13200));
+    assert(!roster.defer(true,45,false,14000));
+    assert(!roster.defer(true,45,false,9000));
+
     float unity=0.63f;
     int writes=0;
     bool readable=true;

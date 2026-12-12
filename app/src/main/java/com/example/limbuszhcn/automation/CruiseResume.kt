@@ -64,7 +64,7 @@ internal object CruiseResume {
             .put("phaseSince", now)
         if (previousPid != f.pid) {
             CruiseMirrorRewards.restartUnsubmittedReview(s,f.pid)
-            for (key in listOf("battlePhase", "selected", "descriptionBattle", "descriptionCount",
+            for (key in listOf(CruiseBattleWait.KEY, "battlePhase", "selected", "descriptionBattle", "descriptionCount",
                 "defenseRound", "defenseWaiting", "defenseStarted", "defenseTargets", "defenseReadySince")) s.remove(key)
             // A restarted game must report its floor afresh, rather than keeping a stale
             // PID veto forever. Keep the run's start floor and budget/accounting.

@@ -23,14 +23,14 @@ internal class GameFaultDiagnostics(
 
     init { pruneNativeTerminationTraces(context) }
 
-    fun sample() {
+    fun sample(intervalSeconds: Int = 5) {
         val now = System.currentTimeMillis()
         // The service process has no guest IO hooks. Never fork a logcat child in Unity.
         val snapshot = runCatching { readSnapshot(since) }.getOrNull()
         val status = snapshot?.getString("status") ?: "unavailable"
         if (status != collectionStatus) {
             collectionStatus = status
-            PersistentDiagnosticLog.info("GameFault", "capture=$status intervalSeconds=5 scope=game_pid_and_same_uid_auth collector=container_service")
+            PersistentDiagnosticLog.info("GameFault", "capture=$status intervalSeconds=$intervalSeconds scope=game_pid_and_same_uid_auth collector=container_service")
         }
         val events = snapshot?.getStringArrayList("markers").orEmpty()
         // A failed read must not discard its time window. Bound recovery to a

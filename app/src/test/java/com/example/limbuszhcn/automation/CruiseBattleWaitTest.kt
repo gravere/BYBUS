@@ -1,0 +1,79 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class CruiseBattleWaitTest {
+    private val sent = 15_483_285L
+    private fun state(purpose: String = "start"): JSONObject {
+        val pending = JSONObject().put("id", "one").put("pid", 30824).put("createdAt", sent - 130)
+            .put("generation", 3630).put("battleController", 7649902).put("battleRound", 3).put("purpose", purpose)
+        return JSONObject().put("status", "running").put("pending", pending).also {
+            CruiseReceipts.settle(it, JSONObject().put("id", "one").put("at", sent).put("delivered", true))
+        }
+    }
+    private fun frame(gen: Long, at: Long, draws: Long, turn: Int = 3, selected: Boolean = true) =
+        CruiseFrame(30824, gen, at, 1600, 709, listOf(CruiseControl(2, "BattleUI/Start", emptyList(),
+            100.0, 100.0, "battle_start")), "battle", JSONObject().put("privateDisplay", true)
+            .put("displayEpoch", 12884901894L).put("displayFrames", draws).put("displayLastFrameElapsed", at - 66)
+            .put("capturedElapsed", at).put("battle", JSONObject().put("controllerId", 7649902)
+                .put("active", true).put("turnKnown", true).put("round", turn).put("selectedAll", selected)
+                .put("endEnabled", selected).put("supported", true)))
+
+    @Test fun backgroundGap136DoesNotPauseOrStartTwice() {
+        val s = state()
+        val stale = frame(3631, 15_482_894, 51136)
+        assertFalse(CruisePacing.fresh(s.put("lastInput", JSONObject().put("delivered", true).put("at", sent)), stale))
+        val recovery = frame(3632, 15_491_185, 51140)
+        assertNull(CruiseBattle.next(s, recovery, sent + 8_300))
+        assertNull(CruiseBattle.next(s, recovery, sent + 9_100))
+        assertEquals("running", s.getString("status"))
+        assertEquals(1, s.getJSONObject(CruiseBattleWait.KEY).getInt("samples"))
+        val animation = frame(3633, 15_492_011, 51143).copy(controls = emptyList())
+        assertNull(CruiseBattle.next(s, animation, sent + 9_300))
+        assertEquals("ready", s.getString("battlePhase"))
+        assertEquals(1, s.getInt("turns"))
+        assertFalse(s.has(CruiseBattleWait.KEY))
+    }
+
+    @Test fun provesNextRoundEvenIfSelectedBarIsAlreadyBack() {
+        val s = state()
+        assertNull(CruiseBattle.next(s, frame(3632, sent + 9_100, 51140, turn = 4), sent + 9_200))
+        assertEquals("ready", s.getString("battlePhase"))
+        assertEquals(1, s.getInt("turns"))
+    }
+
+    @Test fun unchangedFreshDrawsStillPauseAndBoundStaleOrDuplicateFrames() {
+        val running = state()
+        for (step in 1L..12) {
+            val t = sent + 800 * step
+            assertNull(CruiseBattle.next(running, frame(3631 + step, t, 51136 + step), t))
+            if (running.getString("status") == "paused") break
+        }
+        assertEquals("paused", running.getString("status"))
+        assertEquals("unchanged", running.getJSONObject(CruiseBattleWait.KEY).getString("limit"))
+        val stalled = state()
+        for (step in 1L..13) {
+            val t = sent + 800 * step
+            assertNull(CruiseBattle.next(stalled, frame(3631 + step, t, 51137), t))
+        }
+        assertEquals("running", stalled.getString("status"))
+        assertNull(CruiseBattle.next(stalled, frame(3700, sent + 36_000, 51137), sent + 36_000))
+        assertEquals("paused", stalled.getString("status"))
+        assertEquals("stalled", stalled.getJSONObject(CruiseBattleWait.KEY).getString("limit"))
+    }
+
+    @Test fun selectAndNetworkWaitsUseTheSameEvidenceClock() {
+        val s = state("select")
+        CruiseWaitClock.observe(s, true, sent + 100)
+        CruiseWaitClock.observe(s, false, sent + 40_000)
+        val f = frame(3633, sent + 40_500, 51144, selected = false)
+        assertNull(CruiseBattle.next(s, f, sent + 40_600))
+        assertEquals("running", s.getString("status"))
+        s.getJSONObject(CruiseBattleWait.KEY).put("limit", "unknown").put("text", "PRIVATE_TEXT")
+        val evidence = CruiseDiagnostics.snapshot(s, f.raw, null, null, sent + 40_700)
+        assertFalse(evidence.getJSONObject("battleResponse").has("limit"))
+        assertFalse(evidence.toString().contains("PRIVATE_TEXT"))
+    }
+}

@@ -70,6 +70,7 @@ internal object CruiseBattle {
         CruiseEgo.acceleration(state,frame)?.let {
             if(phase=="await_transition") {
                 CruiseDefense.transitioned(state);CruiseEgo.transitioned(state);SmartBattle.clear(state)
+                state.remove(CruiseBattleWait.KEY)
                 state.put("battlePhase","ready")
             }
             return it
@@ -79,11 +80,12 @@ internal object CruiseBattle {
             val operationBarVisible = frame.controls.any { it.role in setOf("battle_start","battle_winrate","battle_damage") }
             // The controller keeps its selection flags during combat animations. Its operation
             // bar has already closed then; a retained flag is not a failed start.
-            if (!active || !selected || !endEnabled || !operationBarVisible) {
+            if (!active || !selected || !endEnabled || !operationBarVisible || CruiseBattleWait.nextRound(state, frame)) {
+                state.remove(CruiseBattleWait.KEY)
                 CruiseDefense.transitioned(state)
                 CruiseEgo.transitioned(state);SmartBattle.clear(state)
                 state.put("battlePhase", "ready").put("label", "等待下个回合")
-            } else if (now - state.optLong("phaseSince", now) > 8000) {
+            } else if (CruiseBattleWait.expired(state, frame, now, 8000)) {
                 state.put("status", "paused").put("label", "战斗尚未开始，请确认画面后继续")
             } else state.put("label", "等待战斗开始")
             return null
@@ -100,7 +102,7 @@ internal object CruiseBattle {
                 state.put("label", "正在开始回合")
                 return Action(start, "start")
             }
-            if (now - state.optLong("phaseSince", now) > 6000) {
+            if (CruiseBattleWait.expired(state, frame, now, 6000)) {
                 state.put("status", "paused").put("label", "选招尚未完成，请确认画面后继续")
             } else state.put("label", "等待选招完成")
             return null

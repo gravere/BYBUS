@@ -1042,10 +1042,14 @@ void capture() {
         }
     }
     const auto controls_done=millis();
-    const auto inventory_json=capture_inventory();const auto inventory_done=millis();
-    const auto formations_json=capture_formations();const auto formations_done=millis();
+    static BattleRosterCadence roster;
+    const bool deferred=roster.defer(background_muted.load(),battle_found?controller_id:0,
+        truncated || visible_paths.find("BattleResult")!=std::string::npos ||
+        visible_paths.find("Reward")!=std::string::npos || visible_paths.find("Formation")!=std::string::npos,started);
+    const auto inventory_json=deferred?"null":capture_inventory();const auto inventory_done=millis();
+    const auto formations_json=deferred?"null":capture_formations();const auto formations_done=millis();
     const auto models_json=capture_models(visible_paths);const auto models_done=millis();
-    json<<"],\"inventory\":"<<inventory_json<<",\"formations\":"<<formations_json<<",\"formationNames\":"<<formation_names<<",\"models\":"<<models_json<<",\"totalControls\":"<<count<<",\"visited\":"<<visited
+    json<<"],\"inventory\":"<<inventory_json<<",\"formations\":"<<formations_json<<",\"formationNames\":"<<(deferred?"null":formation_names)<<",\"models\":"<<models_json<<",\"totalControls\":"<<count<<",\"visited\":"<<visited
         <<",\"battle\":{\"supported\":"<<(battle_capable?"true":"false")
         <<",\"active\":"<<(battle_found?"true":"false")<<",\"selectedAll\":"<<(selected_all?"true":"false")
         <<",\"controllerId\":"<<controller_id
@@ -1054,6 +1058,7 @@ void capture() {
         <<",\"walkBudgetMs\":"<<walk_allowance<<",\"walkMs\":"<<walk_elapsed
         <<",\"truncatedReason\":"<<quote(!truncated?"":walk_timed_out?"time_budget":"control_limit")
         <<",\"hitTestMs\":"<<hit_test_ms<<",\"captureMs\":"<<(millis()-started)
+        <<",\"battleRosterDeferred\":"<<(deferred?"true":"false")
         <<",\"controlsMs\":"<<(controls_done-started)<<",\"inventoryMs\":"<<(inventory_done-controls_done)
         <<",\"formationsMs\":"<<(formations_done-inventory_done)<<",\"modelsMs\":"<<(models_done-formations_done)
         <<",\"objectQueries\":"<<queries.queries<<",\"objectQueryHits\":"<<queries.hits

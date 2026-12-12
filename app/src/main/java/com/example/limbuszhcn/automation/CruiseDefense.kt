@@ -40,7 +40,7 @@ internal object CruiseDefense {
         // actual selected skill; the observer must confirm every slot before starting the turn.
         if(!b.optBoolean("selectedAll")&&!slots.any{it.optBoolean("equipped")}) {
             if(s.optString("battlePhase")=="selecting") {
-                if(now-s.optLong("phaseSince")>8000)return pause("防御前选招尚未完成，已暂停")
+                if(CruiseBattleWait.expired(s, f, now, 8000))return pause("防御前选招尚未完成，已暂停")
                 s.put("label","准备防御目标");return Decision(true)
             }
             val auto=CruiseNavigation.battleControl(f,s.optString("policy","winrate"),false)

@@ -57,8 +57,8 @@ internal object CruiseDiagnostics {
         val out=JSONObject().put("schema",2).put("collectedElapsed",now)
             .put("task",select(task,"startedAt updatedAt planStep completedInStep mirrorFloor mirrorFloors turns",
                 "takeoverRequested","status"))
-        val capture=select(frame,"pid generation receivedElapsed capturedMs width height totalControls visited queryMs walkBudgetMs walkMs hitTestMs captureMs controlsMs inventoryMs formationsMs modelsMs objectQueries objectQueryHits displayEpoch displayFrames displayLastFrameElapsed backgroundFrameLimit",
-            "truncated focused privateDisplay displayTransition touchActive audioMuteAvailable audioMuteRequested audioMuteKnown audioMuted unityAudioKnown unityAudioMuted","status truncatedReason displayState ioError")
+        val capture=select(frame,"pid generation receivedElapsed capturedElapsed capturedMs width height totalControls visited queryMs walkBudgetMs walkMs hitTestMs captureMs controlsMs inventoryMs formationsMs modelsMs objectQueries objectQueryHits displayEpoch displayFrames displayLastFrameElapsed backgroundFrameLimit",
+            "truncated focused privateDisplay displayTransition touchActive battleRosterDeferred audioMuteAvailable audioMuteRequested audioMuteKnown audioMuted unityAudioKnown unityAudioMuted","status truncatedReason displayState ioError")
         capture.put("present",frame!=null)
         if(frame?.has("receivedElapsed")==true)capture.put("ageMs",now-frame.optLong("receivedElapsed"))
         capture.put("usable",CruiseFrame.current(frame,now))
@@ -97,6 +97,11 @@ internal object CruiseDiagnostics {
         task?.optJSONObject(CruiseBattleReceipt.KEY)?.let {
             out.put("battleStartCheck",select(it,"pid battleController battleRound generation checkedAt receiptAt","","reason")
                 .put("readyFrameSeen",it.has("readyFrame")))
+        }
+        task?.optJSONObject(CruiseBattleWait.KEY)?.let { check ->
+            val response = select(check, "pid generation samples observedMs maxGapMs round", "start")
+            if (check.optString("limit") in setOf("stalled", "unchanged")) response.put("limit", check.getString("limit"))
+            out.put("battleResponse", response)
         }
         task?.optJSONObject("battleStartEvidence")?.let {
             out.put("battleStartEvidence",select(it,"pid generation","","result"))
