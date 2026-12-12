@@ -55,6 +55,13 @@ public final class LimbusStorageContext extends ContextWrapper {
         return null;
     }
 
+    @Override public File getFilesDir() {
+        File original = super.getFilesDir();
+        if (original != null && original.isDirectory()) return original;
+        String visible = "/data/user/0/" + LimbusStoragePaths.GAME + "/";
+        return LimbusStoragePaths.internalFilesFallback(original, visible, NativeEngine.getRedirectedPath(visible));
+    }
+
     @Override public File getExternalFilesDir(String type) { return directory("data", "files", type); }
     @Override public File[] getExternalFilesDirs(String type) { return new File[]{getExternalFilesDir(type)}; }
     @Override public File getExternalCacheDir() { return directory("data", "cache", null); }

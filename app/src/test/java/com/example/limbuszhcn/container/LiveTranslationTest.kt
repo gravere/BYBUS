@@ -140,6 +140,35 @@ class LiveTranslationTest {
         return LiveTranslationStore(cache).also { it.prepare(directory, manifest) { key -> key } }
     }
 
+    @Test fun oneSessionKeepsNoticesOnTheVerifiedGenerationAndPreservesFontChecks() {
+        val store = prepare()
+        val session = store.openSession()
+        assertEquals("200", session.notices!!.version)
+        assertTrue(session.translator!!.translate("JP_UI", source)!!.contains("开始"))
+        cache.resolve("translation-index/live-fonts.bin").writeText("corrupt")
+        val badFont = store.openSession()
+        assertNull(badFont.translator)
+        assertEquals(session.notices, badFont.notices)
+        store.deactivate()
+        assertEquals(LiveTranslationStore.Session(null, null), store.openSession())
+    }
+
+    @Test fun startupGeneratesOnlyRequiredSourcePathsAndStopsAtTheFirstValidOriginal() {
+        val primary = Files.createDirectories(cache.resolve("primary"))
+        val secondary = Files.createDirectories(cache.resolve("secondary"))
+        val storage = ContainerWorkspaceStorage(primary, indexFallbackRoot = secondary)
+        storage.indexSourceReaderForLocale { error("No competing sources") }
+        Files.createDirectories(secondary.resolve("jp"))
+        storage.indexSourceReaderForLocale { error("Only one source") }
+        Files.createDirectories(primary.resolve("jp")).resolve("JP_UI.json").writeText(source)
+        val path = "${storage.rootPath()}/jp/JP_UI.json"
+        val read = storage.indexSourceReaderForLocale { locale ->
+            assertEquals("jp", locale)
+            sequence { yield(path); error("Traversed beyond the first valid original") }
+        }
+        assertArrayEquals(source.toByteArray(), read(path, 4096))
+    }
+
     @Test fun releasedMixedScriptNamesKeepFontProvenanceAndOldCataloguesRebuild() {
         val mixed = translated.replace("开始", "し协会 南部5科")
         val store = prepare(text = mixed)

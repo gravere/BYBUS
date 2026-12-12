@@ -19,6 +19,25 @@ class StorageManagerCompatibilityTest {
         assertFalse(route(stack=arrayOf(StackTraceElement("game.StorageManager","getVolumeList","",0))))
         assertFalse(route(stack=arrayOf(StackTraceElement("android.os.storage.StorageManager","getStorageVolume","",0))))
     }
+    @Test fun resolvedHostVolumeRequestsRequireTheRealPairAndACompleteFrameworkSignature() {
+        val game = "com.ProjectMoon.LimbusCompany"
+        val original = arrayOf<Any>(1010624, "host", 0x610)
+        fun resolved(sdk: Int = 30, guest: String = game, args: Array<Any> = original) =
+            StorageManagerCompat.isResolvedHostVolumeRequest(sdk, guest, "host", 1010624, args)
+        for (sdk in 26..32) assertTrue(resolved(sdk))
+        assertEquals(listOf(1010624, "host", 0x610), original.toList())
+        assertFalse(resolved(25))
+        assertFalse(resolved(33))
+        assertFalse(resolved(guest = "other.app"))
+        assertFalse(resolved(args = arrayOf(10624, "host", 0)))
+        assertFalse(resolved(args = arrayOf(1010624, "other.app", 0)))
+        assertFalse(resolved(args = arrayOf(1010624, "host")))
+        assertFalse(resolved(args = arrayOf(1010624, "host", "0")))
+        assertEquals("invalid", StorageManagerCompat.volumeOutcome(null))
+        assertEquals("empty", StorageManagerCompat.volumeOutcome(emptyArray<Any>()))
+        assertEquals("available", StorageManagerCompat.volumeOutcome(arrayOf("volume")))
+    }
+
     @Test
     fun android12AndOlderVolumeListUsesHostUid() {
         assertEquals(

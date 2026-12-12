@@ -40,8 +40,11 @@ internal object GameMemoryDiagnostics {
                 // fraction of a background CPU interval. Retain startup and trim
                 // evidence, plus RSS and system pressure at the normal cadence.
                 val importance=ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState).importance
-                val light=cause=="periodic" && now-since>=90_000L && now-lastFullSample in 0 until 120_000L &&
-                    importance>ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+                // Do not walk all of Unity's memory maps while its first Activity is binding.
+                // Keep immediate RSS/pressure, then full PSS from the five-second sample or trim.
+                val light = cause == "periodic" && (now - since < 5_000L ||
+                    (now - since >= 90_000L && now - lastFullSample in 0 until 120_000L &&
+                        importance > ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND))
                 val memory=if(light) "pid=${Process.myPid()} importance=$importance rssKb=${rssKb()} pssDeferred=true ${systemSnapshot(context)}"
                     else snapshot(context,importance).also{lastFullSample=now}
                 PersistentDiagnosticLog.info("GameMemory",

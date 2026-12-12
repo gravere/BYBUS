@@ -447,7 +447,8 @@ private class VirtualAppBridge(
     }
 
     private fun nativeDeployment(packageName: String) = NativeLibraryDeployment(
-        VEnvironment.getAppLibDirectory(packageName).toPath(), Build.SUPPORTED_ABIS.toList(),
+        VEnvironment.getAppLibDirectory(packageName).toPath(),
+        runtimeLibraryAbis(Build.SUPPORTED_64_BIT_ABIS.toList()),
         if (packageName == LocalContainerRuntime.GAME_PACKAGE) "libil2cpp.so" else null)
 
     fun isVirtualAppInstalled(packageName: String): Boolean = VirtualCore.get().isAppInstalled(packageName)
@@ -461,34 +462,26 @@ private class VirtualAppBridge(
         return (listOf(installed.apkPath, requireNotNull(info.sourceDir)) + info.splitSourceDirs.orEmpty()).distinct()
     }
 
-    /**
-     * 判断 VirtualApp 的游戏记录是否仍引用旧的私有 APK，而不是当前系统安装源。
-     *
-     * 同版本更新不会触发旧的版本号比较，但 AppSealing 会同时核对 APK 路径与包信息，
-     * 因此必须把来源路径作为独立的新鲜度条件。读取失败时保守地保持现状，避免仅因
-     * 一次反射异常就重复复制体积较大的 split APK。
-     */
+    // Read the registration itself. The source path can stay current while the
+    // virtual package still holds the previous manifest after an in-place update.
     fun requiresInstalledSourceResync(packageName: String): Boolean {
-        if (!isVirtualAppInstalled(packageName)) {
-            return true
-        }
-        val installedSourceDir = runCatching {
-            context.packageManager.getApplicationInfo(packageName, 0).sourceDir
-        }.onFailure { error ->
-            Log.w(TAG, "Unable to read installed game source package=$packageName", error)
+        if (!isVirtualAppInstalled(packageName)) return true
+        val installed = runCatching {
+            context.packageManager.getPackageInfo(packageName, 0).asRegistration()
         }.getOrNull() ?: return true
-        val virtualSourceDir = runCatching {
-            VPackageManager.get().getApplicationInfo(packageName, 0, 0)?.sourceDir
-        }.onFailure { error ->
-            Log.w(TAG, "Unable to read VirtualApp game source package=$packageName", error)
+        val virtual = runCatching {
+            VPackageManager.get().getPackageInfo(packageName, 0, 0)?.asRegistration()
         }.getOrNull() ?: return true
-        val needsResync = installedSourceNeedsResync(installedSourceDir, virtualSourceDir)
-        Log.i(
-            TAG,
-            "game source freshness package=$packageName installed=$installedSourceDir " +
-                "virtual=$virtualSourceDir requiresResync=$needsResync"
-        )
-        return needsResync
+        val mismatch = installed.difference(packageName, virtual)
+        if (mismatch != null) Log.w(TAG, "Game registration requires sync reason=$mismatch")
+        return mismatch != null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun android.content.pm.PackageInfo.asRegistration(): GameRegistration? {
+        val app = applicationInfo ?: return null
+        return GameRegistration(packageName, app.packageName, versionCode, app.sourceDir,
+            app.splitSourceDirs.orEmpty().toList())
     }
 
     private fun startVirtualActivity(intent: Intent, packageName: String) {
@@ -513,6 +506,22 @@ private class VirtualAppBridge(
     }
 
 
+}
+
+// The virtual parser stores the manifest's integer versionCode. Compare that
+// field on both sides; full system build identity is checked before launch too.
+internal data class GameRegistration(
+    val owner: String?, val appOwner: String?, val version: Int,
+    val base: String?, val splits: List<String>
+) {
+    fun difference(game: String, actual: GameRegistration): String? = when {
+        owner != game || appOwner != game || actual.owner != game || actual.appOwner != game -> "owner"
+        version != actual.version -> "version"
+        base.isNullOrBlank() || actual.base.isNullOrBlank() -> "missing_base"
+        installedSourceNeedsResync(base, actual.base) -> "base"
+        splits.sorted() != actual.splits.sorted() -> "splits"
+        else -> null
+    }
 }
 
 private data class VirtualInstallResult(

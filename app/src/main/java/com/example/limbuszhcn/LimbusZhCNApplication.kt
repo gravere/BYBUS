@@ -126,12 +126,13 @@ class LimbusZhCNApplication : Application() {
                 com.example.limbuszhcn.container.AndroidContainerRuntimeFactory.create(
                     host, host.filesDir.toPath().resolve("container-workspace")).storage()
             }.getOrNull()
-            liveTranslation = com.example.limbuszhcn.container.LiveTranslationStore(
-                host.filesDir.toPath().resolve("translation-cache")).open(sourceStorage) { table, stage, fields ->
+            val cache = host.filesDir.toPath().resolve("translation-cache")
+            val session = com.example.limbuszhcn.container.LiveTranslationStore(cache)
+                .openSession(sourceStorage) { table, stage, fields ->
                     PersistentDiagnosticLog.info("KeywordLinks", "table=$table stage=$stage enrichedFields=$fields")
                 }
-            val cache = VirtualCore.get().context.filesDir.toPath().resolve("translation-cache")
-            notices = com.example.limbuszhcn.translation.NoticeRuntime(cache, com.example.limbuszhcn.container.LiveTranslationStore(cache).read())
+            liveTranslation = session.translator
+            notices = com.example.limbuszhcn.translation.NoticeRuntime(cache, session.notices)
             return liveTranslation != null
         }
 

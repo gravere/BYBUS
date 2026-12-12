@@ -64,6 +64,7 @@ internal data class DeviceCompatibilityReport(
     companion object {
         /** 当前游戏 Android 包使用的原生 ABI。 */
         const val REQUIRED_ABI = "arm64-v8a"
+        const val TRANSLATED_ARM_WARNING = "系统优先运行 x86 应用，游戏需要转译 ARM64 指令，启动兼容性取决于当前系统"
     }
 }
 
@@ -85,6 +86,9 @@ internal class DeviceCompatibility(private val context: Context) {
         val hasArm64 = Build.SUPPORTED_64_BIT_ABIS.contains(DeviceCompatibilityReport.REQUIRED_ABI)
         val pageSize = readPageSizeBytes()
         val warnings = buildList {
+            if (hasArm64 && com.lody.virtual.helper.compat.ContainerAbiCompat.requiresHostContextPaths(Build.SUPPORTED_ABIS)) {
+                add(DeviceCompatibilityReport.TRANSLATED_ARM_WARNING)
+            }
             if (pageSize == 16384L) {
                 add("Google 组件含尚未适配 16 KB 的可选原生库，登录与付款兼容性仍需确认")
             }

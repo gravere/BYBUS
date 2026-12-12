@@ -11,6 +11,12 @@ import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipFile
 
+// The published engine is arm64-only. Host preference order may start with
+// x86_64 on systems offering an ARM translation layer. All components sharing
+// the engine (including multi-ABI GmsCore) must load the same instruction set.
+internal fun runtimeLibraryAbis(system64: List<String>): List<String> =
+    listOf(com.example.limbuszhcn.DeviceCompatibilityReport.REQUIRED_ABI).filter { it in system64 }
+
 /** APK identity alone does not prove a completed native-library deployment. */
 internal class NativeLibraryDeployment(private val target: Path, private val supportedAbis: List<String>,
                                        private val requiredLibrary: String? = null) {

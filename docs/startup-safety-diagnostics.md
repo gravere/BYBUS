@@ -113,3 +113,15 @@ Acceptance for a future fix: compare repeated cold launches to the lobby on both
 The b299 Android 10 follow-up identifies the direct `Environment.getExternalStorageState()` route. This static framework route does not pass through the guest Context wrapper. On Android 8–12, `StorageManager.getVolumeList` resolves the current operation package before making its storage-service call; filtering that framework query can therefore prevent the existing volume proxy from being reached.
 
 For the Limbus guest only, the package manager proxy now forwards this exact framework-owned host-package query to Android, with the original arguments and real user. The result is Android's actual UID or failure. Ordinary guest package queries, foreign users, storage permissions and newer platform routes remain unchanged. A bounded diagnostic records only whether this framework lookup resolved. Regression tests cover the platform range, caller, package role, user and stack constraints. This corrects the missing framework route; it does not yet prove that the reported Android 10/11 native crashes have stopped on those devices.
+
+### Verification of the installed application and the startup path
+
+A matching base path alone cannot establish that an existing registration is current. The host compares both package owners, the manifest version, the base path and the complete list of split paths (in any order) before reusing an installation. A mismatch goes through the existing import transaction and is checked again before committing it. This does not change package visibility, certificates or the result of any game checks.
+
+On mixed-ABI devices, the native libraries loaded in the ARM64 container must be compatible with the engine, including libraries of bundled multi-ABI services. The launcher validates the installed files against the ARM64 entries in the signed component and uses its existing transactional library repair if needed. A correct ABI does not establish that a translated environment is supported by the game.
+
+For API 26–32 an already resolved operation package and UID pass directly to the storage service without another virtual package lookup. The bounded `volume_query` result distinguishes an available volume from an empty or invalid result. A missing internal files directory may reuse the existing game mapping. No official app data is copied or deleted.
+
+A game Activity callback is a handoff. The launcher also checks the current launch receipt, live session and Android exit evidence. It treats a confirmed early exit with no resumable game as a failed launch. A missing callback, a translation error or an exit from an earlier process cannot establish that the game was terminated. Signal 9 alone does not identify the sender. Native signal samples can include handled faults and should not be read as Android exit reasons.
+
+Verify with repeated cold launches to a translated lobby on the affected system, including an upgrade with existing local files. A reference StorageManager test, an ELF check or a passing build covers only its own path.

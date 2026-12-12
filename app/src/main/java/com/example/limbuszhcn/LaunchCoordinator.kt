@@ -855,7 +855,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
             stage("启动游戏下载原文", 2)
             receipt().beginLaunch(RunningBuild.code(app))
             runtime.launchGame()
-            publish { it.copy(canResumeGame = runtime.hasRunningGame(), runtimeStatus = receipt().status()) }
+            publishGameHandoff()
             "下载结束后返回 AI 翻译页，读取原文即可开始"
         }
     }
@@ -1207,11 +1207,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
             }
         } else null
         val compatibility = DeviceCompatibility(app).report()
-        val runtimeStatus = receipt().status(readGameExitCodes = { pid, start, end ->
-            readGameExitCodes(app, pid, start, end)
-        }) { pid ->
-            SystemStartupDiagnostics.gameProcessExit(app, pid)
-        }
+        val runtimeStatus = currentLaunchStatus()
         if (state.googlePayment != null) {
             val payment = runCatching { (runtime as? com.example.limbuszhcn.container.VirtualAppContainerRuntime)?.googlePaymentState() }
             publish { it.copy(googlePayment = payment.getOrNull(), googlePaymentIssue = payment.exceptionOrNull()?.userMessage()) }
@@ -1311,6 +1307,23 @@ internal class LaunchCoordinator private constructor(application: Application) {
 
     private fun receipt() = com.example.limbuszhcn.container.RuntimeReceipt(app.filesDir.toPath().resolve("translation-cache/translation-index"))
 
+    private fun currentLaunchStatus() = receipt().status(readGameExitCodes = { pid, start, end ->
+        readGameExitCodes(app, pid, start, end)
+    }) { pid ->
+        SystemStartupDiagnostics.gameProcessExit(app, pid)
+    }
+
+    // Activity.onResume acknowledges delivery only. A rapidly exiting process can
+    // report that callback and leave the launcher in the foreground before we return.
+    private fun publishGameHandoff() {
+        val canResume = runtime.hasRunningGame()
+        val status = currentLaunchStatus()
+        publish { it.copy(canResumeGame = canResume, runtimeStatus = status) }
+        if (!canResume && status.launchInterrupted) {
+            throw IllegalStateException(status.issue ?: status.result)
+        }
+    }
+
     private fun stopGame() {
         runtime.stopGame()
         publish { it.copy(canResumeGame = false) }
@@ -1399,8 +1412,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
             val runtimeStatus = receipt().status()
             publish { it.copy(runtimeStatus = runtimeStatus) }
             measureStartup("container_launch") { runtime.launchGame() }
-            val canResume = runtime.hasRunningGame()
-            publish { it.copy(canResumeGame = canResume) }
+            publishGameHandoff()
             "${updateMessage ?: summary.description()}，已交给游戏启动"
         }
     }

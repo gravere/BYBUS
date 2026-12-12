@@ -40,6 +40,21 @@ public class StorageManagerCompat {
         return sdkInt >= Build.VERSION_CODES.TIRAMISU ? realUserId : realUid;
     }
 
+    /** A framework lookup that already resolved the host operation package needs no
+     * virtual package search. Preserve the full request including the storage flags. */
+    public static boolean isResolvedHostVolumeRequest(int sdk, String guest, String host,
+            int realUid, Object[] args) {
+        return sdk >= 26 && sdk <= 32 && LimbusStoragePaths.GAME.equals(guest)
+                && host != null && !host.isEmpty() && realUid > 0
+                && args != null && args.length == 3 && Integer.valueOf(realUid).equals(args[0])
+                && host.equals(args[1]) && args[2] instanceof Integer;
+    }
+
+    public static String volumeOutcome(Object result) {
+        if (result == null || !result.getClass().isArray()) return "invalid";
+        return java.lang.reflect.Array.getLength(result) > 0 ? "available" : "empty";
+    }
+
     public static String[] getAllPoints(Context context) {
         StorageManager manager = (StorageManager)
                 context.getSystemService(Activity.STORAGE_SERVICE);

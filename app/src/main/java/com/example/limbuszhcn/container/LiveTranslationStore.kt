@@ -109,20 +109,29 @@ internal class LiveTranslationStore(private val cache: Path) {
 
     fun open(storage: com.example.limbuszhcn.gamefs.GameStorage? = null,
              onKeywordAudit: (String, String, Int) -> Unit = { _, _, _ -> }): LiveResourceTranslator? =
-        read()?.takeIf { it.fontHash == fonts.sha256() }?.let { snapshot ->
-            val root = storage?.rootPath()?.trimEnd('/')
-            val expected = if (root == null) emptyList() else snapshot.entries.flatMap { entry ->
-                SOURCE_TEXT_LOCALES.map { "$root/${LiveKeywordSources.localized(entry.key, it)}" }
-            }
-            val reader = (storage as? ContainerWorkspaceStorage)?.indexSourceReader(expected)
-            LiveResourceTranslator(cache, snapshot, readOriginal = { key ->
-                if (storage == null || root == null) null else runCatching {
-                    val data = if (reader != null) reader("$root/$key", MAX_JSON_BYTES.toInt())
-                        else storage.readAtMost("$root/$key", MAX_JSON_BYTES.toInt())
-                    data?.toString(Charsets.UTF_8)
-                }.getOrNull()
-            }, onKeywordAudit = onKeywordAudit)
+        openSession(storage, onKeywordAudit).translator
+
+    // Hold one validated generation for both consumers. A release change during startup
+    // must not pair translated game text with notices from another catalogue.
+    data class Session(val translator: LiveResourceTranslator?, val notices: Snapshot?)
+
+    fun openSession(storage: com.example.limbuszhcn.gamefs.GameStorage? = null,
+                    onKeywordAudit: (String, String, Int) -> Unit = { _, _, _ -> }): Session {
+        val snapshot = read() ?: return Session(null, null)
+        if (snapshot.fontHash != fonts.sha256()) return Session(null, snapshot)
+        val root = storage?.rootPath()?.trimEnd('/')
+        val reader = (storage as? ContainerWorkspaceStorage)?.indexSourceReaderForLocale { locale ->
+            snapshot.entries.asSequence().map { "$root/${LiveKeywordSources.localized(it.key, locale)}" }
         }
+        val translator = LiveResourceTranslator(cache, snapshot, readOriginal = { key ->
+            if (storage == null || root == null) null else runCatching {
+                val data = if (reader != null) reader("$root/$key", MAX_JSON_BYTES.toInt())
+                    else storage.readAtMost("$root/$key", MAX_JSON_BYTES.toInt())
+                data?.toString(Charsets.UTF_8)
+            }.getOrNull()
+        }, onKeywordAudit = onKeywordAudit)
+        return Session(translator, snapshot)
+    }
 
     fun deactivate() { Files.deleteIfExists(descriptor); Files.deleteIfExists(fonts) }
 
@@ -204,8 +213,16 @@ internal class LiveResourceTranslator(private val cache: Path, snapshot: LiveTra
                                       private val readOriginal: (String) -> String? = { null },
                                       private val onKeywordAudit: (String, String, Int) -> Unit = { _, _, _ -> }) {
     private val entries = snapshot.entries.filterNot { NoticeTexts.isResource(it.key) }.associateBy { it.key }
-    private val uniqueNames = entries.values.groupBy { it.key.substringAfterLast('/').removeSuffix(".json") }
-        .mapNotNull { (name, rows) -> rows.singleOrNull()?.let { name to it } }.toMap()
+    // Build the basename index only if the game requests a resource without a directory.
+    // Retain ambiguity across all rows, including a third occurrence of the same name.
+    private val uniqueNames by lazy {
+        val names = HashMap<String, LiveTranslationStore.Entry?>()
+        for (entry in entries.values) {
+            val name = entry.key.substringAfterLast('/').removeSuffix(".json")
+            names[name] = if (names.containsKey(name)) null else entry
+        }
+        names
+    }
     private data class Cached(val sourceHash: String, val merged: String?, val bytes: Int)
     private val results = LinkedHashMap<String, Cached>(16, .75f, true)
     private val skillMerges = FreshSkillMerges()

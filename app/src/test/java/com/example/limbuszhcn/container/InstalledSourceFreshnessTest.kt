@@ -8,6 +8,21 @@ import org.junit.Test
  * 验证系统安装源与 VirtualApp APK 来源的新鲜度判断。
  */
 class InstalledSourceFreshnessTest {
+    @Test fun sameBaseCannotMaskAnotherOwnerStaleVersionOrMissingSplit() {
+        val game = LocalContainerRuntime.GAME_PACKAGE
+        val source = GameRegistration(game, game, 509, "/data/app/example/base.apk",
+            listOf("UnityDataAssetPack.apk", "config.arm64_v8a.apk"))
+        fun mismatch(other: GameRegistration) = source.difference(game, other)
+        org.junit.Assert.assertNull(mismatch(source.copy(splits = source.splits.reversed())))
+        org.junit.Assert.assertEquals("owner", mismatch(source.copy(owner = "other")))
+        org.junit.Assert.assertEquals("owner", mismatch(source.copy(appOwner = "other")))
+        org.junit.Assert.assertEquals("version", mismatch(source.copy(version = 506)))
+        org.junit.Assert.assertEquals("missing_base", mismatch(source.copy(base = null)))
+        org.junit.Assert.assertEquals("base", mismatch(source.copy(base = "/private/base.apk")))
+        org.junit.Assert.assertEquals("splits", mismatch(source.copy(splits = source.splits.take(1))))
+        org.junit.Assert.assertEquals("splits", mismatch(source.copy(splits = source.splits + source.splits[0])))
+    }
+
     /**
      * 相同的 Google Play base APK 路径不应触发重新同步。
      */

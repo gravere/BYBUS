@@ -18,6 +18,30 @@ class NativeLibraryDeploymentTest {
         } }
     }
 
+    @Test fun translatedHostRepairsMismatchedGmsCoreLibrariesWithoutReinstallingAccountData() {
+        val root = temporary.newFolder().toPath()
+        val target = root.resolve("lib")
+        val account = Files.write(root.resolve("account"), byteArrayOf(6))
+        val abiOrder = listOf("x86_64", "arm64-v8a")
+        val archive = apk("lib/x86_64/libcronet.so" to byteArrayOf(1, 2),
+            "lib/arm64-v8a/libcronet.so" to byteArrayOf(3, 4))
+        val files = listOf(archive)
+        NativeLibraryDeployment(target, abiOrder).install(files)
+        val deployed = target.resolve("libcronet.so")
+        assertArrayEquals(byteArrayOf(1, 2), Files.readAllBytes(deployed))
+        val engine = NativeLibraryDeployment(target, runtimeLibraryAbis(abiOrder))
+        assertFalse(engine.isComplete(files))
+        assertEquals(1, engine.install(files))
+        assertTrue(engine.isComplete(files))
+        assertArrayEquals(byteArrayOf(3, 4), Files.readAllBytes(deployed))
+        assertArrayEquals(byteArrayOf(6), Files.readAllBytes(account))
+        assertEquals(listOf("arm64-v8a"), runtimeLibraryAbis(listOf("arm64-v8a")))
+        assertTrue(runtimeLibraryAbis(listOf("x86_64")).isEmpty())
+        val unsupported = apk("lib/x86_64/libcronet.so" to byteArrayOf(7, 9))
+        assertThrows(IllegalArgumentException::class.java) { engine.install(listOf(unsupported)) }
+        assertArrayEquals(byteArrayOf(3, 4), Files.readAllBytes(deployed))
+    }
+
     @Test fun sameApkRepairsMissingTruncatedAndSameSizeCorruptLibraries() {
         val root = temporary.newFolder().toPath(); val target = root.resolve("lib")
         val archive = apk("lib/arm64-v8a/libgoogle.so" to byteArrayOf(1,2,3))

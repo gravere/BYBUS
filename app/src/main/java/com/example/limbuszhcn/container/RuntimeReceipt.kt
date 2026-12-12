@@ -14,7 +14,8 @@ internal data class RuntimeLaunchStatus(
     val result: String = "尚无启动记录",
     val translation: String = "尚未加载",
     val font: String = "尚未加载",
-    val issue: String? = null
+    val issue: String? = null,
+    val launchInterrupted: Boolean = false
 )
 
 internal data class GameProcessExit(
@@ -252,7 +253,7 @@ internal class RuntimeReceipt(private val indexRoot: Path) {
             state == "hooks_installed" && font == "已加载" -> "汉化与字体已加载"
             state != null -> "已收到游戏响应"
             else -> "尚未收到游戏响应"
-        }, translation, font, issue)
+        }, translation, font, issue, launchInterrupted = alert != null || exit != null || codes.isNotEmpty())
     }
 
     private fun safetyMessage(alert: Properties): String {

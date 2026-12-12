@@ -28,6 +28,21 @@ public final class LimbusStoragePaths {
         return mappedContext || !visible.isDirectory() ? mapped : visible;
     }
 
+    /** A working ContextImpl path wins. If only the files child is inaccessible,
+     * use the same existing game mapping, never a new root or a different app. */
+    public static File internalFilesFallback(File original, String visible, String mapped) {
+        if (mapped == null || mapped.isEmpty() || mapped.equals(visible)) return original;
+        File root = new File(mapped);
+        if (!root.isAbsolute() || !GAME.equals(root.getName()) || !root.isDirectory()
+                || isGamePath(root.getPath())) return original;
+        File child = new File(root, "files");
+        try {
+            if (!child.getCanonicalFile().equals(new File(root.getCanonicalFile(), "files"))) return original;
+            if (child.isDirectory() || child.mkdir() || child.isDirectory()) return child;
+        } catch (java.io.IOException | SecurityException ignored) { }
+        return original;
+    }
+
     public static boolean isGamePath(String path) {
         if (path == null) return false;
         for (String root : GAME_ROOTS) {

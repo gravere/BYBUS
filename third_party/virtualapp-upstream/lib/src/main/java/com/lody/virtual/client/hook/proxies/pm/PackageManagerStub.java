@@ -71,7 +71,7 @@ public final class PackageManagerStub extends MethodInvocationProxy<MethodInvoca
     static Object observeStorageUidResult(Object result) {
         try {
             if (STORAGE_UID_REPORTS.getAndIncrement() < 8) VirtualCore.getConfig().onLimbusPackageQueries(
-                    "uid_lookup outcome=" + (result instanceof Integer && (Integer) result >= 0 ? "resolved" : "absent")
+                    "uid_lookup outcome=" + (result instanceof Integer && (Integer) result > 0 ? "resolved" : "absent")
                             + " role=launcher branch=framework_storage caller=framework_volume_list");
         } catch (Throwable ignored) { }
         return result;

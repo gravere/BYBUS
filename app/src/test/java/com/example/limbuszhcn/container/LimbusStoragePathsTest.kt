@@ -10,6 +10,23 @@ import org.junit.rules.TemporaryFolder
 class LimbusStoragePathsTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun missingFilesChildRecoversOnlyInsideTheExistingGameMapping() {
+        val visible = "/data/user/0/${LimbusStoragePaths.GAME}/"
+        val root = temp.newFolder("guest", LimbusStoragePaths.GAME)
+        val original = File(visible, "files")
+        val child = File(root, "files")
+        assertEquals(child, LimbusStoragePaths.internalFilesFallback(original, visible, root.path))
+        val resource = File(child, "old").apply { writeText("existing") }
+        assertEquals(child, LimbusStoragePaths.internalFilesFallback(null, visible, root.path))
+        assertEquals("existing", resource.readText())
+        val other = temp.newFolder("other")
+        for (invalid in listOf(visible, null, "", "/data/data/${LimbusStoragePaths.GAME}", other.path,
+            File(other, LimbusStoragePaths.GAME).path, LimbusStoragePaths.GAME)) {
+            assertEquals(original, LimbusStoragePaths.internalFilesFallback(original, visible, invalid))
+        }
+        assertTrue(other.listFiles()!!.isEmpty())
+    }
+
     @Test fun javaContextReusesExistingMappedResourcesWhenVisibleDirectoryIsUnreadable() {
         val visible = File(temp.root, "unreadable")
         val mapped = temp.newFolder("mapped")

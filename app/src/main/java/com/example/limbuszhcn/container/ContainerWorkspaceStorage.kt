@@ -82,7 +82,12 @@ class ContainerWorkspaceStorage @JvmOverloads constructor(
         readWithin(localizeRoot, resolveAbsolute(path), limit)
 
     // Choose one extracted guest tree per locale, never mix generations file-by-file.
-    internal fun indexSourceReader(expectedPaths: List<String>): (String, Int) -> ByteArray? {
+    internal fun indexSourceReader(expectedPaths: List<String>): (String, Int) -> ByteArray? =
+        indexSourceReaderForLocale { expectedPaths.asSequence() }
+
+    // Construct candidates only when both roots contain this locale, stopping at the
+    // first readable source. Pin the selected roots before any game text is translated.
+    internal fun indexSourceReaderForLocale(paths: (String) -> Sequence<String>): (String, Int) -> ByteArray? {
         val fallback = indexFallbackRoot ?: return ::readAtMost
         fun hasLocale(root: Path, locale: String) = Files.isDirectory(
             root.resolve(locale), java.nio.file.LinkOption.NOFOLLOW_LINKS)
@@ -93,7 +98,7 @@ class ContainerWorkspaceStorage @JvmOverloads constructor(
             // A placeholder directory, unrelated JSON, or zero-byte download isn't a source.
             // Probe only exact manifest paths; the first readable primary original pins the locale.
             val prefix = "$absoluteRoot/$locale/"
-            expectedPaths.none { path ->
+            paths(locale).none { path ->
                 path.startsWith(prefix) && readAtMost(path, LiveTranslationStore.MAX_JSON_BYTES.toInt()) != null
             }
         }
