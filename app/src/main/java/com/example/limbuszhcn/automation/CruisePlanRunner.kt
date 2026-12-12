@@ -213,9 +213,10 @@ internal object CruisePlanRunner {
             complete(s,step.copy(count=1));return null
         }
         val button=control(f,m,"confirm")?:return pause(s,"当前不能制作模块")
+        val request=action(s,f,button,"制作模块 · ${s.optInt("completedInStep")+1}/${step.count}",now,"plan_module")?:return null
         s.put("planTransaction",JSONObject().put("kind","module").put("before",m.getInt("owned"))
             .put("energy",m.getInt("energy")).put("cost",m.getInt("unitEnergy")).put("at",now))
-        return action(s,f,button,"制作模块 · ${s.optInt("completedInStep")+1}/${step.count}",now,"plan_module")
+        return request
     }
     internal fun energyPage(s:JSONObject,f:CruiseFrame,modules:Boolean,now:Long):CruiseBattle.Action? {
         val tab=f.controls.filter {it.path.contains("PurchaseEnkephalinUIPopup") &&
@@ -256,8 +257,9 @@ internal object CruisePlanRunner {
             if(!CruiseFormation.ready(s,f,formation))return CruiseFormation.select(s,f,formation,now)
             if(s.optJSONObject("planTransaction")!=null)return waitOrPause(s,now,"等待进入采光战斗")
             if(start==null)return waitOrPause(s,now,"等待编队确认")
+            val request=action(s,f,start,"开始${step.job.title}",now,"plan_daily_entry")?:return null
             s.put("planTransaction",JSONObject().put("kind","daily_entry").put("cost",cost).put("at",now))
-            return action(s,f,start,"开始${step.job.title}",now,"plan_daily_entry")
+            return request
         }
         val choices=CruiseDaily.stages(f,exp)
         val stage=CruiseDaily.selected(f,exp,step.options.optInt("stageNumber",1))

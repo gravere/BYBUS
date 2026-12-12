@@ -130,7 +130,7 @@ class CruiseService : Service() {
             state.put("label","未收到游戏新画面，任务仍暂停，可再次继续")
         } else if(resumeDecision==CruiseNotificationResume.Decision.READY && frame!=null) {
             state.remove(CruiseNotificationResume.KEY)
-            if(resumeFromFrame(state,frame,data.read("input-result.json"),now))CruiseAlertNotice.cancel(this)
+            if(resumeFromFrame(this,state,frame,data.read("input-result.json"),now))CruiseAlertNotice.cancel(this)
         }
         val status = state.optString("status")
         val active=LimbusCruiseLifecycle.active(status)
@@ -237,7 +237,8 @@ class CruiseService : Service() {
                         // still requires a post-touch frame and each transaction's receipt.
                         state.put("nextActionAt", now)
                     }
-                } else if (com.lody.virtual.client.automation.LimbusGestureFrames.receiptExpired(
+                } else if (!CruiseResume.awaitingCancellation(pending,now) &&
+                    com.lody.virtual.client.automation.LimbusGestureFrames.receiptExpired(
                         pending.optLong("createdAt"),pending.optLong("expires"),now)) {
                     invalidate(this)
                     CruiseTakeover.request(state,"正在核对上次操作并重新定位")
@@ -560,12 +561,14 @@ class CruiseService : Service() {
             invalidate(context)
         }
 
-        private fun resumeFromFrame(state:JSONObject,frame:CruiseFrame,receipt:JSONObject?,now:Long):Boolean {
+        private fun resumeFromFrame(context:Context,state:JSONObject,frame:CruiseFrame,receipt:JSONObject?,now:Long):Boolean {
             if(state.has("teamDuplicate")||state.has(CruiseTeamChanges.TASK))return false
             state.put("checkTeamChange",true)
             state.remove("teamChangeWaitAt")
             if(CruiseTeamChanges.checkTask(state,frame)&&state.has(CruiseTeamChanges.TASK))return false
             val accepted=CruiseResume.begin(state,frame,receipt,now)
+            if(accepted && state.optJSONObject("pending")?.has("cancelRequestedAt")==true)
+                storage(context).write("input.json",CruiseReceipts.cancellation(state))
             if(accepted){state.remove(CruiseShopWatchdog.KEY);state.remove(CruiseShopOcclusion.KEY)}
             return accepted
         }
@@ -578,7 +581,7 @@ class CruiseService : Service() {
             val frame = CruiseFrame.read(storage(context).read("snapshot.json"), SystemClock.elapsedRealtime()) ?: return@synchronized false
             if(!executable(frame))return@synchronized false
             state.remove(CruiseNotificationResume.KEY)
-            val accepted=resumeFromFrame(state,frame,storage(context).read("input-result.json"),SystemClock.elapsedRealtime())
+            val accepted=resumeFromFrame(context,state,frame,storage(context).read("input-result.json"),SystemClock.elapsedRealtime())
             storage(context).write("cruise.json",state)
             if(!accepted) {
                 if(state.has(CruiseTeamChanges.TASK)) {

@@ -78,6 +78,20 @@ internal object CruiseDiagnostics {
         out.put("input",select(receipt,"pid at generation frames","attempted delivered","reason"))
         out.put("lastInput",select(task?.optJSONObject("lastInput"),"pid at generation",
             "attempted delivered","purpose reason"))
+        task?.optJSONObject("planTransaction")?.takeIf { it.optString("kind")=="module" }?.let { tx ->
+            val pending=task.optJSONObject("pending")?.takeIf { it.optString("purpose")=="plan_module" }
+            val check=JSONObject().put("awaitingInput",pending!=null)
+                .put("awaitingCancellation",pending?.has("cancelRequestedAt")==true)
+                .put("expired",CruiseWaitClock.expired(task,tx.optLong("at",now),now))
+            val models=frame?.optJSONArray("models")
+            val resources=(0 until (models?.length()?:0)).mapNotNull { models?.optJSONObject(it) }
+                .singleOrNull { it.optString("type")=="Cruise.UserResources" }
+            if(resources!=null && resources.has("modules") && tx.has("before"))
+                check.put("stockMatched",resources.optInt("modules")==tx.optInt("before")+1)
+            if(resources!=null && resources.has("energy") && tx.has("energy") && tx.has("cost"))
+                check.put("costMatched",resources.optInt("energy",-1) in 0..(tx.optInt("energy")-tx.optInt("cost")))
+            out.put("moduleCheck",check)
+        }
         task?.optJSONObject(CruiseBattleReceipt.KEY)?.let {
             out.put("battleStartCheck",select(it,"pid battleController battleRound generation checkedAt receiptAt","","reason")
                 .put("readyFrameSeen",it.has("readyFrame")))

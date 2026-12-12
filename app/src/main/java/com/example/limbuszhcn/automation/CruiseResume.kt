@@ -34,12 +34,19 @@ internal object CruiseResume {
                     (s.has("teamTransfer")||s.optJSONObject("teamSnapshot")?.has("_gameFormationId")==true)
                 else -> false
             }
-            if (!expired || purpose !in navigationPurposes && !journal) {
+            // An explicit Continue can race the parked observer's cancellation receipt.
+            // Retain the original request until it replies, without extending its input deadline.
+            if (!automatic && s.optString("status")=="paused" && purpose=="plan_module" && journal &&
+                pending.optInt("pid")==f.pid && pending.optString("task")==s.optString("id") &&
+                pending.optString("id").isNotBlank() && !pending.has("cancelRequestedAt")) {
+                pending.put("cancelRequestedAt",now)
+            } else if (!expired || purpose !in navigationPurposes && !journal) {
                 s.put("label", "上次操作仍待确认，任务进度已保留")
                 return false
+            } else {
+                s.put("unconfirmedInput", JSONObject(pending.toString()))
+                s.remove("pending")
             }
-            s.put("unconfirmedInput", JSONObject(pending.toString()))
-            s.remove("pending")
         }
         val previousPid = s.optJSONObject("checkpoint")?.optInt("pid") ?: f.pid
         transient.forEach(s::remove)
@@ -71,10 +78,20 @@ internal object CruiseResume {
         }
         CruiseDefense.resumed(s, now, f.generation)
         CruiseEgo.resumed(s, now, f.generation)
-        for (key in listOf("planTransaction", "shopTransaction", "themeRefreshTx","observationTx","startBuffConfirm","mirrorRewardTx","supplyTransaction")) s.optJSONObject(key)?.put("at", now)
+        for (key in listOf("planTransaction", "shopTransaction", "themeRefreshTx","observationTx","startBuffConfirm","mirrorRewardTx","supplyTransaction")) {
+            val tx=s.optJSONObject(key) ?: continue
+            // A legacy unresolved module must still reconcile against the fresh balances.
+            // Reopening the panel is not a new purchase and must not restart a spent timeout.
+            if(key=="planTransaction" && tx.optString("kind")=="module" && tx.has("at") &&
+                CruiseWaitClock.expired(s,tx.optLong("at"),now))continue
+            tx.put("at",now)
+        }
         if (CruiseLogin.present(f)) s.remove("loginSentAt")
         return true
     }
+
+    fun awaitingCancellation(pending:JSONObject,now:Long):Boolean =
+        pending.has("cancelRequestedAt") && now-pending.optLong("cancelRequestedAt") in 0L..2000L
 
     fun manualInput(s: JSONObject, at: Long, seen: Long): Boolean =
         at > maxOf(seen, s.optLong("resumeTouchAt")) && at >= s.optLong("inputEpochStartedAt", s.optLong("startedElapsed"))

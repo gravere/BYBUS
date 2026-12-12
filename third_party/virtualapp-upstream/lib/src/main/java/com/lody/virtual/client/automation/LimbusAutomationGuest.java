@@ -42,6 +42,7 @@ public final class LimbusAutomationGuest {
     private static String lastWindowState;
     private static String lastParkReport="";
     private static String lastPayload;
+    private static final long observerStarted = SystemClock.elapsedRealtime();
     private static String lastInputId;
     private static JSONObject lastUserInput;
     private static final Handler main = new Handler(Looper.getMainLooper());
@@ -199,6 +200,17 @@ public final class LimbusAutomationGuest {
                 if(current==null)return;
                 if(running)nextPollAt=SystemClock.elapsedRealtime();
             }
+            // processInput is intentionally silent while paused. A cancellation, however,
+            // needs a receipt even if Unity is parked and never produces another frame.
+            // This poll and the pre-DOWN claim run on the same single worker.
+            JSONObject candidate = running || task != null && task.has("pending") ? read(dir, "input.json") : null;
+            if (LimbusInputCancellation.unconsumed(task,candidate,lastInputId,android.os.Process.myPid(),
+                    observerStarted,SystemClock.elapsedRealtime())) {
+                String cancelledId = candidate.optString("id");
+                JSONObject prior = read(dir, "input-result.json");
+                lastInputId = cancelledId;
+                if (prior == null || !cancelledId.equals(prior.optString("id"))) reportInput(dir,cancelledId,false);
+            }
             if(running)LimbusCruiseDisplay.prepare(current,task.optString("id"));
             else LimbusCruiseDisplay.park(current);
             JSONObject displayCommand=read(dir,"display-command.json");
@@ -235,7 +247,6 @@ public final class LimbusAutomationGuest {
                 synchronized (LimbusAutomationGuest.class) { nextPollAt=SystemClock.elapsedRealtime()+2500; }
             }
             String payload;
-            JSONObject candidate = read(dir, "input.json");
             int target = running && candidate != null && !candidate.optBoolean("cancelled") &&
                 candidate.optLong("expires") >= SystemClock.elapsedRealtime() ? candidate.optInt("control") : 0;
             synchronized (LimbusAutomationGuest.class) {
@@ -349,21 +360,15 @@ public final class LimbusAutomationGuest {
     private static void processInput(File dir, long activityId, JSONObject frame) {
         if(gestures.manualActive())return;
         JSONObject request = read(dir, "input.json");
-        if (request == null) return;
+        if (request == null || request.optBoolean("cancelled")) return;
         // Wait for the render thread's hit test of this exact target, without queuing past expiry.
-        if (!request.optBoolean("cancelled") && request.optLong("expires") >= SystemClock.elapsedRealtime() &&
+        if (request.optLong("expires") >= SystemClock.elapsedRealtime() &&
             (frame.optBoolean("truncated") || frame.optInt("hitTestTarget") != request.optInt("control") ||
              frame.optLong("capturedElapsed") < request.optLong("createdAt"))) return;
         String id = request.optString("id");
         synchronized (LimbusAutomationGuest.class) {
             if (id.isEmpty() || id.equals(lastInputId)) return;
             lastInputId = id; // Consumed even if rejected. Never replay it after returning to the app.
-        }
-        if (request.optBoolean("cancelled")) {
-            // This ID has not been consumed: acknowledge that it cannot execute. A previously
-            // consumed ID returned above, preserving its queued or already delivered receipt.
-            reportInput(dir, id, false);
-            return;
         }
         main.post(() -> {
             boolean scheduled = false;
