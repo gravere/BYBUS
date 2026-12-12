@@ -535,7 +535,7 @@ class AutomationActivity : ComponentActivity() {
                 text={Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
                     Text(target?.displayName.orEmpty(),style=MaterialTheme.typography.titleMedium)
                     Text(incoming.plan.summary())
-                    Text(if(reuseTeam)"载入会替换这支队伍保存的任务及策略。取消将保留原配置。" else "载入后会替换当前任务，巡航不会自动开始。",color=C.Muted)
+                    Text(if(reuseTeam)"载入将替换当前任务和队伍已存的方案。" else "替换当前任务，不会自动开始巡航。",color=C.Muted)
                 }},confirmButton={Button({
                     val team=target?:return@Button
                     importedTasks=null;busy=true

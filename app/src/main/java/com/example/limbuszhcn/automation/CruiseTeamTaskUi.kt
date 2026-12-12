@@ -71,6 +71,6 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             if(id!=draft.profile)Text("保留目标队伍的策略和 E.G.O 规则。",style=MaterialTheme.typography.bodyMedium)
         }
     },confirmButton={Button({target?.let{save(it.id)}},enabled=target!=null) {
-        Text(if(target!=null&&CruiseTeams.hasTask(target))"覆盖已存任务" else "保存任务")
+        Text(if(target!=null&&CruiseTeams.hasTask(target))"确认覆盖" else "保存任务")
     }},dismissButton={TextButton(dismiss){Text("取消")}})
 }
