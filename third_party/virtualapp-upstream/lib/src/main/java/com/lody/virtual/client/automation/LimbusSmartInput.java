@@ -52,6 +52,7 @@ final class LimbusSmartInput {
         if (input.optInt("skill")==0) return role.equals("battle_defense_skill") &&
             id==row.optInt("defense") && row.optBoolean("equipped");
         JSONObject card=unique(row,"hand","id",id);
-        return card!=null && role.equals("battle_smart_skill") && card.optInt("skill")==input.optInt("skill");
+        return card!=null && (role.equals("battle_smart_skill") || role.equals("battle_ego_slot"))
+            && card.optInt("skill")==input.optInt("skill");
     }
 }

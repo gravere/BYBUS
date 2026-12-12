@@ -22,9 +22,8 @@ internal object CruiseBattle {
     }
 
     fun next(state: JSONObject, frame: CruiseFrame, now: Long): Action? {
-        if(state.optBoolean("smartOnly") && (CruiseDefeat.present(frame) ||
-            CruisePlanRunner.data(frame,"MainUI.BattleResultUIPanel").isNotEmpty())) {
-            state.put("status","done").put("label","本场战斗已结束")
+        if(state.optBoolean("smartOnly")&&!SmartBattle.isBattle(frame)) {
+            SmartBattle.standby(state,frame,now)
             return null
         }
         if(CruiseDefeat.present(frame))return CruiseDefeat.next(state,frame,now)

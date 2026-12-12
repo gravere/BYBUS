@@ -17,8 +17,6 @@ internal object SmartPlanner {
         "IndexPrescriptTargetMarkToEnemy","IndexPrescriptTargetToEnemy","IndexCommonPrescriptTarget")}
     private fun activeSlots(b:JSONObject)=rows(b.optJSONArray("defenseSlots"))
     private fun cards(s:JSONObject)=rows(s.optJSONArray("hand")).filter{it.optInt("id")!=0&&it.optInt("skill")>0}
-    private fun hasColor(s:JSONObject,color:Int)=cards(s).any{it.optInt("color")==color} ||
-        color==7&&s.optInt("identity") in middle&&s.optBoolean("playable")
     private fun stacks(row:JSONObject,key:String)=effects(row).firstOrNull{it.optString("key")==key}?.optInt("stack")?:0
     private fun editable(row:JSONObject)=row.optBoolean("playable")&&!row.optBoolean("selectedDefense")&&
         (row.optInt("picked")==0||cards(row).any{it.optInt("id")==row.optInt("picked")})
@@ -45,7 +43,16 @@ internal object SmartPlanner {
         if((r.minSanity> -45||r.maxSanity<45)&&slot.optInt("sanity",-100) !in r.minSanity..r.maxSanity)return false
         if(r.hpAtMost<100&&(!slot.has("hp")||slot.optInt("maxHp")<=0||
             slot.optLong("hp")*100>slot.optLong("maxHp")*r.hpAtMost))return false
-        if(r.need>0&&all.count{hasColor(it,r.color)}<r.need)return false
+        if(r.need>0&&all.count{editable(it)&&cards(it).any{c->c.optInt("color")==r.color}}<r.need)return false
+        val incoming=slot.optInt("incoming",-1)
+        if(when(r.threat) {
+            SmartThreat.Any->false
+            SmartThreat.Attacked->incoming<=0
+            SmartThreat.Free->incoming!=0
+            SmartThreat.Red->rows(slot.optJSONArray("threats")).none{it.optBoolean("red")}
+            SmartThreat.Outnumbered->all.filter{it.optInt("unit")==slot.optInt("unit")}.let{group->
+                group.sumOf{it.optInt("incoming").coerceIn(0,40)}<=group.size}
+        })return false
         if(r.missing>0&&(cards(slot).size!=2||cards(slot).any{it.optInt("tier")==r.missing}))return false
         return r.effect.isEmpty()||effects(slot).any{it.optString("key")==r.effect&&
             it.optInt("stack")>=r.minStacks&&it.optInt("turn")>=r.minCount}
@@ -74,22 +81,22 @@ internal object SmartPlanner {
             all.distinctBy{it.optInt("action")}.size!=all.size)return emptyList()
         val enemies=rows(b.optJSONArray("defenseTargets"))
         val one=all.all{it.optInt("unit")!=0&&it.optInt("unit")==all.first().optInt("unit")}
-        val auto=p.style==SmartStyle.Auto
+        val middleRule=p.rules.firstOrNull{it.family==SmartFamily.Middle&&it.enabled}
+        val rules=p.rules.withIndex().filter{it.value.enabled&&it.value.family!=SmartFamily.Rabbit}
         // The visual order of equally fast slots is stable. Never sort by saved sinner order.
         val order=if(all.all{it.has("speed")})all.sortedByDescending{it.optInt("speed")} else all
         val canCounter=mutableSetOf<Int>()
         order.groupBy{it.optInt("unit")}.values.forEach{group->
-            group.take(2).filter{it.optInt("identity") in middle&&editable(it)}.forEach{canCounter+=it.optInt("action")}
+            group.take(middleRule?.limit?:0).filter{it.optInt("identity") in middle&&editable(it)}.forEach{canCounter+=it.optInt("action")}
         }
         val envy=resonant(order.map{row->
             row.optInt("action") in canCounter || row.optInt("pickedColor")==7 ||
                 cards(row).any{it.optInt("color")==7&&(editable(row)||it.optInt("id")==row.optInt("picked"))}
         }).mapTo(mutableSetOf()){order[it].optInt("action")}
-        val middleReady=(auto||p.style==SmartStyle.Middle)&&envy.size>=6&&
+        val middleReady=middleRule!=null&&envy.size>=middleRule.threshold.coerceAtLeast(3)&&
             all.any{it.optInt("action") in envy&&it.optInt("action") in canCounter&&it.optInt("identity")!=10507}
         val threats=all.flatMap{rows(it.optJSONArray("threats"))}.distinctBy{it.optInt("action")}
         val attacks=all.sumOf{it.optInt("incoming").coerceIn(0,40)}
-        val customColor=p.resonance.takeIf{it>0&&all.count{s->editable(s)&&cards(s).any{c->c.optInt("color")==it}}>=p.minimum}
         val slotCount=mutableMapOf<Int,Int>()
         return order.mapIndexedNotNull { _,row->
             val id=row.optInt("identity")
@@ -102,82 +109,103 @@ internal object SmartPlanner {
             val picked=hand.firstOrNull{it.optInt("id")==row.optInt("picked")}
             if(row.optInt("picked")!=0&&picked==null)return@mapIndexedNotNull null // locked, E.G.O or stale
             val sp=row.optInt("sanity")
-            fun guard(why:String,t:Int=0)=base.copy(guard=true,source=why,target=t)
-            fun card(c:JSONObject?,why:String,t:Int=0)=c?.let{
-                if(it===picked&&(t==0||t==row.optInt("targetAction")))null
-                else base.copy(skill=it.getInt("skill"),target=t,source=why,control=it.getInt("id"))
-            }
-            for((n,r) in p.rules.withIndex()) {
+            val threat=rows(row.optJSONArray("threats")).firstOrNull{it.optInt("action")==row.optInt("targetAction")}
+            val clashes=if(threat!=null&&row.has("sanity"))hand.mapNotNull{choice->
+                CruiseSmartClash.estimate(choice,sp,threat)?.let{choice to it}
+            } else emptyList()
+            val bestClash=clashes.maxByOrNull{it.second}
+            val echo=enemies.firstOrNull{has(it,"SojiRyoshuEchoFuture")}?.optInt("action")?:0
+            for((n,r) in rules) {
                 if(!matches(r,row,b,ordinal,one,all))continue
-                val t=target(enemies,r.target)
-                if(r.move==SmartMove.Defense)return@mapIndexedNotNull guard("规则 "+(n+1),t)
-                val c=if(r.move==SmartMove.Keep)picked else best(hand,r.move,r.color,sp)
-                if(c!=null)return@mapIndexedNotNull card(c,"规则 "+(n+1),t)
-            }
-            if(auto&&id==11115&&row.optInt("maxHp")>0&&row.optLong("hp")*10<=row.optLong("maxHp")*7&&
-                all.none{it.optInt("identity")==id&&it.optBoolean("equipped")}&&
-                row===order.filter{it.optInt("identity")==id&&editable(it)}.minByOrNull{cards(it).minOfOrNull{c->c.optInt("tier")}?:4})
-                return@mapIndexedNotNull guard("奥提斯护盾")
-            if(middleReady&&action in envy&&(attacks>0||threats.isNotEmpty())) {
-                if(action !in canCounter)return@mapIndexedNotNull card(best(hand,SmartMove.Affinity,7,sp),"补齐嫉妒连段")
-                val third=hand.firstOrNull{it.optInt("tier")==3&&it.optInt("color")==7}
-                if(id==10507 || ordinal>2 || row.optInt("incoming")==0 ||
-                    row.optInt("maxHp")>0&&row.optLong("hp")*100<=row.optLong("maxHp")*20) {
-                    val envyAttack=best(hand,SmartMove.Affinity,7,sp)
-                    if(envyAttack!=null)return@mapIndexedNotNull card(envyAttack,"嫉妒连段")
-                    if(ordinal>2)return@mapIndexedNotNull null
+                var guard=false
+                var choice:JSONObject?=null
+                var preferred=0
+                when(r.family) {
+                    SmartFamily.Personal,SmartFamily.Color,SmartFamily.Power->Unit
+                    SmartFamily.Rabbit->continue // evaluated before the E.G.O selector
+                    SmartFamily.Shield->{
+                        if(all.any{it.optInt("identity")==id&&it.optBoolean("equipped")}||
+                            row!==order.filter{it.optInt("identity")==id&&editable(it)}
+                                .minByOrNull{cards(it).minOfOrNull{c->c.optInt("tier")}?:4})continue
+                        guard=true
+                    }
+                    SmartFamily.Middle->{
+                        if(!middleReady||action !in envy||attacks<=0&&threats.isEmpty())continue
+                        val third=hand.firstOrNull{it.optInt("tier")==3&&it.optInt("color")==7}
+                        val noCounter=action !in canCounter
+                        val preferAttack=noCounter||id==10507||row.optInt("incoming")==0||
+                            row.optInt("maxHp")>0&&row.optLong("hp")*100<=row.optLong("maxHp")*20
+                        choice=third?:if(preferAttack)best(hand,SmartMove.Affinity,7,sp)else null
+                        if(choice==null&&noCounter)continue
+                        guard=choice==null
+                    }
+                    SmartFamily.Solo->{
+                        val protected=hand.firstOrNull{it.optInt("skill")==1041507}
+                        val risk=attacks>all.size||threats.any{it.optBoolean("red")}||
+                            (bestClash!=null&&bestClash.second<.4&&clashes.size==hand.size)
+                        val evadeSlot=all.filter{editable(it)&&cards(it).none{c->c.optInt("skill")==1041507}}
+                            .minByOrNull{cards(it).maxOfOrNull{c->c.optInt("tier")}?:4}
+                        if(row===evadeSlot&&(b.optInt("round")<=r.threshold||risk&&r.threshold>0&&sp>=0&&all.size>1)) {
+                            guard=true
+                            preferred=threats.maxByOrNull{it.optInt("speed")}?.optInt("action")?:0
+                        } else {
+                            choice=protected?:best(hand,SmartMove.Third,0,sp)
+                            preferred=echo
+                        }
+                    }
+                    SmartFamily.Spider->{
+                        if(one||all.none{it.optInt("identity") in spiderAllies&&it.optInt("identity")!=id})continue
+                        choice=hand.firstOrNull{it.optInt("skill")==1041507}
+                        if(choice!=null)preferred=echo
+                        else if(stacks(row,"SojiRyoshuEntangle")>=r.threshold&&ordinal<=r.limit&&hand.none{it.optInt("tier")==3})guard=true
+                        else continue
+                    }
+                    SmartFamily.Rescue->{
+                        if(!row.has("effects")||has(row,"SupportProtect")||
+                            all.none{it.optInt("unit")!=row.optInt("unit")&&it.optInt("incoming")>0})continue
+                        guard=true
+                    }
+                    SmartFamily.Shift->choice=hand.firstOrNull{it.optInt("skill") in 1101610..1101611}?:continue
+                    SmartFamily.Index->{
+                        val mark=hand.singleOrNull{it.optBoolean("ordered")}
+                        if(mark==null&&id !in setOf(10115,10214,10314))continue
+                        val release=hand.firstOrNull{it.optInt("tier")==3&&it.optInt("skill")%100>=5}
+                        choice=(if(r.release)release?:mark else mark?:release)?:continue
+                        val chance=clashes.firstOrNull{it.first===choice}?.second
+                        if(chance!=null&&chance*100<r.threshold&&bestClash!=null&&bestClash.second*100>=r.threshold)
+                            choice=bestClash.first
+                        else preferred=target(enemies,SmartTarget.Mark)
+                    }
+                    SmartFamily.Hunt->{
+                        if(!row.has("effects")||!row.has("sanity"))continue
+                        if(has(row,"WildHunt")&&(sp<r.threshold||hand.any{it.optInt("tier")==3}))continue
+                        guard=true
+                    }
+                    SmartFamily.Reload->{
+                        if(!has(row,"BulletPropellantAlly")||has(row,"BulletPropellantSpecialAlly"))continue
+                        guard=true
+                    }
+                    SmartFamily.Clash->{
+                        if(bestClash==null||clashes.size!=hand.size)continue
+                        val current=clashes.firstOrNull{it.first===picked}?:continue
+                        if(current.second*100>=r.threshold||bestClash.second*100<r.threshold)continue
+                        choice=bestClash.first
+                    }
                 }
-                if(third!=null)return@mapIndexedNotNull card(third,"嫉妒三技能")
-                return@mapIndexedNotNull guard("中指完全共鸣")
+                val t=if(r.target==SmartTarget.Game)preferred else target(enemies,r.target)
+                val why=if(r.family==SmartFamily.Personal)"规则 "+(n+1) else r.family.title
+                if(r.move==SmartMove.Defense||r.move==SmartMove.Adaptive&&guard)
+                    return@mapIndexedNotNull base.copy(guard=true,source=why,target=t)
+                val c=when(r.move) {
+                    SmartMove.Adaptive->choice
+                    SmartMove.Keep->picked
+                    SmartMove.Clash->bestClash?.first
+                    else->best(hand,r.move,r.color,sp)
+                }?:continue
+                if(c===picked&&(t==0||t==row.optInt("targetAction")))return@mapIndexedNotNull null
+                return@mapIndexedNotNull base.copy(skill=c.getInt("skill"),target=t,source=why,control=c.getInt("id"))
             }
-            if((auto||p.style==SmartStyle.Solo)&&id==10415&&one) {
-                val protected=hand.firstOrNull{it.optInt("skill")==1041507}
-                if(protected!=null)return@mapIndexedNotNull card(protected,"空间斩·残",
-                    enemies.firstOrNull{has(it,"SojiRyoshuEchoFuture")}?.optInt("action")?:0)
-                val risk=attacks>all.size||threats.any{it.optBoolean("red")}
-                val evadeSlot=all.filter{it.optBoolean("playable")&&cards(it).none{c->c.optInt("skill")==1041507}}
-                    .minByOrNull{cards(it).maxOfOrNull{c->c.optInt("tier")}?:4}
-                if(row===evadeSlot&&(b.optInt("round")<=p.soloTurns||
-                        risk&&p.soloTurns>0&&sp>=0&&all.size>1)) {
-                    val fast=threats.maxByOrNull{it.optInt("speed")}?.optInt("action")?:0
-                    return@mapIndexedNotNull guard("小指良闪避",fast)
-                }
-                val third=best(hand,SmartMove.Third,0,sp)
-                if(third!=null)return@mapIndexedNotNull card(third,"小指良三技能",
-                    enemies.firstOrNull{has(it,"SojiRyoshuEchoFuture")}?.optInt("action")?:0)
-            }
-            if(auto&&id==10415&&!one) {
-                val slash=hand.firstOrNull{it.optInt("skill")==1041507}
-                if(slash!=null)return@mapIndexedNotNull card(slash,"空间斩·残",
-                    enemies.firstOrNull{has(it,"SojiRyoshuEchoFuture")}?.optInt("action")?:0)
-                if(stacks(row,"SojiRyoshuEntangle")>=1&&ordinal<=2&&hand.none{it.optInt("tier")==3}&&
-                    all.any{it.optInt("identity") in spiderAllies})return@mapIndexedNotNull guard("断缘 · 残像步")
-            }
-            if(auto&&id==10617&&ordinal==1&&row.has("effects")&&!has(row,"SupportProtect")&&
-                all.any{it.optInt("unit")!=row.optInt("unit")&&it.optInt("incoming")>0})
-                return@mapIndexedNotNull guard("鸿璐援护")
-            if(auto&&id==11016) {
-                val transform=hand.firstOrNull{it.optInt("skill") in 1101610..1101611}
-                if(transform!=null)return@mapIndexedNotNull card(transform,"红派强化")
-            }
-            if(auto&&p.index&&id in setOf(10115,10214,10314)) {
-                val order=hand.singleOrNull{it.optBoolean("ordered")}
-                val release=hand.firstOrNull{it.optInt("tier")==3&&it.optInt("skill")%100>=5}
-                val c=if(p.prioritizeRelease)release?:order else order?:release
-                if(c!=null)return@mapIndexedNotNull card(c,"食指指令",target(enemies,SmartTarget.Mark))
-            }
-            if(auto&&p.hunt&&id==10710&&ordinal==1&&row.has("effects")&&row.has("sanity")) {
-                val riding=has(row,"WildHunt")
-                if(!riding||sp>=15&&hand.none{it.optInt("tier")==3})return@mapIndexedNotNull guard("荒猎反击")
-            }
-            if(auto&&p.reload&&ordinal==1&&id==10512&&b.optInt("round")==1&&hand.none{it.optInt("tier")==3}&&has(row,"BulletPropellantAlly")&&!has(row,"BulletPropellantSpecialAlly"))
-                return@mapIndexedNotNull guard("首回合装填")
-            if(p.style==SmartStyle.Custom)return@mapIndexedNotNull null
-            if(customColor!=null) {
-                val c=best(hand,SmartMove.Affinity,customColor,sp)
-                if(c!=null)return@mapIndexedNotNull card(c,"罪孽共鸣")
-            }
-            if(p.power)card(best(hand,SmartMove.Power,0,sp),"预估威力") else null
+            null
         }
     }
 }

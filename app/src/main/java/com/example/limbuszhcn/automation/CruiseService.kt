@@ -146,7 +146,7 @@ class CruiseService : Service() {
         val lastTouch = raw?.optJSONObject("lastUserInput")
         val touchAt = lastTouch?.optLong("at", 0) ?: 0
         if (touchAt > userInputAt) {
-            if (CruiseResume.manualInput(state, touchAt, userInputAt) && status in setOf("running", "recovering")) {
+            if (!state.optBoolean("smartOnly") && CruiseResume.manualInput(state, touchAt, userInputAt) && status in setOf("running", "recovering")) {
                 lastFrame?.let { state.put("checkpoint", it.checkpoint()) }
                 CruiseTakeover.request(state,"正在重新定位任务入口")
                 invalidate(this)
@@ -185,7 +185,7 @@ class CruiseService : Service() {
         val quotePreview=CruiseSettlementConsent.previewStep(state)
         val teamChangeBlocked=quotePreview==null&&frame!=null&&state.optString("status") in setOf("waiting","running","recovering")&&CruiseTeamChanges.checkTask(state,frame)
         if(teamChangeBlocked&&state.optString("status")=="paused")invalidate(this)
-        val shopAlarm=quotePreview==null&&!teamChangeBlocked&&frame!=null&&executable(frame)&&
+        val shopAlarm=!state.optBoolean("smartOnly")&&quotePreview==null&&!teamChangeBlocked&&frame!=null&&executable(frame)&&
             CruiseShopWatchdog.observe(state,frame,CruiseShop.present(frame),
                 CruisePopups.networkErrorPresent(frame)||frame.raw.optBoolean("touchActive")||frame.raw.optBoolean("displayTransition"),now)
         if(shopAlarm) {
@@ -200,9 +200,10 @@ class CruiseService : Service() {
                 (if(state.optBoolean("smartOnly")) frame.raw.optJSONObject("battle")?.optBoolean("active")==true
                     else CruisePopups.present(frame) || CruiseLogin.present(frame) || if(state.optBoolean("inventoryOnly")||state.optBoolean("syncOnly")||state.optBoolean("catalogOnly")||state.optBoolean("teamSyncOnly")||state.optBoolean("prepareTeams")||CruisePlanRunner.hasPlan(state))CruisePlanRunner.ready(frame)
                     else CruiseBattle.readyToBegin(frame, state.optString("policy", "winrate")))) {
+                state.remove("smartAbsent")
                 state.put("status", "running").put("checkpoint", frame.checkpoint())
                     .put("label", if(CruisePlanRunner.hasPlan(state))"准备执行任务" else "等待进入战斗")
-            } else if (System.currentTimeMillis() - state.optLong("waitingAt",state.optLong("startedAt")) > 300_000) {
+            } else if (!state.optBoolean("smartOnly") && System.currentTimeMillis() - state.optLong("waitingAt",state.optLong("startedAt")) > 300_000) {
                 state.put("status", "paused").put("label", "未进入游戏，任务已暂停")
             }
             "running", "recovering" -> if (frame == null) {
@@ -249,56 +250,60 @@ class CruiseService : Service() {
                 }
             } else if (executable(frame) && !frame.raw.optBoolean("touchActive") && !frame.raw.optBoolean("displayTransition") && now >= state.optLong("nextActionAt") && CruisePacing.fresh(state,frame)) {
                 SmartBattle.applyChange(state)
-                val popup=CruisePopups.next(state,frame,now)
-                CruisePopups.holdNavigationClock(state,popup.handled,now)
-                if(popup.handled) {
-                    popup.action?.let{send(state,frame,it.control,it.purpose)}
-                } else if(state.has(CruiseTeamRestoration.KEY)) {
-                    val action=if(CruiseLogin.present(frame))CruiseLogin.next(state,frame,now)
-                        else CruiseTeamRestoration.next(state,frame,now,AutomationStore(File(filesDir,"automation")))
-                    action?.let{send(state,frame,it.control,it.purpose,it.dragY,it.dragX,it.holdMs)}
-                } else if(state.has(CruiseBattleReceipt.KEY)) {
-                    // A network modal owns input even while a turn start is
-                    // being reconciled. Otherwise it times out without retrying.
-                    CruiseBattleReceipt.next(state,frame,now)?.let { send(state,frame,it.control,it.purpose,battleStartReplan=true) }
-                } else if (state.optString("status") == "recovering") {
-                    recover(state, frame)
-                }
-                else {
-                    state.put("checkpoint", frame.checkpoint())
-                    (if(state.optBoolean("smartOnly"))CruiseBattle.next(state,frame,now)
-                        else if(CruiseLogin.present(frame))CruiseLogin.next(state,frame,now)
-                        else if(state.optBoolean("inventoryOnly")) {
-                            val i=frame.raw.optJSONObject("inventory")
-                            if(i?.optBoolean("complete")==true&&CruiseStarlight.fresh(frame)&&CruiseStarlight.balance(i)!=null&&CruiseStarlight.cost(i,1)!=null)
-                                state.put("status","done").put("label","星芒与饰品观测价格已读取").put("completionPid",frame.pid)
-                            else CruisePlanRunner.waitOrPause(state,now,"读取星芒与观测价格")
-                            null
-                        }
-                        else if(state.optBoolean("catalogOnly"))CruiseDailyCatalog.next(state,frame,now)
-                        else if(CruiseSupply.pending(state))CruiseSupply.next(state,frame,now)
-                        else if(CruiseExistingMirror.pending(state))CruiseExistingMirror.next(state,frame,now)
-                        else if(state.optBoolean("prepareTeams")) {
-                            val library=AutomationStore(File(filesDir,"automation"))
-                            val profiles=library.profiles()
-                            val selectedProfileId=state.optString("profileId").takeUnless{state.optBoolean("teamSyncOnly")}
-                            if(CruiseTeamTransfer.pending(profiles).none{selectedProfileId==null||it.id==selectedProfileId}) {
-                                state.remove("prepareTeams")
-                                profiles.firstOrNull{it.id==state.optString("profileId")}?.let {bound->
-                                    CruiseTeamSession.bound(state,bound)
-                                }
-                                if(state.optBoolean("teamSyncOnly"))state.put("status","done").put("label","编队已同步到游戏")
+                if(state.optBoolean("smartOnly")&&!SmartBattle.isBattle(frame)) {
+                    SmartBattle.standby(state,frame,now)
+                } else {
+                    val popup=CruisePopups.next(state,frame,now)
+                    CruisePopups.holdNavigationClock(state,popup.handled,now)
+                    if(popup.handled) {
+                        popup.action?.let{send(state,frame,it.control,it.purpose)}
+                    } else if(state.has(CruiseTeamRestoration.KEY)) {
+                        val action=if(CruiseLogin.present(frame))CruiseLogin.next(state,frame,now)
+                            else CruiseTeamRestoration.next(state,frame,now,AutomationStore(File(filesDir,"automation")))
+                        action?.let{send(state,frame,it.control,it.purpose,it.dragY,it.dragX,it.holdMs)}
+                    } else if(state.has(CruiseBattleReceipt.KEY)) {
+                        // A network modal owns input even while a turn start is
+                        // being reconciled. Otherwise it times out without retrying.
+                        CruiseBattleReceipt.next(state,frame,now)?.let { send(state,frame,it.control,it.purpose,battleStartReplan=true) }
+                    } else if (state.optString("status") == "recovering") {
+                        recover(state, frame)
+                    }
+                    else {
+                        state.put("checkpoint", frame.checkpoint())
+                        (if(state.optBoolean("smartOnly"))CruiseBattle.next(state,frame,now)
+                            else if(CruiseLogin.present(frame))CruiseLogin.next(state,frame,now)
+                            else if(state.optBoolean("inventoryOnly")) {
+                                val i=frame.raw.optJSONObject("inventory")
+                                if(i?.optBoolean("complete")==true&&CruiseStarlight.fresh(frame)&&CruiseStarlight.balance(i)!=null&&CruiseStarlight.cost(i,1)!=null)
+                                    state.put("status","done").put("label","星芒与饰品观测价格已读取").put("completionPid",frame.pid)
+                                else CruisePlanRunner.waitOrPause(state,now,"读取星芒与观测价格")
                                 null
-                            } else CruiseTeamTransfer.next(state,frame,now,profiles,library::reserve,library::bind,selectedProfileId)
-                        } else if(state.optBoolean("syncOnly")) {
-                            if(CruiseTeamSync.update(state,frame.raw.optJSONArray("formations"),frame.pid,now) {
-                                AutomationStore(File(filesDir,"automation")).syncGameTeams(it)
-                            }) {
-                                CruiseSettings(this).preferences.edit().remove("sync_pending").apply()
                             }
-                            if(state.optString("status")=="running")CruiseTeamSync.navigate(state,frame,now) else null
-                        } else if(CruisePlanRunner.hasPlan(state))CruisePlanRunner.next(state,frame,now)
-                        else CruiseBattle.next(state, frame, now))?.let { send(state, frame, it.control, it.purpose,it.dragY,it.dragX,it.holdMs) }
+                            else if(state.optBoolean("catalogOnly"))CruiseDailyCatalog.next(state,frame,now)
+                            else if(CruiseSupply.pending(state))CruiseSupply.next(state,frame,now)
+                            else if(CruiseExistingMirror.pending(state))CruiseExistingMirror.next(state,frame,now)
+                            else if(state.optBoolean("prepareTeams")) {
+                                val library=AutomationStore(File(filesDir,"automation"))
+                                val profiles=library.profiles()
+                                val selectedProfileId=state.optString("profileId").takeUnless{state.optBoolean("teamSyncOnly")}
+                                if(CruiseTeamTransfer.pending(profiles).none{selectedProfileId==null||it.id==selectedProfileId}) {
+                                    state.remove("prepareTeams")
+                                    profiles.firstOrNull{it.id==state.optString("profileId")}?.let {bound->
+                                        CruiseTeamSession.bound(state,bound)
+                                    }
+                                    if(state.optBoolean("teamSyncOnly"))state.put("status","done").put("label","编队已同步到游戏")
+                                    null
+                                } else CruiseTeamTransfer.next(state,frame,now,profiles,library::reserve,library::bind,selectedProfileId)
+                            } else if(state.optBoolean("syncOnly")) {
+                                if(CruiseTeamSync.update(state,frame.raw.optJSONArray("formations"),frame.pid,now) {
+                                    AutomationStore(File(filesDir,"automation")).syncGameTeams(it)
+                                }) {
+                                    CruiseSettings(this).preferences.edit().remove("sync_pending").apply()
+                                }
+                                if(state.optString("status")=="running")CruiseTeamSync.navigate(state,frame,now) else null
+                            } else if(CruisePlanRunner.hasPlan(state))CruisePlanRunner.next(state,frame,now)
+                            else CruiseBattle.next(state, frame, now))?.let { send(state, frame, it.control, it.purpose,it.dragY,it.dragX,it.holdMs) }
+                    }
                 }
             }
         }
@@ -491,24 +496,24 @@ class CruiseService : Service() {
                 }
             }
         }.getOrNull() }
-        internal fun switchSmart(context:Context,expected:String?,mode:SmartStyle?) = synchronized(lock) {
+        internal fun switchSmart(context:Context,expected:String?,enable:Boolean) = synchronized(lock) {
             val state=snapshot(context)
             if(!CruiseRecovery.unfinished(state)) {
-                require(expected==null && mode!=null){"本轮任务已结束"}
+                require(expected==null && enable){"本轮任务已结束"}
                 val draft=CruisePresetSelection.load(context)
                 val options=draft.plan.battleOptions
-                require(mode!=SmartStyle.Custom||options.smart.rules.isNotEmpty()){"请先添加自定义规则"}
-                begin(context,draft.policy,soloBattle=options.copy(smart=options.smart.copy(enabled=true,style=mode)))
+
+                begin(context,draft.policy,soloBattle=options.copy(smart=options.smart.copy(enabled=true)))
             } else {
                 require(state!=null && expected==state.optString("id") && state.has("battleOptions") &&
                     CruiseSettlementConsent.previewStep(state)==null &&
                     (state.has("plan")||state.optBoolean("smartOnly"))){"当前任务无法切换战斗策略"}
-                if(mode==null&&state.optBoolean("smartOnly")) {
+                if(!enable&&state.optBoolean("smartOnly")) {
                     end(context)
                 } else {
                     val old=SmartBattle.explicit(state).smart
-                    require(mode!=SmartStyle.Custom||old.rules.isNotEmpty()){"请先添加自定义规则"}
-                    val next=old.copy(enabled=mode!=null,style=mode?:old.style)
+
+                    val next=old.copy(enabled=enable)
                     state.put("smartNext",next.json())
                     SmartBattle.applyChange(state)
                     storage(context).write("cruise.json",state)

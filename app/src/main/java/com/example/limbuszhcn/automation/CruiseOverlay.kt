@@ -26,11 +26,20 @@ internal class CruiseOverlay(private val context:Context) {
     private var task:JSONObject?=null
     private var gameVisible=false
     private var windowVisible=false
-    private var smartMenu=false
+    private fun toggleHelm(){
+        val active=CruiseRecovery.unfinished(task)
+        val expected=if(active)task?.optString("id")else null
+        runCatching{CruiseService.switchSmart(context,expected,smartMode()==null)}
+            .onSuccess{
+                details=false;resolutionMenu=false;tasksMenu=false
+                (CruiseService.snapshot(context)?:task)?.let{update(it)}
+            }
+            .onFailure{Toast.makeText(context,it.message?:"战斗状态已改变",Toast.LENGTH_SHORT).show()}
+    }
     private fun smartMode():String? {
         val state=task?.takeIf{CruiseRecovery.unfinished(it)}?:return null
         val smart=state.optJSONObject("smartNext")?:state.optJSONObject("battleOptions")?.optJSONObject("smart")
-        return smart?.takeIf{it.optBoolean("enabled")}?.optString("style")
+        return smart?.takeIf{it.optBoolean("enabled")}?.let{"active"}
     }
     private var details=false
     private var resolutionMenu=false
@@ -53,7 +62,7 @@ internal class CruiseOverlay(private val context:Context) {
         val edge=prefs.getString("overlay_dock","auto")?:"auto"
         val horizontal=CruiseOverlayPlacement.horizontal(edge,screenW,screenH)
         val active=CruiseRecovery.unfinished(state)
-        val key="$screenW/$screenH/$collapsed/$edge/$details/$active/$resolutionMenu/$tasksMenu/$smartMenu/${smartMode()}"
+        val key="$screenW/$screenH/$collapsed/$edge/$details/$active/$resolutionMenu/$tasksMenu/${smartMode()}"
         if(root==null||layoutKey!=key) {layoutKey=key;create(collapsed,horizontal)}
         setVisible(true)
         val headline=if(collapsed) "巡航" else if(!active)"巡航待命" else if(state.optString("status")=="paused")"巡航已暂停"
@@ -119,7 +128,7 @@ internal class CruiseOverlay(private val context:Context) {
         info.setOnClickListener {
             savePosition()
             details=if(collapsed)!CruiseRecovery.unfinished(task) else !details
-            if(!details){resolutionMenu=false;tasksMenu=false;smartMenu=false}
+            if(!details){resolutionMenu=false;tasksMenu=false}
             prefs.edit().putBoolean("overlay_collapsed",false).apply()
             task?.let{update(it)}
         }
@@ -159,11 +168,10 @@ internal class CruiseOverlay(private val context:Context) {
                 setTextColor(if(enabledMode)0xFFFFFFFF.toInt() else 0xFF245944.toInt())
                 background=GradientDrawable().apply{cornerRadius=dp(13).toFloat();setColor(if(enabledMode)0xFF276149.toInt() else 0x16276149)}
                 setOnClickListener{
-                    smartMenu=!smartMenu;details=smartMenu;resolutionMenu=false;tasksMenu=false
-                    task?.let{update(it)}
+                    toggleHelm()
                 }
             },LinearLayout.LayoutParams(dp(48),dp(40)))
-            actions.addView(button(CruiseOverlayPlacement.arrow(prefs.getString("overlay_dock","auto")?:"auto",false),"收起巡航状态条"){savePosition();details=false;resolutionMenu=false;tasksMenu=false;smartMenu=false;prefs.edit().putBoolean("overlay_collapsed",true).apply();task?.let{update(it)}})
+            actions.addView(button(CruiseOverlayPlacement.arrow(prefs.getString("overlay_dock","auto")?:"auto",false),"收起巡航状态条"){savePosition();details=false;resolutionMenu=false;tasksMenu=false;prefs.edit().putBoolean("overlay_collapsed",true).apply();task?.let{update(it)}})
             bar.addView(actions)
         }
         detailList=null;detailKey="";tasksView=null
@@ -172,9 +180,9 @@ internal class CruiseOverlay(private val context:Context) {
             val content=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;addView(list)}
             val scroll=ScrollView(context).apply {isFillViewport=false;addView(content);isVerticalScrollBarEnabled=false}
             val count=task?.let{CruiseProgress.tasks(it).size}?:1
-            val contentHeight=when { smartMenu->dp(430);tasksMenu->dp(500);resolutionMenu->dp(480);else->dp(count*56+272) }
+            val contentHeight=when { tasksMenu->dp(500);resolutionMenu->dp(480);else->dp(count*56+272) }
             box.addView(scroll,LinearLayout.LayoutParams(-1,minOf(contentHeight,(screenH-dp(110)).coerceAtLeast(dp(100)))))
-            detailList=if(resolutionMenu||tasksMenu||smartMenu)null else list
+            detailList=if(resolutionMenu||tasksMenu)null else list
             fun menu(label:String,danger:Boolean=false,action:()->Unit) {
                 val row=text(label,14f).apply {
                     gravity=Gravity.CENTER;setTextColor(if(danger)0xFFB33D38.toInt() else ink)
@@ -183,27 +191,7 @@ internal class CruiseOverlay(private val context:Context) {
                 }
                 content.addView(row,LinearLayout.LayoutParams(-1,dp(46)).apply{topMargin=dp(6)})
             }
-            if(smartMenu) {
-                val active=CruiseRecovery.unfinished(task)
-                val expected=if(active)task?.optString("id")else null
-                fun choose(mode:SmartStyle?) {
-                    runCatching{CruiseService.switchSmart(context,expected,mode)}
-                        .onSuccess{
-                            smartMenu=false;details=false
-                            (CruiseService.snapshot(context)?:task)?.let{update(it)}
-                        }
-                        .onFailure{Toast.makeText(context,it.message?:"战斗状态已改变",Toast.LENGTH_SHORT).show()}
-                }
-                content.addView(text(if(active&&task?.optBoolean("smartOnly")!=true)"战斗领航 · 本次巡航" else "战斗领航 · 仅本场战斗",15f).apply{
-                    gravity=Gravity.CENTER;setPadding(0,dp(6),0,dp(6))
-                })
-                for(style in SmartStyle.values()) {
-                    val suffix=if(style==SmartStyle.Rabbit)" · 自动 E.G.O" else ""
-                    menu((if(smartMode()==style.name)"✓  " else "")+style.title+suffix){choose(style)}
-                }
-                if(smartMode()!=null)menu("关闭战斗领航",true){choose(null)}
-                menu("返回"){smartMenu=false;task?.let{update(it)}}
-            } else if(tasksMenu) {
+            if(tasksMenu) {
                 val pane=CruiseOverlayTasks(context,{tasksMenu=false;task?.let{update(it)}},::openTasks)
                 tasksView=pane
                 content.addView(pane,LinearLayout.LayoutParams(-1,-2))
@@ -227,11 +215,11 @@ internal class CruiseOverlay(private val context:Context) {
                 }
                 menu("返回任务") {resolutionMenu=false;task?.let{update(it)}}
             } else {
-                menu("战斗领航") {smartMenu=true;task?.let{update(it)}}
+                menu(if(smartMode()!=null)"关闭战斗领航" else "开启战斗领航") {toggleHelm()}
                 menu("任务设置") {tasksMenu=true;task?.let{update(it)}}
                 menu("游戏画面") {resolutionMenu=true;task?.let{update(it)}}
                 menu("关闭悬浮窗") {
-                    savePosition();details=false;tasksMenu=false;resolutionMenu=false;smartMenu=false
+                    savePosition();details=false;tasksMenu=false;resolutionMenu=false
                     prefs.edit().putBoolean("overlay_enabled",false).apply();close()
                     (context as? CruiseService)?.onOverlayHiddenByUser()
                 }

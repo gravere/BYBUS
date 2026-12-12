@@ -1,5 +1,6 @@
 // Optional read-only operation data. A hand belongs to a live action, not the
 // position of a portrait in the saved team. Never invoke a selector or a skill.
+extern std::atomic<int32_t> battle_features;
 std::atomic<int32_t> smart_observation{0};
 
 void tactics_status(std::ostringstream &out,void *unit) {
@@ -111,7 +112,9 @@ template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,voi
         bool marked=false;
         if(tactics_order(sin,marked))out<<",\"ordered\":"<<(marked?"true":"false");
         out<<'}';
-        emit(card,true,"battle_smart_skill");
+        // capture_ego publishes the same two Unity objects for chain restoration.
+        // A second entry with an identical ID and path makes hit testing ambiguous.
+        if(!(battle_features.load()&1))emit(card,true,"battle_smart_skill");
     }
     out<<']';
 }
