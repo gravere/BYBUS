@@ -88,7 +88,7 @@ internal object CruiseConfigExport {
         warnings+="此文件用于 AALC 的“导入队伍”；任务次数与消费上限请在 AALC 中设置。"
         if(plan.mirror)warnings+="已包含队伍、防御、商店偏好与主题权重；制约目标、路线和保护饰品需在 AALC 内确认。"
         if(plan.floorConstraints!=null)warnings+="逐层制约选择仅保存在 BYBUS 格式中。"
-        if(plan.battleOptions.smart!=SmartPolicy())warnings+="智能 P 和自定义选招规则仅保存在 BYBUS 格式中。"
+        if(plan.battleOptions.smart!=SmartPolicy())warnings+="战斗领航和自定义选招规则仅保存在 BYBUS 格式中。"
         if(plan.battleOptions.requireEvade)warnings+="AALC 格式不能保留“必须使用闪避”检查。"
         if(plan.battleOptions.egoRules.isNotEmpty()||plan.battleOptions.accelerateEgo)warnings+="指定 E.G.O 与长按加速仅保存在 BYBUS 格式中。"
         if(plan.strategy.fusionGoals.isNotEmpty()) {
@@ -119,7 +119,7 @@ internal object CruiseConfigExport {
     fun read(root:JSONObject):AalcImportResult {
         require(root.optString("format")=="bybus-cruise"&&root.optInt("version") in 1..11){"巡航配置版本不支持，请更新 BYBUS"}
         val plan=CruisePlanSettings.parse(root.getJSONObject("plan"));plan.plan()
-        require(root.getInt("version")>=11||plan.battleOptions.smart==SmartPolicy()){"智能 P 需要新版巡航格式"}
+        require(root.getInt("version")>=11||plan.battleOptions.smart==SmartPolicy()){"战斗领航需要新版巡航格式"}
         val policy=root.optString("policy","winrate");require(policy in setOf("winrate","damage"))
         val incoming=root.getJSONObject("team")
         val team=JSONObject().apply{allowedTeamKeys.forEach{key->if(incoming.has(key))put(key,incoming.get(key))}}

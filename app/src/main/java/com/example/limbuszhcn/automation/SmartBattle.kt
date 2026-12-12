@@ -130,7 +130,7 @@ internal object SmartBattle {
                 s.put("smartInput",JSONObject().put("stage",kind).put("action",m.getInt("action"))
                     .put("identity",m.getInt("identity")).put("picked",row.optInt("picked"))
                     .put("skill",m.optInt("skill")).put("control",id).put("target",wanted?.optInt("action")?:0))
-                s.put("label","智能 P · "+m.getString("source")).put("phaseSince",now)
+                s.put("label","战斗领航 · "+m.getString("source")).put("phaseSince",now)
                 return CruiseDefense.Decision(true,CruiseBattle.Action(control,PURPOSE))
             }
             if(stage=="card"||stage=="target") {

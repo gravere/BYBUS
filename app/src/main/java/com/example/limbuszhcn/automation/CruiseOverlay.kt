@@ -149,9 +149,11 @@ internal class CruiseOverlay(private val context:Context) {
             actions.addView(toggle)
             actions.addView(button("stop","结束巡航"){CruiseService.end(context) })
             }
-            actions.addView(text("P",17f).apply {
+            actions.addView(text("领航",13f).apply {
+                isSingleLine=true
+                setPadding(0,0,0,0)
                 val enabledMode=smartMode()!=null
-                contentDescription=if(enabledMode)"智能 P 已开启" else "智能 P"
+                contentDescription=if(enabledMode)"战斗领航已开启" else "战斗领航"
                 gravity=Gravity.CENTER
                 setTypeface(typeface,android.graphics.Typeface.BOLD)
                 setTextColor(if(enabledMode)0xFFFFFFFF.toInt() else 0xFF245944.toInt())
@@ -160,7 +162,7 @@ internal class CruiseOverlay(private val context:Context) {
                     smartMenu=!smartMenu;details=smartMenu;resolutionMenu=false;tasksMenu=false
                     task?.let{update(it)}
                 }
-            },LinearLayout.LayoutParams(dp(40),dp(40)))
+            },LinearLayout.LayoutParams(dp(48),dp(40)))
             actions.addView(button(CruiseOverlayPlacement.arrow(prefs.getString("overlay_dock","auto")?:"auto",false),"收起巡航状态条"){savePosition();details=false;resolutionMenu=false;tasksMenu=false;smartMenu=false;prefs.edit().putBoolean("overlay_collapsed",true).apply();task?.let{update(it)}})
             bar.addView(actions)
         }
@@ -192,14 +194,14 @@ internal class CruiseOverlay(private val context:Context) {
                         }
                         .onFailure{Toast.makeText(context,it.message?:"战斗状态已改变",Toast.LENGTH_SHORT).show()}
                 }
-                content.addView(text(if(active&&task?.optBoolean("smartOnly")!=true)"智能 P · 本次巡航" else "智能 P · 仅本场战斗",15f).apply{
+                content.addView(text(if(active&&task?.optBoolean("smartOnly")!=true)"战斗领航 · 本次巡航" else "战斗领航 · 仅本场战斗",15f).apply{
                     gravity=Gravity.CENTER;setPadding(0,dp(6),0,dp(6))
                 })
                 for(style in SmartStyle.values()) {
                     val suffix=if(style==SmartStyle.Rabbit)" · 自动 E.G.O" else ""
                     menu((if(smartMode()==style.name)"✓  " else "")+style.title+suffix){choose(style)}
                 }
-                if(smartMode()!=null)menu("关闭智能 P",true){choose(null)}
+                if(smartMode()!=null)menu("关闭战斗领航",true){choose(null)}
                 menu("返回"){smartMenu=false;task?.let{update(it)}}
             } else if(tasksMenu) {
                 val pane=CruiseOverlayTasks(context,{tasksMenu=false;task?.let{update(it)}},::openTasks)
@@ -225,7 +227,7 @@ internal class CruiseOverlay(private val context:Context) {
                 }
                 menu("返回任务") {resolutionMenu=false;task?.let{update(it)}}
             } else {
-                menu("智能 P") {smartMenu=true;task?.let{update(it)}}
+                menu("战斗领航") {smartMenu=true;task?.let{update(it)}}
                 menu("任务设置") {tasksMenu=true;task?.let{update(it)}}
                 menu("游戏画面") {resolutionMenu=true;task?.let{update(it)}}
                 menu("关闭悬浮窗") {

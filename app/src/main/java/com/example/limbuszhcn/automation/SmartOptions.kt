@@ -18,7 +18,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     var show by remember{mutableStateOf(false)}
     val saved=value.smart
     OutlinedButton({show=true},Modifier.fillMaxWidth(),enabled=editable) {
-        Text("智能 P",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
+        Text("战斗领航",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
         Text(if(!saved.enabled)"未启用" else saved.style.title+if(saved.rules.isEmpty())"" else " · ${saved.rules.size} 条")
     }
     if(!show)return
@@ -33,7 +33,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                 Column(Modifier.widthIn(max=840.dp).fillMaxSize()) {
                     val edit=editing
                     Box(Modifier.padding(horizontal=20.dp)){
-                        CruiseHeader(if(edit==null)"智能 P" else "选招规则",::back) {
+                        CruiseHeader(if(edit==null)"战斗领航" else "选招规则",::back) {
                             TextButton({
                                 if(edit!=null) {
                                     val rules=draft.rules.toMutableList()
