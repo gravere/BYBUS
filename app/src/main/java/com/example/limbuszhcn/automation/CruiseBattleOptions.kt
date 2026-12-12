@@ -6,6 +6,12 @@ import org.json.JSONArray
 internal data class CruiseBattleOptions(val firstRoundDefense:Boolean=false,val soloDefenseTurns:Int=0,val requireEvade:Boolean=false,
     val egoRules:List<CruiseEgoRule> = emptyList(),val accelerateEgo:Boolean=false,val smart:SmartPolicy=SmartPolicy()) {
     init{require(soloDefenseTurns in 0..30&&egoRules.size<=24)}
+    val fixedGuard get()=firstRoundDefense||soloDefenseTurns>0
+    // Fixed turns are handled once by CruiseDefense, with its run quota.
+    // Never restart that quota via the built-in per-fight solo opener.
+    fun turnPolicy()=if(!smart.enabled||!fixedGuard)smart else smart.copy(rules=smart.rules.map{
+        if(it.family==SmartFamily.Solo)it.copy(threshold=0) else it
+    })
     fun json()=JSONObject().put("firstRoundDefense",firstRoundDefense).put("soloDefenseTurns",soloDefenseTurns).put("requireEvade",requireEvade)
         .apply{if(smart!=SmartPolicy())put("smart",smart.json())}
         .put("egoRules",JSONArray(egoRules.map{it.json()})).put("accelerateEgo",accelerateEgo)

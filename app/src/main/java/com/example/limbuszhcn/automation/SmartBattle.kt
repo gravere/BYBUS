@@ -62,6 +62,32 @@ internal object SmartBattle {
         return true
     }
 
+    // A fixed guard has already had first refusal. A playable explicit E.G.O
+    // owns one action, not every additional speed slot of that sinner.
+    internal fun reserved(s:JSONObject,f:CruiseFrame,b:JSONObject):Set<Int> {
+        val ego=b.optJSONObject("ego")?:return emptySet()
+        val rules=explicit(s).egoRules
+        if(rules.isEmpty())return emptySet()
+        val round=b.optInt("round")
+        val scope=listOf(s.optInt("planStep"),s.optInt("completedInStep"),f.pid,b.optInt("controllerId")).joinToString(":")
+        val ledger=s.optJSONObject("egoLedger")?.takeIf{it.optString("scope")==scope&&it.optInt("round")<=round}
+        val focused=ego.takeIf{it.optBoolean("encounterKnown")}?.optBoolean("focused")
+        val theme=ego.takeIf{it.has("theme")&&!SmartVenue.Outside.accepts(b)}?.optInt("theme")
+        val held=mutableMapOf<Int,Int>()
+        for((i,rule) in rules.withIndex()) {
+            val key=i.toString()
+            if(rule.identity in held||!rule.matches(round,theme,focused,ledger?.optJSONObject("deferred")?.optBoolean(key)==true)||
+                (ledger?.optJSONObject("uses")?.optInt(key)?:0)>=rule.maxUses)continue
+            val slot=rows(ego,"slots").firstOrNull{row->
+                row.optInt("identity")==rule.identity&&row.optInt("action")!=0&&row.optInt("selected")==0&&
+                    !com.lody.virtual.client.automation.LimbusEgoInput.isForcedSlot(row)&&
+                    CruiseEgo.usable(rows(row,"candidates").singleOrNull{it.optInt("id")==rule.ego},rule)
+            }?:continue
+            held[rule.identity]=slot.getInt("action")
+        }
+        return held.values.toSet()
+    }
+
     private fun queue(s:JSONObject,f:CruiseFrame,b:JSONObject,p:SmartPolicy):JSONObject {
         // Unity pools action views. Its backing list may have a different order than
         // the chain (especially at equal speed). Never edit to the left of an earlier edit.
@@ -72,7 +98,8 @@ internal object SmartBattle {
         }
         val visual=if(located.size==raw.size&&located.distinctBy{it.first}.size==raw.size)
             located.sortedBy{it.first}.map{it.second} else null
-        val moves=SmartPlanner.plan(b,p,visual)
+        val held=reserved(s,f,b)
+        val moves=SmartPlanner.plan(b,p,visual).filterNot{it.action in held}
         val slots=(visual?:raw).associateBy{it.optInt("action")}
         val plan=JSONArray()
         val desired=moves.associateBy{it.action}
@@ -100,7 +127,8 @@ internal object SmartBattle {
         val enemies=raw.flatMap(SmartEncounter::incoming)
         val cards=raw.flatMap{rows(it,"hand")}
         val samples=cards+enemies
-        val received="seen="+enemies.size+" graded="+samples.count{it.has("grades")}+"/"+samples.size+
+        val received="stage="+b.optString("stageType","unknown")+" count="+b.optInt("enemyCount")+
+            " waves="+b.optInt("waves")+" gear="+raw.count{it.has("egos")}+" seen="+enemies.size+" graded="+samples.count{it.has("grades")}+"/"+samples.size+
             " signed="+samples.count{it.has("scales")}+" defense="+raw.count{it.has("guardCard")}+
             " duel="+enemies.count{it.has("duel")}+" mutual="+enemies.count{it.optBoolean("clashing")}+
             " green="+enemies.count(CruiseSmartClash::green)+" red="+enemies.count(CruiseSmartClash::red)+
@@ -110,15 +138,22 @@ internal object SmartBattle {
             .also{s.put(KEY,it)}
     }
 
-    // Infer from the field. Never enable friendly fire, overclock or bypass sanity.
+    // Request equipped cards for evaluation. Never generate consent for friendly fire or unstable overclock.
     fun prepareEgos(s:JSONObject,b:JSONObject,opts:CruiseBattleOptions):Boolean {
         if(!opts.smart.enabled||s.has("egoIntent"))return false
         val rule=opts.smart.rules.firstOrNull{it.family==SmartFamily.Rabbit&&it.enabled}?:return false
+        if(!rule.venue.accepts(b)||b.optInt("round") !in rule.from..rule.to)return false
         if(rule.encounter!=CruiseEgoEncounter.Any&&(!b.has("focused")||
             b.optBoolean("focused")!=(rule.encounter==CruiseEgoEncounter.Focused)))return false
-        val ids=rows(b,"defenseSlots").map{it.optInt("identity")}.toSet()
-        if(10212 !in ids||!rule.appliesTo(ids))return false
+        val deployed=rows(b,"defenseSlots")
+        val ids=deployed.map{it.optInt("identity")}.toSet()
+        fun possible(id:Int,ego:Int)=deployed.any{slot->
+            val list=slot.optJSONArray("egos")
+            slot.optInt("identity")==id&&(list==null||(0 until list.length()).any{list.optInt(it)==ego})
+        }
+        if(!possible(10212,20211)||!rule.appliesTo(ids)||rule.solo&&ids.size!=1)return false
         val extras=mutableListOf<CruiseEgoRule>()
+        if(opts.egoRules.take((opts.egoRules.size-s.optInt("smartGenerated")).coerceAtLeast(0)).any{it.identity==10212})return false
         for(id in ids.sortedBy{if(it==10212)0 else 1}) {
             if(opts.egoRules.any{it.identity==id})continue
             val ego=when {
@@ -127,6 +162,9 @@ internal object SmartBattle {
                 id/100==101->20107
                 else->continue
             }
+            if(!possible(id,ego))continue
+            // Registers observation only. The live equipped card and its value
+            // versus the ordinary chain are checked again before any input.
             extras+=CruiseEgoRule(id,ego,fromTurn=rule.from,toTurn=if(id==10212)rule.to else rule.from,
                 minSanityAfter=rule.threshold.coerceIn(0,45),maxUses=if(id==10212)rule.limit else 1,
                 shortage=CruiseEgoShortage.Retry)
@@ -158,7 +196,7 @@ internal object SmartBattle {
             if(!b.optBoolean("tactics")&&now-s.optLong("phaseSince")<1500)return wait("读取本回合手牌")
             val options=CruiseBattleOptions.parse(opts)
             if(prepareEgos(s,b,options))return wait("核对空洞与凶弹")
-            hand=queue(s,f,b,options.smart)
+            hand=queue(s,f,b,options.turnPolicy())
         }
         val moves=hand.getJSONArray("moves")
         val slots=rows(b,"defenseSlots")

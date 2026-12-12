@@ -8,10 +8,25 @@ internal enum class SmartMove(val title:String) {
     Affinity("指定罪孽"), Weight("攻击容量"), Power("预估威力"), Coins("硬币数量"), Clash("拼点胜率"), Response("应对来招"), Adaptive("自动判断")
 }
 internal enum class SmartTarget(val title:String) { Game("沿用目标"), Mark("指令目标"), Weak("低生命"), Fast("高速敌人") }
+internal enum class SmartVenue(val title:String) {
+    Any("全部关卡"), Mirror("镜像迷宫"), Outside("迷宫外"), Story("主线"), Daily("采光"), Railway("折射轨道");
+    fun accepts(b:JSONObject):Boolean {
+        val type=b.optString("stageType")
+        return when(this) {
+            Any->true
+            Mirror->type=="MIRROR_DUNGEON"
+            Story->type in setOf("NORMAL_BATTLE","STORY_DUNGEON","STORY_MIRROR_DUNGEON")
+            Daily->type=="EXP_DUNGEON"||type=="THREAD_DUNGEON"
+            Railway->type=="RAILWAY_DUNGEON"
+            Outside->Story.accepts(b)||Daily.accepts(b)||Railway.accepts(b)||
+                type in setOf("BOSS_RAID","EVENT_DAWN_OF_GREEN","PROJECT_GS")
+        }
+    }
+}
 internal enum class SmartFamily(val title:String,val tip:String) {
     Personal("自定义","按下方条件选招"),
     Response("通用 · 临战应对","先防危险来招。识别红绿硬币、群攻、不可拼点和集火，集中战斗可替队友接招"),
-    Rabbit("卯魁首 · 兔子洞","浮士德在场时尝试空洞与凶弹，保留手动配置的 E.G.O 规则"),
+    Rabbit("卯魁首 · 兔子洞","卯魁首装备空洞时，按敌人数、伤害、波次和理智决定是否清场。迷宫外更优先留资源"),
     Shield("奥提斯 · 护盾","血量较低时用低阶槽反击"),
     Middle("中指 · 嫉妒共鸣","有真实来袭时计算连续三格以上的嫉妒，保留嫉妒三技能"),
     Solo("小指良 · 单通","闪避开局和高风险来袭，保留空间斩·残"),
@@ -36,7 +51,8 @@ internal data class SmartRule(
     val effect:String="",val minStacks:Int=0,val minCount:Int=0, val every:Int=1,
     val family:SmartFamily=SmartFamily.Personal,val enabled:Boolean=true,val threshold:Int=0,
     val limit:Int=1,val release:Boolean=false,val threat:SmartThreat=SmartThreat.Any,
-    val lineup:List<Int> = emptyList(),val atLeast:Int=0,val cover:Boolean=true
+    val lineup:List<Int> = emptyList(),val atLeast:Int=0,val cover:Boolean=true,
+    val venue:SmartVenue=SmartVenue.Any,val soloBurst:Boolean=true
 ) {
     init {
         require(lineup.size<=12&&lineup.distinct().size==lineup.size)
@@ -54,6 +70,7 @@ internal data class SmartRule(
     fun appliesTo(deployed:Set<Int>)=atLeast==0||lineup.filter{it in deployed}.distinctBy{it/100}.size>=atLeast
     fun json()=JSONObject().apply {
         if(lineup.isNotEmpty()){put("lineup",JSONArray(lineup));put("atLeast",atLeast)}
+        put("venue",venue.name);put("soloBurst",soloBurst)
         put("cover",cover);put("family",family.name);put("enabled",enabled);put("threshold",threshold)
         put("limit",limit);put("release",release);put("threat",threat.name)
         put("identity",identity);put("move",move.name);put("target",target.name)
@@ -73,7 +90,8 @@ internal data class SmartRule(
             if(o.has("lineup"))o.getJSONArray("lineup").let{ids->
                 require(ids.length() in 1..12)
                 List(ids.length()){ids.getInt(it)}
-            } else emptyList(),o.optInt("atLeast"),o.optBoolean("cover",true))
+            } else emptyList(),o.optInt("atLeast"),o.optBoolean("cover",true),
+            SmartVenue.valueOf(o.optString("venue","Any")),o.optBoolean("soloBurst",true))
     }
 }
 

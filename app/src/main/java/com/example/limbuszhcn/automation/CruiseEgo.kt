@@ -65,7 +65,8 @@ internal object CruiseEgo {
         return CruiseBattle.Action(control,"battle_ego_speed",holdMs=900)
     }
     fun next(s:JSONObject,f:CruiseFrame,now:Long):Decision {
-        val rules=CruiseBattleOptions.parse(s.optJSONObject("battleOptions")).egoRules
+        val options=CruiseBattleOptions.parse(s.optJSONObject("battleOptions"))
+        val rules=options.egoRules
         if(rules.isEmpty())return Decision(false)
         val battle=f.raw.optJSONObject("battle")?:return Decision(false)
         if(!battle.optBoolean("active")||!battle.optBoolean("turnKnown")) {
@@ -233,12 +234,20 @@ internal object CruiseEgo {
         if(!battle.optBoolean("selectedAll"))return Decision(false)
         val defenses=rows(battle.optJSONArray("defenseSlots"))
         val focused=if(ego.optBoolean("encounterKnown"))ego.optBoolean("focused") else null
-        val theme=ego.takeIf{it.has("theme")}?.optInt("theme")
-        for((i,rule) in rules.withIndex()) {
+        val theme=ego.takeIf{it.has("theme")&&!SmartVenue.Outside.accepts(battle)}?.optInt("theme")
+        // The suffix only requests read-only E.G.O observations. Price the
+        // options after fixed guards and explicit orders have taken effect.
+        val firstAuto=rules.size-s.optInt("smartGenerated").coerceIn(0,rules.size)
+        val recommendation by lazy(LazyThreadSafetyMode.NONE) {
+            SmartCombo.choose(battle,options,firstAuto,uses,done,s.optJSONObject("smartHand"))
+        }
+        for((i,configured) in rules.withIndex()) {
             val key=i.toString()
+            val auto=if(i>=firstAuto){recommendation?.takeIf{it.index==i}?:continue} else null
+            val rule=auto?.rule?:configured
             if(done.has(key)||uses.optInt(key)>=rule.maxUses||!rule.matches(round,theme,focused,deferred.optBoolean(key)))continue
             // One E.G.O per identity per round. Defense has priority in explicitly defensive turns.
-            val options=slots.filter{it.optInt("identity")==rule.identity}
+            val options=slots.filter{it.optInt("identity")==rule.identity&&(auto==null||auto.action==it.optInt("action"))}
             if(options.any{it.optInt("selected")!=0}){done.put(key,"occupied");continue}
             val eligible=options.filter{row->defenses.none{it.optInt("action")==row.optInt("action")&&it.optBoolean("selectedDefense")}}
             val availableSlots=eligible.filter{!com.lody.virtual.client.automation.LimbusEgoInput.isForcedSlot(it)}
@@ -253,6 +262,7 @@ internal object CruiseEgo {
             val control=slot?.let{row->f.controls.singleOrNull{it.id==row.optInt("portrait")&&it.role=="battle_defense_portrait"}}
             val incomplete=slot==null||resolved=="Unknown"||LimbusEgoInput.playable(resolved)&&(hold !in 200..1100||control==null)
             if(incomplete) {
+                if(auto!=null)continue
                 if(options.isNotEmpty()&&eligible.isEmpty()) {
                     done.put(key,"defense");s.put("egoSkipReason","本回合已按守备规则选招，跳过指定 E.G.O");continue
                 }
@@ -271,6 +281,11 @@ internal object CruiseEgo {
                 continue
             }
             val liveSlot=slot?:continue
+            if(auto!=null&&rule!=configured) {
+                // Keep the same ledger index across awakening and stable
+                // overclock. Restore the explicit config at battle exit.
+                s.getJSONObject("battleOptions").getJSONArray("egoRules").put(i,rule.json())
+            }
             val defense=defenses.singleOrNull{it.optInt("action")==liveSlot.optInt("action")}
             s.put("egoIntent",JSONObject().put("rule",i).put("mode",resolved).put("action",liveSlot.optInt("action"))
                 .put("restore",liveSlot.optInt("restore")).put("target",defense?.optInt("targetAction")?:0).put("phase","opening")

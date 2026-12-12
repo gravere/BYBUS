@@ -20,10 +20,12 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     val saved=value.smart
     OutlinedButton({show=true},Modifier.fillMaxWidth(),enabled=editable) {
         Text("战斗领航",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
-        Text(if(!saved.enabled)"未启用 · 配置" else "已开启 · ${saved.rules.count{it.enabled}} 条")
+        Text(if(!saved.enabled&&value.fixedGuard)"仅固定防御" else if(!saved.enabled)"未启用 · 配置" else if(value.fixedGuard)"已开启 · 固定防御优先" else "已开启 · ${saved.rules.count{it.enabled}} 条")
     }
     if(!show)return
     var draft by remember{mutableStateOf(saved)}
+    var battle by remember{mutableStateOf(value)}
+    var expand by remember{mutableStateOf(value.fixedGuard)}
     var index by remember{mutableIntStateOf(-1)}
     var editing by remember{mutableStateOf<SmartRule?>(null)}
     val list=rememberLazyListState()
@@ -41,17 +43,33 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                                     if(index<0)rules.add(0,edit) else rules[index]=edit
                                     draft=draft.copy(rules=rules)
                                     editing=null
-                                } else {onChange(value.copy(smart=draft));show=false}
+                                } else {onChange(battle.copy(smart=draft));show=false}
                             }){
                                 Text(if(edit!=null)"保存规则" else "完成")
                             }
                         }
                     }
-                    if(edit!=null)SmartRuleForm(edit,members){editing=it}
+                    if(edit!=null)SmartRuleForm(edit,members,battle.fixedGuard){editing=it}
                     else LazyColumn(state=list,contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
                         item{CruisePanel {
                             ToggleOption("每回合自动选招并开战",draft.enabled,true){draft=draft.copy(enabled=it)}
-                            Text("按上场人格、来袭技能和手牌自动搭配策略。每个行动槽从上到下匹配。绿硬币能击碎红硬币，拼赢后仍要防残余攻击。看不清行动时沿用游戏选招。",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
+                            Text("按实际出战、关卡和来袭逐槽选招。指定 E.G.O 优先于自动搭配。",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
+                            ToggleOption("长按加速 E.G.O 动画",battle.accelerateEgo,true){battle=battle.copy(accelerateEgo=it)}
+                        }}
+                        item{CruisePanel {
+                            Row(Modifier.fillMaxWidth().clickable{expand=!expand},verticalAlignment=Alignment.CenterVertically) {
+                                Text("固定防御",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+                                val mode=buildList {
+                                    if(battle.firstRoundDefense)add("首回合")
+                                    if(battle.soloDefenseTurns>0)add("单通 "+battle.soloDefenseTurns+" 回合")
+                                }
+                                Text(if(mode.isEmpty())"未指定" else mode.joinToString(" · "),color=C.Accent)
+                                TextButton({expand=!expand}){Text(if(expand)"收起" else "设置")}
+                            }
+                            if(expand){
+                                Text("指定回合全员防御，跳过 E.G.O 和领航选招。关闭领航后固定防御仍然有效。",color=C.Muted)
+                                CruiseDefenseOptions(battle,true){battle=it}
+                            }
                         }}
                         item{Row(verticalAlignment=Alignment.CenterVertically){
                             Text("规则顺序",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
@@ -88,6 +106,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 private fun ruleSummary(r:SmartRule)=buildList {
     if(r.family!=SmartFamily.Personal)add("已微调")
+    if(r.venue!=SmartVenue.Any)add(r.venue.title)
     if(r.atLeast>0)add("指定阵容 ≥ ${r.atLeast} 人")
     if(r.from!=1||r.to!=99)add("第 ${r.from}–${r.to} 回合")
     when(r.family) {
@@ -102,7 +121,7 @@ private fun ruleSummary(r:SmartRule)=buildList {
     if(r.target!=SmartTarget.Game||isEmpty())add(r.target.title)
 }.joinToString("  ·  ")
 
-@Composable private fun SmartRuleForm(r:SmartRule,members:List<FormationMember>,update:(SmartRule)->Unit) {
+@Composable private fun SmartRuleForm(r:SmartRule,members:List<FormationMember>,fixedGuard:Boolean,update:(SmartRule)->Unit) {
     LazyColumn(contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
         val rabbit=r.family==SmartFamily.Rabbit
         if(r.family!=SmartFamily.Personal)item{CruisePanel {
@@ -115,6 +134,8 @@ private fun ruleSummary(r:SmartRule)=buildList {
                     Text("只分配空闲且速度更快的行动槽。实际效果还会受被动和关卡机制影响。",color=C.Muted)
                 }
                 SmartFamily.Rabbit->{
+                    ToggleOption("迷宫单通允许稳定超频",r.soloBurst,true){update(r.copy(soloBurst=it))}
+                    Text("仅确认场上没有其他友军且资源足够时尝试。不会自动使用不稳定超频。",color=C.Muted)
                     CountOption("空洞最多使用",r.limit,1..12,true){update(r.copy(limit=it))}
                     CountOption("释放后保留理智",r.threshold,0..45,true){update(r.copy(threshold=it))}
                 }
@@ -130,7 +151,8 @@ private fun ruleSummary(r:SmartRule)=buildList {
                     CountOption("断缘至少",r.threshold,1..99,true){update(r.copy(threshold=it))}
                     CountOption("每人最多反击槽位",r.limit,1..12,true){update(r.copy(limit=it))}
                 }
-                SmartFamily.Solo->CountOption("开局闪避回合",r.threshold,0..12,true){update(r.copy(threshold=it))}
+                SmartFamily.Solo->if(fixedGuard)Text("开局由固定防御统一安排。",color=C.Accent)
+                    else CountOption("开局闪避回合",r.threshold,0..12,true){update(r.copy(threshold=it))}
                 SmartFamily.Hunt->CountOption("乘骑后理智至少",r.threshold,0..45,true){update(r.copy(threshold=it))}
                 else->Unit
             }
@@ -179,9 +201,13 @@ private fun ruleSummary(r:SmartRule)=buildList {
             }
         }}
         item{CruisePanel {
+            ChoiceChips("适用关卡",SmartVenue.values().map{it.title},r.venue.ordinal){
+                update(r.copy(venue=SmartVenue.values()[it]))
+            }
             ChoiceChips("战斗类型",CruiseEgoEncounter.values().map{it.title},r.encounter.ordinal){
                 update(r.copy(encounter=CruiseEgoEncounter.values()[it]))
             }
+            if(rabbit)ToggleOption("仅单人上场时启用",r.solo,true){update(r.copy(solo=it))}
             if(!rabbit){
             ChoiceChips("敌方行动",SmartThreat.values().map{it.title},r.threat.ordinal){update(r.copy(threat=SmartThreat.values()[it]))}
             ToggleOption("只在单通时触发",r.solo,true){update(r.copy(solo=it))}

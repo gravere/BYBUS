@@ -99,12 +99,11 @@ internal fun quickCruisePlan(mode:String)=when(mode) {
 
 @Composable internal fun CruiseDefenseOptions(value:CruiseBattleOptions,editable:Boolean,onChange:(CruiseBattleOptions)->Unit) {
     Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        ToggleOption("长按加速 E.G.O 动画",value.accelerateEgo,editable){onChange(value.copy(accelerateEgo=it))}
         ToggleOption("每场首回合防御",value.firstRoundDefense,editable){onChange(value.copy(firstRoundDefense=it))}
         ToggleOption("单通开局连续防御",value.soloDefenseTurns>0,editable){onChange(value.copy(soloDefenseTurns=if(it)5 else 0))}
         if(value.soloDefenseTurns>0) {
-            CountOption("本轮镜像迷宫累计回合",value.soloDefenseTurns,1..30,editable){onChange(value.copy(soloDefenseTurns=it))}
-            Text("适用于单人参战；只在开始新一轮镜像迷宫时重置。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
+            CountOption("连续防御回合",value.soloDefenseTurns,1..30,editable){onChange(value.copy(soloDefenseTurns=it))}
+            Text("镜像迷宫按整轮累计。领航遇到多人上场时自动跳过单通规则。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
         }
         if(value.firstRoundDefense||value.soloDefenseTurns>0)
             ToggleOption("必须使用闪避",value.requireEvade,editable){onChange(value.copy(requireEvade=it))}

@@ -120,6 +120,16 @@ void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,boo
         <<",\"sanityKnown\":"<<(sanity_known?"true":"false")<<",\"friendlyFireKnown\":"<<(friendly_known?"true":"false");
     if(sanity_known)out<<",\"sanityAfter\":"<<(mp-(overclock?std::max(cost,expected):cost));
     if(friendly_known)out<<",\"friendlyFire\":"<<(friendly?"true":"false");
+    if(smart_observation.load()&&skill) {
+        int32_t id=0;get_int(ego,"get_ID",id);
+        if(id==20211||id==20510||id==20107) {
+            if(id==20211&&overclock&&tactics_alone(unit))out<<",\"confirmedSolo\":true";
+            auto other=get_ref(get_ref(action,"get_CurrentBattleAction","BattleActionModel"),"GetMainTargetSinAction","SinActionModel");
+            out<<",\"roll\":{\"ego\":"<<id;
+            tactics_roll(out,skill,unit,get_ref(other,"get_UnitModel","BattleUnitModel"));
+            out<<'}';
+        }
+    }
     out<<'}';
 }
 template<typename Emit> std::string capture_ego(void *controller,Emit emit,void *popup_action=nullptr) {

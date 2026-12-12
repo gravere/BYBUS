@@ -13,7 +13,7 @@ internal object SmartEncounter {
     private fun usable(c:JSONObject)=!clash.forbidden(c)&&c.optInt("id")!=0
     private fun health(row:JSONObject)=row.optInt("hp")+row.optInt("shield").coerceAtLeast(0)
     private fun expected(t:JSONObject)=clash.damage(t,clash.enemySanity(t))
-    private fun severe(t:JSONObject)=area(t)||clash.green(t)||clash.red(t)||!t.optBoolean("duel",true)
+    private fun severe(t:JSONObject)=area(t)||clash.green(t)||clash.red(t)||!clash.canClash(t)
     private fun incomingRisk(t:JSONObject):Double {
         val raw=expected(t)?:return 0.0
         val weight=if(area(t))t.optInt("weight").coerceIn(2,7) else 1
@@ -93,7 +93,7 @@ internal object SmartEncounter {
         val attacks=all.flatMap{owner->incoming(owner).map{owner to it}}
         val open=attacks.filter{(owner,t)->
             val id=t.optInt("action")
-            id!=0&&id !in covered&&health(owner)>0&&t.optBoolean("duel")&&t.optBoolean("redirect")&&
+            id!=0&&id !in covered&&health(owner)>0&&t.optBoolean("duel")&&clash.canClash(t)&&t.optBoolean("redirect")&&
                 !t.optBoolean("random")&&!t.optBoolean("clashing")&&t.has("speed")&&!clash.forbidden(t)&&
                 attacks.count{it.second.optInt("action")==id}==1&&
                 targets.singleOrNull{it.optInt("action")==id}?.optInt("control")?.let{it!=0}==true
@@ -103,7 +103,7 @@ internal object SmartEncounter {
         val edges=helpers.map{helper->
             val id=helper.optInt("action")
             val card=SmartPlanner.rows(helper.optJSONArray("hand")).singleOrNull{it.optInt("id")==helper.optInt("picked")}
-            if(card==null||!usable(card)||!helper.has("sanity")||helper.optInt("incoming",-1)!=0||
+            if(card==null||!usable(card)||card.optBoolean("noDuel")||!helper.has("sanity")||helper.optInt("incoming",-1)!=0||
                 !helper.optBoolean("playable")||helper.optBoolean("selectedDefense")||health(helper)<=0||
                 helper.optInt("targetAction")==0||card.optInt("weight")>1||card.optBoolean("area"))return@map emptyList()
             open.mapIndexedNotNull{index,(owner,t)->

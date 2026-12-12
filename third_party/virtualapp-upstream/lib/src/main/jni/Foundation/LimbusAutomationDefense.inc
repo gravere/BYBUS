@@ -19,6 +19,7 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,E
     std::ostringstream out;int32_t round=0;bool first=false;
     void *stage=defense_stage();Root stage_root(stage);
     const bool turn_known=stage_root.valid()&&get_int(stage,"GetCurrentRound",round)&&get_bool(stage,"IsFirstRound",first);
+    if(turn_known&&full&&smart_observation.load())tactics_stage(out,stage);
     out<<",\"turnKnown\":"<<(turn_known?"true":"false")<<",\"round\":"<<round
         <<",\"firstRound\":"<<(first?"true":"false")<<",\"defenseSlots\":[";
     void *list=list_field(controller,"_sinActionSlotList","BattleUI.Operation.NewOperationSinActionSlot");

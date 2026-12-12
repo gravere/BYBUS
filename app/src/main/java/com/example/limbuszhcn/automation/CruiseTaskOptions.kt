@@ -138,6 +138,7 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
     item("jobs-smart"){CruisePanel {
         SectionTitle(CruiseIcon.Compass,"战斗策略")
         SmartOptions(value.battleOptions,smartMembers,editable){onChange(value.copy(battleOptions=it))}
+        if(editable)CruiseEgoOptions(value.battleOptions,smartMembers){onChange(value.copy(battleOptions=it))}
     }}
      item("jobs-budget") {CruisePanel {
         if(!value.daily&&!value.mirror&&!value.modules&&!value.refill&&!value.boxes&&!value.missions&&!value.pass&&!value.mail)

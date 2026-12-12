@@ -16,9 +16,22 @@ public final class LimbusEgoInput {
     private static boolean known(JSONObject row) {
         return row!=null&&row.optBoolean("availabilityKnown",row.optBoolean("known"))&&row.opt("available") instanceof Boolean;
     }
+    // A solo decision is never permission to hit an ally. Recheck the full
+    // roster at preview, confirmation and dispatch, including assistant units.
+    private static boolean soloReady(JSONObject mode,JSONObject rule) {
+        return mode!=null&&rule.optInt("ego")==20211&&rule.optInt("identity")==10212&&
+            "StableOverclock".equals(rule.optString("mode"))&&Boolean.TRUE.equals(mode.opt("confirmedSolo"))&&
+            !rule.optBoolean("allowFriendlyFire")&&
+            !rule.optBoolean("allowUnstableOverclock")&&!rule.optBoolean("ignoreSanityThreshold")&&
+            rule.optInt("minSanityAfter",-1)>=0;
+    }
     private static String check(JSONObject mode,JSONObject rule,String wanted) {
         if(!known(mode))return "Unknown";
         boolean sanity=rule.optBoolean("ignoreSanityThreshold"),friendly=rule.optBoolean("allowFriendlyFire");
+        if(rule.optBoolean("soloOnly")) {
+            if(!"StableOverclock".equals(wanted)||!Boolean.TRUE.equals(mode.opt("stable"))||!soloReady(mode,rule))return "Policy";
+            friendly=true; // count including assistants was exactly one
+        }
         if(!sanity&&(!mode.optBoolean("sanityKnown",mode.optBoolean("known"))||!(mode.opt("sanityAfter") instanceof Number)) ||
            !friendly&&(!mode.optBoolean("friendlyFireKnown",mode.optBoolean("known"))||!(mode.opt("friendlyFire") instanceof Boolean)))return "Unknown";
         return passesPolicy(mode,rule.optInt("minSanityAfter"),sanity,friendly)?wanted:"Policy";
@@ -97,7 +110,8 @@ public final class LimbusEgoInput {
             if(!intent.optBoolean("confirmDelivered")||!(phase.equals("confirming")||phase.equals("chaining"))||
                 candidate.optInt("equippedSlot")<=0||candidate.optInt("equippedSkill")<=0||
                 mode==null||!Boolean.FALSE.equals(mode.opt("available"))||!passesPolicy(mode,rule.optInt("minSanityAfter"),
-                    rule.optBoolean("ignoreSanityThreshold"),rule.optBoolean("allowFriendlyFire")))return 0;
+                    rule.optBoolean("ignoreSanityThreshold"),rule.optBoolean("allowFriendlyFire")||
+                        rule.optBoolean("soloOnly")&&soloReady(mode,rule)))return 0;
         }
         if(ego.optBoolean("focused"))return restoring||selected?0:candidate.optInt("equippedSlot");
         JSONArray saved=intent.optJSONArray("chain"),live=ego.optJSONArray("chain");
@@ -130,6 +144,12 @@ public final class LimbusEgoInput {
         JSONArray rules=options.optJSONArray("egoRules");
         if(intent==null||ego==null||rules==null)return false;
         JSONObject rule=rules.optJSONObject(intent.optInt("rule",-1));if(rule==null)return false;
+        if(rule.optBoolean("soloOnly")&&!purpose.equals("battle_ego_restore")&&!"restoring".equals(intent.optString("phase"))) {
+            JSONObject current=single(ego.optJSONArray("slots"),"action",intent.optInt("action"));
+            JSONObject card=current==null?null:single(current.optJSONArray("candidates"),"id",rule.optInt("ego"));
+            if(current==null||current.optInt("identity")!=rule.optInt("identity")||card==null||
+                !soloReady(card.optJSONObject("overclock"),rule))return false;
+        }
         int control=request.optInt("control"),hold=request.optInt("holdMs");
         String actual=requested(intent,rule);
         if(actual.isEmpty())return false;

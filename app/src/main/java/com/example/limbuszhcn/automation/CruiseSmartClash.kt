@@ -16,7 +16,7 @@ internal object CruiseSmartClash {
     )
     fun forbidden(skill:JSONObject) = skill.optBoolean("support") || skill.optBoolean("allyRisk") ||
         skill.optBoolean("special")
-    fun canClash(skill:JSONObject) = !forbidden(skill) && skill.optBoolean("duel",true)
+    fun canClash(skill:JSONObject) = !forbidden(skill) && !skill.optBoolean("noDuel") && skill.optBoolean("duel",true)
     fun green(skill:JSONObject)=hasGrade(skill,99)
     fun red(skill:JSONObject)=hasGrade(skill,2)||(skill.optBoolean("red")&&!green(skill)&&!skill.has("grades"))
     private fun hasGrade(card:JSONObject,grade:Int):Boolean {

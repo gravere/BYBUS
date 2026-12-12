@@ -48,6 +48,50 @@ bool tactics_scale(void *o,const char *operation,const char *scale,int &v) {
     return true;
 }
 
+// A mirror save can still exist while the active battle is in the story.
+void *tactics_units(const char *getter,const char *params,void **args) {
+    auto collector=api.klass("SingletonBehaviorCollector");
+    auto manager=collector?api.call(api.method(collector,"get_BattleObjectManager","","BattleObjectManager",true,true)):nullptr;
+    if(!manager)return nullptr;
+    for(const auto *type:{"System.Collections.Generic.List<BattleUnitModel>","System.Collections.Generic.List`1<BattleUnitModel>"}) {
+        auto fn=api.method(api.object_class(manager),getter,params,type,false,true);
+        if(fn)return api.call(fn,manager,args);
+    }
+    return nullptr;
+}
+
+// A lone visible portrait doesn't rule out supporting allies. Only a list of
+// one, including assistants and matching this exact unit, is positive proof.
+bool tactics_alone(void *unit) {
+    auto faction=api.klass("UNIT_FACTION");
+    auto player=faction?api.field(faction,"PLAYER"):nullptr;
+    int32_t side=0,n=0;uint32_t align=0;
+    if(!unit||!player||!(api.field_flags(player)&0x10u)||api.type(api.field_type(player))!="UNIT_FACTION"||
+       api.value_size(faction,&align)!=sizeof(side))return false;
+    api.static_value(player,&side);
+    bool include=true;void *args[]={&side,&include};
+    auto list=tactics_units("GetModelList","UNIT_FACTION,System.Boolean",args);
+    Root hold(list);
+    return hold.valid()&&get_int(list,"get_Count",n)&&n==1&&formation_item(list,0,"BattleUnitModel")==unit;
+}
+
+void tactics_stage(std::ostringstream &out,void *stage) {
+    auto model=get_ref(stage,"get_StageModel","StageModel");
+    int32_t kind=0,n=0;
+    if(tactics_enum(model,"get_StageType","STAGE_TYPE",kind)) {
+        for(auto tag:{"MIRROR_DUNGEON","NORMAL_BATTLE","STORY_DUNGEON","STORY_MIRROR_DUNGEON",
+                      "EXP_DUNGEON","THREAD_DUNGEON","RAILWAY_DUNGEON","EVENT_DAWN_OF_GREEN","PROJECT_GS","BOSS_RAID"})
+            if(enum_is(kind,"STAGE_TYPE",tag)){out<<",\"stageType\":"<<quote(tag);break;}
+    }
+    add_get_int(out,model,"GetWaveMaxCount","waves");
+    add_get_int(out,stage,"GetCurrentWaveIndex","waveIndex");
+    // Count enemy bodies rather than speed slots or separate boss parts.
+    bool include=true;void *args[]={&include};
+    auto list=tactics_units("GetAliveEnemyExceptAbnormalityPart","System.Boolean",args);
+    Root hold(list);
+    if(hold.valid()&&get_int(list,"get_Count",n)&&n>0&&n<=64)out<<",\"enemyCount\":"<<n;
+}
+
 void tactics_coins(std::ostringstream &out,void *skill) {
     int n=0,scale=0;
     if(!get_int(skill,"GetStaticCoinNum",n)||n<1||n>12)return;
@@ -97,6 +141,10 @@ void tactics_resist(std::ostringstream &out,void *skill,void *target) {
 
 void tactics_roll(std::ostringstream &out,void *skill,void *unit,void *target) {
     if(!skill)return;
+    auto data=get_ref(skill,"get_skillData","SkillDataModel");
+    int32_t special=0;bool clashable=false;
+    if(int_field(data,"specialDuelIndex",special)&&special>0)out<<",\"special\":true";
+    if(bool_field(data,"canDuel",clashable)&&!clashable)out<<",\"noDuel\":true";
     add_get_int(out,skill,"GetSkillDefaultPower","power");
     add_get_int(out,skill,"GetOriginAttackWeight","weight");
     add_get_bool(out,skill,"HasSuperCoin","red");
@@ -114,6 +162,20 @@ void tactics_roll(std::ostringstream &out,void *skill,void *unit,void *target) {
 void tactics_guard(std::ostringstream &out,void *def,void *unit) {
     void *sin=get_ref(def,"get_UnitSin","UnitSinModel");
     void *skill=get_ref(sin,"GetSkill","SkillModel");
+    // Before equip, GetDefSlot may be empty. Only use an unambiguous match.
+    bool guard=false;
+    if(!get_bool(skill,"IsDefense",guard)||!guard) {
+        skill=nullptr;
+        auto list=formation_list(unit,"GetSkillList","SkillModel");Root keep(list);int32_t n=0;
+        if(!keep.valid()||!get_int(list,"get_Count",n)||n<1||n>48)return;
+        for(int32_t i=0;i<n;i++) {
+            auto candidate=formation_item(list,i,"SkillModel");
+            if(!get_bool(candidate,"IsDefense",guard))return;
+            if(!guard)continue;
+            if(skill&&skill!=candidate)return;
+            skill=candidate;
+        }
+    }
     int kind=0;
     if(!tactics_enum(skill,"GetDefenseType","DEFENSE_TYPE",kind))return;
     for(auto label:{"EVADE","GUARD","COUNTER"})if(enum_is(kind,"DEFENSE_TYPE",label)){
@@ -174,6 +236,7 @@ void tactics_threats(std::ostringstream &out,void *action,void *unit,bool full) 
         void *skill=get_ref(enemy,"get_Skill","SkillModel");
         auto actor=get_ref(source,"get_UnitModel","BattleUnitModel");
         add_get_int(out,skill,"GetID","skill");
+        add_get_int(out,actor,"get_InstanceID","actor");
         tactics_roll(out,skill,actor,unit);
         add_get_int(out,actor,"get_Mp","sanity");
         add_get_bool(out,actor,"HasMp","hasSanity");
@@ -217,6 +280,7 @@ template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,voi
         add_get_int(out,unit,"GetShield","shield");
         add_get_bool(out,unit,"HasMp","hasSanity");
         add_get_bool(out,target,"IsBreak","targetStaggered");
+        add_get_int(out,target,"get_InstanceID","targetUnit");
         add_get_int(out,target,"get_Hp","targetHp");
         add_get_int(out,target,"GetShield","targetShield");
         add_get_bool(out,target_move,"IsDefense","targetDefense");
@@ -227,6 +291,17 @@ template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,voi
             }
         }
         tactics_guard(out,def,unit);
+        auto egos=formation_list(unit,"GetEgoModelList","BattleEgoModel");Root keep_egos(egos);int32_t n=0;
+        if(keep_egos.valid()&&get_int(egos,"get_Count",n)&&n>=0&&n<=10) {
+            std::ostringstream ids;bool known=true;
+            for(int i=0;i<n;i++) {
+                int32_t id=0;
+                if(!get_int(formation_item(egos,i,"BattleEgoModel"),"get_ID",id)||id<=0){known=false;break;}
+                if(i)ids<<',';
+                ids<<id;
+            }
+            if(known)out<<",\"egos\":["<<ids.str()<<']';
+        }
     }
     bool known=get_bool(unit,"IsErodedThisTurn",eroded)&&!eroded&&get_bool(unit,"IsUncontrollable",forced)&&portrait&&bool_field(portrait,"_isUncontrollable",locked);
     out<<",\"playable\":"<<(known&&!forced&&!locked?"true":"false")<<",\"picked\":"<<id_of(selected);

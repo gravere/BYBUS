@@ -16,15 +16,20 @@ internal object CruiseDefense {
         if(s.optString("defenseRunScope")!=scope) {
             s.put("defenseRunScope",scope).put("soloDefenseUsed",0);s.remove("defenseRound")
         }
-        val limited=s.optInt("soloDefenseUsed")<options.soloDefenseTurns
+        var limited=s.optInt("soloDefenseUsed")<options.soloDefenseTurns
         if(!limited&&!(options.firstRoundDefense&&b.optBoolean("firstRound")))return Decision(false)
         if(!b.optBoolean("defenseComplete"))return pause("当前战斗暂不支持自动防御，已暂停")
         val raw=b.optJSONArray("defenseSlots")?:return pause("未读到防御技能，已暂停")
         val slots=(0 until raw.length()).map{raw.getJSONObject(it)}
         if(slots.isEmpty()||slots.size!=b.optInt("slotCount")||slots.map{it.optInt("action")}.distinct().size!=slots.size)
             return pause("防御槽位尚未完整，已暂停")
-        if(limited&&(slots.any{it.optInt("unit")==0}||slots.map{it.optInt("unit")}.distinct().size!=1))
-            return pause("连续防御需要单人参战，请核对队伍")
+        if(limited&&(slots.any{it.optInt("unit")==0}||slots.map{it.optInt("unit")}.distinct().size!=1)) {
+            if(!options.smart.enabled)return pause("连续防御需要单人参战，请核对队伍")
+            // A mixed deployment cannot spend the single-unit quota. Keep a
+            // separately requested first-round guard, otherwise yield this turn.
+            limited=false
+            if(!(options.firstRoundDefense&&b.optBoolean("firstRound")))return Decision(false)
+        }
         val round="$scope:${f.pid}:${b.optInt("controllerId")}:${b.optInt("round")}:"+
             slots.map{it.optInt("action")}.sorted().joinToString(",")
         if(s.optString("defenseRound")!=round){

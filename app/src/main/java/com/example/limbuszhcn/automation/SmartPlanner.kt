@@ -35,7 +35,7 @@ internal object SmartPlanner {
         return card.optInt("power").coerceIn(0,200)*100+
             card.optInt("coins").coerceIn(0,50)*card.optInt("scale").coerceIn(-100,100)*heads
     }
-    private fun matches(r:SmartRule,slot:JSONObject,b:JSONObject,order:Int,one:Boolean,all:List<JSONObject>):Boolean {
+    internal fun matches(r:SmartRule,slot:JSONObject,b:JSONObject,order:Int,one:Boolean,all:List<JSONObject>):Boolean {
         val round=b.optInt("round")
         if(r.identity!=0&&slot.optInt("identity")!=r.identity||r.solo&&!one||r.slot>0&&order!=r.slot||
             round !in r.from..r.to||(round-r.from)%r.every!=0)return false
@@ -52,7 +52,7 @@ internal object SmartPlanner {
             SmartThreat.Red->SmartEncounter.incoming(slot).none(CruiseSmartClash::red)
             SmartThreat.Green->SmartEncounter.incoming(slot).none(CruiseSmartClash::green)
             SmartThreat.Area->SmartEncounter.incoming(slot).none(SmartEncounter::area)
-            SmartThreat.Unclashable->SmartEncounter.incoming(slot).none{it.has("duel")&&!it.optBoolean("duel")}
+            SmartThreat.Unclashable->SmartEncounter.incoming(slot).none{it.optBoolean("noDuel")||it.has("duel")&&!it.optBoolean("duel")}
             SmartThreat.Fixed->SmartEncounter.incoming(slot).none{it.has("redirect")&&!it.optBoolean("redirect")}
             SmartThreat.Counter->slot.optString("targetKind")!="COUNTER"
             SmartThreat.Staggered->!slot.optBoolean("targetStaggered")
@@ -88,7 +88,7 @@ internal object SmartPlanner {
         val enemies=rows(b.optJSONArray("defenseTargets"))
         val one=all.all{it.optInt("unit")!=0&&it.optInt("unit")==all.first().optInt("unit")}
         val deployed=all.mapTo(mutableSetOf()){it.optInt("identity")}
-        val rules=p.rules.withIndex().filter{it.value.enabled&&it.value.family!=SmartFamily.Rabbit&&it.value.appliesTo(deployed)}
+        val rules=p.rules.withIndex().filter{it.value.enabled&&it.value.venue.accepts(b)&&it.value.family!=SmartFamily.Rabbit&&it.value.appliesTo(deployed)}
         val middleRule=rules.firstOrNull{it.value.family==SmartFamily.Middle}?.value
         // The visual order of equally fast slots is stable. Never sort by saved sinner order.
         val order=if(visibleOrder==null&&all.all{it.has("speed")})all.sortedByDescending{it.optInt("speed")} else all
