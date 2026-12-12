@@ -159,7 +159,7 @@ internal object SmartBattle {
             val step=moves.getJSONObject(hand.getInt("at"))
             val live=slots.firstOrNull{it.optInt("action")==step.optInt("action")}
             runCatching{android.util.Log.i("BybusCruise","Helm step="+hand.optInt("at")+
-                " phase="+hand.optString("stage","preset")+" guard="+step.optBoolean("guard")+
+                " phase="+hand.optString("stage","preset")+" guard="+step.optBoolean("guard")+" corrected="+step.optBoolean("corrected")+
                 " equipped="+live?.optBoolean("equipped")+" defend="+live?.optBoolean("selectedDefense")+
                 " ok="+ok+" linked="+(live?.optInt("picked")!=0)+" rejected="+hand.optBoolean("skip"))}
             val field=if(ok)"verified" else "skipped"
@@ -220,7 +220,9 @@ internal object SmartBattle {
             fun send(kind:String,id:Int,role:String):CruiseDefense.Decision? {
                 val control=f.controls.singleOrNull{it.id==id&&it.role==role}?:return null
                 hand.put("stage",kind).put("since",now).put("generation",f.generation)
-                s.put("smartInput",JSONObject().put("stage",kind).put("action",m.getInt("action"))
+                val quick=kind=="card"&&b.has("focused")&&!b.optBoolean("focused")&&b.optBoolean("selectedAll")&&
+                    row.optInt("picked")!=0&&!m.optBoolean("corrected")
+                s.put("smartInput",JSONObject().put("stage",kind).put("quick",quick).put("action",m.getInt("action"))
                     .put("identity",m.getInt("identity")).put("picked",row.optInt("picked"))
                     .put("skill",m.optInt("skill")).put("control",id).put("target",wanted?.optInt("action")?:0))
                 s.put("label",(if(s.optBoolean("smartOnly"))"" else "领航 · ")+m.getString("source")).put("phaseSince",now)
@@ -230,6 +232,23 @@ internal object SmartBattle {
                 if(stage=="card"&&b.optBoolean("focused")&&!b.optBoolean("selectedAll")&&wanted!=null&&elapsed>=260)
                     send("target",wanted.optInt("control"),"battle_defense_target")?.let{return it}
                 if(elapsed<1500)return wait("核对选招和目标")
+                // Some ordinary fights expand the hand between DOWN and UP.
+                // Only retry a known unchanged attack after both a new observation
+                // and a live ownership check. Never retry a portrait or a target.
+                val prior=s.optJSONObject("smartInput")
+                if(stage=="card"&&prior?.optBoolean("quick")==true&&!m.optBoolean("corrected")&&
+                    !b.optBoolean("focused")&&b.optBoolean("selectedAll")&&!row.optBoolean("selectedDefense")&&
+                    f.generation>hand.optLong("generation")&&now-hand.optLong("since")<=4800&&
+                    prior.optInt("picked")!=0&&row.optInt("picked")==prior.optInt("picked")&&
+                    rows(row,"hand").any{it.optInt("id")==prior.optInt("picked")}&&
+                    f.raw.optJSONObject("lastUserInput")?.optLong("at")?.let{it>=hand.optLong("since")}!=true) {
+                    val id=prior.optInt("control")
+                    m.put("corrected",true)
+                    if(guard&&row.optBoolean("equipped")&&row.optInt("defense")==id)
+                        send("card",id,"battle_defense_skill")?.let{return it}
+                    if(!guard&&rows(row,"hand").any{it.optInt("id")==id&&it.optInt("skill")==m.optInt("skill")})
+                        attackRole(id)?.let{role->send("card",id,role)?.let{return it}}
+                }
                 advance(false);continue
             }
             if(guard&&!row.optBoolean("equipped")) {

@@ -33,7 +33,9 @@ final class LimbusSmartInput {
             request.optInt("battleController")==0 || battle.optInt("controllerId")!=request.optInt("battleController") ||
             battle.optJSONObject("ego")!=null && battle.optJSONObject("ego").optBoolean("open")) return false;
         String stage=input.optString("stage"), role=hit.optString("role");
-        if (!stage.equals(desired.optString("stage"))) return false;
+        if (!stage.equals(desired.optString("stage")) || desired.optBoolean("quick")!=input.optBoolean("quick")) return false;
+        if (input.optBoolean("quick") && (!stage.equals("card") || !battle.has("focused") ||
+            battle.optBoolean("focused") || !battle.optBoolean("selectedAll") || input.optInt("picked")==0)) return false;
         for(String key:new String[]{"action","identity","picked","skill","control","target"})
             if (!desired.has(key) || !input.has(key) || input.optInt(key)!=desired.optInt(key)) return false;
         int id=input.optInt("control");

@@ -477,6 +477,10 @@ public final class LimbusAutomationGuest {
                 final double dragX = request.optDouble("dragX",0);
                 final String purpose=request.optString("purpose");
                 final int holdMillis=request.optInt("holdMs");
+                // A linked ordinary hand expands under a held finger. A short tap
+                // must end on the original card before Unity moves the next slot.
+                final boolean quickCard=purpose.equals("battle_smart")&&holdMillis==0&&drag==0&&dragX==0&&
+                    request.getJSONObject("smartInput").optBoolean("quick");
                 final boolean egoSpeed=purpose.equals("battle_ego_speed");
                 final int egoAnimationTarget=target.optInt("id");
                 rejection="ego_state_changed";
@@ -611,7 +615,9 @@ public final class LimbusAutomationGuest {
                             inputPowerReady(activity);
                         gameFrame=NativeEngine.nativeLimbusAutomationInputFrame(-1);
                         if(egoSpeed&&NativeEngine.nativeLimbusAutomationInputFrame(-2)!=egoAnimationTarget)valid=false;
-                        int action=valid&&downAccepted?pacing.next(SystemClock.uptimeMillis(),gameFrame):LimbusGestureFrames.CANCEL;
+                        int action=valid&&downAccepted?
+                            (quickCard&&gameFrame>=firstFrame?LimbusGestureFrames.UP:pacing.next(SystemClock.uptimeMillis(),gameFrame)):
+                            LimbusGestureFrames.CANCEL;
                         if(action==LimbusGestureFrames.WAIT) {finished=!main.postDelayed(this,16);return;}
                         if(action==LimbusGestureFrames.CANCEL&&valid&&downAccepted)reason="game_frames_stalled";
                         final boolean moving=action==LimbusGestureFrames.MOVE;
@@ -642,9 +648,15 @@ public final class LimbusAutomationGuest {
                     }
                 }
                 PendingGesture pending = new PendingGesture();
-                scheduled = main.postDelayed(pending,16);
-                if(scheduled)gestures.beginAutomatic(pending.cancellation);
-                else cancelTouch(activity,downAt,x,y);
+                if(quickCard) {
+                    scheduled=true;
+                    gestures.beginAutomatic(pending.cancellation);
+                    pending.run(); // same permission, surface and cancellation checks as the paced path
+                } else {
+                    scheduled = main.postDelayed(pending,16);
+                    if(scheduled)gestures.beginAutomatic(pending.cancellation);
+                    else cancelTouch(activity,downAt,x,y);
+                }
             } catch (Exception ignored) { }
             finally {
                 if (!scheduled) {

@@ -232,6 +232,34 @@ class SmartBattleTest {
         assertTrue(current.getString("smartEvidence").contains("confirmed=2"))
     }
 
+    @Test fun onlyUnchangedOrdinaryCardCanBeCorrectedOnce() {
+        val rule=SmartRule(move=SmartMove.Second)
+        val normal=auto.copy(rules=listOf(rule))
+        val hand=row(10115)
+        val battle=board(hand).put("focused",false)
+        val current=state(normal)
+        assertEquals(12,SmartBattle.next(current,frame(battle),1000).action?.control?.id)
+        assertTrue(current.getJSONObject("smartInput").getBoolean("quick"))
+        assertNull(SmartBattle.next(current,frame(battle,6),1600).action)
+        assertEquals(12,SmartBattle.next(current,frame(battle,7),2600).action?.control?.id)
+        assertFalse(current.getJSONObject("smartInput").getBoolean("quick"))
+        assertFalse(SmartBattle.next(current,frame(battle,8),4400).handled)
+        val already=state(normal)
+        SmartBattle.next(already,frame(battle),1000)
+        hand.put("picked",12)
+        assertFalse(SmartBattle.next(already,frame(battle,6),2700).handled)
+        assertTrue(already.getString("smartEvidence").contains("confirmed=1"))
+        val other=state(normal)
+        hand.put("picked",11)
+        SmartBattle.next(other,frame(battle),1000)
+        val touched=frame(battle,7)
+        touched.raw.put("lastUserInput",JSONObject().put("at",1999))
+        assertNull(SmartBattle.next(other,touched,2600).action)
+        val focused=state(normal)
+        SmartBattle.next(focused,frame(battle.put("focused",true)),1000)
+        assertFalse(focused.getJSONObject("smartInput").optBoolean("quick"))
+    }
+
     @Test fun exportCodeRoundtrip() {
         val profile=AutomationProfile("team","test",AalcImportKind.Team,1,CruiseTestTeams.imported().data,emptyList())
         val p=auto.copy(rules=listOf(SmartRule(10415,SmartMove.Defense,solo=true),SmartRule(move=SmartMove.Affinity,color=7,need=4)))
