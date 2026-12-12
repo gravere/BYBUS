@@ -83,7 +83,7 @@ class AutomationActivity : ComponentActivity() {
     private fun handleNotificationResume(input:Intent):Boolean {
         if(input.action!=CruiseNotificationResume.ACTION)return false
         val task=input.getStringExtra("task").orEmpty()
-        // This non-exported Activity receives the immutable notification PendingIntent.
+        // Shared by the explicit Continue button and the immutable notification PendingIntent.
         // Consuming the action here avoids replay on activity recreation.
         setIntent(Intent(input).setAction(null).setData(null).apply{removeExtra("task")})
         lifecycleScope.launch {
@@ -408,6 +408,7 @@ class AutomationActivity : ComponentActivity() {
                                         SourceTabs(listOf("winrate","damage"),if(active)task?.optString("policy",policy)?:policy else policy,{if(it=="winrate")"胜率优先" else "伤害优先"},"战斗方式",{if(!active)saveDraft(draft.copy(policy=it))})
                                         if(active) {
                                             Text(task?.optString("label").orEmpty(),color=C.Muted,style=MaterialTheme.typography.bodyMedium)
+                                            CruiseContinueButton(task)
                                             CruiseActionPair({sizing->FilledTonalButton({returnToGame()},sizing,enabled=gameRunning!=null){Text(CruiseRecovery.gameAction(gameRunning))}},
                                                 {sizing->OutlinedButton({pendingEnd=true},sizing){Text("结束",color=C.Error)}})
                                         } else Button(onClick={
@@ -457,6 +458,7 @@ class AutomationActivity : ComponentActivity() {
                                             }
                                         Text(task?.let{CruisePlanRunner.progress(it)}?:"已进行 "+(task?.optInt("turns")?:0)+" 个回合",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                                         if(task?.has("plan")==true)Text("已用模块 ${task?.optInt("modulesUsed")?:0} · 狂气 ${task?.optInt("lunacyUsed")?:0}",style=MaterialTheme.typography.bodySmall,color=C.Muted)
+                                        CruiseContinueButton(task)
                                         CruiseTaskControls(task?.optString("status")=="paused",
                                             {CruiseService.pause(this@AutomationActivity,"已暂停")},::returnToGame,{pendingEnd=true},gameRunning)
                                         val step=task?.optJSONObject("plan")?.let{runCatching{AutomationPlan.parse(it).steps.getOrNull(task!!.optInt("planStep"))}.getOrNull()}

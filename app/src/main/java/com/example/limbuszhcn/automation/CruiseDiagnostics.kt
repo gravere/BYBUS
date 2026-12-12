@@ -90,6 +90,8 @@ internal object CruiseDiagnostics {
                 check.put("stockMatched",resources.optInt("modules")==tx.optInt("before")+1)
             if(resources!=null && resources.has("energy") && tx.has("energy") && tx.has("cost"))
                 check.put("costMatched",resources.optInt("energy",-1) in 0..(tx.optInt("energy")-tx.optInt("cost")))
+            check.put("resumeChecking",tx.has(CruiseModuleRecovery.CHECK))
+                .put("replanned",tx.optBoolean("replanned"))
             out.put("moduleCheck",check)
         }
         task?.optJSONObject(CruiseBattleReceipt.KEY)?.let {

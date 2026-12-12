@@ -113,4 +113,83 @@ class CruiseTeamChangesTest {
         CruiseTeamChanges.restoreTeam(changed,original)
         assertEquals(listOf(1,0),CruiseSinners.order(changed))
     }
+
+    private fun foreground(variant:Int,at:Long=8000):CruiseFrame=frame(variant).copy(elapsed=at,
+        controls=listOf(CruiseControl(90,"home/formation",emptyList(),150.0,170.0))).also{
+        it.raw.put("focused",true).put("capturedElapsed",at).put("models",JSONArray().put(
+            JSONObject().put("type","MainUI.LowerMenuButtonSlot").put("formation",90)))
+    }
+    private fun restoring(p:AutomationProfile):JSONObject {
+        val s=task().put("profileId",p.id).put("planTransaction",JSONObject().put("kind","module").put("at",100))
+        assertTrue(CruiseTeamChanges.checkTask(s,frame(2)))
+        CruiseTeamRestoration.request(s,CruiseTestTeams.code(2),"session",40000,6000)
+        assertEquals("waiting",s.optString("status"))
+        assertFalse(CruiseTeamRestoration.ready(s,foreground(2,5000)))
+        assertFalse(CruiseTeamRestoration.ready(s,foreground(2).also{it.raw.put("focused",false)}))
+        return s.put("status","running")
+    }
+    @Test fun restoreCurrentTeamOpensFormationThenReturnsToPauseWithBudgetsAndJournalIntact()=store {lib->
+        val p=create(lib);sync(lib,2)
+        val s=restoring(p)
+        val open=CruiseTeamRestoration.next(s,foreground(2),8000,lib)
+        assertEquals(90,open?.control?.id);assertEquals("plan_navigate",open?.purpose)
+        assertTrue(s.has(CruiseTeamRestoration.KEY))
+        assertNull(CruiseTeamRestoration.next(s,foreground(1,10500),10500,lib))
+        assertEquals("paused",s.getString("status"));assertEquals(CruiseTeamRestoration.COMPLETED,s.optString("label"))
+        assertFalse(s.has(CruiseTeamRestoration.KEY));assertFalse(s.has("prepareTeams"))
+        assertEquals(2,s.optInt("completedInStep"));assertEquals(10,s.optInt("modulesUsed"))
+        assertEquals(100,s.getJSONObject("planTransaction").optInt("at"))
+        assertFalse(lib.profiles().single().configuration.has(CruiseTeamChanges.SAVED))
+    }
+    @Test fun restorePastesTheFrozenTeamInTheChosenSlotAndNeedsAnActualReadback()=store {lib->
+        val s=restoring(create(lib))
+        fun screen(at:Long,code:String?=null,editing:Boolean=false):CruiseFrame {
+            val f=foreground(2,at)
+            val models=f.raw.getJSONArray("models").put(JSONObject().put("type","MainUI.FormationUIPanel")
+                .put("formationId",6).put("instance",5).put("battle",false).put("deckCode",11))
+            if(code!=null)models.put(JSONObject().put("type","LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup")
+                .put("pasting",editing).put("paste",12).put("input",13).put("confirm",14).put("code",code))
+            f.raw.put("teamCodeEditor",editing)
+            return f.copy(controls=(11..14).map{CruiseControl(it,"UI/$it",emptyList(),150.0,175.0)})
+        }
+        fun step(f:CruiseFrame)=CruiseTeamRestoration.next(s,f,f.elapsed,lib)
+        assertEquals(11,step(screen(8200))?.control?.id)
+        assertEquals("plan_team_paste",step(screen(9600,""))?.purpose)
+        assertEquals("plan_team_input",step(screen(10900,"",true))?.purpose)
+        assertEquals(CruiseTestTeams.code(),s.getJSONObject("transferTeamSnapshot").getString("team_code"))
+        assertEquals("plan_team_confirm",step(screen(12200,CruiseTestTeams.code()))?.purpose)
+        assertNull(step(screen(12700,CruiseTestTeams.code())))
+        assertTrue(s.has(CruiseTeamRestoration.KEY))
+        assertNull(step(foreground(1,14000)))
+        assertEquals(CruiseTeamRestoration.COMPLETED,s.optString("label"))
+        assertFalse(s.has("teamApplyWait"));assertFalse(s.has("teamTransfer"))
+    }
+    @Test fun restorationOnlyCancelsAModuleSheetAndNeverConfirmsIt()=store {lib->
+        val s=restoring(create(lib))
+        val f=foreground(2)
+        f.raw.getJSONArray("models").put(JSONObject().put("type","MainUI.PurchaseEnkephalinModulePanel").put("confirm",90))
+        assertNull(CruiseTeamRestoration.next(s,f,8000,lib))
+        val close=CruiseControl(51,"PurchaseEnkephalinUIPopup/[Button]Cancel",emptyList(),100.0,100.0)
+        val action=CruiseTeamRestoration.next(s,f.copy(controls=f.controls+close,elapsed=9500),9500,lib)
+        assertEquals(51,action?.control?.id);assertEquals("plan_navigate",action?.purpose)
+    }
+    @Test fun interveningEditRequiresNewConsentAndCannotChangeAnotherSlot()=store {lib->
+        val s=restoring(create(lib))
+        assertNull(CruiseTeamRestoration.next(s,foreground(3),8000,lib))
+        assertEquals("paused",s.optString("status"))
+        assertEquals(CruiseTestTeams.code(3),s.getJSONObject(CruiseTeamChanges.TASK).getString("current"))
+        assertEquals(CruiseTestTeams.code(),lib.profiles().single().configuration.getString("_gameCode"))
+        assertFalse(s.has("teamTransfer"))
+    }
+    @Test fun standaloneRestoreLeavesOtherPendingImportsUntouched()=store {lib->
+        val p=create(lib);sync(lib,2)
+        val selected=lib.chooseGameChange(p.id,CruiseTestTeams.code(2),true)
+        val other=lib.import(CruiseTestTeams.imported(),forceNew=true)
+        assertNotEquals(selected.id,other.id);assertEquals(2,CruiseTeamTransfer.pending(lib.profiles()).size)
+        val s=JSONObject().put("status","running").put("teamSyncOnly",true).put("prepareTeams",true)
+        CruiseTeamRestoration.standalone(s,selected,6000)
+        assertNull(CruiseTeamRestoration.next(s,foreground(1),8000,lib))
+        assertEquals("done",s.optString("status"))
+        assertEquals(listOf(other.id),CruiseTeamTransfer.pending(lib.profiles()).map{it.id})
+    }
 }

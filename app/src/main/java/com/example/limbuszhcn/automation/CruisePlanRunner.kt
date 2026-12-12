@@ -55,6 +55,7 @@ internal object CruisePlanRunner {
         return CruiseBattle.Action(c,purpose)
     }
     private fun complete(s:JSONObject,step:AutomationStep,count:Int=1,keepScene:Boolean=false) {
+        if(step.job==AutomationJob.MakeModules)CruiseModuleRecovery.clearOrphan(s)
         val done=s.optInt("completedInStep")+count
         CruiseHistory.result(s,s.optInt("planStep"),done,done>=step.count&&!step.options.optBoolean("repeatUntilNoReward"))
         if(done>=step.count && !step.options.optBoolean("repeatUntilNoReward"))s.put("planStep",s.optInt("planStep")+1).put("completedInStep",0)
@@ -198,8 +199,12 @@ internal object CruisePlanRunner {
         val tx=s.optJSONObject("planTransaction")
         if(tx!=null) {
             if(m.getInt("owned")==tx.getInt("before")+1 && m.getInt("energy")<=tx.getInt("energy")-tx.getInt("cost")) {complete(s,step,keepScene=true);return null}
-            if(CruiseWaitClock.expired(s,tx.optLong("at"),now))return pause(s,"模块制作结果未确认，不会重复操作")
-            return null
+            if(!CruiseWaitClock.expired(s,tx.optLong("at"),now))return null
+            when(CruiseModuleRecovery.check(s,tx,f,now,panel,resources)) {
+                CruiseModuleRecovery.Result.STOP -> return pause(s,"模块制作结果未确认，不会重复操作")
+                CruiseModuleRecovery.Result.OBSERVE -> { s.put("label","正在核对模块与脑啡肽余额");return null }
+                CruiseModuleRecovery.Result.REPLAN -> s.remove("planNavigation")
+            }
         }
         val target=step.options.optInt("targetStock",0)
         if(target>0 && m.getInt("owned")>=target) {complete(s,step.copy(count=1));return null}
@@ -214,8 +219,10 @@ internal object CruisePlanRunner {
         }
         val button=control(f,m,"confirm")?:return pause(s,"当前不能制作模块")
         val request=action(s,f,button,"制作模块 · ${s.optInt("completedInStep")+1}/${step.count}",now,"plan_module")?:return null
+        CruiseModuleRecovery.clearOrphan(s)
         s.put("planTransaction",JSONObject().put("kind","module").put("before",m.getInt("owned"))
-            .put("energy",m.getInt("energy")).put("cost",m.getInt("unitEnergy")).put("at",now))
+            .put("energy",m.getInt("energy")).put("cost",m.getInt("unitEnergy")).put("at",now)
+            .apply { if(tx!=null) put("replanned",true) })
         return request
     }
     internal fun energyPage(s:JSONObject,f:CruiseFrame,modules:Boolean,now:Long):CruiseBattle.Action? {

@@ -57,20 +57,16 @@ internal data class CruiseTeamChangePrompt(val id:String,val task:Boolean,val na
     fun choose(restore:Boolean) {if(!busy)scope.launch {
         busy=true;error=null
         runCatching {withContext(Dispatchers.IO) {
-            if(current.task)CruiseService.chooseTeamChange(context,current.id,current.change.getString("current"),restore)
-            else AutomationStore(File(context.filesDir,"automation")).chooseGameChange(current.id,current.change.getString("current"),restore)
-        }}.onSuccess {
-            dismissed=current.key;prompt=null;onChanged()
-            if(!current.task&&restore) {
-                runCatching {
-                    CruiseService.prepareTeamsOnLaunch(context)
-                    CruiseService.snapshot(context)?.optString("id")?.takeIf{it.isNotBlank()}?.let {
-                        context.startActivity(CruiseLaunch.intent(context,it))
-                    }
-                }.onFailure {
-                    android.widget.Toast.makeText(context,"编队已保存，请从首页启动游戏完成恢复",android.widget.Toast.LENGTH_LONG).show()
-                }
+            CruiseService.chooseTeamChange(context,current.id,current.change.getString("current"),restore,current.task)
+        }}.onSuccess { gameTask ->
+            // The service may have left "waiting" before this coroutine runs.
+            // Re-open this exact task's game, without issuing a cruise resume.
+            if(gameTask!=null)runCatching {
+                context.startActivity(CruiseLaunch.gameIntent(context,gameTask))
+            }.onFailure {
+                android.widget.Toast.makeText(context,"未能打开游戏，请从首页返回游戏完成恢复",android.widget.Toast.LENGTH_LONG).show()
             }
+            dismissed=current.key;prompt=null;onChanged()
         }.onFailure {error=it.message?:"保存失败，请重试"}
         busy=false
     }}

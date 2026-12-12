@@ -7,7 +7,7 @@ internal object CruiseAlertPolicy {
     enum class Kind { Paused, Error }
     data class Alert(val kind:Kind,val reason:String)
     private val active=setOf("waiting","running","recovering")
-    private val manual=setOf("已暂停","已暂停 · 你正在操作游戏")
+    private val manual=setOf("已暂停","已暂停 · 你正在操作游戏",CruiseTeamRestoration.COMPLETED)
     private const val NETWORK="alertNetworkOpen"
     private const val CLEAR="alertNetworkClearAt"
 

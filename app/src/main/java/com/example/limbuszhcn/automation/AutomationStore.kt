@@ -175,9 +175,17 @@ internal class AutomationStore(private val directory: File) {
         val copy=JSONObject(old.configuration.toString()).put("_gameTargetId",slot).put("_gameTargetBeforeCode",code)
         saveProfiles(all.map{if(it.id==id)old.copy(configuration=copy) else it})
     }
-    fun bind(id:String,row:JSONObject):AutomationProfile=synchronized(lock) {
+    fun bind(id:String,row:JSONObject):AutomationProfile=bind(id,row,null)
+    internal fun bind(id:String,row:JSONObject,restoreExpected:String?):AutomationProfile=synchronized(lock) {
         val all=profiles();val old=requireNotNull(all.firstOrNull{it.id==id})
         val copy=JSONObject(old.configuration.toString());val slot=row.getInt("id");require(slot in 0..39)
+        if(restoreExpected!=null) {
+            require(copy.optInt("_gameFormationId",-1)==slot){"编队位置已变化"}
+            val change=copy.optJSONObject(CruiseTeamChanges.SAVED)
+            if(change!=null&&CruiseTeamBinding.sameCode(restoreExpected,change.optString("current"))&&
+                CruiseTeamBinding.sameCode(change.optJSONObject("savedTeam")?.optString("team_code").orEmpty(),row.getString("code")))
+                copy.remove(CruiseTeamChanges.SAVED)
+        }
         val name=FormationNames.resolve(row,old)
         copy.put(FormationNames.UNAVAILABLE,FormationNames.needsRecovery(row,old)).put("remark_name",name)
         copy.put("_gameFormationId",slot).put("_gameName",name).put("_gameCode",row.getString("code"))

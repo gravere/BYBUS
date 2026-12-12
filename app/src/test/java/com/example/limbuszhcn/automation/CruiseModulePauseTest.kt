@@ -124,4 +124,76 @@ class CruiseModulePauseTest {
         assertFalse(check.getBoolean("stockMatched"));assertFalse(check.getBoolean("costMatched"))
         assertFalse(check.toString().contains(Regex("455|129|third|task")))
     }
+
+    private fun legacy()=paused().apply { put("unconfirmedInput",remove("pending")) }
+    private fun live(at:Long,owned:Int=129,energy:Int=455)=frame(at,owned,energy).copy(pid=11).also {
+        it.raw.put("capturedElapsed",at).getJSONArray("models").getJSONObject(0).put("owned",owned).put("energy",energy)
+    }
+    private fun resumedLegacy():JSONObject {
+        val s=legacy()
+        assertTrue(CruiseResume.begin(s,live(264000),null,264000))
+        assertNull(CruiseResume.next(s,live(264000),264000))
+        assertNull(CruiseResume.next(s,live(265300),265300))
+        assertEquals("running",s.optString("status"))
+        assertNull(CruisePlanRunner.next(s,live(265500),265500))
+        assertNull(CruisePlanRunner.next(s,live(267000),267000))
+        return s
+    }
+    @Test fun freshProcessNeedsTwoIndependentReadsAndReplansOnlyOnce() {
+        val s=resumedLegacy()
+        assertNull(CruisePlanRunner.next(s,live(267000).copy(elapsed=268300),268300))
+        assertEquals("plan_module",CruisePlanRunner.next(s,live(268500),268500)?.purpose)
+        assertEquals(2,s.optInt("completedInStep"))
+        assertTrue(s.getJSONObject("planTransaction").getBoolean("replanned"))
+        assertFalse(s.has("unconfirmedInput"))
+        assertNull(CruisePlanRunner.next(s,live(270000),270000))
+        assertNull(CruisePlanRunner.next(s,live(271500,130,435),271500))
+        assertEquals(3,s.optInt("completedInStep"))
+    }
+    @Test fun noRetryForAutomaticContinuationDeliveredInputOrAnotherTask() {
+        val cases=listOf<(JSONObject)->Unit>(
+            {it.getJSONObject("unconfirmedInput").put("task","other")},
+            {it.getJSONObject("unconfirmedInput").put("attempted",true)},
+            {it.getJSONObject("planTransaction").put("requestId","other")},
+            {it.getJSONObject("planTransaction").put("replanned",true)},
+            {it.getJSONObject("unconfirmedInput").put("expires",265000)}
+        )
+        for(change in cases) {
+            val s=legacy().also(change)
+            CruiseModuleRecovery.begin(s,live(264000),null,264000,false)
+            assertFalse(s.getJSONObject("planTransaction").has(CruiseModuleRecovery.CHECK))
+        }
+        for(auto in listOf(false,true)) {
+            val s=legacy()
+            CruiseModuleRecovery.begin(s,live(264000),if(auto)null else receipt(true,true),264000,auto)
+            assertFalse(s.getJSONObject("planTransaction").has(CruiseModuleRecovery.CHECK))
+        }
+    }
+    @Test fun ambiguousBalanceOrMissingCorroborationNeverSubmits() {
+        for(f in listOf(live(268500,129,435),live(268500,130,455),
+            live(268500).also{it.raw.getJSONArray("models").getJSONObject(0).remove("energy")},
+            live(268500).also{it.raw.getJSONArray("models").getJSONObject(0).put("owned",0)},
+            live(268500).also{it.raw.put("focused",false)},live(268500).copy(pid=13))) {
+            val s=resumedLegacy()
+            assertNull(CruisePlanRunner.next(s,f,268500))
+            assertTrue(s.has("unconfirmedInput"));assertEquals(2,s.optInt("completedInStep"))
+            assertFalse(s.getJSONObject("planTransaction").optBoolean("replanned"))
+        }
+    }
+    @Test fun aLateDeliveryReceiptVetoesReplanEvenOnTheNextExplicitResume() {
+        val s=resumedLegacy()
+        CruiseModuleRecovery.lateReceipt(s,receipt(true,true).put("id","elsewhere"))
+        assertTrue(s.getJSONObject("planTransaction").has(CruiseModuleRecovery.CHECK))
+        CruiseModuleRecovery.lateReceipt(s,receipt(true,true))
+        assertNull(CruisePlanRunner.next(s,live(268500),268500))
+        assertEquals("paused",s.optString("status"))
+        CruiseModuleRecovery.begin(s,live(270000),null,270000,false)
+        assertFalse(s.getJSONObject("planTransaction").has(CruiseModuleRecovery.CHECK))
+    }
+    @Test fun lateSuccessDuringObservationWinsOverReplanning() {
+        val s=resumedLegacy()
+        assertNull(CruisePlanRunner.next(s,live(268500,130,435),268500))
+        assertEquals(3,s.optInt("completedInStep"))
+        assertFalse(s.has("planTransaction"));assertFalse(s.has("unconfirmedInput"))
+    }
 }

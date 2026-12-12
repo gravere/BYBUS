@@ -38,6 +38,25 @@ import org.json.JSONObject
     })
 }
 
+/** Opening the game alone must remain usable without authorizing any task. */
+@Composable internal fun CruiseContinueButton(task:JSONObject?,onOpening:()->Unit={}) {
+    val current=task?:return
+    val id=current.optString("id")
+    if(!CruiseNotificationResume.eligible(current,id))return
+    val context=LocalContext.current
+    val waiting=current.has(CruiseNotificationResume.KEY)
+    Button(onClick={
+        context.startActivity(CruiseLaunch.continueIntent(context,id))
+        onOpening()
+    },enabled=!waiting,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
+        Text(when {
+            waiting->"正在返回游戏"
+            current.has(CruiseTeamRestoration.KEY)->"继续恢复编队"
+            else->"继续巡航"
+        },maxLines=1)
+    }
+}
+
 @Composable internal fun CruiseReminderDialog(task: JSONObject, gameRunning: Boolean?, dismiss: () -> Unit,
     details: () -> Unit, openGame: () -> Unit) {
     val paused = task.optString("status") == "paused"
@@ -69,6 +88,10 @@ import org.json.JSONObject
                     Text("查看任务", style = MaterialTheme.typography.labelMedium, color = C.Accent,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+            }
+            if(CruiseNotificationResume.eligible(task,task.optString("id"))) {
+                Spacer(Modifier.height(12.dp))
+                CruiseContinueButton(task,dismiss)
             }
         },
         confirmButton = { FilledTonalButton(enabled = gameRunning != null, onClick = openGame, modifier = Modifier.fillMaxWidth(),

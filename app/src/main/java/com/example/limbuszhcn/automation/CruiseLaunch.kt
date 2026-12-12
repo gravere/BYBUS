@@ -15,6 +15,11 @@ internal object CruiseLaunch {
     fun gameIntent(context:Context,id:String)=Intent(context,MainActivity::class.java)
         .setAction(OPEN_GAME).putExtra(TASK,id).putExtra(REQUEST,java.util.UUID.randomUUID().toString())
         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    fun continueIntent(context:Context,id:String)=Intent(context,AutomationActivity::class.java)
+        .setAction(CruiseNotificationResume.ACTION)
+        .setData(android.net.Uri.Builder().scheme("bybus-cruise").authority("continue").appendPath(id).build())
+        .putExtra("tab",2).putExtra("task",id).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
     fun syncIntent(context:Context):Intent {
         val id=CruiseService.beginSync(context)
         CruiseSettings(context).preferences.edit().putBoolean("sync_pending",true).commit()
