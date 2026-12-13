@@ -30,7 +30,7 @@ internal object SmartBattle {
     fun enabled(s:JSONObject)=s.optJSONObject("battleOptions")?.optJSONObject("smart")?.optBoolean("enabled")==true
     fun isBattle(f:CruiseFrame):Boolean {
         val b=f.raw.optJSONObject("battle")?:return false
-        return b.optBoolean("active")||b.optInt("egoAnimation")!=0||
+        return b.optBoolean("active")||b.optInt("egoAnimation")!=0||CruiseBattle.outro(f)!=null||
             b.optJSONObject("ego")?.optBoolean("open")==true
     }
     fun standby(s:JSONObject,f:CruiseFrame,now:Long) {
@@ -145,15 +145,29 @@ internal object SmartBattle {
             .also{s.put(KEY,it)}
     }
 
-    // Request equipped cards for evaluation. Never generate consent for friendly fire or unstable overclock.
+    // Stage candidates only. Consent remains specific to the active rule and is rechecked on live input.
     fun prepareEgos(s:JSONObject,b:JSONObject,opts:CruiseBattleOptions):Boolean {
         if(!opts.smart.enabled||s.has("egoIntent"))return false
-        val rule=opts.smart.rules.firstOrNull{it.family==SmartFamily.Rabbit&&it.enabled}?:return false
+        val deployed=rows(b,"defenseSlots")
+        val ids=deployed.map{it.optInt("identity")}.toSet()
+        val ryoshu=ids==setOf(10415)
+        val family=if(ryoshu)SmartFamily.Solo else SmartFamily.Rabbit
+        val rule=opts.smart.rules.firstOrNull{it.family==family&&it.enabled}?:return false
         if(!rule.venue.accepts(b)||b.optInt("round") !in rule.from..rule.to)return false
         if(rule.encounter!=CruiseEgoEncounter.Any&&(!b.has("focused")||
             b.optBoolean("focused")!=(rule.encounter==CruiseEgoEncounter.Focused)))return false
-        val deployed=rows(b,"defenseSlots")
-        val ids=deployed.map{it.optInt("identity")}.toSet()
+        if(ryoshu) {
+            if(!rule.soloUnstable||!rule.appliesTo(ids)||opts.egoRules.any{it.identity==10415}||
+                deployed.any{it.optInt("unit")==0||it.optInt("unit")!=deployed.first().optInt("unit")})return false
+            val cards=deployed.first().optJSONArray("egos")?:return false
+            if(cards.length() !in 1..10)return false
+            val add=(0 until cards.length()).map{cards.optInt(it)}.filter{it in 20401..20499}.distinct()
+                .take(24-opts.egoRules.size).map{CruiseEgoRule(10415,it,fromTurn=rule.from,toTurn=rule.to,
+                    maxUses=rule.limit,mode=CruiseEgoMode.StableOverclock,soloOnly=true,soloUnstable=true)}
+            if(add.isEmpty())return false
+            s.put("battleOptions",opts.copy(egoRules=opts.egoRules+add).json()).put("smartGenerated",s.optInt("smartGenerated")+add.size)
+            return true
+        }
         fun possible(id:Int,ego:Int)=deployed.any{slot->
             val list=slot.optJSONArray("egos")
             slot.optInt("identity")==id&&(list==null||(0 until list.length()).any{list.optInt(it)==ego})
@@ -202,7 +216,7 @@ internal object SmartBattle {
             if(!b.optBoolean("selectedAll"))return pass
             if(!b.optBoolean("tactics")&&now-s.optLong("phaseSince")<1500)return wait("读取本回合手牌")
             val options=CruiseBattleOptions.parse(opts)
-            if(prepareEgos(s,b,options))return wait("核对空洞与凶弹")
+            if(prepareEgos(s,b,options))return wait("核对可用 E.G.O")
             hand=queue(s,f,b,options.turnPolicy())
         }
         val moves=hand.getJSONArray("moves")

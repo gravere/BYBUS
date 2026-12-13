@@ -24,7 +24,7 @@ internal object CruisePopups {
         (m.optBoolean("errorActive") || m.optBoolean("connecting") || m.optBoolean("reportActive") ||
             m.optInt("update") != 0 && m.optBoolean("updateReachable"))
     private fun liveRetry(f: CruiseFrame, m: JSONObject) =
-        m.optBoolean("errorActive") && m.optBoolean("retryReachable") && button(f, m, "retry") != null
+        m.optBoolean("errorActive") && m.opt("retryEnabled")!=false && m.optBoolean("retryReachable") && button(f, m, "retry") != null
 
     fun networkErrorPresent(f:CruiseFrame)=models(f).any {
         it.optString("type")=="NetworkingUI"&&(it.optBoolean("errorActive")||it.optBoolean("reportActive"))
@@ -138,14 +138,21 @@ internal object CruisePopups {
             m.optBoolean("reportActive") && !liveRetry(f,m))
             return stop(s, "游戏要求更新或处理错误，已暂停")
         if (n.optBoolean("halted")) return stop(s, "重连连续失败 ${n.optInt("failures")} 次，已暂停")
-        val c = button(f, m, "retry")?.takeIf{reachable(m,"retry")}
+        val c = button(f, m, "retry")?.takeIf{m.opt("retryEnabled")!=false&&reachable(m,"retry")}
         // Some builds keep the connecting spinner active beneath the error. A
         // reachable retry owns input and must not wait on that stale spinner.
         if (connecting && !m.optBoolean("retryReachable") || !error || c == null) {
             n.put("leftError", true)
-            s.put("label", "等待网络恢复")
-            if (now - n.optLong("sentAt", n.optLong("since", now)) > 120_000)
-                return stop(s, "网络长时间未响应，已暂停")
+            // A live background error can leave Retry disabled for longer than a
+            // normal response deadline. Keep observing, without faking a retry or
+            // clicking Quit/Report. Resume as soon as the actual control is enabled.
+            val disabled=error&&!connecting&&m.opt("retryEnabled")==false
+            val live=disabled&&f.raw.opt("privateDisplay")==true&&!f.raw.optBoolean("displayTransition")&&
+                f.raw.optLong("displayLastFrameElapsed",-1) in (now-3000L).coerceAtLeast(0)..now&&
+                (m.optBoolean("retryTimer")||!m.optBoolean("quitVisible"))
+            s.put("label",if(disabled)"等待游戏开放重试" else "等待网络恢复")
+            if (now - n.optLong("sentAt", n.optLong("since", now)) > (if(live)600_000L else 120_000L))
+                return stop(s,if(disabled)"游戏未开放重试，已保留进度" else "网络长时间未响应，已暂停")
             return Decision(true)
         }
         if (n.optString("phase") == "sent") {

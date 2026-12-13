@@ -34,7 +34,7 @@ internal object CruiseMirrorRewards {
             CruisePlanRunner.waitOrPause(s,now,"正在核对待领取的奖励");return false
         }
         if(!run.optBoolean("running")||!run.optBoolean("cleared")||!run.optBoolean("ended")||
-            !run.has("hard")||run.getBoolean("hard")!=step.options.optBoolean("hard")||
+            !run.has("hard")||!CruiseDifficulty.matches(step.options,run)||
             run.optInt("floor",-1)!=old.getInt("floor")||run.optInt("clearedFloor",-1)!=old.getInt("floor")||
             resources.getInt("modules")!=old.getInt("before")) {
             CruisePlanRunner.stop(s,"原探索或奖励余额已变化，请核对后继续");return false
@@ -162,7 +162,7 @@ internal object CruiseMirrorRewards {
         }
         if(panel==null)return CruisePlanRunner.waitOrPause(s,now,"等待镜像迷宫奖励页面")
         if(!panel.has("selectedBonus")||!panel.has("remainingBonus")||!panel.has("hard")||
-            panel.getBoolean("hard")!=step.options.optBoolean("hard"))
+            !CruiseDifficulty.matches(step.options,panel))
             return CruisePlanRunner.stop(s,"无法核对周常次数，奖励已保留")
         if(panel.getInt("remainingBonus")<wanted)return if(step.options.optBoolean("repeatUntilNoReward"))CruisePlanRunner.stopRepeating(s,"每周加成次数不足，探索奖励已保留",true) else CruisePlanRunner.stop(s,"周常次数不足，奖励已保留")
         val current=panel.getInt("selectedBonus")

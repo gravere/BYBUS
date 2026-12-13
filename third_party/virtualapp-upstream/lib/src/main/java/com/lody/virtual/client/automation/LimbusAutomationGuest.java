@@ -149,7 +149,7 @@ public final class LimbusAutomationGuest {
         File dir=directory;
         if(dir==null||activity==null||foreground.get()!=activity||LimbusCruiseDisplay.armed(activity))return;
         File file=new File(dir,"cruise.json");
-        if(!file.isFile()||file.length()>256*1024||!enabled(dir))return;
+        if(!file.isFile()||file.length()>512*1024||!enabled(dir))return;
         JSONObject task=read(dir,"cruise.json");
         if(task!=null&&LimbusCruiseLifecycle.active(task.optString("status")))
             LimbusCruiseDisplay.prepare(activity,task.optString("id"));
@@ -479,8 +479,16 @@ public final class LimbusAutomationGuest {
                 final int holdMillis=request.optInt("holdMs");
                 // A linked ordinary hand expands under a held finger. A short tap
                 // must end on the original card before Unity moves the next slot.
-                final boolean quickCard=purpose.equals("battle_smart")&&holdMillis==0&&drag==0&&dragX==0&&
-                    request.getJSONObject("smartInput").optBoolean("quick");
+                final JSONObject liveBattle=frame.optJSONObject("battle");
+                if(purpose.equals("battle_outro")&&(!"battle_outro".equals(target.optString("role"))||
+                    liveBattle==null||!liveBattle.optBoolean("outroTouch")||liveBattle.optInt("outro")==0||liveBattle.optInt("outro")!=target.optInt("id")||
+                    liveBattle.optBoolean("active")||liveBattle.optInt("egoAnimation")!=0||holdMillis!=0||drag!=0||dragX!=0))return;
+                final JSONObject liveEgo=liveBattle==null?null:liveBattle.optJSONObject("ego");
+                final boolean quickCard=holdMillis==0&&drag==0&&dragX==0&&(
+                    purpose.equals("battle_smart")&&request.getJSONObject("smartInput").optBoolean("quick")||
+                    purpose.equals("battle_ego_slot")&&liveEgo!=null&&liveEgo.optBoolean("encounterKnown")&&
+                        !liveEgo.optBoolean("focused",true)&&"battle_ego_slot".equals(target.optString("role"))&&
+                        task.optJSONObject("egoIntent")!=null&&task.getJSONObject("egoIntent").optInt("linkRetries")==0);
                 final boolean egoSpeed=purpose.equals("battle_ego_speed");
                 final int egoAnimationTarget=target.optInt("id");
                 rejection="ego_state_changed";
@@ -557,6 +565,8 @@ public final class LimbusAutomationGuest {
                 rejection = "expired";
                 if(!LimbusGestureFrames.canBegin(request.optLong("createdAt"),request.optLong("expires"),SystemClock.elapsedRealtime()))return;
                 long downAt = SystemClock.uptimeMillis();
+                if(purpose.equals("battle_outro")&&
+                    NativeEngine.nativeLimbusAutomationInputFrame(-3)!=target.optInt("id"))return;
                 rejection = "game_frames_unavailable";
                 final long firstFrame = NativeEngine.nativeLimbusAutomationInputFrame(2000);
                 captureDeferred = true;

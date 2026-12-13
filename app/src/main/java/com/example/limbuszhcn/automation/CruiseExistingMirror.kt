@@ -68,7 +68,7 @@ internal object CruiseExistingMirror {
         if(tx.optInt("pid")!=f.pid)return CruisePlanRunner.stop(s,"游戏已重启，请核对旧探索结果后重新开始巡航")
         if(mode==ExistingMirrorAction.Claim && (reward!=null||s.has("mirrorRewardTx"))) {
             val options=JSONObject(original.options.toString()).put("hard",tx.getBoolean("hard"))
-                .put("constraints",0).put("saveRewards",false).put("weeklyBonus",0).put("settleExisting",true)
+                .put("constraints",0).put("saveRewards",false).put("weeklyBonus",0).put("settleExisting",true).apply{remove("hardFromFloor")}
             return CruiseMirrorRewards.next(s,f,original.copy(count=1,options=options),now)
         }
         if(mode==ExistingMirrorAction.Discard&&tx.optString("phase")=="discardSent") {

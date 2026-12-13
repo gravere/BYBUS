@@ -5,6 +5,7 @@
 #include "LimbusManagedState.h"
 #include "LimbusCaptureBudget.h"
 #include "LimbusCruiseOutputs.h"
+#include <time.h>
 #include <functional>
 #include <algorithm>
 #include <atomic>
@@ -30,6 +31,7 @@ CruiseMixer<bool> fmod_mixer;
 CruiseMixer<float> unity_mixer;
 bool last_mute_request=false;
 int background_frame_limit=0;
+BackgroundCpuBudget cruise_cpu;
 int64_t audio_checked=0;
 Method audio_get=nullptr,audio_set=nullptr;
 Method volume_get=nullptr,volume_set=nullptr;
@@ -490,7 +492,7 @@ bool passive_ego_render_hit(void *hit_transform,const std::string &hit_path,bool
     }
     return !owner_id&&current==nullptr;
 }
-bool hit_test(void *button, const Vector2 &point, std::string &hit_path, bool allow_empty=false, std::string *hit_types=nullptr,bool strictly_passive=false,bool reject_nested_input=false,std::string *hit_ancestors=nullptr) {
+bool hit_test(void *button, const Vector2 &point, std::string &hit_path, bool allow_empty=false, std::string *hit_types=nullptr,bool strictly_passive=false,bool reject_nested_input=false,std::string *hit_ancestors=nullptr,bool result_touch=false) {
     if(!event_current||!pointer_ctor||!pointer_position||!raycast_all||!hit_list_ctor||
        !hit_list_count||!hit_list_item||!hit_game_object||!game_object_transform||!pointer_class||!hit_list_class)return false;
     void *system=api.call(event_current);Root hold_system(system);
@@ -532,6 +534,9 @@ bool hit_test(void *button, const Vector2 &point, std::string &hit_path, bool al
             }
         }
     }
+    // WaitForTouch... accepts a passive graphic or empty space. Never inherit
+    // the ordinary "any descendant is fine" button rule on a screen-wide UI.
+    if(result_touch)return current&&passive_ego_render_hit(current,hit_path,true);
     void *hit_transform=current;
     if(hit_ancestors) {
         std::ostringstream ids;ids<<'[';void *ancestor=current;
@@ -588,6 +593,26 @@ bool navigation_close_name(const std::string &name) {
 #include "LimbusAutomationDefense.inc"
 #include "LimbusAutomationEgo.inc"
 
+// ActTypoController owns WaitForTouchForSkipResultAnnouncer. It reads the
+// screen touch, not the portrait button (which can also toggle unrelated audio).
+// Acquire only this game's live wait. A victory, phase or silent command bar
+// on its own never permits input.
+limbus_managed::Ref outro_owner;
+std::atomic<int32_t> outro_id{0};
+bool outro_wait(void *owner,bool &playing,bool &touch) {
+    if(!owner||!live(owner)||!bool_field(owner,"_canTouchSkipAnnouncer",touch)||
+        !bool_field(owner,"_isPlayBattleResultAnnouncer",playing)||!touch)return false;
+    bool result=false;
+    if(!playing&&!get_bool(owner,"IsActiveEndTypoUI",result))return false;
+    return ResultAnnouncerWait::ready(touch,playing,result);
+}
+void refresh_outro_wait() {
+    bool playing=false,touch=false;
+    if(!outro_owner||!outro_wait(outro_owner->get(),playing,touch)) {
+        outro_id=0;outro_owner.reset();
+    }
+}
+
 void capture() {
     const int64_t started=millis();
     CaptureObjectQueries queries;
@@ -616,7 +641,7 @@ void capture() {
         <<",\"audioMuteAvailable\":"<<(audio_get&&audio_set?"true":"false")
         <<",\"audioMuteKnown\":"<<(fmod_mixer.known?"true":"false")<<",\"audioMuted\":"<<(fmod_mixer.muted?"true":"false")
         <<",\"unityAudioKnown\":"<<(unity_mixer.known?"true":"false")<<",\"unityAudioMuted\":"<<(unity_mixer.muted?"true":"false")
-        <<",\"backgroundFrameLimit\":"<<background_frame_limit
+        <<",\"backgroundFrameLimit\":"<<background_frame_limit<<",\"backgroundCpuPercent\":"<<cruise_cpu.percent
         <<",\"generation\":"<<++generation<<",\"capturedMs\":"<<started
         <<",\"width\":"<<width<<",\"height\":"<<height<<",\"hitTestTarget\":"<<hit_target
         <<",\"geometry\":"<<geometry_capabilities()<<",\"controls\":[";
@@ -634,6 +659,7 @@ void capture() {
         int32_t id=0;if(!api.value(instance_id,button,id))return;
         Vector2 point{};bool centered=false;
         const bool ego_hold=std::string(role)=="battle_ego_hold";
+        const bool outro=std::string(role)=="battle_outro";
         const bool opening_dismiss=std::string(role)=="opening_dismiss";
         const bool starting_gift=std::string(role)=="mirror_starting_gift";
         const bool keyword_dismiss=std::string(role)=="mirror_gift_keyword_dismiss";
@@ -646,7 +672,7 @@ void capture() {
         if(emitted++)json<<',';
         const auto control_path=path(button);visible_paths+=control_path;
         json<<"{\"id\":"<<id<<",\"enabled\":"<<(enabled?"true":"false")
-            <<",\"role\":"<<quote(role)<<",\"path\":"<<control_path<<",\"labels\":"<<(ego_hold?"[]":labels(geometry?geometry:button))
+            <<",\"role\":"<<quote(role)<<",\"path\":"<<control_path<<",\"labels\":"<<((ego_hold||outro)?"[]":labels(geometry?geometry:button))
             <<",\"located\":"<<(located?"true":"false")<<",\"centered\":"<<(centered?"true":"false");
         if(ego_hold)json<<",\"inputOwnerType\":"<<quote(input_owner?api.type(api.class_type(api.object_class(input_owner))):"");
         if(enabled&&navigation_checks<8&&navigation_close_name(managed_json(api.call(get_name,button),96))) {
@@ -667,7 +693,7 @@ void capture() {
                         // Only the requested control needs a raycast diagnostic, and
                         // only its centre needs component metadata. Do not reflect
                         // every control on every observation frame.
-                        const bool hit=hit_test(button,candidate,hit_path,ego_hold||opening_dismiss,(ego_hold||samples==1)?&hit_types:nullptr,opening_dismiss,starting_gift||keyword_dismiss||opening_gift||std::string(role)=="formation_team_scroll",samples==1?&hit_ancestors:nullptr)||(input_owner&&hit_test(input_owner,candidate,hit_path));
+                        const bool hit=hit_test(button,candidate,hit_path,ego_hold||opening_dismiss||outro,(ego_hold||samples==1)?&hit_types:nullptr,opening_dismiss,starting_gift||keyword_dismiss||opening_gift||std::string(role)=="formation_team_scroll",samples==1?&hit_ancestors:nullptr,outro)||(input_owner&&hit_test(input_owner,candidate,hit_path));
                         if(samples==1)centre_hit_path=hit_path;
                         return hit;
                     });
@@ -681,7 +707,7 @@ void capture() {
         if(located)json<<",\"x\":"<<point.x<<",\"y\":"<<(height-point.y);
         json<<'}';
     };
-    bool battle_found=false,selected_all=false,end_enabled=false;
+    bool battle_found=false,selected_all=false,end_enabled=false,can_start=false;
     std::string defense_json;
     int32_t active_slots=0,controller_id=0;
     void *controller=nullptr;
@@ -721,11 +747,50 @@ void capture() {
             battle_found=api.value(instance_id,controller,controller_id)&&controller_id!=0;
             if(!battle_found)controller_id=0;
             emit(win,win_enabled,"battle_winrate");emit(damage,damage_enabled,"battle_damage");
-            emit(end,end_enabled&&trigger_enabled&&selected_all,"battle_start");
+            can_start=end_enabled&&trigger_enabled&&selected_all;
+            emit(end,can_start,"battle_start");
+        }
+    }
+    defense_json+=capture_ego_animation(emit);
+    // Resolve the foreground before constructing the playable hand. The operation
+    // controller (and its slots) may outlive the last attack. A real Start action,
+    // E.G.O selection or animation still wins, as do any network/choice modals.
+    const int previous_outro=outro_id.exchange(0);
+    outro_owner.reset();
+    if(!ego_action&&!ego_animation_id.load()) {
+        auto owners=objects(api.klass("BattleUI.Typo.ActTypoController"));Root hold(owners);
+        if(hold.valid()&&length(owners)>0&&length(owners)<=4) {
+            ResultAnnouncerWait wait;
+            void *eligible=nullptr;bool any_touch=false,any_playing=false;
+            for(int i=0;i<length(owners);++i) {
+                void *owner=element(owners,i);bool playing=false,touch=false;
+                const bool ready=outro_wait(owner,playing,touch);
+                any_touch|=touch;any_playing|=playing;
+                if(!ready)continue;
+                eligible=owner;
+                wait.observe_armed(visible(owner)?id_of(owner):0);
+            }
+            defense_json+=std::string(",\"outroTouch\":")+(any_touch?"true":"false")+
+                ",\"outroPlaying\":"+(any_playing?"true":"false");
+            const int id=wait.target(can_start);
+            if(id&&eligible) {
+                auto ref=std::make_shared<limbus_managed::Reference>(api.gc,eligible,true);
+                if(ref->get()==eligible) {
+                    if(id!=previous_outro)__android_log_print(ANDROID_LOG_INFO,"LimbusAutomation",
+                        "Announcer result ready bar=%d playing=%d",int(battle_found),int(any_playing));
+                    outro_owner=ref;
+                    const Vector2 center{width*.5f,height*.5f};
+                    emit(eligible,true,"battle_outro",nullptr,nullptr,&center);
+                    defense_json+=",\"outro\":"+std::to_string(id);
+                    outro_id=id;
+                    battle_found=false;controller_id=0;active_slots=0;
+                    selected_all=false;end_enabled=false;
+                }
+            }
         }
     }
     if(battle_found) {
-        defense_json=capture_defense(controller,selected_all,emit);
+        defense_json+=capture_defense(controller,selected_all,emit);
         defense_json+=capture_ego(controller,emit,ego_action);
         auto announcers=objects(api.klass("BattleUI.Announcer.AnnouncerUIController"));Root hold_announcers(announcers);
         if(hold_announcers.valid()&&length(announcers)<=2)for(int i=0;i<length(announcers);++i) {
@@ -738,7 +803,6 @@ void capture() {
                 emit(omen,true,"battle_description");
         }
     }
-    defense_json+=capture_ego_animation(emit);
     // A network retry can also be a UISlot in the generic walk. Emit it once,
     // with its exact role, before the generic budget can truncate that walk.
     std::vector<int32_t> network_control_ids;
@@ -1076,7 +1140,7 @@ int fps_last_request=-1;
 void apply_frame_limit(int64_t now, bool background) {
     const int user=requested_fps.load();
     const int mode=background ? -2 : user;
-    if(!background)background_frame_limit=0;
+    if(!background){background_frame_limit=0;cruise_cpu.reset();}
     if((mode==0&&fps_owned==0)||!fps_get||!fps_set)return;
     if(mode==fps_last_request&&now-fps_checked<500)return;
     fps_checked=now;
@@ -1086,7 +1150,12 @@ void apply_frame_limit(int64_t now, bool background) {
     if(!api.value(fps_get,nullptr,current))return;
     // Preserve a newer game-selected target, including on the way to restore.
     if(fps_owned==0||current!=fps_owned)fps_previous=current;
-    const int request=cruise_frame_target(background,user,fps_previous);
+    if(background){
+        timespec ts{};
+        if(clock_gettime(CLOCK_PROCESS_CPUTIME_ID,&ts)==0)
+            cruise_cpu.sample(now,ts.tv_sec*1000LL+ts.tv_nsec/1000000);
+    }
+    const int request=cruise_frame_target(background,user,fps_previous,cruise_cpu.cap);
     int32_t desired=request!=0?request:fps_previous;
     if(current!=desired) {
         void *args[]={&desired};void *error=nullptr;
@@ -1127,6 +1196,7 @@ void render(Method method) {
     if(!available.load()||lease_until.load()==0)return;
     if(now>lease_until.load())return;
     if(ego_animation_id.load())refresh_ego_hold();
+    if(outro_id.load())refresh_outro_wait();
     if(now<input_until.load()) {
         // Read Unity's frame number only on its render thread, and only during
         // an authorized touch. Multiple Canvas callbacks are not multiple frames.
@@ -1139,7 +1209,7 @@ void render(Method method) {
         // Let Unity consume DOWN / MOVE / UP before the next bounded capture.
         return;
     }
-    if(now-last_capture<750)return;
+    if(now-last_capture<(outro_id.load()&&requested_target.load()==outro_id.load()?160:750))return;
     last_capture=now;
     try {capture();} catch(...) {publish("{\"schema\":1,\"status\":\"observation_failed\"}");lease_until=0;}
 }
@@ -1170,6 +1240,7 @@ void battle_feature_flags(int flags,const std::vector<int32_t> &rules) {
 int64_t input_frame(int lease) {
     if(lease==0)input_until=0;
     if(!available.load()||!input_frame_ready.load()||millis()>lease_until.load())return -1;
+    if(lease==-3)return outro_id.load();
     if(lease==-2)return battle_features.load()&2?ego_animation_id.load():0;
     if(lease>0)input_until=millis()+std::min(lease,2000);
     return input_frames.load();

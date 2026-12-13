@@ -7,6 +7,13 @@
 
 int main() {
     using limbus_ui_labels::translate_status;
+    assert(translate_status("* Max HP +5%")=="* 体力上限 +5%");
+    assert(translate_status("Max HP +15%\nSlot Weight +1")=="体力上限 +15%\n行动槽容量 +1");
+    assert(translate_status("造成的伤害+10%\nOffense Level +1, Defense Level +1")=="造成的伤害+10%\n攻击等级 +1, 防御等级 +1");
+    assert(translate_status("<color=#fff>Max HP +2.5%</color><br>Slot Weight -1")=="<color=#fff>体力上限 +2.5%</color><br>行动槽容量 -1");
+    assert(translate_status("Max HP +5% on hit").empty());
+    assert(translate_status("When Max HP +15%").empty());
+    assert(translate_status("Max HP +%").empty());
 
     using limbus_ui_labels::mirror_confirm_caption;
     auto released = [](const std::string &id) -> std::string {

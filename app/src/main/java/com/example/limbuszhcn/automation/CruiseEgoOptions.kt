@@ -116,7 +116,7 @@ internal object CruiseEgoNames {
                             }}
                             item{CruisePanel {
                                 ChoiceChips("释放方式",CruiseEgoMode.entries.map{it.title},rule.mode.ordinal){val mode=CruiseEgoMode.entries[it]
-                                    edited=rule.copy(mode=mode,allowUnstableOverclock=mode==CruiseEgoMode.StableOverclock&&rule.allowUnstableOverclock,
+                                    edited=rule.copy(mode=mode,soloUnstable=mode==CruiseEgoMode.StableOverclock&&rule.soloUnstable,allowUnstableOverclock=mode==CruiseEgoMode.StableOverclock&&rule.allowUnstableOverclock,
                                         shortage=if(mode==CruiseEgoMode.Awakening&&rule.shortage==CruiseEgoShortage.Awakening)CruiseEgoShortage.Skip else rule.shortage)
                                 }
                                 val overclock=rule.mode==CruiseEgoMode.StableOverclock
@@ -128,8 +128,12 @@ internal object CruiseEgoNames {
                                 else Text("只跳过 BYBUS 的理智检查，仍遵守游戏的可用条件。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                                 ToggleOption("允许有友伤风险的 E.G.O",rule.allowFriendlyFire,true){edited=rule.copy(allowFriendlyFire=it,allowUnstableOverclock=it&&rule.allowUnstableOverclock)}
                                 if(overclock) {
-                                    ToggleOption("允许不稳定超频",rule.allowUnstableOverclock,rule.allowFriendlyFire){edited=rule.copy(allowUnstableOverclock=it)}
-                                    Text(if(rule.allowFriendlyFire)"优先稳定超频。只有游戏明确允许时才会尝试不稳定超频，可能攻击队友。" else "开启允许友伤后，可选择不稳定超频。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                                    ChoiceChips("不稳定超频",if(rule.allowFriendlyFire)listOf("关闭","仅单人","允许多人") else listOf("关闭","仅单人"),
+                                        if(rule.soloUnstable)1 else if(rule.allowFriendlyFire&&rule.allowUnstableOverclock)2 else 0){
+                                        edited=rule.copy(soloUnstable=it==1,allowUnstableOverclock=it==2&&rule.allowFriendlyFire)
+                                    }
+                                    Text(if(rule.allowUnstableOverclock&&rule.allowFriendlyFire)"稳定优先。资源不足时可能误伤队友并欠下资源。"
+                                        else "稳定优先。仅单人会核对助战和友军，不稳定超频可使资源变为负数。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                                 }
                             }}
                         }

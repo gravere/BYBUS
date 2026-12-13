@@ -57,12 +57,12 @@ internal object CruiseDiagnostics {
         val out=JSONObject().put("schema",2).put("collectedElapsed",now)
             .put("task",select(task,"startedAt updatedAt planStep completedInStep mirrorFloor mirrorFloors turns",
                 "takeoverRequested","status"))
-        val capture=select(frame,"pid generation receivedElapsed capturedElapsed capturedMs width height totalControls visited queryMs walkBudgetMs walkMs hitTestMs captureMs controlsMs inventoryMs formationsMs modelsMs objectQueries objectQueryHits displayEpoch displayFrames displayLastFrameElapsed backgroundFrameLimit",
+        val capture=select(frame,"pid generation receivedElapsed capturedElapsed capturedMs width height totalControls visited queryMs walkBudgetMs walkMs hitTestMs captureMs controlsMs inventoryMs formationsMs modelsMs objectQueries objectQueryHits displayEpoch displayFrames displayLastFrameElapsed backgroundFrameLimit backgroundCpuPercent",
             "truncated focused privateDisplay displayTransition touchActive battleRosterDeferred audioMuteAvailable audioMuteRequested audioMuteKnown audioMuted unityAudioKnown unityAudioMuted","status truncatedReason displayState ioError")
         capture.put("present",frame!=null)
         if(frame?.has("receivedElapsed")==true)capture.put("ageMs",now-frame.optLong("receivedElapsed"))
         capture.put("usable",CruiseFrame.current(frame,now))
-        frame?.optJSONObject("battle")?.let { capture.put("battle",select(it,"slotCount controllerId round","supported active selectedAll endEnabled turnKnown")) }
+        frame?.optJSONObject("battle")?.let { capture.put("battle",select(it,"slotCount controllerId round outro","supported active selectedAll endEnabled turnKnown outroPlaying outroTouch")) }
         val controls=frame?.optJSONArray("controls")
         capture.put("controlCount",controls?.length()?:0)
         var enabled=0;var located=0;var centered=0
@@ -110,6 +110,7 @@ internal object CruiseDiagnostics {
             "selectedCount wantedCount maximum cost remaining quotedBalance inventoryBalance availableBalance tableCost",
             "fresh canObserve starlightReadable costReadable remainingReadable"))
         out.put("observationTransaction",select(task?.optJSONObject("observationTx"),"pid at cost before ledgerBefore","acquired","phase"))
+        out.put("entryCheck",select(task?.optJSONObject("expectedBattleEntry"),"at retryAt retries","delivered",""))
         out.put("formation",select(task?.optJSONObject("formationCheck"),"maximum activeMaximum selected dataSelected displaySelected blocked visible wanted","","dailyKind"))
         out.put("existingExploration",select(task?.optJSONObject("existingMirrorTx"),"pid at sentAt modulesBefore","hard","mode phase"))
         out.put("existingExplorationChecked",task?.optBoolean("existingMirrorChecked")==true)
@@ -203,7 +204,7 @@ internal object CruiseDiagnostics {
         out.put("formationCatalogue",formationCatalogue(formations))
         out.put("dialogs",org.json.JSONArray(rows.filter{it.optString("type") in setOf("NetworkingUI","MainUI.TextOkUIPopup",
             "MainUI.MinimalTextOkUIPopup","MainUI.AlarmUIPopup","GlobalPopupUI","MainUI.BattleResult.PlayerLevelUpUIPopup","MainUI.BattlePassLevelExpPopup")}
-            .take(8).map{select(it,"instance confirm cancel retry update","errorActive connecting reportActive autoQuit retryEnabled retryReachable updateReachable confirmReachable cancelReachable hasConfirmAction","type")}))
+            .take(8).map{select(it,"instance confirm cancel retry update","errorActive connecting reportActive autoQuit retryEnabled retryTimer quitVisible retryReachable updateReachable confirmReachable cancelReachable hasConfirmAction","type")}))
         if(rows.any{it.optString("type")=="NetworkingUI"&&it.optBoolean("errorActive")}) {
             val retry=org.json.JSONArray()
             for(i in 0 until minOf(controls?.length()?:0,512)) {
@@ -215,7 +216,7 @@ internal object CruiseDiagnostics {
             out.put("networkRetryControls",retry)
         }
         rows.singleOrNull{it.optString("type")=="MainUI.FormationUIPanel"}?.let {
-            out.put("liveFormation",select(it,"maximum activeMaximum selectedCount dataSelectedCount cachedSelectedCount","canStart battle mirrorFormation","dailyKind"))
+            out.put("liveFormation",select(it,"maximum activeMaximum selectedCount frontSelectedCount dataSelectedCount cachedSelectedCount waveCount rabbitHp rabbitSp","canStart battle mirrorFormation hasBoss ordinaryNode showDeck","dailyKind"))
         }
         val opening=(0 until minOf(models?.length()?:0,512)).mapNotNull{models?.optJSONObject(it)}
             .singleOrNull{it.optString("type")=="MainUI.SelectEgoGiftCategorySetUIPanel"}
@@ -259,7 +260,7 @@ internal object CruiseDiagnostics {
         val event=listOf(task.optString("status"),task.optInt("planStep"),task.optInt("mirrorFloor"),
             frame?.optInt("pid"),frame?.optString("status"),frame?.optBoolean("truncated"),
             task.optJSONObject("lastInput")?.optLong("at"),binding?.optString("state"),binding?.optInt("pid"),
-            binding?.optInt("importance"),frame?.optString("displayState"),frame?.optBoolean("audioMuteRequested"),
+            binding?.optInt("importance"),frame?.optString("displayState"),frame?.optJSONObject("battle")?.optBoolean("outroTouch"),frame?.optBoolean("audioMuteRequested"),
             frame?.optBoolean("audioMuteKnown"),frame?.optBoolean("audioMuted")).joinToString(":")
         if(now-lastAt<1500 || event==lastEvent && now-lastAt<30_000)return
         lastEvent=event;lastAt=now

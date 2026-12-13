@@ -115,15 +115,17 @@ void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,boo
         <<",\"availabilityKnown\":"<<(availability_known?"true":"false")
         <<",\"available\":"<<(availability_known&&skill&&available&&equip&&stable?"true":"false")
         <<",\"resourceAvailable\":"<<(available?"true":"false")<<",\"canEquip\":"<<(equip?"true":"false")
-        <<",\"unstableAvailable\":"<<(availability_known&&skill&&available&&equip&&unstable?"true":"false")
+        <<",\"unstableAvailable\":"<<(availability_known&&skill&&equip&&unstable?"true":"false")
         <<",\"stable\":"<<(stable?"true":"false")
         <<",\"sanityKnown\":"<<(sanity_known?"true":"false")<<",\"friendlyFireKnown\":"<<(friendly_known?"true":"false");
     if(sanity_known)out<<",\"sanityAfter\":"<<(mp-(overclock?std::max(cost,expected):cost));
     if(friendly_known)out<<",\"friendlyFire\":"<<(friendly?"true":"false");
+    // Unstable overclock can borrow affinities. Only the game's positive prediction
+    // AND CanEquipEgo authorize it. Solo proof is needed even without Helm enabled.
+    if(overclock&&skill&&(unstable||smart_observation.load())&&tactics_alone(unit))out<<",\"confirmedSolo\":true";
     if(smart_observation.load()&&skill) {
         int32_t id=0;get_int(ego,"get_ID",id);
-        if(id==20211||id==20510||id==20107) {
-            if(id==20211&&overclock&&tactics_alone(unit))out<<",\"confirmedSolo\":true";
+        if(id==20211||id==20510||id==20107||(overclock&&id/100==204)) {
             auto other=get_ref(get_ref(action,"get_CurrentBattleAction","BattleActionModel"),"GetMainTargetSinAction","SinActionModel");
             out<<",\"roll\":{\"ego\":"<<id;
             tactics_roll(out,skill,unit,get_ref(other,"get_UnitModel","BattleUnitModel"));
@@ -221,7 +223,16 @@ template<typename Emit> std::string capture_ego(void *controller,Emit emit,void 
             void *sin=get_ref(item,"get_UnitSin","UnitSinModel");int32_t skill_id=0;
             if(!item||!visible(item)||!get_int(sin,"get_SkillID",skill_id)||skill_id<=0)continue;
             if(entries++)out<<',';
-            out<<"{\"control\":"<<id_of(item)<<",\"skill\":"<<skill_id<<'}';
+            out<<"{\"control\":"<<id_of(item)<<",\"skill\":"<<skill_id;
+            // An obscured follow-up may only be replaced by a verified ordinary
+            // attack in that very same action. Fail closed on missing metadata.
+            void *model=get_ref(sin,"GetSkill","SkillModel");bool flag=true;int32_t actual=0,special=-1;
+            if(model&&get_int(model,"GetID",actual)&&actual==skill_id&&
+               get_bool(model,"IsDefense",flag)&&!flag&&get_bool(model,"IsEgoSkill",flag)&&!flag&&
+               get_bool(model,"CanTeamKill",flag)&&!flag&&get_bool(model,"IsSupportSkill",flag)&&!flag&&
+               int_field(get_ref(model,"get_skillData","SkillDataModel"),"specialDuelIndex",special)&&special<=0)
+                out<<",\"ordinaryAttack\":true";
+            out<<'}';
             // The defense observer already emits GetDefSlot. A second id/path
             // would make one and the same guard impossible to validate at dispatch.
             if(item!=get_ref(slot,"GetDefSlot","BattleUI.Operation.NewOperationSinSlot"))

@@ -25,6 +25,26 @@ class CruiseThemeRefreshTest {
         val s=JSONObject();assertEquals(2,next(s,frame())?.control?.id)
         assertEquals(7,s.getJSONObject("themeRefreshTx").getInt("before"))
     }
+    @Test fun mixedRunTogglesAtRequestedPackEvenWhenMapStillShowsClearedFloor() {
+        fun pick(s:JSONObject,index:Int,cleared:Int,hard:Boolean,now:Long,toggle:Boolean=true):CruiseBattle.Action? {
+            theme.put("normal",!hard).put("hard",hard)
+            val f=frame(left="0/7",floor=index,generation=now)
+            CruisePlanRunner.data(f,"Dungeon.Mirror.MirrorDungeonUIManager").single().put("clearedFloor",cleared)
+            if(toggle)CruisePlanRunner.data(f,"MirrorDungeonSelectThemeUIPanel").single().put("difficultyToggle",2)
+            return CruiseThemes.next(s,f,CruisePlanRunner.data(f,"MirrorDungeonSelectThemeItemUI"),strategy,false,now,hardFromFloor=3)
+        }
+        assertEquals("plan_theme",pick(JSONObject(),1,0,false,3000)?.purpose)
+        for(index in 1..2) {
+            val state=JSONObject()
+            assertEquals(2,pick(state,index,1,false,3000)?.control?.id)
+            assertNull(pick(state,index,1,false,3200))
+            assertEquals(1,state.getInt("difficultyAttempts"))
+            assertEquals("plan_theme",pick(state,index,1,true,4200)?.purpose)
+        }
+        assertNull(pick(JSONObject(),2,1,false,3000,toggle=false))
+        assertEquals("plan_theme",pick(JSONObject(),3,2,true,3000)?.purpose)
+        assertNull(pick(JSONObject(),5,4,true,3000))
+    }
     @Test fun extendedHardCardsUseTheConfiguredRefreshAndSelection() {
         for(floor in listOf(5,10)) {
             theme.put("normal",false).put("hard",true).put("hardOnly",false).put("infinity",true)
@@ -71,6 +91,31 @@ class CruiseThemeRefreshTest {
         val changed=JSONObject();next(changed,frame())
         assertNull(next(changed,frame("6/7",floor=3,generation=5),4000))
         assertEquals("paused",changed.optString("status"));assertEquals(0,changed.optInt("themeRefreshUsed"))
+    }
+    @Test fun restoredPickerSkipsOnlyTheUnreceiptedFloorAndNavigatesFromTheLobby() {
+        val s=JSONObject().put("completedInStep",1)
+        assertEquals(2,next(s,frame())?.control?.id)
+        CruiseThemes.resumeVisit(s,17)
+        assertTrue(s.has("themeRefreshTx"))
+        CruiseThemes.resumeVisit(s,18)
+        assertFalse(s.has("themeRefreshTx"));assertFalse(s.has("planNavigation"))
+        assertEquals("18:1:3",s.getString("themeRefreshVisit"))
+        CruiseThemes.resumeVisit(s,19)
+        assertEquals(1,next(s,frame(generation=1).copy(pid=19),5000)?.control?.id)
+        assertEquals(0,s.optInt("themeRefreshUsed"))
+        s.remove("planNavigation")
+        assertEquals(2,next(s,frame(floor=3,generation=2).copy(pid=19),7000)?.control?.id)
+        assertFalse(s.has("themeRefreshClosed"))
+    }
+    @Test fun completedRefreshUsageSurvivesRestartButAnUnrelatedReceiptDoesNotGetRebound() {
+        val s=JSONObject().put("themeRefreshVisit","17:0:3").put("themeRefreshUsed",1)
+        CruiseThemes.resumeVisit(s,18)
+        assertEquals(2,next(s,frame().copy(pid=18))?.control?.id)
+        assertEquals(1,s.getInt("themeRefreshUsed"))
+        s.put("completedInStep",1)
+        CruiseThemes.resumeVisit(s,19)
+        assertEquals("18:0:3",s.getString("themeRefreshVisit"))
+        assertTrue(s.has("themeRefreshTx"))
     }
     @Test fun missingCounterDoesNotSilentlyDiscardRequestedRefresh() {
         val s=JSONObject()

@@ -43,7 +43,14 @@ class Cruise217Test {
         val aalc=CruiseConfigExport.build(p,plan,"winrate",true)
         assertTrue(aalc.text.contains("do_not_enhance: true"));assertTrue(aalc.text.contains("max_normal_refresh: 0"))
         assertTrue(aalc.text.contains("max_keyword_refresh: 0"));assertTrue(aalc.warnings.any{it.contains("仅免费刷新")})
-        assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(file.text).put("version",12))}
+        val mixed=plan.copy(hard=false,hardFromFloor=3,battleOptions=CruiseBattleOptions(egoRules=listOf(
+            CruiseEgoRule(10212,20211,mode=CruiseEgoMode.StableOverclock,soloUnstable=true))))
+        val doc=CruiseConfigExport.build(p,mixed,"winrate",false)
+        assertEquals(12,JSONObject(doc.text).getInt("version"))
+        val back=AalcImport(JSONObject()).read(CruiseShareCode.encode(doc.text).toByteArray(),AalcImportKind.TeamCode)
+        assertEquals(mixed,CruisePlanSettings.parse(back.data.getJSONObject("_bybus_plan")))
+        assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(doc.text).put("version",11))}
+        assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(file.text).put("version",13))}
     }
 
     @Test fun duplicateGiftRulesAreNotAccepted() {

@@ -18,10 +18,11 @@ internal data class CruiseEgoRule(
     val minSanityAfter:Int=0, val mode:CruiseEgoMode=CruiseEgoMode.Awakening,
     val allowFriendlyFire:Boolean=false, val ignoreSanityThreshold:Boolean=false,
     val allowUnstableOverclock:Boolean=false, val shortage:CruiseEgoShortage=CruiseEgoShortage.Skip,
-    val soloOnly:Boolean=false
+    val soloOnly:Boolean=false, val soloUnstable:Boolean=false
 ) {
     init {
-        require(!soloOnly||(ego==20211&&identity==10212&&mode==CruiseEgoMode.StableOverclock&&
+        require(!soloUnstable || mode==CruiseEgoMode.StableOverclock && !allowUnstableOverclock)
+        require(!soloOnly||((ego==20211&&identity==10212||identity==10415&&soloUnstable)&&mode==CruiseEgoMode.StableOverclock&&
             !allowFriendlyFire&&!allowUnstableOverclock&&!ignoreSanityThreshold&&minSanityAfter>=0&&shortage==CruiseEgoShortage.Skip))
         require(CruiseSinners.index(identity)!=null&&identity%100 in 1..99)
         require(ego in 20000..29999&&ego/100%100==identity/100%100){"E.G.O 与人格不属于同一罪人"}
@@ -33,6 +34,7 @@ internal data class CruiseEgoRule(
         .put("minSanityAfter",minSanityAfter).put("mode",mode.name).put("allowFriendlyFire",allowFriendlyFire).apply{if(ignoreSanityThreshold)put("ignoreSanityThreshold",true)}
         .apply {
             if(soloOnly)put("soloOnly",true)
+            if(soloUnstable)put("soloUnstable",true)
             if(allowUnstableOverclock)put("allowUnstableOverclock",true)
             if(shortage!=CruiseEgoShortage.Skip)put("shortage",shortage.name)
         }
@@ -46,6 +48,6 @@ internal data class CruiseEgoRule(
             o.optJSONArray("themes")?.let{a->require(a.length()<=200);(0 until a.length()).map(a::getInt).toSet()}.orEmpty(),
             CruiseEgoEncounter.valueOf(o.optString("encounter","Any")),o.optInt("fromTurn",1),o.optInt("toTurn",1),
             o.optInt("maxUses",1),o.optInt("minSanityAfter"),CruiseEgoMode.valueOf(o.optString("mode","Awakening")),o.optBoolean("allowFriendlyFire"),o.optBoolean("ignoreSanityThreshold"),
-            o.optBoolean("allowUnstableOverclock"),CruiseEgoShortage.valueOf(o.optString("shortage","Skip")),o.optBoolean("soloOnly"))
+            o.optBoolean("allowUnstableOverclock"),CruiseEgoShortage.valueOf(o.optString("shortage","Skip")),o.optBoolean("soloOnly"),o.opt("soloUnstable")==true)
     }
 }

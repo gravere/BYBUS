@@ -10,12 +10,13 @@ internal object CruiseMirror {
         val plan=runCatching{AutomationPlan.parse(s.getJSONObject("plan"))}.getOrNull()?:return false
         val step=plan.steps.getOrNull(s.optInt("planStep"))?.takeIf{it.job==AutomationJob.Mirror}?:return false
         val saved=CruisePlanRunner.data(f,"Dungeon.Mirror.MirrorDungeonUIManager").singleOrNull()?:return false
-        if(!saved.optBoolean("running")||!saved.has("hard")||saved.getBoolean("hard")!=step.options.optBoolean("hard")||
+        if(!saved.optBoolean("running")||!saved.has("hard")||!CruiseDifficulty.matches(step.options,saved)||
             saved.optBoolean("cleared"))return false
         return f.controls.any {c->c.role=="mirror_theme"||c.path.contains("SelectEgoGiftWithEnemyBuffPanel/")||
             c.path.contains("SelectConstraint")||c.path.contains("MirrorDungeonNodeUI/")}
     }
     fun next(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):CruiseBattle.Action? {
+        if(runCatching{CruiseDifficulty.from(step.options)}.isFailure)return CruisePlanRunner.stop(s,"转困难设置无效，探索已保留")
         if(!CruiseMirrorRewards.validRestart(s,f,step,now))return null
         // Once settlement has started, event/floor panels cannot take ownership
         // of the current reward transaction or click through its result sheet.
@@ -74,10 +75,11 @@ internal object CruiseMirror {
             }
         }
         val themes=CruisePlanRunner.data(f,"MirrorDungeonSelectThemeItemUI")
-        if(s.has("themeRefreshTx"))return CruiseThemes.next(s,f,themes,strategy,step.options.optBoolean("hard"),now)
+        CruiseThemes.resumeVisit(s,f.pid)
+        if(s.has("themeRefreshTx"))return CruiseThemes.next(s,f,themes,strategy,step.options.optBoolean("hard"),now,CruiseDifficulty.from(step.options))
         if(saved!=null&&(saved.optBoolean("running")||saved.optBoolean("cleared"))&&themes.isEmpty()) {
             if(!saved.has("hard"))return CruisePlanRunner.stop(s,"无法核对已有镜像迷宫难度，探索已保留")
-            if(!preparing&&saved.getBoolean("hard")!=step.options.optBoolean("hard"))return CruisePlanRunner.stop(s,"已有镜像迷宫难度与计划不同，探索已保留")
+            if(!preparing&&!CruiseDifficulty.matches(step.options,saved))return CruisePlanRunner.stop(s,"已有镜像迷宫难度与计划不同，探索已保留")
             val endFloor=step.options.optInt("endFloor",5)
             if(saved.optBoolean("infinity")&&endFloor<=5)
                 return CruisePlanRunner.stop(s,"已有探索超过本次结束层数，探索已保留")
@@ -167,7 +169,7 @@ internal object CruiseMirror {
             return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,constraint,"confirm"),"确认本层制约 · 累计 ${constraint.getInt("accumulated")+current}",now)
         }
         if(themes.isNotEmpty()||CruisePlanRunner.data(f,"MirrorDungeonSelectThemeUIPanel").isNotEmpty())
-            return CruiseThemes.next(s,f,themes,strategy,step.options.optBoolean("hard"),now)
+            return CruiseThemes.next(s,f,themes,strategy,step.options.optBoolean("hard"),now,CruiseDifficulty.from(step.options))
         val gifts=CruisePlanRunner.data(f,"MainUI.SelectEgoGiftPanel").singleOrNull()
         if(gifts!=null) {
             // Keyword text is itself a tap target. Close only a foreground, reversible
@@ -196,8 +198,7 @@ internal object CruiseMirror {
         if(formation!=null&&!CruiseFormation.ready(s,f,formation))return CruiseFormation.select(s,f,formation,now)
         if(start!=null) {
             if(formation==null)return CruisePlanRunner.stop(s,"尚未核对当前战斗编队")
-            s.put("expectedBattleEntry",JSONObject().put("pid",f.pid).put("at",now))
-            return CruisePlanRunner.send(s,f,start,"开始镜像迷宫战斗",now,"plan_battle_entry")
+            return CruiseMirrorEntry.begin(s,f,formation,start,now)
         }
         if(formation!=null)return CruisePlanRunner.waitOrPause(s,now,"等待编队确认")
         val nodes=CruisePlanRunner.data(f,"Dungeon.Mirror.Map.UI.MirrorDungeonNodeUI")

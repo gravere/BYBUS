@@ -858,9 +858,13 @@ std::string capture_models(const std::string &paths) {
             add_text(s,participants,"tmp_total","totalLabel");
             int32_t count=0,total=0,maximum=0;
             if(formation_number(participants,"tmp_total",total)&&total>0&&
-               get_int(data,"GetParticipantCountForLabel",maximum)&&maximum==total&&
-               formation_number(participants,"tmp_count",count,total))
-                s<<",\"selectedCount\":"<<count;
+               get_int(data,"GetParticipantCountForLabel",maximum)&&
+               formation_number(participants,"tmp_count",count,total)) {
+                int32_t active=0;
+                if(maximum==total)s<<",\"selectedCount\":"<<count;
+                else if(maximum>total&&get_int(data,"GetParticipantCount",active)&&active==total)
+                    s<<",\"frontSelectedCount\":"<<count;
+            }
             void *start=button_field(enter,"_gameStartButton");bool enabled=false;
             if(start&&visible(start)&&api.value(interactable,start,enabled)) {
                 s<<",\"start\":"<<id_of(start)<<",\"canStart\":"<<(enabled?"true":"false");
@@ -892,6 +896,63 @@ std::string capture_models(const std::string &paths) {
         if(mirror_formation)s<<",\"mirrorFormation\":true";
         void *stage=get_ref(data,"GetStageStaticData","StageStaticData");
         add_get_int(s,stage,"get_ID","stage");add_get_int(s,stage,"get_StaminaCost","cost");
+        // Only the battle formation screen can authorize a reduced lineup.
+        // Use the current save, never the previous map click or account stock.
+        if(mirror_formation&&stage) {
+            // StageStaticData.includeBoss is an Int32. Unknown or nonzero
+            // never permits single deployment.
+            int32_t include_boss=-1;
+            if(get_int(stage,"get_IncludeBoss",include_boss))s<<",\"hasBoss\":"<<(include_boss==0?"false":"true");
+            add_get_int(s,stage,"GetMaxWaveCount","waveCount");
+            void *save=get_ref(initialized_user_data(),"get_MirrorDungeonSaveData","UserMirrorDungeonSaveData");
+            void *current=ref_field(save,"currentInfo","MirrorDungeonCurrentInfo");
+            int32_t encounter=0;
+            const bool node_known=current&&api.value(api.method(api.object_class(save),"GetCurrentEncounter","","Dungeon.Map.ENCOUNTER",false,true),save,encounter);
+            static int64_t formation_sample=0;
+            if(millis()-formation_sample>5000) {
+                formation_sample=millis();
+                __android_log_print(ANDROID_LOG_INFO,"BybusCruise","Mirror lineup current=%d encounter=%d boss=%d",
+                    current!=nullptr,node_known?encounter:-1,include_boss);
+            }
+            if(node_known&&enum_is(encounter,"Dungeon.Map.ENCOUNTER","BATTLE")) {
+                s<<",\"ordinaryNode\":true";
+                int32_t id=10212,actual=0;void *args[]={&id};
+                void *unit=api.call(api.method(api.object_class(current),"GetUnitByPersonalityId","System.Int32","MirrorDungeonSaveUnitInfo",false,true),current,args);
+                if(get_int(unit,"GetPersonalityId",actual)&&actual==id) {
+                    int32_t hp=-1,mp=-100;
+                    if(get_int(unit,"GetHpRatioInt",hp))s<<",\"rabbitHp\":"<<hp;
+                    if(get_int(unit,"get_CurrentMp",mp))s<<",\"rabbitSp\":"<<mp;
+                    void *stocks=list_field(current,"<EgoSkillStockList>k__BackingField","DungeonEgoSkillStock");
+                    int32_t count=0;
+                    if(get_int(stocks,"get_Count",count)&&count>=3&&count<=7) {
+                        int32_t amount[]={-1,-1,-1};bool valid=true;
+                        const char *names[]={"AZURE","INDIGO","VIOLET"};
+                        for(int32_t i=0;i<count&&valid;++i) {
+                            void *entry=formation_item(stocks,i,"DungeonEgoSkillStock");
+                            auto type=typed_field(entry,"type","ATTRIBUTE_TYPE");
+                            int32_t color=0,number=0;
+                            if(!type||!int_field(entry,"number",number)||number<0){valid=false;break;}
+                            api.field_value(entry,type,&color);
+                            for(int j=0;j<3;++j)if(enum_is(color,"ATTRIBUTE_TYPE",names[j])) {
+                                if(amount[j]!=-1)valid=false;
+                                amount[j]=number;
+                            }
+                        }
+                        int32_t waves=-1;
+                        get_int(stage,"GetMaxWaveCount",waves);
+                        static int64_t stock_sample=0;
+                        if(millis()-stock_sample>5000) {
+                            stock_sample=millis();
+                            __android_log_print(ANDROID_LOG_INFO,"BybusCruise",
+                                "Hollow formation boss=%d waves=%d hp=%d mp=%d known=%d stock=%d/%d/%d",
+                                include_boss,waves,hp,mp,valid,amount[0],amount[1],amount[2]);
+                        }
+                        if(valid&&amount[0]>=0&&amount[1]>=0&&amount[2]>=0)
+                            s<<",\"hollowStock\":["<<amount[0]<<','<<amount[1]<<','<<amount[2]<<']';
+                    }
+                }
+            }
+        }
         int32_t currency=0;
         if(stage&&api.value(api.method(api.object_class(stage),"get_StaminaType","","REQUIRED_ITEM_TYPES_FOR_STAGE"),stage,currency))
             s<<",\"usesModules\":"<<(enum_is(currency,"REQUIRED_ITEM_TYPES_FOR_STAGE","ENKEPHALIN_MODULE")?"true":"false");

@@ -5,6 +5,7 @@ import org.json.JSONArray
 
 internal data class CruiseBattleOptions(val firstRoundDefense:Boolean=false,val soloDefenseTurns:Int=0,val requireEvade:Boolean=false,
     val egoRules:List<CruiseEgoRule> = emptyList(),val accelerateEgo:Boolean=false,val smart:SmartPolicy=SmartPolicy()) {
+    fun hasSoloUnstable()=egoRules.any{it.soloUnstable}||smart.rules.any{it.soloUnstable}
     init{require(soloDefenseTurns in 0..30&&egoRules.size<=24)}
     val fixedGuard get()=firstRoundDefense||soloDefenseTurns>0
     // Fixed turns are handled once by CruiseDefense, with its run quota.

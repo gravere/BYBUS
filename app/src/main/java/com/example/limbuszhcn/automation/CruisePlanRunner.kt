@@ -109,6 +109,8 @@ internal object CruisePlanRunner {
         // Their underlying controls stay alive; never try to click through them.
         informationalClose(f)?.let { return action(s,f,it,"关闭游戏说明",now,"plan_notice") }
         // Pause/resume leaves the immutable plan and outstanding transaction intact.
+        if(s.optBoolean("seenBattle")&&step.job in setOf(AutomationJob.Experience,AutomationJob.Thread,AutomationJob.Mirror,AutomationJob.Battle)&&
+            CruiseBattle.outro(f)!=null)return CruiseBattle.next(s,f,now)
         val battle=f.raw.optJSONObject("battle")?.let{it.optBoolean("active")||it.optInt("egoAnimation")!=0}==true
         if(CruiseMirrorScenes.eventPresent(f) && step.job in setOf(AutomationJob.Experience,AutomationJob.Thread,AutomationJob.Mirror,AutomationJob.Battle))
             return CruiseMirrorScenes.event(s,f,now,if(step.job==AutomationJob.Mirror)
@@ -143,6 +145,8 @@ internal object CruisePlanRunner {
         val entry=s.optJSONObject("planTransaction")?.takeIf{it.optString("kind")=="daily_entry"}
             ?:s.optJSONObject("expectedBattleEntry")
         if(entry!=null) {
+            if(dailyEntry==null&&step.job==AutomationJob.Mirror)
+                CruiseMirrorEntry.retry(s,f,entry,now)?.let{return it}
             if(CruiseWaitClock.expired(s,entry.optLong("at"),now))return pause(s,"战斗加载尚未完成，进度已保留")
             s.put("label","正在载入战斗");return null
         }

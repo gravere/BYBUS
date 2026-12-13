@@ -33,6 +33,10 @@ final class LimbusCruiseDisplay {
     private static volatile boolean guestWindow;
     private static volatile long frames,lastFrameElapsed;
     private static String task="";
+    private static WeakReference<Activity> stoppedPlayer=new WeakReference<>(null);
+    private static long nextRepair,repairFrame;
+    private static int repairs;
+    private static void resetRecovery(){repairs=0;nextRepair=0;repairFrame=0;}
     private static VirtualDisplay display;
     private static ImageReader reader;
     private static HandlerThread drain;
@@ -65,7 +69,19 @@ final class LimbusCruiseDisplay {
         if(a==null||a.isDestroyed()||id.isEmpty())return;
         if(!task.isEmpty()&&(!task.equals(id)||bound.get()!=a))close(bound.get());
         bound=new WeakReference<>(a);task=id;
-        if(status.equals("idle"))status="ready";
+        if(status.equals("idle")||status.equals("parked"))status="ready";
+        // Some ROMs deliver STOP before the new durable task is seen by the poller.
+        // Reattach only the exact stopped game, never a guest/login window.
+        long now=SystemClock.elapsedRealtime();
+        if(!LimbusCruiseLifecycle.canRepair(armed(a),stoppedPlayer.get()==a,a.hasWindowFocus(),
+            transitioning()||returning,repairs,now,nextRepair))return;
+        if(background) {
+            if(frames!=repairFrame){repairFrame=frames;nextRepair=now+4500;return;}
+            if(presentation==null||!presentation.isShowing())return;
+            repairs++;nextRepair=now+6500;resumeRenderer();
+        } else if(guestWindow==false&&presentation==null) {
+            repairs++;nextRepair=now+8000;leaving(a);
+        }
     }
     static void leaving(Activity a) {
         if(!armed(a))return;
@@ -76,6 +92,8 @@ final class LimbusCruiseDisplay {
     }
     /** After the real lifecycle; never suppress Activity onPause/onStop. */
     static void stopped(Activity a) {
+        stoppedPlayer=new WeakReference<>(a);
+        nextRepair=SystemClock.elapsedRealtime()+4500;
         if(armed(a)) {
             if(!background&&!transitioning())leaving(a);
             MAIN.post(()->{
@@ -154,7 +172,7 @@ final class LimbusCruiseDisplay {
             int w=unity.getWidth(),h=unity.getHeight();
             if(w<=0||h<=0)throw new IllegalStateException("No game geometry");
             DisplayMetrics metrics=new DisplayMetrics();a.getWindowManager().getDefaultDisplay().getRealMetrics(metrics);
-            float scale=Math.min(1f,1600f/Math.max(w,h));
+            float scale=Math.min(1f,1280f/Math.max(w,h));
             phase="display";
             Context host=VirtualCore.get().getContext();
             drain=new HandlerThread("bybus-game-display");drain.start();
@@ -210,6 +228,7 @@ final class LimbusCruiseDisplay {
     }
     static void foregrounded(Activity a){
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->foregrounded(a));return;}
+        stoppedPlayer.clear();resetRecovery();
         resumedPlayer=new WeakReference<>(a);
         guestWindow=false;
         restore(a,true);
@@ -259,7 +278,7 @@ final class LimbusCruiseDisplay {
     static void park(Activity a) {
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->park(a));return;}
         if(a==null||a!=bound.get()||task.isEmpty())return;
-        task="";handoffUntil=0;
+        task="";handoffUntil=0;resetRecovery();
         if(background&&!a.hasWindowFocus())mute(true);
         restore(a,false);
         status="parked";
@@ -268,6 +287,6 @@ final class LimbusCruiseDisplay {
     static void close(Activity a) {
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->close(a));return;}
         if(a!=null&&a!=bound.get())return;
-        restore(bound.get());task="";handoffUntil=0;bound.clear();guestWindow=false;status="idle";
+        resetRecovery();restore(bound.get());task="";handoffUntil=0;bound.clear();guestWindow=false;status="idle";
     }
 }

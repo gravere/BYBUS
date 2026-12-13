@@ -34,6 +34,80 @@ class SmartComboTest {
     private fun row(b:JSONObject)=b.getJSONArray("defenseSlots").getJSONObject(0)
     private fun pick(b:JSONObject,opts:CruiseBattleOptions=options)=
         SmartCombo.choose(b,opts,0,JSONObject(),JSONObject(),null)
+    @Test fun overclockForOneRequiresLiveProofAndRoundTrips() {
+        val policy=enabled.copy(rules=enabled.rules.map{if(it.family in setOf(SmartFamily.Solo,SmartFamily.Rabbit))it.copy(soloUnstable=true) else it})
+        assertEquals(policy,SmartRuleShare.preview(SmartRuleShare.export(policy),enabled))
+        val b=scene()
+        val over=candidate(b).getJSONObject("overclock").put("stable",false).put("available",false)
+            .put("unstableAvailable",true).put("resourceAvailable",false)
+        val selected=pick(b,options.copy(smart=policy))!!
+        assertEquals("UnstableOverclock",LimbusEgoInput.resolveMode(candidate(b),selected.rule.json()))
+        val manual=CruiseEgoRule(10212,20211,mode=CruiseEgoMode.StableOverclock,soloUnstable=true)
+        assertEquals(manual,CruiseEgoRule.parse(manual.json()))
+        assertEquals("UnstableOverclock",LimbusEgoInput.resolveMode(candidate(b),manual.json()))
+        val intent=JSONObject().put("rule",0).put("mode","UnstableOverclock").put("action",41)
+        val state=JSONObject().put("egoIntent",intent).put("battleOptions",CruiseBattleOptions(egoRules=listOf(manual)).json())
+        val request=JSONObject().put("purpose","battle_ego_open").put("battleRound",1).put("battleController",22).put("control",7).put("holdMs",850)
+        assertTrue(LimbusEgoInput.allowed(state,JSONObject().put("battle",b),request))
+        over.remove("confirmedSolo")
+        assertFalse(LimbusEgoInput.allowed(state,JSONObject().put("battle",b),request))
+        assertFalse(CruiseEgo.usable(candidate(b),manual))
+        over.put("confirmedSolo",true).put("sanityAfter",-1)
+        assertFalse(CruiseEgo.usable(candidate(b),manual))
+        over.put("sanityAfter",8).put("unstableAvailable",false)
+        assertFalse(CruiseEgo.usable(candidate(b),manual))
+        over.put("available",true).put("stable",true).put("friendlyFire",false)
+        assertEquals("StableOverclock",LimbusEgoInput.resolveMode(candidate(b),manual.json()))
+    }
+    @Test fun ryoshuEvaluatesEquippedCardsAndHonorsLimitAndEvade() {
+        val policy=enabled.copy(rules=enabled.rules.map{if(it.family==SmartFamily.Solo)it.copy(soloUnstable=true) else it})
+        val b=scene().put("round",2)
+        row(b).put("identity",10415).put("egos",JSONArray(listOf(20401,20409)))
+        b.getJSONObject("ego").getJSONArray("slots").getJSONObject(0).put("identity",10415)
+        candidate(b).put("id",20409).getJSONObject("overclock").put("stable",false).put("available",false).put("unstableAvailable",true)
+        val s=JSONObject()
+        assertFalse(SmartBattle.prepareEgos(s,b,CruiseBattleOptions(smart=enabled)))
+        assertTrue(SmartBattle.prepareEgos(s,b,CruiseBattleOptions(smart=policy)))
+        val opts=CruiseBattleOptions.parse(s.getJSONObject("battleOptions"))
+        assertEquals(20409,pick(b,opts)!!.rule.ego)
+        assertNull(SmartCombo.choose(b,opts,0,JSONObject().put("0",1),JSONObject(),null))
+        row(b).put("selectedDefense",true)
+        assertNull(pick(b,opts))
+        row(b).put("selectedDefense",false).getJSONArray("hand").getJSONObject(0).put("skill",1041507)
+        assertNull(pick(b,opts))
+    }
+    @Test fun soloDeploymentIsOptInAndRequiresCurrentMirrorStockAndSingleSafeWave() {
+        val m=JSONObject().put("ordinaryNode",true).put("hasBoss",false).put("waveCount",1)
+            .put("rabbitHp",9000).put("rabbitSp",45).put("hollowStock",JSONArray(listOf(3,6,3)))
+        val faust=JSONObject().put("identity",10212).put("blocked",false).put("egos",JSONArray(listOf(20211)))
+        val defaults=CruiseBattleOptions(smart=SmartPolicy(enabled=true))
+        val rules=defaults.smart.rules.map{if(it.family==SmartFamily.Rabbit)it.copy(rabbitSprint=true) else it}
+        val opts=CruiseBattleOptions.parse(defaults.copy(smart=SmartPolicy(true,rules)).json())
+        assertFalse(SmartCombo.singleStarter(m,faust,defaults))
+        assertTrue(SmartCombo.singleStarter(m,faust,opts))
+        for((key,bad) in listOf("hasBoss" to true,"ordinaryNode" to false,"waveCount" to 2,
+            "rabbitHp" to 8499,"rabbitSp" to 37,"hollowStock" to JSONArray(listOf(3,5,3)))) {
+            assertFalse(SmartCombo.singleStarter(JSONObject(m.toString()).put(key,bad),faust,opts))
+            assertFalse(SmartCombo.singleStarter(JSONObject(m.toString()).apply{remove(key)},faust,opts))
+        }
+        assertFalse(SmartCombo.singleStarter(m,faust.put("egos",JSONArray()),opts))
+    }
+
+    @Test fun tabletHollowHealthAndAutoOrdersUseTheLiveUnitsAndDoNotMaskCustomOrders() {
+        // Captured on floor five of the zero-observation trial. Old builds
+        // compared hp=10000 with 85..100 and rejected even a full-health unit.
+        val formation=JSONObject().put("ordinaryNode",true).put("hasBoss",false).put("waveCount",1)
+            .put("rabbitHp",10000).put("rabbitSp",45).put("hollowStock",JSONArray(listOf(22,83,17)))
+        val faust=JSONObject().put("identity",10212).put("blocked",false).put("egos",JSONArray(listOf(20211)))
+        val rules=enabled.rules.map{if(it.family==SmartFamily.Rabbit)it.copy(rabbitSprint=true,to=3,venue=SmartVenue.Mirror) else it}
+        val s=JSONObject().put("battleOptions",options.copy(smart=SmartPolicy(true,rules)).json())
+        assertFalse(SmartCombo.singleStarter(formation,faust,SmartBattle.explicit(s)))
+        s.put("smartGenerated",1)
+        val auto=SmartBattle.explicit(s)
+        for(hp in listOf(10000,9999,8500))assertTrue(SmartCombo.singleStarter(formation.put("rabbitHp",hp),faust,auto))
+        for(hp in listOf(8499,100,0,-1,10001))assertFalse(SmartCombo.singleStarter(formation.put("rabbitHp",hp),faust,auto))
+    }
+
     @Test fun mirrorSoloCanPreferStableEvenWithActualClashButNotWithGreenCoin() {
         val battle=scene()
         val hit=skill(3).put("action",12).put("sanity",0).put("duel",true).put("clashing",true)

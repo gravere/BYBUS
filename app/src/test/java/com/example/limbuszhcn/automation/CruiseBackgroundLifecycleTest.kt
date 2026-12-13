@@ -7,6 +7,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CruiseBackgroundLifecycleTest {
+    @Test fun displayRepairRequiresStoppedOwnerAndHasBoundedAttempts() {
+        assertTrue(LimbusCruiseLifecycle.canRepair(true,true,false,false,0,3000,2000))
+        assertFalse(LimbusCruiseLifecycle.canRepair(true,true,true,false,0,3000,2000))
+        assertFalse(LimbusCruiseLifecycle.canRepair(false,true,false,false,0,3000,2000))
+        assertFalse(LimbusCruiseLifecycle.canRepair(true,false,false,false,0,3000,2000))
+        assertFalse(LimbusCruiseLifecycle.canRepair(true,true,false,true,0,3000,2000))
+        assertFalse(LimbusCruiseLifecycle.canRepair(true,true,false,false,2,3000,2000))
+        assertFalse(LimbusCruiseLifecycle.canRepair(true,true,false,false,1,1000,2000))
+    }
+
     private fun background(pid:Int=13)=JSONObject().put("pid",pid).put("receivedElapsed",10000L)
         .put("privateDisplay",true)
 

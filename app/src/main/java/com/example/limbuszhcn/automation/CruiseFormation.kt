@@ -16,12 +16,26 @@ internal object CruiseFormation {
             minOf(total,active) else total
     }
 
+    // In chain battles some participant labels report just the active formation.
+    // Never infer a bench from the label alone or count the UI's cached deck size.
+    internal fun verifiedCount(m:JSONObject,items:List<JSONObject>):Int? {
+        val count=items.count{it.optBoolean("selected")}
+        if(m.has("dataSelectedCount")&&m.optInt("dataSelectedCount",-1)!=count)return null
+        if(m.optInt("selectedCount",-1)==count)return count
+        val active=m.optInt("activeMaximum",-1)
+        if(m.opt("battle")!=true||m.opt("mirrorFormation")!=true||m.opt("showDeck")!=false||
+            m.optInt("dataSelectedCount",-1)!=count||active !in 1 until count||count>maximum(m)||
+            m.optInt("frontSelectedCount",-1)!=active||m.has("selectedCount")||items.size!=12)return null
+        val selected=ordered(items)?:return null
+        if(selected.any{it.opt("blocked")!=false}||selected.map{it.optInt("order")}!=(1..count).toList()||
+            selected.mapNotNull{CruiseSinners.index(it.optInt("identity"))}.distinct().size!=count)return null
+        return count
+    }
     private fun target(s:JSONObject,f:CruiseFrame,m:JSONObject):Int? {
         val items=portraits(f)
         val maximum=maximum(m)
         if(maximum !in 1..12||items.isEmpty()||items.size>12||items.any{!it.has("selected")||!it.has("blocked")})return null
-        if(items.count{it.optBoolean("selected")}!=m.optInt("selectedCount",-1))return null
-        if(m.has("dataSelectedCount")&&m.getInt("dataSelectedCount")!=m.optInt("selectedCount",-1))return null
+        verifiedCount(m,items)?:return null
         desired(s,f,maximum)?.let {wanted->
             if(wanted.any{id->items.none{it.optInt("identity")==id}})return null
             return wanted.size
@@ -41,6 +55,9 @@ internal object CruiseFormation {
             formation.optBoolean("mirrorFormation")&&formation.has("showDeck")&&!formation.getBoolean("showDeck")&&
             items.size==12&&items.all{it.has("blocked")}) {
             val available=wanted.filter{id->items.single{it.optInt("identity")==id}.getBoolean("blocked").not()}
+            if(available.firstOrNull()==10212&&formation.optBoolean("ordinaryNode")&&
+                SmartCombo.singleStarter(formation,items.single{it.optInt("identity")==10212},
+                    SmartBattle.explicit(s)))return listOf(10212)
             return if(step.optJSONObject("options")?.optJSONObject("strategy")?.optBoolean("useAvailableSubstitutes")==true)
                 CruiseSinners.withAvailableSubstitutes(wanted,items).take(maximum)
             else available.take(maximum)
@@ -57,7 +74,7 @@ internal object CruiseFormation {
         val target=runCatching{target(s,f,m)}.getOrNull()?:return false
         val wanted=runCatching{desired(s,f,maximum(m))}.getOrNull()
         if(wanted!=null&&ordered(portraits(f))?.map{it.optInt("identity")}!=wanted)return false
-        val ready=target>0&&m.optInt("selectedCount")==target&&m.optBoolean("canStart")
+        val ready=target>0&&verifiedCount(m,portraits(f))==target&&m.optBoolean("canStart")
         if(ready){s.remove("teamApplyWait");s.remove("appliedTeamCode")}
         return ready
     }
@@ -125,9 +142,9 @@ internal object CruiseFormation {
                 return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,change,"select"),"核对所选参战队员",now)
             }
         }
-        if(m.optInt("selectedCount")>=target)return CruisePlanRunner.waitOrPause(s,now,"等待编队确认")
+        if(selected.size>=target)return CruisePlanRunner.waitOrPause(s,now,"等待编队确认")
         val next=portraits(f).filter{!it.optBoolean("selected")&&!it.optBoolean("blocked")}
             .sortedBy{it.optInt("index")}.firstNotNullOfOrNull{CruisePlanRunner.button(f,it,"select")}
-        return CruisePlanRunner.send(s,f,next,"选择参战队员 · ${m.optInt("selectedCount")+1}/$target",now)
+        return CruisePlanRunner.send(s,f,next,"选择参战队员 · ${selected.size+1}/$target",now)
     }
 }

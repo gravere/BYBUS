@@ -47,9 +47,16 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
     }
     val mirror:@Composable ()->Unit={
         TaskOption(CruiseIcon.Maze,"镜像迷宫",value.mirror,editable,{onChange(value.copy(mirror=it))},
-            if(value.mirror)"${CruiseAdversity.label(value.hard,value.endFloor,value.constraintTarget())} · ${if(value.unlimitedMirror())"持续运行" else "${value.mirrorRuns} 轮"}" else "难度、层数与轮次") {
+            if(value.mirror)"${if(value.hardFromFloor>0)value.difficultyLabel()+" · ${value.endFloor} 层" else CruiseAdversity.label(value.hard,value.endFloor,value.constraintTarget())} · ${if(value.unlimitedMirror())"持续运行" else "${value.mirrorRuns} 轮"}" else "难度、层数与轮次") {
             SourceTabs(listOf(false,true),value.hard,{if(it)"困难" else "普通"},"镜像迷宫难度",{if(editable)onChange(value.withMirrorFloors(hard=it))})
             CountOption("结束层数",value.endFloor,1..CruiseFloorThemes.maximum(value.hard),editable){onChange(value.withMirrorFloors(endFloor=it))}
+            if(!value.hard&&value.endFloor>=2) {
+                ToggleOption("中途转困难",value.hardFromFloor>0,editable) { onChange(value.withHardFrom(if(it)value.endFloor else 0)) }
+                if(value.hardFromFloor>0) {
+                    CountOption("从第几层开始困难",value.hardFromFloor,2..value.endFloor,editable){onChange(value.withHardFrom(it))}
+                    Text("转为困难后保持到结束。普通开局最多 5 层，每轮最多 1 次周常加成。",style=MaterialTheme.typography.bodyMedium)
+                }
+            }
             if(CruiseAdversity.available(value.hard,value.endFloor)) {
                 val maximum=CruiseAdversity.maximum(value.hard,value.endFloor)
                 var showChoices by rememberSaveable{mutableStateOf(false)}

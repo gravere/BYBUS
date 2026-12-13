@@ -12,6 +12,25 @@ class CruisePopupProgressTest {
             CruiseControl(8,"Canvas/NetworkingUI/Retry",emptyList(),400.0,550.0)),
         "scene",JSONObject().put("models",JSONArray(models.toList())))
 
+    @Test fun disabledBackgroundRetryKeepsWatchingFreshFramesWithoutPressingQuit() {
+        val s=JSONObject().put("status","running")
+        val m=model("NetworkingUI",7).put("errorActive",true).put("retryEnabled",false)
+            .put("retryReachable",false).put("autoQuit",false)
+        fun next(at:Long):CruisePopups.Decision {
+            val f=frame(at,m)
+            f.raw.put("privateDisplay",true).put("displayLastFrameElapsed",at-100)
+            return CruisePopups.next(s,f,at)
+        }
+        assertNull(next(1000).action)
+        assertNull(next(122000).action)
+        assertEquals(0,s.getJSONObject("popupNetwork").getInt("attempts"))
+        assertEquals("running",s.getString("status"))
+        m.put("retry",8).put("retryReachable",true)
+        assertNull(next(124000).action)
+        m.put("retryEnabled",true)
+        assertEquals(8,next(125000).action?.control?.id)
+    }
+
     private fun gift(index:Int)=model("MainUI.EgoGiftPopup",45).put("acquired",true)
         .put("index",index).put("name","Gift $index").put("close",7).put("closeReachable",true)
 

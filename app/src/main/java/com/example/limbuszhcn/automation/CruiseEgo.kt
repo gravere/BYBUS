@@ -42,11 +42,13 @@ internal object CruiseEgo {
             .put("selected",number(slot,"selected")).put("selectedSkill",number(slot,"selectedSkill"))
             .put("unitUncontrollable",flag(slot,"unitUncontrollable")).put("portraitUncontrollable",flag(slot,"portraitUncontrollable"))
             .put("selectedMode",slot?.optString("mode")?.takeIf{it in setOf("Awakening","StableOverclock","UnstableOverclock","Unknown")})
-            .put("confirmDelivered",intent.optBoolean("confirmDelivered")).put("chainSent",intent.optInt("chainSent"))
+            .put("confirmDelivered",intent.optBoolean("confirmDelivered")).put("chainSent",intent.optInt("chainSent")).put("linkRetries",intent.optInt("linkRetries"))
+            .put("observedSlot",rows(ego?.optJSONArray("chain")).singleOrNull{it.optInt("action")==action}?.optInt("selectedControl"))
             .put("equippedKnown",flag(candidate,"equippedKnown")).put("equipped",flag(candidate,"equipped"))
             .put("equippedSlot",number(candidate,"equippedSlot")).put("equippedSkill",number(candidate,"equippedSkill"))
             .put("equippedMode",candidate?.optString("equippedMode")?.takeIf{it in setOf("Awakening","StableOverclock","UnstableOverclock","Unknown")})
             .put("known",flag(mode,"known")).put("available",flag(mode,"available"))
+            .put("unstable",flag(mode,"unstableAvailable")).put("solo",flag(mode,"confirmedSolo"))
             .put("sanityAfter",number(mode,"sanityAfter")).put("friendlyFire",flag(mode,"friendlyFire"))
             .put("ignoreSanityThreshold",rule?.ignoreSanityThreshold).put("minSanityAfter",rule?.minSanityAfter)
             .put("nextSlot",next).put("nextSlotVisible",next!=0&&f.controls.any{it.id==next&&it.role in setOf("battle_ego_slot","battle_defense_skill")})
@@ -159,12 +161,68 @@ internal object CruiseEgo {
                 }
             }
             if(!ego.optBoolean("open")&&phase in setOf("selecting","confirming","chaining","restoring")) {
-                val next=com.lody.virtual.client.automation.LimbusEgoInput.nextSlot(intent,ego,rule.json())
+                var next=LimbusEgoInput.nextSlot(intent,ego,rule.json())
                 val sent=intent.optInt("chainSent")
-                // A tap is only repeated if DOWN was rejected, or after observing a changed next slot.
-                val control=f.controls.singleOrNull{it.id==next&&it.role in setOf("battle_ego_slot","battle_defense_skill")}
-                if(control!=null&&next!=sent) {
-                    intent.put("chainSent",next)
+                // The trailing slot can be hidden by the collapsed chain. A
+                // rejected DOWN on a normal follow-up must not reopen the E.G.O.
+                if(next!=0&&phase=="chaining"&&selected&&!battle.optBoolean("selectedAll")&&
+                    ego.optBoolean("encounterKnown")&&!ego.optBoolean("focused",true)&&
+                    intent.optInt("blockedLink")==next&&intent.optInt("blockedCount")>=2) {
+                    val old=rows(intent.optJSONArray("chain")).singleOrNull{
+                        it.optInt("selectedControl")==next&&!it.has("replacement")&&it.optInt("action")!=intent.optInt("action")}
+                    val live=rows(ego.optJSONArray("chain")).singleOrNull{it.optInt("action")==old?.optInt("action")}
+                    if(old!=null&&live!=null&&live.optInt("selectedControl")==0) {
+                        val other=rows(live.optJSONArray("choices")).singleOrNull{it.optInt("control")!=next&&
+                            it.optInt("control")!=0&&it.optBoolean("ordinaryAttack")}?.optInt("control")
+                        if(other!=null&&f.controls.count{it.id==other&&it.role=="battle_ego_slot"}==1) {
+                            old.put("replacement",other)
+                            if(LimbusEgoInput.nextSlot(intent,ego,rule.json())==other){
+                                next=other
+                                intent.remove("blockedLink");intent.remove("blockedCount")
+                                runCatching { PersistentDiagnosticLog.info("BybusCruise","EgoChain round=$round outcome=alternate") }
+                            }else old.remove("replacement")
+                        }
+                    }
+                }
+                val control=f.controls.singleOrNull{it.id==next&&next!=0&&it.role in setOf("battle_ego_slot","battle_defense_skill")}
+                // Unity may accept UP while still moving the drawer. Re-check the *whole*
+                // hand and the requested form (also rechecked at DOWN). Never repeat
+                // an ambiguous partial input, a focused target or a popup confirmation.
+                val ordinary=ego.optBoolean("encounterKnown")&&!ego.optBoolean("focused",true)
+                val delivered=sent!=0&&intent.optInt("linkedTap")==sent&&intent.optBoolean("confirmDelivered")
+                val fresh=f.elapsed>maxOf(intent.optLong("frameAt"),intent.optLong("linkedAt"))
+                val unchanged=ordinary&&delivered&&fresh&&next==sent&&phase=="chaining"&&age>=850&&
+                    slot!=null&&!LimbusEgoInput.isForcedSlot(slot)&&!intent.optBoolean("targetSent")
+                val retry=unchanged&&intent.optInt("linkRetries")<2
+                if(unchanged&&!retry&&battle.optBoolean("selectedAll")&&battle.optBoolean("endEnabled")&&
+                    LimbusEgoInput.originalHand(intent,ego,rule.json())) {
+                    done.put(i.toString(),"skipped")
+                    if(i>=rules.size-s.optInt("smartGenerated"))ledger.put("skipComboRound",round)
+                    s.remove("egoIntent")
+                    s.put("egoSkipReason","E.G.O 未入链，已核对并保留原技能")
+                    runCatching { PersistentDiagnosticLog.info("BybusCruise","EgoChain round=$round outcome=original") }
+                    return wait("已保留原技能链")
+                }
+                // The game may have dropped a middle link and cleared every
+                // following skill. Rebuild once via the normal win-rate policy
+                // only if this was our auto order, no E.G.O actually took, and
+                // no explicit commands or other E.G.O selections could be lost.
+                if(unchanged&&!retry&&!selected&&battle.opt("selectedAll")==false&&
+                    i>=rules.size-s.optInt("smartGenerated")&&slots.isNotEmpty()&&
+                    slots.all{it.optInt("selected",-1)==0&&!LimbusEgoInput.isForcedSlot(it)}&&
+                    done.keys().asSequence().none{done.optString(it)=="selected"}&&
+                    ledger.optInt("rechainRound")!=round&&f.controls.any{it.role=="battle_winrate"}) {
+                    done.put(i.toString(),"skipped")
+                    ledger.put("skipComboRound",round).put("rechainRound",round)
+                    s.remove("egoIntent");s.remove(CruiseBattleWait.KEY)
+                    s.put("battlePhase","ready")
+                    runCatching { PersistentDiagnosticLog.info("BybusCruise","EgoChain round=$round outcome=reselect") }
+                    return wait("未连接 E.G.O，重新选择普通技能")
+                }
+                if(control!=null&&(next!=sent||retry)&&intent.optInt("linkSteps")<2*(intent.optJSONArray("chain")?.length()?:1)+4) {
+                    if(retry)intent.put("linkRetries",intent.optInt("linkRetries")+1)
+                    intent.remove("linkedTap");intent.remove("linkedAt")
+                    intent.put("chainSent",next).put("linkSteps",intent.optInt("linkSteps")+1)
                     if(phase!="restoring")intent.put("phase","chaining")
                     s.put("label",if(phase=="restoring")"恢复普通技能链" else "连接 E.G.O 技能链")
                     return act(control,"battle_ego_slot")
@@ -222,7 +280,7 @@ internal object CruiseEgo {
                 }
             }
             // Focused battles may require selecting an enemy after choosing the E.G.O.
-            if(phase in setOf("selecting","confirming","chaining","restoring")&&!ego.optBoolean("open")&&!intent.optBoolean("targetSent")&&age>=600) {
+            if(phase in setOf("selecting","confirming","chaining","restoring")&&ego.optBoolean("focused")&&!ego.optBoolean("open")&&!intent.optBoolean("targetSent")&&age>=600) {
                 val target=rows(battle.optJSONArray("defenseTargets")).singleOrNull{it.optInt("action")==intent.optInt("target")}
                 val control=f.controls.singleOrNull{it.id==target?.optInt("control")&&it.role=="battle_defense_target"}
                 if(control!=null){intent.put("targetSent",true);return act(control,"battle_ego_target")}
@@ -239,7 +297,7 @@ internal object CruiseEgo {
         // options after fixed guards and explicit orders have taken effect.
         val firstAuto=rules.size-s.optInt("smartGenerated").coerceIn(0,rules.size)
         val recommendation by lazy(LazyThreadSafetyMode.NONE) {
-            SmartCombo.choose(battle,options,firstAuto,uses,done,s.optJSONObject("smartHand"))
+            if(ledger.optInt("skipComboRound",-1)==round)null else SmartCombo.choose(battle,options,firstAuto,uses,done,s.optJSONObject("smartHand"))
         }
         for((i,configured) in rules.withIndex()) {
             val key=i.toString()
@@ -314,6 +372,10 @@ internal object CruiseEgo {
         if(!p.optString("purpose").startsWith("battle_ego_"))return false
         if(p.optString("purpose")=="battle_ego_speed")return true // An ending animation cancels its hold normally.
         val intent=s.optJSONObject("egoIntent")
+        if(p.optString("purpose")=="battle_ego_slot"&&intent!=null&&result.optBoolean("delivered")&&
+            p.optInt("control")==intent.optInt("chainSent")&&p.optInt("control")!=0) {
+            intent.put("linkedTap",p.optInt("control")).put("linkedAt",result.optLong("at"))
+        }
         if(p.optString("purpose")=="battle_ego_confirm"&&intent!=null&&intent.optString("phase")=="confirming") {
             if(result.optBoolean("delivered"))intent.put("confirmDelivered",true)
             else intent.remove("confirmDelivered")
@@ -328,7 +390,14 @@ internal object CruiseEgo {
                 "battle_ego_confirm"->intent?.put("phase","selecting")
                 "battle_ego_restore"->intent?.put("restoreSent",false)
                 "battle_ego_target"->intent?.put("targetSent",false)
-                "battle_ego_slot"->intent?.remove("chainSent")
+                "battle_ego_slot"->intent?.apply {
+                    val blocked=p.optInt("control")
+                    if(result.optString("reason")=="occluded"&&blocked!=0&&blocked==optInt("chainSent")) {
+                        put("blockedCount",if(optInt("blockedLink")==blocked)optInt("blockedCount")+1 else 1)
+                        put("blockedLink",blocked)
+                    }else{remove("blockedLink");remove("blockedCount")}
+                    remove("chainSent")
+                }
             }
         }
         return true

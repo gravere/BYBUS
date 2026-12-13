@@ -26,6 +26,34 @@ internal fun BackgroundSettingsDialog(onDismiss: () -> Unit) {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
+    val automation=remember(context){java.io.File(context.filesDir,"automation-runtime")}
+    val cruise by produceState(initialValue="",key1=automation) {
+        val taskStore=com.example.limbuszhcn.automation.AutomationStore(automation)
+        val frames=com.example.limbuszhcn.automation.CruiseObservationReader(java.io.File(automation,"snapshot.json").toPath())
+        while(true) {
+            value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val task=taskStore.read("cruise.json")
+                    when(task?.optString("status")){
+                        "paused"->"巡航已暂停 · "+task.optString("label").take(40)
+                        "running","waiting","recovering"->{
+                            val frame=frames.read()
+                            val now=android.os.SystemClock.elapsedRealtime()
+                            when {
+                                frame==null||now-frame.optLong("receivedElapsed",-1) !in 0..4500L ->"巡航正在等待游戏画面"
+                                frame.optBoolean("displayTransition")->"正在切换后台画面"
+                                frame.optBoolean("privateDisplay")&&now-frame.optLong("displayLastFrameElapsed",-1) in 0..4500L->"巡航正在后台运行"
+                                frame.optBoolean("focused")->"游戏在前台，切出后自动进入后台"
+                                else->"未收到后台画面，返回游戏后重试"
+                            }
+                        }
+                        else->"启动巡航后切出游戏，后台会自动静音"
+                    }
+                }.getOrDefault("巡航状态暂不可用")
+            }
+            kotlinx.coroutines.delay(2200)
+        }
+    }
     val identity = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
     val vivo = listOf("vivo", "iqoo", "bbk").any(identity::contains)
     BybusDialog(onDismissRequest = onDismiss, title = { Text("后台运行") }, text = {
@@ -35,7 +63,8 @@ internal fun BackgroundSettingsDialog(onDismiss: () -> Unit) {
                 Text(if (vivo) "设置 → 电池 → 后台耗电管理 → BYBUS"
                     else "应用设置 → 电池 → 不受限制",
                     color = C.Muted, style = MaterialTheme.typography.bodyMedium)
-                Text("锁屏后继续翻译，无需开启自启动。", color = C.Muted, style = MaterialTheme.typography.bodySmall)
+                if(cruise.isNotEmpty())Text(cruise,color=C.Accent,style=MaterialTheme.typography.bodyMedium)
+                Text("电池豁免仅表示系统设置。清理最近任务会中断游戏，部分系统也会限制后台耗电。",color=C.Muted,style=MaterialTheme.typography.bodySmall)
             }
             HorizontalDivider(color = C.Line)
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,

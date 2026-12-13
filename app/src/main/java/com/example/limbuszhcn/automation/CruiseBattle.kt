@@ -21,7 +21,24 @@ internal object CruiseBattle {
         return true // A return to the map proves completion, not victory or a claimed reward.
     }
 
+    internal fun outro(frame:CruiseFrame):CruiseControl? {
+        val b=frame.raw.optJSONObject("battle")?:return null
+        val id=b.optInt("outro")
+        if(id==0||!b.optBoolean("outroTouch")||b.optBoolean("active")||b.optInt("egoAnimation")!=0||
+            frame.controls.any{it.path.contains("Popup")||it.path.contains("BattleResultUIPanel")||
+                it.role=="network_retry"||it.role=="battle_start"})return null
+        return frame.controls.singleOrNull{it.id==id&&it.role=="battle_outro"}
+    }
+
     fun next(state: JSONObject, frame: CruiseFrame, now: Long): Action? {
+        val outro=outro(frame)
+        if(outro!=null){
+            if(state.optBoolean("seenBattle")&&!state.optBoolean("outroSent")&&!state.has("pending")){
+                state.put("outroSent",true).put("label","跳过战后播报")
+                return Action(outro,"battle_outro")
+            }
+            return null
+        }
         if(state.optBoolean("smartOnly")&&!SmartBattle.isBattle(frame)) {
             SmartBattle.standby(state,frame,now)
             return null
@@ -30,6 +47,9 @@ internal object CruiseBattle {
         if (!CruisePlanRunner.hasPlan(state) && finishedAtMap(state, frame)) return null
         val battle = frame.raw.optJSONObject("battle")
         val active = battle?.optBoolean("active") == true
+        if(active&&battle?.optBoolean("turnKnown")==true&&frame.controls.any {it.role=="battle_winrate"}) {
+            state.remove("outroSent");state.put("seenBattle",true)
+        }
         val description=descriptionControl(frame)
         if(description!=null) {
             val signature=description.id.toString()+":"+description.labels.joinToString("|")
@@ -88,6 +108,19 @@ internal object CruiseBattle {
             } else if (CruiseBattleWait.expired(state, frame, now, 8000)) {
                 state.put("status", "paused").put("label", "战斗尚未开始，请确认画面后继续")
             } else state.put("label", "等待战斗开始")
+            return null
+        }
+        // A manually played turn (including while paused) invalidates only that
+        // hand. It is not a BYBUS start receipt and cannot credit an E.G.O use.
+        if(phase=="selecting"&&active&&battle?.optBoolean("turnKnown")==true&&
+            battle.optJSONObject("ego")?.optBoolean("open")!=true&&
+            (CruiseBattleWait.nextRound(state,frame,afterStart=false)||
+                state.optJSONObject("egoLedger")?.let {
+                    it.optString("scope")=="${state.optInt("planStep")}:${state.optInt("completedInStep")}:${frame.pid}:${battle.optInt("controllerId")}"&&
+                    it.optInt("round") in 1 until battle.optInt("round") && state.has("egoIntent")
+                }==true)) {
+            state.remove(CruiseBattleWait.KEY);state.remove("egoIntent");SmartBattle.clear(state)
+            state.put("battlePhase","ready").put("label","回合已变化，重新选招")
             return null
         }
         if(state.has("egoIntent")) {val ego=CruiseEgo.next(state,frame,now);if(ego.handled)return ego.action}

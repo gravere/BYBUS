@@ -84,6 +84,8 @@ internal object CruiseReceipts {
         if (receipt?.optString("id") != pending.optString("id")) return false
         CruisePopups.receipt(state,pending,receipt)
         CruisePackEventChoices.receipt(state,pending,receipt)
+        if(receipt.optBoolean("delivered")&&pending.optString("purpose")=="plan_battle_entry")
+            state.optJSONObject("expectedBattleEntry")?.put("delivered",true)
         if(receipt.optBoolean("delivered")) { state.remove("navigationRetry"); state.remove("battleInputRetry") }
         if (receipt.optBoolean("delivered") && pending.optString("purpose") in setOf("select", "start"))
             CruiseBattleWait.delivered(state, pending, receipt)

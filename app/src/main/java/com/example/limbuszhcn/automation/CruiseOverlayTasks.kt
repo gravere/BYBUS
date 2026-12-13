@@ -34,7 +34,7 @@ internal class CruiseOverlayTasks(
     private val rows=LinearLayout(context).apply { orientation=VERTICAL }
     private val status=label("正在读取快捷任务…",12f,muted)
     private enum class Page { List, Edit }
-    private enum class Field { Team, Policy, Mirror, Difficulty, Floor, Runs, Rewards, Daily, Exp, Thread, Battle, Missions, Pass, Mail }
+    private enum class Field { Team, Policy, Mirror, Difficulty, Floor, HardFrom, Runs, Rewards, Daily, Exp, Thread, Battle, Missions, Pass, Mail }
     private var expandedChoice:Field?=null
     private var numberPage:Int?=null
     private var mirrorOpen=false
@@ -249,7 +249,7 @@ internal class CruiseOverlayTasks(
         }
     }
     private fun numberChoice(container:LinearLayout,key:Field,title:String,value:Int,min:Int,max:Int,zeroLabel:String="0",click:(Int)->Unit){
-        fun caption(n:Int)=if(n==0)zeroLabel else if(key==Field.Floor)"$n 层" else n.toString()
+        fun caption(n:Int)=if(n==0)zeroLabel else if(key==Field.Floor||key==Field.HardFrom)"$n 层" else n.toString()
         choice(container,key,title,caption(value)){options->
             val pages=(min..max).toList().chunked(if(key==Field.Floor)15 else 10)
             val initial=pages.indexOfFirst{value in it}.coerceAtLeast(0)
@@ -295,7 +295,7 @@ internal class CruiseOverlayTasks(
             policy=if(v)"damage" else "winrate";message=null;error=false;render()
         }
         val mirrorSummary=if(!draft.mirror)"未启用" else {
-            val difficulty=if(draft.hard)"困难" else "普通"
+            val difficulty=draft.difficultyLabel()
             val reward=if(draft.saveRewards)"保留奖励" else if(draft.mirrorRuns==0)"不限轮次" else draft.mirrorRuns.toString()+" 轮"
             "$difficulty · $reward"
         }
@@ -304,6 +304,11 @@ internal class CruiseOverlayTasks(
             if(draft.mirror){
                 switchChoice(box,Field.Difficulty,"难度",draft.hard,"困难","普通"){v->change{it.withMirrorFloors(hard=v)}}
                 numberChoice(box,Field.Floor,"结束层数",draft.endFloor,1,CruiseFloorThemes.maximum(draft.hard)){v->change{it.withMirrorFloors(endFloor=v)}}
+                if(!draft.hard&&draft.endFloor>=2)choice(box,Field.HardFrom,"中途转困难",if(draft.hardFromFloor==0)"关闭" else "第 ${draft.hardFromFloor} 层"){options->
+                    val row=LinearLayout(context).apply{orientation=HORIZONTAL}
+                    for(n in listOf(0)+(2..draft.endFloor))option(row,if(n==0)"关" else "${n}层",draft.hardFromFloor==n,true){change{it.withHardFrom(n)}}
+                    options.addView(row,LayoutParams(-1,-2))
+                }
                 if(!draft.saveRewards)numberChoice(box,Field.Runs,"运行轮次",draft.mirrorRuns,0,99,"不限"){v->change{it.copy(mirrorRuns=v)}}
                 switchChoice(box,Field.Rewards,"结算方式",draft.saveRewards,"保留奖励，不结算","正常结算"){v->
                     change{it.copy(saveRewards=v,mirrorRuns=if(v)1 else it.mirrorRuns)}

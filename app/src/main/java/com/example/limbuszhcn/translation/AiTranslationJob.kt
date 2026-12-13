@@ -133,6 +133,8 @@ internal class AiTranslationJob(private val cache: Path, private val storage: Ga
         val outputFingerprint = contextFingerprint?.let { digest("$it|${c.missingOnly}|$reuseOnly|${plan?.selected}|${plan?.hashes}") }
         val checkpoint = AiOutputCheckpoint(root, outputFingerprint)
         val output = checkpoint.output
+        var withheld = 0
+        var firstWithheld: AiRejectedText? = null
         var done = 0; var reused = 0; var carried = 0; var remaining = 0; var totalBytes = 0L
         var aiEntryCount = 0
         val progressLimit = plan?.total ?: c.limit
@@ -215,10 +217,11 @@ internal class AiTranslationJob(private val cache: Path, private val storage: Ga
             }
             if (reusedChanged) TranslationSources.writeAtomic(savedFile, saved.toString())
             var cursor = 0
-            while (!reuseOnly && cursor < pending.size && done < c.limit) {
+            val withheldBefore = withheld
+            while (!reuseOnly && cursor < pending.size && done + withheld < c.limit) {
                 checkCancelled()
                 val batch = mutableListOf<TranslationField>(); var characters = 0
-                while (cursor < pending.size && batch.size < AI_BATCH_ITEMS && batch.size < c.limit - done) {
+                while (cursor < pending.size && batch.size < AI_BATCH_ITEMS && batch.size < c.limit - done - withheld) {
                     val leaf = pending[cursor]
                     if (characters + leaf.text.length > AI_BATCH_CHARACTERS && batch.isNotEmpty()) break
                     batch += leaf; characters += leaf.text.length; cursor++
@@ -246,7 +249,15 @@ internal class AiTranslationJob(private val cache: Path, private val storage: Ga
                 TranslationSources.writeAtomic(savedFile, saved.toString())
                 done += result.translations.size
                 emit(AiProgress(done, progressLimit, reused, input, tokens, "已完成 ${done + reused}/$progressLimit 条"))
-                if (result.rejected.isNotEmpty()) throw AiBatchValidationException(result.rejected, result.translations.size)
+                if (result.rejected.isNotEmpty()) {
+                    // A malformed number in a missing notice must not poison the queue.
+                    // Retain the fallback, never cache the invalid answer or expand the paid scope.
+                    val fill = c.missingOnly && !c.includeReview || key.contains("_BYBUS_NOTICE_")
+                    if (!fill || result.rejected.any { it.reason != AiValidationReason.AddedNumber })
+                        throw AiBatchValidationException(result.rejected, result.translations.size)
+                    if (firstWithheld == null) firstWithheld = result.rejected.first()
+                    withheld += result.rejected.size
+                }
             }
             remaining += pending.size - cursor
             val target = output.resolve(key); Files.createDirectories(target.parent)
@@ -261,7 +272,9 @@ internal class AiTranslationJob(private val cache: Path, private val storage: Ga
             val fileAiEntries = (applied + carriedInFile.keys).size
             aiEntryCount += fileAiEntries
             val summary = fileChanges.snapshot(); changes.merge(key, summary)
-            checkpoint.save(key, AiFinishedResource(applied.size, carried - carriedBefore, fileAiEntries,
+            // A partial file is not a completed checkpoint. On resume the validated
+            // siblings are read from cache, and only the absent IDs are eligible.
+            if (withheld == withheldBefore) checkpoint.save(key, AiFinishedResource(applied.size, carried - carriedBefore, fileAiEntries,
                 resource.bytes.toLong(), pending.size - cursor, summary))
         }
         // Preserve base-only resources, without copying every overwritten file before the first request.
@@ -277,6 +290,9 @@ internal class AiTranslationJob(private val cache: Path, private val storage: Ga
         if (contextFingerprint != null) require(contextFingerprint == AiPreparationCheckpoint.fingerprint(
             storage, inspection.language, base, reference, requireNotNull(snapshot).id)) { "游戏文本正在更新，请稍后继续" }
         if (plan != null) remaining = plan.available - plan.total
+        remaining += withheld
+        if (withheld > 0 && done + reused + carried == 0)
+            throw AiBatchValidationException(listOf(requireNotNull(firstWithheld)), 0)
         require(done + reused + carried > 0 || base != null) { "没有可翻译的显示文本" }
         val archive = root.resolve("generated.zip")
         val pendingArchive = root.resolve("generated.zip.tmp")
@@ -293,6 +309,7 @@ internal class AiTranslationJob(private val cache: Path, private val storage: Ga
         } finally { Files.deleteIfExists(pendingArchive) }
         val result = measured(AiProgress(done, progressLimit, reused, input, tokens,
             if (reuseOnly) "已复用 $reused 条 AI 译文，另有 $remaining 条未覆盖"
+            else if (withheld > 0) "已保存 ${done + reused} 条，$withheld 条数值不符，已保留原文。共 $remaining 条待补译。"
             else if (done + reused == 0) "所选范围没有需要 AI 处理的文本"
             else if (remaining > 0) "本批完成，还有 $remaining 条可继续翻译" else "翻译完成，下次启动时加载"))
         emit(result)

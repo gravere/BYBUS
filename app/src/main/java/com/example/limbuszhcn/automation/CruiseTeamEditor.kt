@@ -93,8 +93,9 @@ import org.json.JSONObject
                             }
                         }}
                         if(order.isNotEmpty())item("order") {CruisePanel {
+                            if(plan.mirror&&order.size>7)Text("七人战斗 · 首发 7 人 · 待命 ${order.size-7} 人",color=C.Accent,style=MaterialTheme.typography.labelLarge)
                             FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                                order.forEachIndexed {rank,i->FilterChip(picked==i,{picked=i},label={Text("${rank+1} ${CruiseSinners.names[i]}")})}
+                                order.forEachIndexed {rank,i->FilterChip(picked==i,{picked=i},label={Text((if(plan.mirror&&rank>=7)"待命 " else "")+"${rank+1} ${CruiseSinners.names[i]}")})}
                             }
                             val at=order.indexOf(picked)
                             CruiseActionPair({m->OutlinedButton({order=order.toMutableList().apply{add(at-1,removeAt(at))}},m,enabled=at>0){Text("提前")}},

@@ -18,6 +18,37 @@ class AiTaskStoreTest {
     @get:Rule val temp = TemporaryFolder()
     private val cache get() = temp.root.toPath().resolve("cache")
     private val localize get() = temp.root.toPath().resolve("Localize")
+    @Test fun badNoticeNumberDoesNotAbortLaterBatchesOrConsumeExtraQuota() {
+        Files.createDirectories(localize.resolve("en"))
+        Files.write(localize.resolve("en/EN_BYBUS_NOTICE_en_a.json"), document({ "Attack two enemies" }, 7).toByteArray())
+        val storage = ContainerWorkspaceStorage(localize, language = {
+            com.example.limbuszhcn.gamefs.GameTextLanguageState(com.example.limbuszhcn.gamefs.GameTextLanguage.English, "en")
+        })
+        val config = AiConfig(missingOnly = false, limit = 6)
+        val tasks = AiTaskStore(cache)
+        val task = tasks.create(config, TranslationSource("global", "全局 AI 翻译", independent = true), null, null, language = "en")
+        val counts = mutableListOf<Int>()
+        val client = AiTranslationClient(config, "non-secret-fixture", AiHttpTransport { _, _, body ->
+            val rows = JSONArray(JSONObject(body).getJSONArray("messages").getJSONObject(1).getString("content"))
+            counts += rows.length()
+            val answer = JSONArray()
+            repeat(rows.length()) { i -> answer.put(JSONObject().put("id", rows.getJSONObject(i).getString("id"))
+                .put("text", if (counts.size == 1 && i == 2) "攻击999个敌人" else "攻击2个敌人")) }
+            JSONObject().put("choices", JSONArray().put(JSONObject().put("finish_reason", "stop").put("message",
+                JSONObject().put("content", JSONObject().put("translations", answer).toString())))).toString()
+        })
+        val result=AiTranslationJob(cache,storage,config,client).run(task.baseId,null,task.outputIdentity,session=tasks)
+        assertEquals(listOf(4,2),counts)
+        assertEquals(5,result.progress.completed)
+        assertEquals(2,result.remaining)
+        assertTrue(result.progress.message.contains("1 条数值不符"))
+        java.util.zip.ZipFile(result.archive.toFile()).use { zip ->
+            val raw=zip.getInputStream(zip.getEntry("en/EN_BYBUS_NOTICE_en_a.json")).bufferedReader().readText()
+            assertFalse(raw.contains("999"))
+            assertEquals("攻击2个敌人",JSONObject(raw).getJSONArray("dataList").getJSONObject(5).getString("content"))
+        }
+    }
+
     @Test fun equivalentEnglishNumbersSurvivePartialFailureAndProcessRecoveryWithoutRebilling() {
         Files.createDirectories(localize.resolve("en"))
         Files.write(localize.resolve("en/EN_MainUIText.json"), document({ "Attack two enemies" }, 3).toByteArray())

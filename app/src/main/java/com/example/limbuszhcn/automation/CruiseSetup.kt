@@ -90,7 +90,7 @@ internal fun quickCruisePlan(mode:String)=when(mode) {
     val mirror=steps.firstOrNull{it.job==AutomationJob.Mirror}
     val refill=steps.firstOrNull{it.job==AutomationJob.RefillEnergy&&it.options.optString("source")!="boxes"}
     val usesModules=steps.any{it.job in setOf(AutomationJob.Mirror,AutomationJob.Experience,AutomationJob.Thread)}
-    if(mirror!=null)Text(CruiseAdversity.label(mirror.options.optBoolean("hard"),mirror.options.optInt("endFloor",5),mirror.options.optInt("constraints")),style=MaterialTheme.typography.labelLarge,color=C.Accent)
+    if(mirror!=null)Text(if(mirror.options.has("hardFromFloor"))"第 ${mirror.options.getInt("hardFromFloor")} 层转困难 · ${mirror.options.optInt("endFloor",5)} 层" else CruiseAdversity.label(mirror.options.optBoolean("hard"),mirror.options.optInt("endFloor",5),mirror.options.optInt("constraints")),style=MaterialTheme.typography.labelLarge,color=C.Accent)
     if(usesModules||refill!=null)FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(24.dp)) {
         if(usesModules)Text(if(mirror?.options?.optBoolean("useRemainingStock")==true)"按剩余模块运行" else "模块上限  ${plan.budget.maxModules}",style=MaterialTheme.typography.labelMedium,color=C.Muted)
         if(refill!=null)Text("狂气上限  ${refill.options.optInt("maxLunacy")}",style=MaterialTheme.typography.labelMedium,color=C.Error)

@@ -24,14 +24,26 @@ internal data class CruisePlanSettings(
     val existingMirror:ExistingMirrorAction=ExistingMirrorAction.Continue,
     val boxes:Boolean=false,val boxCount:Int=1,val mirrorSupply:CruiseSupplySettings=CruiseSupplySettings(),
     val floorConstraints:Map<Int,List<String>>?=null,
-    val expSkip:Int=0,val threadSkip:Int=0
+    val expSkip:Int=0,val threadSkip:Int=0,
+    // hard means every pack is Hard; a positive switch only belongs to a normal start.
+    val hardFromFloor:Int=0
 ) {
+    init {
+        require(hardFromFloor==0 || (!hard && endFloor in 2..5 && hardFromFloor in 2..endFloor && weeklyBonus in 0..1)) {
+            "转困难只能从第 2～5 层开始，最晚在结束层，且只可使用一次周常加成"
+        }
+    }
+    fun difficultyLabel()=if(hardFromFloor>0)"第 ${hardFromFloor} 层转困难" else if(hard)"困难" else "普通"
+    fun withHardFrom(floor:Int):CruisePlanSettings {
+        require(!hard && (floor==0 || floor in 2..endFloor))
+        return copy(hardFromFloor=floor)
+    }
     fun json() = JSONObject().put("schema", 1).put("battleOptions",battleOptions.json()).put("daily", daily).put("exp", exp).put("thread", thread)
         .put("expStage",expStage).put("threadStage",threadStage).put("expContinuous",expContinuous).put("threadContinuous",threadContinuous)
         .put("expBatch",expBatch).put("threadBatch",threadBatch)
         .put("expSkip",expSkip).put("threadSkip",threadSkip)
         .put("refill", refill).put("refillTarget", refillTarget).put("lunacyLimit", lunacyLimit)
-        .put("modules", modules).put("moduleCount", moduleCount).put("mirror", mirror).put("hard", hard)
+        .put("modules", modules).put("moduleCount", moduleCount).put("mirror", mirror).put("hard", hard).apply{if(hardFromFloor!=0)put("hardFromFloor",hardFromFloor)}
         .put("constraints", constraintTarget()).put("mirrorRuns", mirrorRuns).put("saveRewards", saveRewards)
         .put("missions", missions).put("pass", pass).put("mail", mail).put("battle", battle).put("maxModules", maxModules)
         .put("automaticLunacy", automaticLunacy).put("automaticModules", automaticModules)
@@ -62,6 +74,7 @@ internal data class CruisePlanSettings(
     fun withMirrorFloors(hard: Boolean = this.hard, endFloor: Int = this.endFloor): CruisePlanSettings {
         val floor = endFloor.coerceIn(1, CruiseFloorThemes.maximum(hard))
         val changed=copy(hard=hard, endFloor=floor,
+            hardFromFloor=if(hard||floor<2)0 else hardFromFloor.coerceAtMost(floor),
             constraints=constraints.coerceIn(0, CruiseAdversity.maximum(hard, floor)),
             weeklyBonus=weeklyBonus.coerceAtMost(if(hard)3 else 1),
             floorLimit=floorLimit.coerceAtMost(CruiseFloorThemes.maximum(hard)))
@@ -101,7 +114,7 @@ internal data class CruisePlanSettings(
             if (mirror) add(AutomationStep(AutomationJob.Mirror, mirrorRuns.coerceAtLeast(1), JSONObject()
                 .put("repeatUntilNoReward",unlimitedMirror())
                 .put("useRemainingStock",unlimitedMirror()&&automaticModules)
-                .put("hard", hard).put("constraints", constraintTarget()).put("saveRewards", saveRewards)
+                .put("hard", hard).apply{if(hardFromFloor!=0)put("hardFromFloor",hardFromFloor)}.put("constraints", constraintTarget()).put("saveRewards", saveRewards)
                 .put("strategy", strategy.json()).put("floorLimit",floorLimit)
                 .put("endFloor",endFloor).put("weeklyBonus",weeklyBonus).put("existingMirror",existingMirror.name)
                 .put("supply",mirrorSupply.json())
@@ -153,7 +166,7 @@ internal data class CruisePlanSettings(
             strategy=MirrorStrategy.parse(o.optJSONObject("strategy")),battleOptions=CruiseBattleOptions.parse(o.optJSONObject("battleOptions")),
             existingMirror=ExistingMirrorAction.parse(o.optString("existingMirror")),boxes=o.optBoolean("boxes"),boxCount=o.optInt("boxCount",1),
             mirrorSupply=CruiseSupplySettings.parse(o.optJSONObject("mirrorSupply")),
-            floorConstraints=CruiseAdversity.read(o))
+            floorConstraints=CruiseAdversity.read(o),hardFromFloor=CruiseDifficulty.from(o))
             .let { if(it.automaticLunacy)it.withRefillTarget(it.refillTarget) else it }
             .let {if(it.floorConstraints!=null)it.withFloorConstraints(it.floorConstraints) else it}
 
@@ -180,7 +193,7 @@ internal data class CruisePlanSettings(
 
 internal fun AutomationStep.cruiseSummary():String = when(job) {
     AutomationJob.RefillEnergy -> if(options.optString("source")=="boxes")"脑啡肽盒子 · $count 个" else job.title
-    AutomationJob.Mirror -> "镜像迷宫 · ${options.optInt("endFloor",5)} 层 · " + if(options.optBoolean("repeatUntilNoReward"))"持续运行" else "$count 轮"
+    AutomationJob.Mirror -> "镜像迷宫 · " + (if(options.has("hardFromFloor"))"第 ${options.getInt("hardFromFloor")} 层转困难 · " else "") + "${options.optInt("endFloor",5)} 层 · " + if(options.optBoolean("repeatUntilNoReward"))"持续运行" else "$count 轮"
     AutomationJob.Experience,AutomationJob.Thread ->
         "${job.title} · 第 ${options.optInt("stageNumber",1)} 关 · $count 次" +
             if(options.optBoolean("skip"))" · 跳过战斗" else if(options.optBoolean("continuous"))" · 连续运行" else ""

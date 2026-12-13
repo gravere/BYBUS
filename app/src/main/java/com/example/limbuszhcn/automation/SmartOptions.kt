@@ -115,6 +115,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 private fun ruleSummary(r:SmartRule)=buildList {
     if(r.family!=SmartFamily.Personal)add("已微调")
+    if(r.soloUnstable)add("单人可不稳定超频")
     if(r.specificSkill!=0)add("手牌出现时使用 · "+r.specificSkill)
     if(r.venue!=SmartVenue.Any)add(r.venue.title)
     if(r.atLeast>0)add("指定阵容 ≥ ${r.atLeast} 人")
@@ -153,8 +154,11 @@ private fun ruleSummary(r:SmartRule)=buildList {
                     Text("只分配空闲且速度更快的行动槽。实际效果还会受被动和关卡机制影响。",color=C.Muted)
                 }
                 SmartFamily.Rabbit->{
-                    ToggleOption("迷宫单通允许稳定超频",r.soloBurst,true){update(r.copy(soloBurst=it))}
-                    Text("仅确认场上没有其他友军且资源足够时尝试。不会自动使用不稳定超频。",color=C.Muted)
+                    ToggleOption("迷宫单通允许稳定超频",r.soloBurst,true){update(r.copy(soloBurst=it,soloUnstable=it&&r.soloUnstable))}
+                    ToggleOption("单人允许不稳定超频",r.soloUnstable,r.soloBurst){update(r.copy(soloUnstable=it))}
+                    Text("空洞优先稳定超频。场上有其他友军或助战时禁用单人超频。不稳定超频会透支罪孽资源。",color=C.Muted)
+                    ToggleOption("普通节点按资源切换单人出战",r.rabbitSprint,r.soloBurst){update(r.copy(rabbitSprint=it))}
+                    Text("仅迷宫。卯魁首先发、空洞已装备且状态充足时单人出战。首领、异常节点或资源不足时使用原阵容。",color=C.Muted)
                     CountOption("空洞最多使用",r.limit,1..12,true){update(r.copy(limit=it))}
                     CountOption("释放后保留理智",r.threshold,0..45,true){update(r.copy(threshold=it))}
                 }
@@ -170,8 +174,15 @@ private fun ruleSummary(r:SmartRule)=buildList {
                     CountOption("断缘至少",r.threshold,1..99,true){update(r.copy(threshold=it))}
                     CountOption("每人最多反击槽位",r.limit,1..12,true){update(r.copy(limit=it))}
                 }
-                SmartFamily.Solo->if(fixedGuard)Text("开局由固定防御统一安排。",color=C.Accent)
+                SmartFamily.Solo->{
+                    if(fixedGuard)Text("开局由固定防御统一安排。",color=C.Accent)
                     else CountOption("开局闪避回合",r.threshold,0..12,true){update(r.copy(threshold=it))}
+                    ToggleOption("单人超频 · 允许不稳定超频",r.soloUnstable,true){update(r.copy(soloUnstable=it))}
+                    if(r.soloUnstable) {
+                        CountOption("每场最多超频",r.limit,1..12,true){update(r.copy(limit=it))}
+                        Text("从已装备的 E.G.O 中择优，稳定优先。保留闪避和空间斩·残，释放后理智至少为 0。不稳定超频可透支资源。",color=C.Muted)
+                    }
+                }
                 SmartFamily.Hunt->CountOption("乘骑后理智至少",r.threshold,0..45,true){update(r.copy(threshold=it))}
                 else->Unit
             }

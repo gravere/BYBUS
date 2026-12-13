@@ -21,10 +21,10 @@ internal object CruiseBattleWait {
             .put("start", pending.optString("purpose") == "start"))
     }
 
-    fun nextRound(state: JSONObject, frame: CruiseFrame): Boolean {
+    fun nextRound(state: JSONObject, frame: CruiseFrame, afterStart: Boolean = true): Boolean {
         val check = state.optJSONObject(KEY) ?: return false
         val battle = frame.raw.optJSONObject("battle") ?: return false
-        return check.optBoolean("start") && check.optInt("pid") == frame.pid &&
+        return check.optBoolean("start") == afterStart && check.optInt("pid") == frame.pid &&
             check.optInt("controller") != 0 && check.optInt("controller") == battle.optInt("controllerId") &&
             battle.optBoolean("turnKnown") && check.optInt("round") >= 0 &&
             battle.optInt("round") > check.optInt("round") && frame.generation > check.optLong("generation") &&

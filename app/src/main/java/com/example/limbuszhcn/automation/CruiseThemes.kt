@@ -52,12 +52,39 @@ internal object CruiseThemes {
         val previous=(0 until old.length()).map{old.optInt(it)}.sorted()
         return offered.isNotEmpty()&&offered.size==previous.size&&offered!=previous&&remaining(panel)==tx.optInt("before")
     }
-    fun next(s:JSONObject,f:CruiseFrame,themes:List<JSONObject>,strategy:MirrorStrategy,hard:Boolean,now:Long):CruiseBattle.Action? {
+    // A receipt and its generation are local to the old game process. Don't wait for
+    // it in the lobby or issue the refresh a second time after a game/app restart.
+    // Carry over confirmed usage and explicitly close this floor if the debit is unknown.
+    internal fun resumeVisit(s:JSONObject,pid:Int) {
+        if(pid<=0)return
+        val pending=s.optJSONObject("themeRefreshTx")
+        val previous=s.optString("themeRefreshVisit")
+        if(pending!=null&&pending.optString("visit")!=previous)return
+        val parts=previous.split(':')
+        if(parts.size!=3)return
+        val old=parts[0].toIntOrNull()?:return
+        val step=parts[1].toIntOrNull()?:return
+        val floor=parts[2].toIntOrNull()?:return
+        if(old<=0||old==pid||step<0||step!=s.optInt("completedInStep")||floor !in 1..15)return
+        s.put("themeRefreshVisit","$pid:$step:$floor")
+        if(pending!=null) {
+            s.remove("themeRefreshTx")
+            s.remove("planNavigation")
+            s.put("themeRefreshClosed",true)
+        }
+    }
+    fun next(s:JSONObject,f:CruiseFrame,themes:List<JSONObject>,strategy:MirrorStrategy,hard:Boolean,now:Long,hardFromFloor:Int=0):CruiseBattle.Action? {
+        return choose(s,f,themes,strategy,hard,now,hardFromFloor)
+    }
+    private fun choose(s:JSONObject,f:CruiseFrame,themes:List<JSONObject>,strategy:MirrorStrategy,allHard:Boolean,now:Long,hardFromFloor:Int):CruiseBattle.Action? {
         val panel=CruisePlanRunner.data(f,"MirrorDungeonSelectThemeUIPanel").singleOrNull()
         val saved=CruisePlanRunner.data(f,"Dungeon.Mirror.MirrorDungeonUIManager").singleOrNull()
         // The picker can retain the cleared floor until a card is chosen.
         val floor=saved?.optInt("floor",-1)?.takeIf{it in 0..99}
         val selectingFloor=floor?.let{maxOf(it,(saved?.optInt("clearedFloor",-1)?:-1)+1)+1}
+        if(hardFromFloor>0 && (selectingFloor==null || selectingFloor !in 1..5))
+            return CruisePlanRunner.waitOrPause(s,now,"正在核对转困难楼层")
+        val hard=CruiseDifficulty.hardAt(allHard,hardFromFloor,selectingFloor?:0)
         val preferred=CruiseFloorThemes.choices(strategy,hard,selectingFloor)
         if(strategy.floorThemes.isNotEmpty()&&selectingFloor==null)
             return CruisePlanRunner.waitOrPause(s,now,"正在核对选包楼层")
@@ -77,10 +104,24 @@ internal object CruiseThemes {
         }
         if(visit!=null&&s.optString("themeRefreshVisit")!=visit) {
             s.put("themeRefreshVisit",visit).put("themeRefreshUsed",0)
+            s.remove("themeRefreshClosed")
         }
         if(panel==null||themes.isEmpty())return CruisePlanRunner.waitOrPause(s,now,"等待主题包就绪")
         val wanted=themes.filter{it.optBoolean(if(hard)"hard" else "normal")}
-        if(wanted.isEmpty())return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,panel,"difficultyToggle"),"切换主题包难度",now)
+        if(wanted.isEmpty()) {
+            if(themes.none{it.optBoolean(if(hard)"normal" else "hard")})
+                return CruisePlanRunner.waitOrPause(s,now,"等待卡包难度")
+            val button=CruisePlanRunner.button(f,panel,"difficultyToggle")
+                ?:return CruisePlanRunner.waitOrPause(s,now,"等待可切换的主题包难度")
+            if(hardFromFloor>0) {
+                if(s.optString("difficultyVisit")==gestureVisit&&now-s.optLong("difficultySent")<2500)
+                    return CruisePlanRunner.waitOrPause(s,now,"确认主题包难度")
+                if(s.optString("difficultyVisit")!=gestureVisit)s.put("difficultyAttempts",0)
+                if(s.optInt("difficultyAttempts")>=3)return CruisePlanRunner.stop(s,"卡包难度切换未生效，已保留本层")
+                s.put("difficultyVisit",gestureVisit).put("difficultySent",now).put("difficultyAttempts",s.optInt("difficultyAttempts")+1)
+            }
+            return CruisePlanRunner.send(s,f,button,"切换主题包难度",now)
+        }
         val cards=wanted.mapNotNull {m->CruisePlanRunner.button(f,m,"select")?.let{m to it}}
         if(cards.isEmpty())return CruisePlanRunner.waitOrPause(s,now,"等待主题包就绪")
         val best=cards.minWith(compareBy<Pair<JSONObject,CruiseControl>>{(m,_)->CruiseFloorThemes.rank(m.optInt("theme"),preferred)}
@@ -91,7 +132,8 @@ internal object CruiseThemes {
             .put("preferred",org.json.JSONArray(preferred)).put("countText",panel.optString("refreshCount"))
             .put("dataCountText",panel.optString("refreshDataText")).put("remaining",left)
             .put("used",s.optInt("themeRefreshUsed")).put("selected",best.first.optInt("theme")))
-        if((missingPreferred||preferred.isEmpty()&&score<strategy.themeThreshold)&&s.optInt("themeRefreshUsed")<strategy.themeRefreshLimit) {
+        if((missingPreferred||preferred.isEmpty()&&score<strategy.themeThreshold)&&
+            !s.optBoolean("themeRefreshClosed")&&s.optInt("themeRefreshUsed")<strategy.themeRefreshLimit) {
             if(visit==null||left==null)return CruisePlanRunner.waitOrPause(s,now,"正在核对卡包刷新次数")
             if(left>0) {
                 val model=modelCounter(panel);val before=if(model)balances(f)else null

@@ -98,6 +98,10 @@ void capture_interruptions(std::ostringstream &out) {
         add_active_object(s,o,"reportPopup","reportActive");add_bool(s,o,"_isAutoQuit","autoQuit");
         add_popup_text(s,o,"tmp_error","description");
         add_network_button(s,o,"btn_retry","retry");add_network_button(s,o,"btn_update","update");
+        auto timer=model_field(o,"tmp_retry_sec","TMPro.TMP_Text");
+        auto quit=network_button(o,"btn_quit");
+        s<<",\"retryTimer\":"<<(timer&&visible(timer)?"true":"false")
+         <<",\"quitVisible\":"<<(quit&&visible(quit)?"true":"false");
         s<<",\"retryReachable\":"<<(control_reachable(network_button(o,"btn_retry"))?"true":"false")
          <<",\"updateReachable\":"<<(control_reachable(network_button(o,"btn_update"))?"true":"false");
         void *retry=network_button(o,"btn_retry");bool enabled=false;

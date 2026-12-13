@@ -6,9 +6,36 @@ int main() {
     using namespace limbus_automation;
     assert(cruise_frame_target(false,0,60)==0);
     assert(cruise_frame_target(false,90,30)==90);
-    assert(cruise_frame_target(true,0,-1)==15);
-    assert(cruise_frame_target(true,120,60)==15);
+    assert(cruise_frame_target(true,0,-1)==12);
+    assert(cruise_frame_target(true,120,60)==12);
     assert(cruise_frame_target(true,0,10)==10);
+    limbus_automation::BackgroundCpuBudget budget;
+    budget.sample(1000,5000);budget.sample(9000,10400);
+    assert(budget.cap==5&&budget.percent==67);
+    assert(cruise_frame_target(true,0,4,budget.cap)==4);
+    assert(cruise_frame_target(false,90,60,budget.cap)==90);
+    budget.sample(17000,10480);assert(budget.cap==6);
+    budget.sample(25000,12080);assert(budget.cap==6);
+    budget.sample(60000,12880);assert(budget.percent==-1);
+    budget.reset();assert(budget.cap==12);
+
+    // No blind victory taps. A disabled operation bar may remain alive, but
+    // a playable Start, a hidden owner or a second armed owner blocks the tap.
+    for (int bits=0;bits<8;++bits) {
+        const bool touch=bits&1, voice=bits&2, title=bits&4;
+        assert(ResultAnnouncerWait::ready(touch,voice,title)==(bits==3||bits==5||bits==7));
+    }
+    ResultAnnouncerWait voice;
+    assert(!voice.target(false));
+    voice.observe_armed(-812);
+    assert(voice.target(false)==-812 && !voice.target(true));
+    voice.observe_armed(121);
+    assert(!voice.target(false));
+    ResultAnnouncerWait hidden;
+    hidden.observe_armed(0);
+    assert(!hidden.target(false));
+    hidden.observe_armed(121);
+    assert(!hidden.target(false));
 
     BattleRosterCadence roster;
     assert(!roster.defer(true,44,false,100));
@@ -62,5 +89,5 @@ int main() {
     assert(events.muted && fmod);
     events.reconcile(false,true,get,set);
     assert(!events.muted && !fmod);
-    std::puts("PASS background cap, user FPS, two independent mixers, readback, retry and restore");
+    std::puts("PASS result announcer ownership, background cap, user FPS, two independent mixers, readback, retry and restore");
 }
