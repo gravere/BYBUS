@@ -18,6 +18,12 @@ public final class LimbusAppleAuthPolicy {
                 || "com.google.firebase.auth.internal.NONGMSCORE_REAUTHENTICATE".equals(action));
     }
 
+    // GenericIdpActivity is singleTask. Keep its token across a configuration
+    // change, but never dispatch a second request to an owner which has finished.
+    static boolean retireOwner(boolean sameOwner, boolean finishing, boolean recreating) {
+        return sameOwner && finishing && !recreating;
+    }
+
     public static String event(String url) {
         try {
             if (url == null || url.length() > 32768) return null;

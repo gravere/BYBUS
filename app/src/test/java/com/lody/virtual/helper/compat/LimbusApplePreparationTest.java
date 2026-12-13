@@ -13,6 +13,13 @@ public class LimbusApplePreparationTest {
         }
     }
 
+    @Test public void onlyFinalDestructionRetiresTheExactOwner() {
+        for (int flags = 0; flags < 8; flags++) {
+            assertEquals(flags == 3, LimbusAppleAuthPolicy.retireOwner(
+                    (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0));
+        }
+    }
+
     @Test public void noInterceptionOfCallbackOrOtherProviders() {
         String game = LimbusAppleAuthPolicy.GAME, sdk = LimbusAppleAuthPolicy.ACTIVITY;
         for (String other : new String[]{"android.intent.action.VIEW", "LOGIN", null})

@@ -75,9 +75,14 @@ public final class LimbusAppleAuthBridge {
         old.dismiss();
     }
 
-    public static void destroyed(Activity activity) {
+    /** Only created() can register an Apple SDK owner. A late destroy must not clear its successor. */
+    public static boolean destroyed(Activity activity) {
         paused(activity);
-        if (pending.get() == activity) pending = new WeakReference<>(null);
+        boolean sameOwner = activity != null && pending.get() == activity;
+        if (!sameOwner) return false;
+        pending = new WeakReference<>(null);
+        return LimbusAppleAuthPolicy.retireOwner(sameOwner, activity.isFinishing(),
+                activity.isChangingConfigurations());
     }
 
     public static boolean returnOnly(Intent intent) {

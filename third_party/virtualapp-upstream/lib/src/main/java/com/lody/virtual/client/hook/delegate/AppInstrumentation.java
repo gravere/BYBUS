@@ -36,6 +36,7 @@ import com.lody.virtual.client.ipc.VActivityManager;
 import com.lody.virtual.client.stub.StubManifest;
 import com.lody.virtual.client.interfaces.IInjector;
 import com.lody.virtual.helper.compat.ActivityManagerCompat;
+import com.lody.virtual.helper.compat.ContainerRuntimeEvent;
 import com.lody.virtual.helper.compat.BundleCompat;
 import com.lody.virtual.helper.compat.MicrogActivityIdentity;
 import com.lody.virtual.helper.compat.MicrogAuthUiPolicy;
@@ -591,7 +592,19 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
 
     @Override
     public void callActivityOnDestroy(Activity activity) {
-        com.lody.virtual.helper.compat.LimbusAppleAuthBridge.destroyed(activity);
+        if (com.lody.virtual.helper.compat.LimbusAppleAuthBridge.destroyed(activity)) {
+            // Modern ActivityClient can finish a guest without calling the legacy
+            // activityDestroyed proxy. Drop just the finished singleTask owner.
+            // The server also accepts a later duplicate destruction notification.
+            int outcome = -1;
+            try {
+                IBinder token = mirror.android.app.Activity.mToken.get(activity);
+                if (token != null) outcome = VActivityManager.get().onActivityDestroy(token) ? 1 : 0;
+            } catch (RuntimeException unavailable) {
+                // A disconnected server must not interrupt Android's onDestroy.
+            }
+            ContainerRuntimeEvent.APPLE_OWNER_RETIRED.record(outcome);
+        }
         try {
             com.lody.virtual.client.automation.LimbusGameResolution.destroyed(activity);
             if (NativeEngine.isLimbusAutomationEnabled())
