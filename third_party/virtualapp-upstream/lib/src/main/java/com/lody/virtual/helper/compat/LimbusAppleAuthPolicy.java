@@ -11,6 +11,13 @@ public final class LimbusAppleAuthPolicy {
     public static final String ACTIVITY = "com.google.firebase.auth.internal.GenericIdpActivity";
     private LimbusAppleAuthPolicy() {}
 
+    public static boolean preparing(String pkg, String activity, String action, String provider) {
+        return GAME.equals(pkg) && ACTIVITY.equals(activity) && "apple.com".equals(provider) &&
+                ("com.google.firebase.auth.internal.NONGMSCORE_SIGN_IN".equals(action)
+                || "com.google.firebase.auth.internal.NONGMSCORE_LINK".equals(action)
+                || "com.google.firebase.auth.internal.NONGMSCORE_REAUTHENTICATE".equals(action));
+    }
+
     public static String event(String url) {
         try {
             if (url == null || url.length() > 32768) return null;

@@ -14,6 +14,7 @@ public final class LimbusAppleAuthBridge {
     public static final String WINDOW = "com.lody.virtual.client.stub.LimbusAppleAuthActivity";
     private static volatile WeakReference<Activity> pending = new WeakReference<>(null);
     private static volatile ActivityInfo hostWindow;
+    private static LimbusApplePreparation preparation;
     private LimbusAppleAuthBridge() {}
 
     // Resolve the real, private host declaration while PackageManager still sees
@@ -40,6 +41,7 @@ public final class LimbusAppleAuthBridge {
 
     public static void created(Activity activity) {
         if (!LimbusAppleAuthPolicy.ACTIVITY.equals(activity.getClass().getName())) return;
+        if (preparation != null) paused(preparation.owner);
         pending = new WeakReference<>(null);
         Intent intent = activity.getIntent();
         boolean guest = LimbusAppleAuthPolicy.GAME.equals(activity.getPackageName());
@@ -51,6 +53,54 @@ public final class LimbusAppleAuthBridge {
     public static void beforeResume(Activity activity) {
         if (LimbusAppleAuthPolicy.ACTIVITY.equals(activity.getClass().getName()) && pending.get()!=activity)
             created(activity);
+    }
+
+    static boolean current(Activity owner) {
+        return owner != null && pending.get() == owner && !owner.isFinishing() && !owner.isDestroyed();
+    }
+
+    public static void resumed(Activity activity) {
+        if (!current(activity) || preparation != null) return;
+        Intent i = activity.getIntent();
+        if (i != null && LimbusAppleAuthPolicy.preparing(activity.getPackageName(), activity.getClass().getName(),
+                i.getAction(), i.getStringExtra("com.google.firebase.auth.KEY_PROVIDER_ID"))) {
+            preparation = new LimbusApplePreparation(activity);
+        }
+    }
+
+    public static void paused(Activity activity) {
+        if (preparation == null || preparation.owner != activity) return;
+        LimbusApplePreparation old = preparation;
+        preparation = null;
+        old.dismiss();
+    }
+
+    public static void destroyed(Activity activity) {
+        paused(activity);
+        if (pending.get() == activity) pending = new WeakReference<>(null);
+    }
+
+    public static boolean returnOnly(Intent intent) {
+        return intent != null && LimbusApplePreparation.RETURN.equals(intent.getAction())
+                && intent.getData() == null && intent.getSelector() == null;
+    }
+
+    public static Intent closeWindow(String caller, Intent intent, android.os.IBinder from) {
+        if (!returnOnly(intent) || !LimbusAppleAuthPolicy.GAME.equals(caller)
+                || preparation == null || !preparation.returning() || !current(preparation.owner)
+                || from == null || from != mirror.android.app.Activity.mToken.get(preparation.owner)) return null;
+        // Only relay a fresh, payload-free Intent to the non-exported host.
+        return new Intent(LimbusApplePreparation.RETURN).setClassName(VirtualCore.get().getHostPkg(), WINDOW);
+    }
+
+    public static boolean stale(String caller, Intent intent, android.os.IBinder from) {
+        if (!LimbusAppleAuthPolicy.GAME.equals(caller) || intent == null ||
+                !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null ||
+                !"/__/auth/handler".equals(intent.getData().getPath()) ||
+                LimbusAppleAuthPolicy.event(intent.getDataString()) == null) return false;
+        Activity owner = pending.get();
+        return !current(owner) || preparation != null && preparation.returning()
+                || from != null && from != mirror.android.app.Activity.mToken.get(owner);
     }
 
     public static boolean active() {

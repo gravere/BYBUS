@@ -28,7 +28,10 @@ class CruiseBackgroundLifecycleTest {
         assertTrue(w.keep("a",13,null,null,135000L))
         w.arm("a",13,background().put("receivedElapsed",180000L),180000L)
         assertTrue(w.keep("a",13,null,null,309999L))
-        assertFalse(w.keep("a",13,null,null,310000L))
+        // #138: the player returned ~10 min after the automatic pause.
+        assertTrue(w.keep("a",13,null,null,610000L))
+        assertTrue(w.keep("a",13,null,null,1809999L))
+        assertFalse(w.keep("a",13,null,null,1810000L))
     }
     @Test fun noLeaseForWrongProcessForegroundOrStalePause() {
         for(f in listOf(null,background(14),background().put("privateDisplay",false),

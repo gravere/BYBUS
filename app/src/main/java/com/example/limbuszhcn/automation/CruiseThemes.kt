@@ -3,6 +3,22 @@ package com.example.limbuszhcn.automation
 import org.json.JSONObject
 
 internal object CruiseThemes {
+    // Keep the exact gesture receipt with its visit. A network popup can
+    // replace lastInput before we see the picker again.
+    fun receipt(s:JSONObject,pending:JSONObject,result:JSONObject):Boolean {
+        if(pending.optString("purpose")!="plan_theme"||!pending.has("id")||
+            pending.optString("id")!=result.optString("id")||!pending.has("dragY"))return false
+        val selection=s.optJSONObject("themeSelection")?:return false
+        if(selection.optInt("pid")!=pending.optInt("pid")||selection.optInt("control")!=pending.optInt("control")||
+            selection.optLong("generation")!=pending.optLong("generation")||
+            result.optLong("at")<selection.optLong("at"))return false
+        val retryable=result.has("attempted")&&(!result.optBoolean("attempted")||
+            result.optString("reason")=="game_frames_stalled")
+        if(!result.optBoolean("delivered")&&!retryable)return false
+        selection.put("receiptAt",result.getLong("at"))
+        return true
+    }
+
     internal fun dragDistance(card:JSONObject,control:CruiseControl,height:Int):Double? {
         val cardHeight=card.optDouble("cardHeight",Double.NaN)
         if(height<=0||control.role!="mirror_theme"||!cardHeight.isFinite()||cardHeight<=0)return null
@@ -152,9 +168,15 @@ internal object CruiseThemes {
         if(sameSelection&&selection!=null) {
             if(best.first.optBoolean("pinOn"))return CruisePlanRunner.waitOrPause(s,now,"正在进入主题卡包")
             val input=s.optJSONObject("lastInput")
-            if(input?.optString("purpose")=="plan_theme"&&input.optBoolean("delivered")&&
-                input.optLong("at")>=selection.optLong("at")&&f.elapsed>input.optLong("at")&&
-                f.generation>selection.optLong("generation")&&now-input.optLong("at")>=1800) {
+            val at=selection.optLong("receiptAt",0).takeIf{it>0}
+                ?:input?.takeIf{it.optString("purpose")=="plan_theme"&&
+                    it.optInt("pid",f.pid)==f.pid&&it.optLong("generation",selection.optLong("generation"))==selection.optLong("generation")&&
+                    (it.optBoolean("delivered")||it.optString("reason")=="game_frames_stalled"||
+                        it.has("attempted")&&!it.optBoolean("attempted"))}?.optLong("at")
+            if(at!=null&&at>=selection.optLong("at")&&f.elapsed>at&&now-at>=1800&&
+                f.generation>selection.optLong("generation")&&!f.raw.optBoolean("truncated")&&
+                !f.raw.optBoolean("touchActive")&&!f.raw.optBoolean("displayTransition")&&
+                !s.has("themeRefreshTx")&&!s.has("pending")) {
                 // The same picker and still-unselected card prove that this reversible
                 // gesture did not select anything. Retry once from fresh geometry.
                 if(selection.optInt("attempts")>=2)return CruisePlanRunner.stop(s,"卡包尚未选中，已暂停")
@@ -165,6 +187,7 @@ internal object CruiseThemes {
             ?:return CruisePlanRunner.waitOrPause(s,now,"等待卡包布局就绪")
         return CruisePlanRunner.send(s,f,best.second,"选择主题包",now,"plan_theme")?.copy(dragY=drag)?.also {
             s.put("themeSelection",JSONObject().put("visit",gestureVisit).put("theme",best.first.optInt("theme"))
+                .put("pid",f.pid).put("control",best.second.id)
                 .put("at",now).put("generation",f.generation).put("attempts",if(sameSelection)requireNotNull(selection).optInt("attempts")+1 else 1))
         }
     }

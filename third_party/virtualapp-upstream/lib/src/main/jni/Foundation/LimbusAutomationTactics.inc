@@ -304,8 +304,14 @@ template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,voi
         }
     }
     bool known=get_bool(unit,"IsErodedThisTurn",eroded)&&!eroded&&get_bool(unit,"IsUncontrollable",forced)&&portrait&&bool_field(portrait,"_isUncontrollable",locked);
-    out<<",\"playable\":"<<(known&&!forced&&!locked?"true":"false")<<",\"picked\":"<<id_of(selected);
-    auto current=get_ref(get_ref(selected,"get_UnitSin","UnitSinModel"),"GetSkill","SkillModel");
+    out<<",\"playable\":"<<(known&&!forced&&!locked?"true":"false");
+    // A pooled selected view can wrap the very same UnitSin as the hand.
+    // Match by the live model instance only, never by skill id or card position.
+    void *picked_sin=get_ref(selected,"get_UnitSin","UnitSinModel");
+    const auto picked_id=id_of(selected);
+    int32_t mapped_id=0;
+    int mapped_count=0;
+    auto current=get_ref(picked_sin,"GetSkill","SkillModel");
     int32_t selected_color=0;
     if(current&&api.value(api.method(api.object_class(current),"GetAttributeType","","ATTRIBUTE_TYPE",false,true),current,selected_color)&&
        enum_is(selected_color,"ATTRIBUTE_TYPE","VIOLET"))out<<",\"pickedColor\":7";
@@ -322,6 +328,7 @@ template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,voi
            !get_int(skill,"GetSkillTier",tier)||!get_bool(skill,"IsDefense",defense)||defense||
            !get_bool(skill,"IsEgoSkill",ego)||ego)continue;
         if(emitted++)out<<',';
+        if(sin && sin==picked_sin) { mapped_id=id_of(card); ++mapped_count; }
         out<<"{\"id\":"<<id_of(card)<<",\"skill\":"<<skill_id<<",\"tier\":"<<tier;
         if(api.value(api.method(api.object_class(skill),"GetAttributeType","","ATTRIBUTE_TYPE",false,true),skill,attr)) {
             int key=0;
@@ -343,5 +350,5 @@ template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,voi
         // A second entry with an identical ID and path makes hit testing ambiguous.
         if(!(battle_features.load()&1))emit(card,true,"battle_smart_skill");
     }
-    out<<']';
+    out<<"],\"picked\":"<<(picked_id && mapped_count==1 ? mapped_id : picked_id);
 }

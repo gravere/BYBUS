@@ -50,6 +50,11 @@ internal class CruiseProcessBinding(private val context:Context,private val writ
         val existing=processes.singleOrNull{it.pid==pid&&it.uid==Process.myUid()}
         val target=processes.singleOrNull{it.pid==candidate&&it.uid==Process.myUid()}
         val slot=target?.processName?.let{CruiseProcessTarget.slot(context.packageName,it)}
+        // Some ROMs temporarily omit a background process from this list. The
+        // existing same-UID lease can still prove the exact PID; never bind by guess.
+        if(target==null && candidate==pid && pid>0 && binder!=null && probe(pid)) {
+            state="bound";publish(now);return
+        }
         if(target==null||slot==null){release();state="game_missing";publish(now);return}
         if(pid!=target.pid||existing==null)release()
         if(connection!=null&&binder==null&&now-boundAt>15_000)release()
@@ -111,6 +116,10 @@ internal class CruiseProcessBinding(private val context:Context,private val writ
 /** A queued user decision can outlive the short renderer shutdown. This is
  * in-memory only and can never create or resurrect a guest process. */
 internal class CruiseBackgroundPauseWindow {
+    // A system may evict a paused game almost immediately after unbind.
+    // Preserve only the verified existing Binder during an automatic pause.
+    // The display is parked and no observing, wake lock or input is renewed.
+    companion object { const val MAX_WAIT_MS=30*60_000L }
     private var task=""
     private var pid=0
     private var start=0L
@@ -123,7 +132,7 @@ internal class CruiseBackgroundPauseWindow {
         task=id;pid=boundPid;start=now
     }
     fun keep(id:String,boundPid:Int,frame:JSONObject?,window:JSONObject?,now:Long):Boolean {
-        if(pid==0 || boundPid!=pid || id!=task || now-start !in 0 until 300_000L)return false
+        if(pid==0 || boundPid!=pid || id!=task || now-start !in 0 until MAX_WAIT_MS)return false
         if(frame!=null && frame.optLong("receivedElapsed",-1)>=start &&
             (frame.optInt("pid")!=pid || frame.optBoolean("focused")))return false
         if(window!=null && window.optLong("observedElapsed",-1)>=start &&

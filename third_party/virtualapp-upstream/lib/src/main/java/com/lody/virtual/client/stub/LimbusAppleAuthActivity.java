@@ -50,6 +50,11 @@ public final class LimbusAppleAuthActivity extends Activity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        if (LimbusAppleAuthBridge.returnOnly(getIntent())) {
+            // Resume the SDK as a cancelled browser. No auth URL, callback, or WebView.
+            setResult(RESULT_CANCELED);
+            return;
+        }
         String url = getIntent().getDataString();
         event = LimbusAppleAuthPolicy.event(url);
         if (event == null) { finish(); return; }
@@ -419,6 +424,10 @@ public final class LimbusAppleAuthActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (LimbusAppleAuthBridge.returnOnly(getIntent())) {
+            finish();
+            return;
+        }
         if (pageFeedback != null && pageFeedback.failure() == LimbusApplePageFeedback.Failure.WEB_COMPONENT) {
             PackageInfo selected = currentProvider();
             if (selected != null) providerBefore = selected;

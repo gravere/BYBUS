@@ -7,6 +7,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CruiseGestureFramesTest {
+    @Test fun throttledDragsFinishOnRealFramesAndHostWaitsForTheirReceipts() {
+        for(period in listOf(100L,200L,250L,350L))for(scroll in listOf(false,true)) {
+            val drag=LimbusGestureFrames(1000,50,true,0,scroll)
+            var moves=0
+            var last=0f
+            for(i in 1L..12L) {
+                val action=drag.next(1000+i*period,50+i)
+                assertTrue(action!=LimbusGestureFrames.CANCEL)
+                if(action==LimbusGestureFrames.UP)break
+                if(action==LimbusGestureFrames.MOVE){
+                    assertTrue(drag.fraction()>=last)
+                    moves++;last=drag.fraction()
+                }
+            }
+            assertTrue(moves>=4)
+            assertEquals(1f,drag.fraction(),0f)
+            if(scroll)assertEquals(1f,last,0f)
+        }
+        val stalled=LimbusGestureFrames(1000,50,true)
+        assertEquals(LimbusGestureFrames.CANCEL,stalled.next(4000,50))
+        assertFalse(LimbusGestureFrames.receiptExpired(1000,3500,6400,true))
+        assertTrue(LimbusGestureFrames.receiptExpired(1000,3500,7501,true))
+    }
     @Test fun formationScrollSettlesAtItsEndpointBeforeReleasingAndStillNeedsFreshFrames() {
         val drag=LimbusGestureFrames(1000,20,true,0,true)
         var previous=0f

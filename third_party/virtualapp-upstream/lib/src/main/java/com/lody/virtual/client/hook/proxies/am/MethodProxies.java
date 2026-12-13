@@ -679,18 +679,29 @@ class MethodProxies {
             }
 
             com.lody.virtual.helper.compat.LimbusAppleAuthBridge.requested(getAppPkg(), intent);
-            Intent appleWindow = com.lody.virtual.helper.compat.LimbusAppleAuthBridge.browserIntent(getAppPkg(), intent);
+            IBinder source = resultToIndex >= 0 ? (IBinder) args[resultToIndex] : null;
+            if (com.lody.virtual.helper.compat.LimbusAppleAuthBridge.stale(getAppPkg(), intent, source)) {
+                com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_STALE_WINDOW.record(1);
+                // Drop a late asynchronous browser launch. Returning a resolution
+                // error here would throw in the previous SDK task on the main thread.
+                return ActivityManagerCompat.START_SUCCESS;
+            }
+            boolean returning = com.lody.virtual.helper.compat.LimbusAppleAuthBridge.returnOnly(intent);
+            Intent appleWindow = returning
+                    ? com.lody.virtual.helper.compat.LimbusAppleAuthBridge.closeWindow(getAppPkg(), intent, source)
+                    : com.lody.virtual.helper.compat.LimbusAppleAuthBridge.browserIntent(getAppPkg(), intent);
+            if (returning && appleWindow == null) return ActivityManagerCompat.START_INTENT_NOT_RESOLVED;
             if (appleWindow != null) {
                 args[intentIndex] = appleWindow;
                 args[intentIndex + 1] = null;
                 MethodParameterUtils.replaceFirstAppPkg(args);
-                Log.i("LimbusVA", "Open scoped Apple OAuth window");
+                if (!returning) Log.i("LimbusVA", "Open scoped Apple OAuth window");
                 try {
                     Object result = method.invoke(who, args);
-                    com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_WINDOW_DISPATCHED.record(result instanceof Integer ? (Integer) result : 0);
+                    if (!returning) com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_WINDOW_DISPATCHED.record(result instanceof Integer ? (Integer) result : 0);
                     return result;
                 } catch (Throwable failure) {
-                    com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_WINDOW_DISPATCHED.record(-1);
+                    if (!returning) com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_WINDOW_DISPATCHED.record(-1);
                     throw failure;
                 }
             }

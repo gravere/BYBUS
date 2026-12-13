@@ -6,6 +6,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CruiseShopServicesTest {
+    @Test fun exchangePrecedesEachRefreshIncludingReusedEntryButKeepsTheVisitLimit() {
+        val strategy=MirrorStrategy(shop=CruiseShopOptions(refreshLimit=2,skillExchange=SkillExchange.OneToThree,
+            maxExchanges=2,skillPersonalities=listOf(10103)))
+        val skill=JSONObject().put("kind","skill").put("clickable",true).put("instance",8).put("select",8).put("personality",10103)
+        val refresh=JSONObject().put("kind","refresh").put("clickable",true).put("usesCost",true)
+            .put("price",30).put("instance",7).put("select",7)
+        val items=listOf(refresh,skill)
+        val s=JSONObject();val p=JSONObject()
+        fun stock(i:Int)=shop(1000-30*i).put("refreshCount",i+1)
+        fun check(i:Int)=CruiseShopServices.begin(s,frame(generation=3L+i),strategy,p,stock(i),items,1000L+2000*i,
+            CruiseShopServices.Stage.Restock)?.action?.control?.id
+        assertEquals(8,check(0))
+        s.remove("shopTransaction");s.remove("planNavigation")
+        p.put("skillDone_8",true).put("exchanged",1)
+        assertEquals(7,check(0))
+        val tx=s.getJSONObject("shopTransaction")
+        CruiseShopServices.pending(s,frame(generation=4),strategy,p,stock(0),tx,1600)
+        assertTrue(p.optBoolean("skillDone_8"))
+        CruiseShopServices.pending(s,frame(generation=5),strategy,p,stock(1),tx,2100)
+        assertEquals(8,check(1));assertEquals(1,p.getInt("exchanged"))
+        s.remove("shopTransaction");s.remove("planNavigation")
+        p.put("exchanged",2)
+        assertEquals(7,check(1))
+        assertNull(CruiseShopServices.begin(JSONObject(),frame(),strategy,JSONObject(),stock(0),items,1000,
+            CruiseShopServices.Stage.Finish))
+    }
     private fun model(type:String)=JSONObject().put("type",type)
     private fun frame(vararg models:JSONObject,generation:Long=3)=CruiseFrame(17,generation,5000,1200,800,
         (1..8).map{CruiseControl(it,"Shop/Button$it",emptyList(),it*100.0,200.0)},

@@ -219,7 +219,7 @@ internal object CruiseShop {
                 s.put("label","此商店没有可用的合成入口")
             }
         }
-        CruiseShopServices.begin(s,f,strategy,progress,shop,items,now)?.let{return it.action}
+        CruiseShopServices.begin(s,f,strategy,progress,shop,items,now,CruiseShopServices.Stage.Finish)?.let{return it.action}
         return leave(s,f,shop,now)
     }
     internal fun canInspectUpgrade(s:JSONObject,f:CruiseFrame,p:JSONObject,shop:JSONObject?,tx:JSONObject):Boolean {

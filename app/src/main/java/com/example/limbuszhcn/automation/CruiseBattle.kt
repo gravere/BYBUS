@@ -132,7 +132,7 @@ internal object CruiseBattle {
             val ego=CruiseEgo.next(state,frame,now);if(ego.handled)return ego.action
             val start = CruiseNavigation.battleControl(frame, state.optString("policy", "winrate"), true)
             if (start != null) {
-                state.put("label", "正在开始回合")
+                state.put("label", SmartBattle.startLabel(state,frame))
                 return Action(start, "start")
             }
             if (CruiseBattleWait.expired(state, frame, now, 6000)) {

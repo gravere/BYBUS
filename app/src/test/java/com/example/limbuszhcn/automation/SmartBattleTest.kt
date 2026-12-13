@@ -232,6 +232,29 @@ class SmartBattleTest {
         assertTrue(current.getString("smartEvidence").contains("confirmed=2"))
     }
 
+    @Test fun aTransientIncompleteHandDoesNotFreezeAnEmptyPlanForThisRound() {
+        val opts=auto.copy(rules=listOf(SmartRule(move=SmartMove.Second)))
+        val current=state(opts)
+        val battle=board(row(10115)).put("defenseComplete",false)
+        assertTrue(SmartBattle.next(current,frame(battle),10000).handled)
+        assertFalse(current.has("smartHand"))
+        battle.put("defenseComplete",true)
+        assertEquals(12,SmartBattle.next(current,frame(battle,6),10300).action?.control?.id)
+        battle.getJSONArray("defenseSlots").getJSONObject(0).put("picked",12)
+        assertFalse(SmartBattle.next(current,frame(battle,7),11300).handled)
+        assertEquals("领航已调整 1 个行动",SmartBattle.startLabel(current,frame(battle,7)))
+    }
+    @Test fun partialReadingIsBoundedAndKeptHandsDoNotCountAsChanges() {
+        val current=state(auto.copy(rules=emptyList()))
+        val battle=board(row(10115)).put("tactics",false)
+        assertTrue(SmartBattle.next(current,frame(battle),10000).handled)
+        assertFalse(SmartBattle.next(current,frame(battle,6),11600).handled)
+        assertTrue(SmartBattle.startLabel(current,frame(battle,6)).contains("不全"))
+        battle.put("round",2).put("tactics",true)
+        assertFalse(SmartBattle.next(current,frame(battle,7),12200).handled)
+        assertTrue(SmartBattle.startLabel(current,frame(battle,7)).contains("保留当前选招"))
+    }
+
     @Test fun onlyUnchangedOrdinaryCardCanBeCorrectedOnce() {
         val rule=SmartRule(move=SmartMove.Second)
         val normal=auto.copy(rules=listOf(rule))

@@ -568,7 +568,8 @@ public final class LimbusAutomationGuest {
                 if(purpose.equals("battle_outro")&&
                     NativeEngine.nativeLimbusAutomationInputFrame(-3)!=target.optInt("id"))return;
                 rejection = "game_frames_unavailable";
-                final long firstFrame = NativeEngine.nativeLimbusAutomationInputFrame(2000);
+                final long firstFrame = NativeEngine.nativeLimbusAutomationInputFrame(
+                    dragging ? LimbusGestureFrames.DRAG_TIMEOUT_MS + 400 : 2000);
                 captureDeferred = true;
                 if(firstFrame < 0) return;
                 final LimbusGestureFrames pacing = new LimbusGestureFrames(downAt, firstFrame, dragging,holdMillis,

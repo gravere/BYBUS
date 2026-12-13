@@ -47,7 +47,7 @@ internal object SmartBattle {
         s.put("status","waiting").put("label","等待下一场战斗")
     }
     fun clear(s:JSONObject) {
-        s.remove(KEY);s.remove("smartInput")
+        s.remove(KEY);s.remove("smartInput");s.remove("smartReading")
     }
     fun rejected(s:JSONObject,p:JSONObject,r:JSONObject):Boolean {
         if(p.optString("purpose")!=PURPOSE||p.optString("id")!=r.optString("id")||r.optBoolean("delivered")||
@@ -200,6 +200,34 @@ internal object SmartBattle {
         return opts.copy(egoRules=opts.egoRules.dropLast(s.optInt("smartGenerated").coerceIn(0,opts.egoRules.size)))
     }
 
+    // The game's all-selected flag can be set one or more frames before
+    // the selected hand and its Unity controls have been rebound.
+    private fun complete(b:JSONObject):Boolean {
+        if (!b.optBoolean("tactics") || !b.optBoolean("defenseComplete")) return false
+        val slots=rows(b,"defenseSlots")
+        if(slots.isEmpty() || slots.size!=b.optInt("slotCount") ||
+            slots.distinctBy { it.optInt("action") }.size!=slots.size) return false
+        return slots.all { row ->
+            row.optInt("action")!=0 && (!row.optBoolean("playable") || row.optBoolean("selectedDefense") ||
+                row.optInt("identity")>0 && rows(row,"hand").count {
+                    it.optInt("id")!=0 && it.optInt("id")==row.optInt("picked") && it.optInt("skill")>0
+                }==1)
+        }
+    }
+
+    fun startLabel(s:JSONObject,f:CruiseFrame):String {
+        val b=f.raw.optJSONObject("battle")?:return "正在开始回合"
+        val hand=s.optJSONObject(KEY)?.takeIf{enabled(s)&&it.optString("scope")==scope(f,b)&&it.optBoolean("logged")}
+            ?:return "正在开始回合"
+        val count=hand.optInt("confirmed")
+        return when {
+            count>0 -> "领航已调整 "+count+" 个行动"
+            hand.optBoolean("partial") -> "领航读取不全，沿用游戏选招"
+            hand.optJSONArray("moves")?.length()==0 -> "领航已核对，保留当前选招"
+            else -> "领航未确认调整，保留当前选招"
+        }
+    }
+
     fun next(s:JSONObject,f:CruiseFrame,now:Long):CruiseDefense.Decision {
         val pass=CruiseDefense.Decision(false)
         val opts=s.optJSONObject("battleOptions")
@@ -214,10 +242,17 @@ internal object SmartBattle {
         var hand=s.optJSONObject(KEY)?.takeIf{it.optString("scope")==scope(f,b)}
         if(hand==null) {
             if(!b.optBoolean("selectedAll"))return pass
-            if(!b.optBoolean("tactics")&&now-s.optLong("phaseSince")<1500)return wait("读取本回合手牌")
+            val partial=!complete(b)
+            if(partial) {
+                val turn=scope(f,b)
+                val read=s.optJSONObject("smartReading")?.takeIf{it.optString("scope")==turn}
+                    ?:JSONObject().put("scope",turn).put("at",now).also{s.put("smartReading",it)}
+                if(now-read.optLong("at") in 0L..1599L)return wait("领航正在核对手牌")
+            }
+            s.remove("smartReading")
             val options=CruiseBattleOptions.parse(opts)
             if(prepareEgos(s,b,options))return wait("核对可用 E.G.O")
-            hand=queue(s,f,b,options.turnPolicy())
+            hand=queue(s,f,b,options.turnPolicy()).put("partial",partial)
         }
         val moves=hand.getJSONArray("moves")
         val slots=rows(b,"defenseSlots")
@@ -382,10 +417,11 @@ internal object SmartBattle {
                     else current.optInt("picked")==m.optInt("control"))&&
                     (!b.optBoolean("focused")||m.optInt("preferred")==0||m.optInt("preferred")==current.optInt("targetAction"))
             }
+            hand.put("confirmed",verified)
             val note="turn="+b.optInt("round")+
                 " slots="+slots.size+" controllable="+slots.count{it.optBoolean("playable")}+
                 " cards="+slots.sumOf{rows(it,"hand").size}+" planned="+moves.length()+
-                " confirmed="+verified+" skipped="+(moves.length()-verified)+" repaired="+hand.optBoolean("repaired")
+                " partial="+hand.optBoolean("partial")+" confirmed="+verified+" skipped="+(moves.length()-verified)+" repaired="+hand.optBoolean("repaired")
             s.put("smartEvidence",note)
             runCatching{com.example.limbuszhcn.PersistentDiagnosticLog.info("BybusCruise","SmartP "+note)}
         }

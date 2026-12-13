@@ -7,6 +7,26 @@ import org.junit.Test
 import java.nio.file.Files
 
 class Cruise196Test {
+    @Test fun failedBackgroundPickerDragReacquiresAfterPopupOnlyOnFreshUnselectedCard() {
+        val panel=JSONObject().put("type","MirrorDungeonSelectThemeUIPanel").put("instance",9)
+        val card=JSONObject().put("theme",10).put("normal",true).put("select",1).put("cardHeight",400)
+        val f=CruiseFrame(7,4,3000,1200,800,listOf(CruiseControl(1,"card",emptyList(),300.0,120.0,"mirror_theme")),"picker",
+            JSONObject().put("models",JSONArray().put(panel)))
+        val s=state();val strategy=MirrorStrategy(themeRefreshLimit=0)
+        fun next(at:Long,gen:Long)=CruiseThemes.next(s,f.copy(generation=gen,elapsed=at),listOf(card),strategy,false,at)
+        assertNotNull(next(3000,4))
+        val pending=JSONObject().put("id","t").put("purpose","plan_theme").put("control",1).put("pid",7).put("generation",4).put("dragY",.5)
+        val result=JSONObject().put("id","t").put("attempted",true).put("delivered",false).put("reason","game_frames_stalled").put("at",4600)
+        assertFalse(CruiseThemes.receipt(s,pending.put("pid",8),result))
+        assertTrue(CruiseThemes.receipt(s,pending.put("pid",7),result))
+        s.put("lastInput",JSONObject().put("purpose","plan_notice").put("delivered",true))
+        assertNull(next(6000,5));assertNull(next(6500,4))
+        card.put("pinOn",true);assertNull(next(6600,6))
+        card.put("pinOn",false)
+        assertNotNull(next(6800,7))
+        assertTrue(CruiseThemes.receipt(s,pending.put("generation",7),result.put("at",8300)))
+        assertNull(next(10200,8));assertEquals("paused",s.optString("status"))
+    }
     @Test fun rejectedRetryRetainsTheDeliveredLoginAndWaitsForSceneTransition() {
         val trigger=CruiseControl(12,"[Script]LoginSceneManager/[Canvas]/[Trigger]TouchArea",emptyList(),100.0,100.0,"login_start")
         val f=CruiseFrame(7,1,1000,1000,500,listOf(trigger),"title",JSONObject().put("focused",true)

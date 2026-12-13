@@ -537,6 +537,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         com.lody.virtual.helper.compat.GoogleAuthDiagnostics.activity(activity, "RESUME");
         com.lody.virtual.helper.compat.LimbusAppleAuthBridge.beforeResume(activity);
         super.callActivityOnResume(activity);
+        com.lody.virtual.helper.compat.LimbusAppleAuthBridge.resumed(activity);
         com.lody.virtual.client.automation.LimbusGameResolution.resumed(activity);
         // Do not depend only on callbacks registered on the original guest
         // Application: Instrumentation also covers a replaced Application.
@@ -590,6 +591,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
 
     @Override
     public void callActivityOnDestroy(Activity activity) {
+        com.lody.virtual.helper.compat.LimbusAppleAuthBridge.destroyed(activity);
         try {
             com.lody.virtual.client.automation.LimbusGameResolution.destroyed(activity);
             if (NativeEngine.isLimbusAutomationEnabled())
@@ -605,6 +607,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
 
     @Override
     public void callActivityOnPause(Activity activity) {
+        com.lody.virtual.helper.compat.LimbusAppleAuthBridge.paused(activity);
         super.callActivityOnPause(activity);
         if (NativeEngine.isLimbusAutomationEnabled())
             com.lody.virtual.client.automation.LimbusAutomationGuest.paused(activity);

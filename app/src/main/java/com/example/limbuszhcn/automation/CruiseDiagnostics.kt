@@ -62,7 +62,14 @@ internal object CruiseDiagnostics {
         capture.put("present",frame!=null)
         if(frame?.has("receivedElapsed")==true)capture.put("ageMs",now-frame.optLong("receivedElapsed"))
         capture.put("usable",CruiseFrame.current(frame,now))
-        frame?.optJSONObject("battle")?.let { capture.put("battle",select(it,"slotCount controllerId round outro","supported active selectedAll endEnabled turnKnown outroPlaying outroTouch")) }
+        frame?.optJSONObject("battle")?.let { capture.put("battle",select(it,"slotCount controllerId round outro","supported active selectedAll endEnabled turnKnown tactics defenseComplete outroPlaying outroTouch")) }
+        task?.optJSONObject("smartHand")?.let { hand ->
+            out.put("helm", select(hand,"at verified skipped confirmed","logged partial repaired")
+                .put("planned",hand.optJSONArray("moves")?.length()?:0))
+        }
+        task?.optJSONObject("themeSelection")?.let {
+            out.put("themeGesture",select(it,"pid control generation theme at receiptAt attempts"))
+        }
         val controls=frame?.optJSONArray("controls")
         capture.put("controlCount",controls?.length()?:0)
         var enabled=0;var located=0;var centered=0

@@ -139,8 +139,12 @@ void input_frame_tests() {
     configure(true);request_observation(5000,0);input_frame_ready=true;
     input_frames=0;last_input_frame=-1;
     const auto before=snapshot();
-    assert(input_frame(10000)==0);
+    assert(input_frame(2000)==0);
     assert(input_until.load()-millis()<=2000);
+    const auto drag_start=millis();
+    assert(input_frame(10000)==0);
+    // The bounded lease must cover the full 3 s drag and dispatch margin.
+    assert(input_until.load()>=drag_start+3400 && input_until.load()-millis()<=3400);
     render(nullptr);render(nullptr);
     assert(input_frame(-1)==1); // Two canvases in one Unity frame count once.
     frame=101;render(nullptr);render(nullptr);

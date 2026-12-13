@@ -6,6 +6,12 @@ Apple 登录由游戏现有 Firebase OAuth 发起，BYBUS 不注册替代 OAuth 
 
 游戏构建 494 的 `GenericIdpActivity` 先解析无 data 的 ACTION_VIEW，再启动官方 handler；返回读取 `link/eventId/encryptionEnabled/firebaseError` extras。`apn` 同时参与生成浏览器回跳目标，不能换成 BYBUS 包名。专用、非导出的 WebView 授权窗口保留原 URL，截获发往原版包的回跳，仅在已绑定事件且顶层为原 Firebase handler 时传递上述有界字段。没有 JavaScript bridge、任意外部跳转或网页证书豁免。真实 Apple 账号授权需要另行验收。
 
+## 等待授权地址
+
+游戏发起 Apple 登录、关联或重新验证后，Firebase 要先查询项目配置。等待超过 400 毫秒时，BYBUS 会在这个透明页面上显示进度。超过 5 秒会提示仍在等待授权地址。网络较慢时可保持此页打开，也可以点「取消并返回游戏」，检查连接后从原入口重新发起。
+
+取消时通过无数据的私有窗口返回，由原 Firebase Activity 处理退出。前台等待超过 75 秒且等待框仍持有焦点时按同一路径返回。授权网页打开后这个计时停止。不会构造登录结果、复用旧会话或替用户重试绑定。已结束会话迟到的浏览器请求不能顶替当前窗口。
+
 ## WebView 检查与重试
 
 授权窗口在 API 26 及以上读取 Android 实际选择的 WebView provider，并在构造后重新读取；不按系统版本猜内核，也不设置未经复现的最低版本。旧系统或查询不到 provider 时仍正常尝试构造。构造或配置失败时才显示系统网页组件设置入口，返回后重新查询，但不会重放旧 URL；用户须回游戏发起新尝试。

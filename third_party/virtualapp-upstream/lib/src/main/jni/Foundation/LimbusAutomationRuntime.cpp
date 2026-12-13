@@ -1242,7 +1242,7 @@ int64_t input_frame(int lease) {
     if(!available.load()||!input_frame_ready.load()||millis()>lease_until.load())return -1;
     if(lease==-3)return outro_id.load();
     if(lease==-2)return battle_features.load()&2?ego_animation_id.load():0;
-    if(lease>0)input_until=millis()+std::min(lease,2000);
+    if(lease>0)input_until=millis()+std::min(lease,3400);
     return input_frames.load();
 }
 void request_observation(int lease, int target) {

@@ -227,7 +227,7 @@ class CruiseService : Service() {
                         .put("at",result.optLong("at",now)).put("pid",frame.pid)
                         .put("epoch",state.optLong("inputEpochStartedAt",state.optLong("startedElapsed"))))
                     val checkBattle=CruiseBattleReceipt.begin(state,frame,result,now)
-                    val retryNavigation=checkBattle||pending.optString("purpose")=="battle_outro"||SmartBattle.rejected(state,pending,result)||CruiseEgo.receipt(state,result)||CruisePopups.deferInterruptedInput(state,frame,result,now)||CruisePopups.retry(state,frame,result,now)||CruiseResume.retry(state,result,now)||CruiseReceipts.retryHandoff(state,frame,result,now)||
+                    val retryNavigation=CruiseThemes.receipt(state,pending,result)||checkBattle||pending.optString("purpose")=="battle_outro"||SmartBattle.rejected(state,pending,result)||CruiseEgo.receipt(state,result)||CruisePopups.deferInterruptedInput(state,frame,result,now)||CruisePopups.retry(state,frame,result,now)||CruiseResume.retry(state,result,now)||CruiseReceipts.retryHandoff(state,frame,result,now)||
                         CruiseReceipts.retryNavigation(state,frame,result,now)||CruiseReceipts.retryBattle(state,frame,result,now)
                     val shopOcclusionAlarm = CruiseShopOcclusion.rejected(state,frame,pending,result,now)
                     CruiseReceipts.settle(state, result)
@@ -249,7 +249,7 @@ class CruiseService : Service() {
                     }
                 } else if (!CruiseResume.awaitingCancellation(pending,now) &&
                     com.lody.virtual.client.automation.LimbusGestureFrames.receiptExpired(
-                        pending.optLong("createdAt"),pending.optLong("expires"),now)) {
+                        pending.optLong("createdAt"),pending.optLong("expires"),now,pending.has("dragY")||pending.has("dragX"))) {
                     invalidate(this)
                     CruiseTakeover.request(state,"正在核对上次操作并重新定位")
                 }

@@ -73,7 +73,7 @@ internal object CruiseShopServices {
             if(shop!=null&&f.generation>tx.optLong("generation")&&CruiseKeywordRefresh.receipt(shop,tx)&&
                 (kind!="keywordRefresh"||CruisePlanRunner.data(f,CruiseKeywordRefresh.TYPE).isEmpty())) {
                 p.put(kind,p.optInt(kind)+1).put("spent",p.optInt("spent")+tx.getInt("price"))
-                listOf("enhanceDone","sellDone","skillSearchDone","fusionDone","searchUsed").forEach(p::remove)
+                listOf("enhanceDone","sellDone","skillSearchDone","fusionDone","searchUsed","skillScroll","productScroll").forEach(p::remove)
                 p.keys().asSequence().filter{it.startsWith("skillDone_")}.toList().forEach(p::remove)
                 clear(s,"商品已刷新");return Step(null)
             }
@@ -317,14 +317,16 @@ internal object CruiseShopServices {
     }
     enum class Stage { Sell, Restock, Finish }
     /** Each visit buys all selected refreshes before spending time on fusion/upgrades. */
-    fun begin(s:JSONObject,f:CruiseFrame,strategy:MirrorStrategy,p:JSONObject,shop:JSONObject?,items:List<JSONObject>,now:Long,stage:Stage=Stage.Finish):Step? {
+    fun begin(s:JSONObject,f:CruiseFrame,strategy:MirrorStrategy,p:JSONObject,shop:JSONObject?,items:List<JSONObject>,now:Long,stage:Stage=Stage.Restock):Step? {
         if(present(f))return Step(CruisePlanRunner.stop(s,"商店有手动打开的面板，请先返回商店"))
         if(shop==null||!shop.has("cost"))return null
         val rules=strategy.shop
         val order=when(stage) {
             Stage.Sell->listOf("sell")
-            Stage.Restock->listOf("keywordRefresh","refresh")
-            Stage.Finish->listOf("enhance","skill","skillSearch")
+            // Skill offers rotate with the inventory. Check each stock before
+            // paying for another refresh. A confirmed refresh clears only per-stock marks.
+            Stage.Restock->listOf("skill","skillSearch","keywordRefresh","refresh")
+            Stage.Finish->listOf("enhance")
         }
         for(kind in order) {
             val enabled=when(kind){

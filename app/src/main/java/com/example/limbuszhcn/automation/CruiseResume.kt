@@ -17,7 +17,7 @@ internal object CruiseResume {
             val pending = s.getJSONObject("pending")
             val purpose = pending.optString("purpose")
             val expired = pending.optInt("pid") != f.pid || com.lody.virtual.client.automation.LimbusGestureFrames.receiptExpired(
-                pending.optLong("createdAt"),pending.optLong("expires",pending.optLong("createdAt")+2500),now)
+                pending.optLong("createdAt"),pending.optLong("expires",pending.optLong("createdAt")+2500),now,pending.has("dragY")||pending.has("dragX"))
             // Resource operations have their own before/after journal. Hand them back to
             // its reconciler, never fabricate an input receipt or remove that journal.
             val journal = when (purpose) {
