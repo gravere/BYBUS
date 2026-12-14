@@ -72,6 +72,22 @@ public class ClipBoardStub extends BinderInvocationProxy {
         }
     }
 
+    /** Internal paste preparation never publishes a team or overwrites a user's clipboard. */
+    public static void cachePrivateClip(ClipData clip) {
+        VAppPermissionManager manager = VAppPermissionManager.get();
+        manager.cacheClipData(clip);
+        manager.callPrimaryClipChangedListener();
+    }
+
+    // One event per transition. Do not include the clip, its length or label.
+    private static volatile int lastCopyStatus;
+    private static void recordCopy(int status) {
+        if (lastCopyStatus == status) return;
+        lastCopyStatus = status;
+        android.util.Log.i("LimbusVA", "Game copy " +
+                (status == 1 ? "no focused player" : status == 2 ? "private format" : "system write"));
+    }
+
     private class ClipBoardMethodProxy extends StaticMethodProxy {
         public ClipBoardMethodProxy(String name) {
             super(name);
@@ -100,8 +116,25 @@ public class ClipBoardStub extends BinderInvocationProxy {
                 case "setPrimaryClip":
                     if (args == null || args.length == 0 || !(args[0] instanceof ClipData))
                         throw new IllegalArgumentException("ClipData is required");
-                    vAppPermissionManager.cacheClipData((ClipData) args[0]);
-                    vAppPermissionManager.callPrimaryClipChangedListener();
+                    cachePrivateClip((ClipData) args[0]);
+                    if (!ClipboardMethodCompat.gameWindowFocused()) {
+                        recordCopy(1);
+                        return null;
+                    }
+                    try {
+                        Object[] copy = ClipboardMethodCompat.gameCopy(method, args, getAppPkg(), getHostPkg());
+                        // Call the original binder once, never the hooked ClipboardManager.
+                        if (copy != null) {
+                            Object result = super.call(who, method, copy);
+                            recordCopy(3);
+                            return result;
+                        }
+                        recordCopy(2);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        if (!(e.getCause() instanceof SecurityException) &&
+                                !(e.getCause() instanceof android.os.RemoteException)) throw e;
+                        android.util.Log.w("LimbusVA", "System clipboard write unavailable");
+                    }
                     return null;
                 case "clearPrimaryClip":
                     vAppPermissionManager.cacheClipData(null);

@@ -22,7 +22,7 @@ import org.json.JSONObject
 import java.io.File
 
 internal data class CruiseTeamChangePrompt(val id:String,val task:Boolean,val name:String,val change:JSONObject) {
-    val key get()="$task:$id:${change.optString("current")}:${change.optJSONObject("savedTeam")?.optString("team_code")}"
+    val key get()="$task:$id:${change.optString("current")}:${change.optJSONObject("savedTeam")?.let(CruiseTeamChanges::savedCode)}"
 }
 
 /** One reminder per observed revision, shared by the home and cruise screens. */

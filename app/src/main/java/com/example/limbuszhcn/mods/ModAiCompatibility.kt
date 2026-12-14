@@ -33,7 +33,7 @@ internal object ModAiCompatibility {
 
     fun issueFor(category: ModActivation.Category): Issue? = when(category) {
         ModActivation.Category.MISSING_GAME_RESOURCE -> Issue.MISSING_GAME_RESOURCE
-        ModActivation.Category.UNVERIFIED_TARGET -> null
+        ModActivation.Category.MISSING_DEPENDENCY, ModActivation.Category.UNVERIFIED_TARGET -> null
         ModActivation.Category.ENGINE_MISMATCH -> Issue.ENGINE_MISMATCH
         ModActivation.Category.UNSUPPORTED_RUNTIME -> Issue.UNSUPPORTED_RUNTIME
         ModActivation.Category.MEMORY_BUDGET -> Issue.MEMORY_BUDGET

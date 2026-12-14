@@ -131,6 +131,20 @@ internal class AutomationStore(private val directory: File) {
         require(all.size<=100){"队伍已满，请先删除不再使用的配置"}
         saveProfiles(all);incoming.size
     }
+    /** Supersede only this slot's pending restore. Leave other presets and their choices alone. */
+    internal fun supersedeRestore(id:String,slot:Int,expected:String,current:String)=synchronized(lock) {
+        val all=profiles()
+        val old=all.singleOrNull{it.id==id}?:return@synchronized
+        val config=JSONObject(old.configuration.toString())
+        if(config.optInt("_gameFormationId",-1)!=slot||
+            !CruiseTeamBinding.sameCode(expected,config.optString(CruiseTeamChanges.RESTORE)))return@synchronized
+        CruiseTeamChanges.capture(config,old,current,System.currentTimeMillis())
+        if(!config.has(CruiseTeamChanges.SAVED))return@synchronized
+        config.put("_gameCode",current)
+        setTeamCode(config,old.kind,current)
+        saveProfiles(all.map{if(it.id==id)old.copy(configuration=config) else it})
+    }
+
     fun chooseGameChange(id:String,expected:String,restore:Boolean):AutomationProfile=synchronized(lock) {
         val all=profiles();val old=requireNotNull(all.firstOrNull{it.id==id}){"队伍已删除"}
         val config=JSONObject(old.configuration.toString())
@@ -191,7 +205,7 @@ internal class AutomationStore(private val directory: File) {
             require(copy.optInt("_gameFormationId",-1)==slot){"编队位置已变化"}
             val change=copy.optJSONObject(CruiseTeamChanges.SAVED)
             if(change!=null&&CruiseTeamBinding.sameCode(restoreExpected,change.optString("current"))&&
-                CruiseTeamBinding.sameCode(change.optJSONObject("savedTeam")?.optString("team_code").orEmpty(),row.getString("code")))
+                CruiseTeamBinding.sameCode(change.optJSONObject("savedTeam")?.let(CruiseTeamChanges::savedCode).orEmpty(),row.getString("code")))
                 copy.remove(CruiseTeamChanges.SAVED)
         }
         val name=FormationNames.resolve(row,old)

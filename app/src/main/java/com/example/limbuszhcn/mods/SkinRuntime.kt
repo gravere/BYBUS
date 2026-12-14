@@ -95,6 +95,38 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
         return TranslationJsonPairer.merge("Localize/$key",original,patch.toString())?:original
     }
 
+    // Exact frame keys always win. A list names individual frames, not a
+    // continuous range. Never alias across units, forms or accessory layers.
+    private val frameAliases by lazy {
+        val grouped=Regex("""^([0-9]+/skill[0-9]+_)([0-9]+(?:,[0-9]+)+)([a-zA-Z0-9_]*[.]png)$""")
+        val candidates=mutableMapOf<String,String?>()
+        for ((kind,target) in index.keys) {
+            if(kind!=Kind.FRAME)continue
+            val (prefix,poses,suffix)=grouped.matchEntire(target)?.destructured ?: continue
+            for (n in poses.split(',').distinct()) {
+                val key=prefix+n+suffix
+                candidates[key]=if (key in candidates) null else target
+            }
+        }
+        candidates
+    }
+    private val prepared = buildMap<String,String> {
+        for (i in 0 until rows.length()) {
+            val row=rows.getJSONObject(i)
+            for (key in listOf("render","loopRender")) {
+                val data=row.optJSONObject(key) ?: continue
+                val source=row.getString(if(key=="render")"file" else "sheet")
+                put(source,listOf(dir.resolve(data.getString("file")),data.getInt("w"),data.getInt("h")).joinToString("|"))
+            }
+        }
+    }
+    private val frameSources = buildMap<String,Pair<Int,Int>> {
+        for (i in 0 until rows.length()) {
+            val r=rows.getJSONObject(i)
+            if (r.has("sourceW") && r.has("sourceH")) put(r.getString("target"),r.getInt("sourceW") to r.getInt("sourceH"))
+        }
+    }
+
     // Some Android players strip LoadImage. Decode only the frame actually
     // requested, not every PNG in a skin. The caller can address generation
     // entries by basename only; the renderer releases the data after upload.
@@ -127,19 +159,27 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
         if(index.isEmpty()||input.length>220)return null
         return when(kind) {
             "skin-dialogue" -> voiceLines[input]
-            "skin-raw" -> rawFrame(input)
+            "skin-raw" -> prepared[input] ?: rawFrame(input)
             "skin-generation" -> dir.fileName.toString()
             "skin-voices" -> input.toIntOrNull()?.let { voiceKeys.getOrNull(it) }
             "skin-voice" -> voices[input]?.toString()
             "skin-units" -> styles.keys.joinToString("|")
             "skin-frame" -> {
                 val id=input.substringBefore('/')
-                val key=input.substringAfter('/')
-                val image=index[Kind.FRAME to "$input.png"]?:return null
-                val spec=styles[id]?.optJSONObject("frame")?.optJSONObject(key)
+                val exact="$input.png"
+                val target=if ((Kind.FRAME to exact) in index) exact else frameAliases[exact] ?: return null
+                val key=target.substringAfter('/').removeSuffix(".png")
+                val image=index[Kind.FRAME to target] ?: return null
+                val style=styles[id]
+                val spec=style?.optJSONObject("frame")?.optJSONObject(key)
                 fun num(field:String,default:Double,limit:Double)=spec?.optDouble(field,default)?.takeIf { it.isFinite() && it in -limit..limit }?:default
-                val frame=listOf(image,num("scale",1.0,8.0).coerceAtLeast(.05),num("offset_x",0.0,2048.0),num("offset_y",0.0,2048.0)).joinToString("|")
-                loops["$input.png"]?.let { "$frame|$it" }?:frame
+                // Portable bundle offsets were derived in stock sprite pixels. V2
+                // artwork uses its own pixel canvas, independent of the upload size.
+                val size=frameSources[target]?.takeUnless { style?.optBoolean("portableVisuals")==true }
+                val frame=listOf(image,num("scale",1.0,8.0).coerceAtLeast(.05),num("offset_x",0.0,2048.0),
+                    num("offset_y",0.0,2048.0)).joinToString("|")
+                val wire=loops[target]?.let { "$frame|$it" }?:frame
+                if (size==null) wire else "$wire|${size.first}x${size.second}"
             }
             "skin-spine" -> {
                 val paths=listOf("png","atlas","json").map { index[Kind.SPINE to "$input.$it"]?:return null }

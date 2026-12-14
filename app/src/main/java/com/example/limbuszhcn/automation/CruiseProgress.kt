@@ -4,20 +4,58 @@ import org.json.JSONObject
 
 /** Small, shared progress projection. Never infer location from a caption or a missing number. */
 internal object CruiseProgress {
-    data class Task(val title:String,val detail:String,val state:String)
+    data class Task(val title:String,val detail:String,val state:String,val icon:String=state)
+    // Waiting between battles keeps the navigator armed, but no battle is running.
+    fun navigatorWaiting(s:JSONObject) = s.optBoolean("smartOnly") && s.optString("status")=="waiting"
+    private fun single(s:JSONObject):List<Task> {
+        val status=s.optString("status")
+        if(status=="idle"||status.isBlank())return emptyList()
+        val between=navigatorWaiting(s)&&s.optBoolean("smartBetweenBattles")
+        val operation=when {
+            s.optBoolean("inventoryOnly")->"读取观测数据"
+            s.optBoolean("catalogOnly")->"读取采光关卡"
+            s.optBoolean("teamRestoreOnly")||s.has(CruiseTeamRestoration.KEY)->"恢复编队"
+            s.optBoolean("syncOnly")||s.optBoolean("teamSyncOnly")->"同步游戏队伍"
+            else->null
+        }
+        val title=operation?:when {
+            between->"上一场战斗"
+            s.optBoolean("smartOnly")&&status !in setOf("running","recovering")->"战斗领航"
+            status=="ended"||status=="done"->"本场战斗"
+            else->"当前战斗"
+        }
+        val mark=when(status) {
+            "done","paused","ended"->status
+            "running","recovering"->"current"
+            "waiting"->if(between)"finished" else "waiting"
+            else->"pending"
+        }
+        val detail=if(between)"已结束 · 等待下一场" else s.optString("label")
+        val icon=if(operation==null&&mark=="done")"finished" else mark
+        return listOf(Task(title,detail,mark,icon))
+    }
     fun tasks(source:JSONObject):List<Task> {
-        val plan=runCatching{AutomationPlan.parse(source.getJSONObject("plan"))}.getOrNull()
-        val done=source.optString("status")=="done"
-        if(plan==null)return listOf(Task(if(source.optBoolean("inventoryOnly"))"读取观测数据" else if(source.optBoolean("catalogOnly"))"读取采光关卡" else if(source.optBoolean("syncOnly"))"同步游戏队伍" else "当前战斗",
-            source.optString("label"),if(done)"done" else if(source.optString("status")=="paused")"paused" else "current"))
+        val plan=runCatching{AutomationPlan.parse(source.getJSONObject("plan"))}.getOrNull() ?: return single(source)
+        // Battle-only jobs use the battle runner, which doesn't advance planStep.
+        if(plan.steps.all{it.job==AutomationJob.Battle})return single(source)
+        val phase=source.optString("status")
+        val ended=phase=="ended"||phase=="done"
         val index=source.optInt("planStep").coerceIn(0,plan.steps.size)
         return plan.steps.mapIndexed {i,step->
-            val ended=source.optString("status")=="ended"
             val outcome=source.optJSONObject("stepResults")?.optJSONObject(i.toString())
-            val status=when {outcome?.optString("status")=="stopped"->"pending";i<index->"done";ended||i>index->"pending";source.optString("status")=="paused"->"paused";else->"current"}
+            val status=when {
+                outcome?.optString("status")=="stopped"->"ended"
+                i<index->"done"
+                phase=="ended"&&i==index&&!source.has("planStoppedAt")->"ended"
+                ended||i>index->"pending"
+                phase=="paused"->"paused"
+                phase=="waiting"->"waiting"
+                else->"current"
+            }
             val detail=when {
                 status=="done"->"已完成"
                 outcome?.optString("status")=="stopped"->outcome.optString("reason","已结束")
+                status=="ended"->"已结束"
                 ended->"未执行"
                 i==index->if(step.job==AutomationJob.RefillEnergy&&step.options.optString("source")=="boxes")"已使用 ${source.optInt("boxesUsed")} / ${step.count} 个盒子"
                     else if(step.job==AutomationJob.RefillEnergy)"${source.optInt("refillsUsed")} 次兑换已完成"
@@ -29,8 +67,9 @@ internal object CruiseProgress {
         }
     }
     fun mainProgress(state:JSONObject):String {
+        if(navigatorWaiting(state))return "战斗领航 · 待命"
         val tasks=tasks(state);val done=tasks.count{it.state=="done"}
-        return "主任务 $done / ${tasks.size}"+tasks.firstOrNull{it.state=="current"||it.state=="paused"}?.let{" · ${it.title}"}.orEmpty()
+        return "主任务 $done / ${tasks.size}"+tasks.firstOrNull{it.state=="current"||it.state=="paused"||it.state=="waiting"}?.let{" · ${it.title}"}.orEmpty()
     }
     fun showOverlay(frame:JSONObject?,now:Long):Boolean = frame!=null &&
         frame.optInt("schema")==1 && frame.optBoolean("foreground",frame.optBoolean("focused")) &&
@@ -71,15 +110,17 @@ internal object CruiseProgress {
     }
 
     fun uiSnapshot(source: JSONObject) = JSONObject().apply {
+        if(source.has(CruiseTeamRestoration.KEY))put("teamRestoreOnly",true)
         listOf("status", "label", "turns", "modulesUsed", "lunacyUsed", "plan", "planStep",
             "completedInStep", "policy", "battleOptions", "smartNext", "smartOnly", "mirrorFloor", "mirrorFloors", "mirrorProgressStale",
-            "syncOnly","catalogOnly","inventoryOnly","teamDuplicate","refillsUsed","boxesUsed","supplyBoxesUsed","supplyRefillsUsed","supplyLunacyUsed","id","earningsStart","earningsNow","earningsReceipts","earningsInterrupted",
+            "teamSyncOnly","teamRestoreOnly","smartBetweenBattles","syncOnly","catalogOnly","inventoryOnly","teamDuplicate","refillsUsed","boxesUsed","supplyBoxesUsed","supplyRefillsUsed","supplyLunacyUsed","id","earningsStart","earningsNow","earningsReceipts","earningsInterrupted",
             "mirrorEarnings","weeklyProjection","weeklyBonusesUsed","mirrorRoundsDone","latestStarlight","observationSpent","stepResults").forEach { key ->
             if (source.has(key)) put(key, source.get(key))
         }
     }
 
     fun notificationTitle(state: JSONObject): String {
+        if(navigatorWaiting(state))return "领航待命"
         val status = if (state.optString("status") == "paused") "巡航已暂停" else "巡航运行中"
         return location(state)?.let { "$status · 第 ${state.getInt("mirrorFloor") + 1} 层" } ?: status
     }

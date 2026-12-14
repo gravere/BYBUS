@@ -25,7 +25,7 @@ internal object PortableSkin {
     private val unit = Regex("1(?:0[1-9]|1[0-2])[0-9]{2}")
     private val frameName = Regex("[A-Za-z0-9_., -]{1,116}")
     private data class Sprite(val ref: Long, val name: String, val key: List<Long>, val atlas: Long,
-                              val w: Int, val h: Int, val x: Float, val y: Float, val ppu: Float)
+                              val w: Int, val h: Int, val x: Float, val y: Float, val ppu: Float, val texture: Long)
     private data class Region(val page: Long, val left: Int, val bottom: Int, val w: Int, val h: Int,
                               val dx: Int, val dy: Int, val rotation: Int, val tight: Boolean)
     private data class Pixels(val w: Int, val h: Int, val data: ByteArray)
@@ -52,9 +52,12 @@ internal object PortableSkin {
         val ppu=b.getFloat(f.getValue("m_PixelsToUnits").first)
         val x=b.getFloat(pivot);val y=b.getFloat(pivot+4)
         require(w in 32..2048 && h in 32..2048 &&
-            ppu in 1f..10000f && x in 0f..1f && y in 0f..1f)
+            ppu in 1f..10000f && x in -1f..2f && y in -1f..2f)
+        val texture=if (b.getFloat(rect)==0f && b.getFloat(rect+4)==0f)
+            f["m_RD"]?.takeIf{it.last-it.first>=11 && b.getInt(it.first)==0}?.let{b.local(it.first)}?:0L
+            else 0L
         return Sprite(id,name(obj),b.key(f.getValue("m_RenderDataKey").first),
-            b.local(f.getValue("m_SpriteAtlas").first),w,h,x,y,ppu)
+            b.local(f.getValue("m_SpriteAtlas").first),w,h,x,y,ppu,texture)
     }
     private fun Source.references(clip:ObjectInfo): List<Long> {
         require(clip.classId==CLIP && clip.size<=2*1024*1024)
@@ -85,7 +88,7 @@ internal object PortableSkin {
         }
     }
 
-    private fun Source.pixels(o:ObjectInfo):Pixels {
+    private fun Source.pixels(o:ObjectInfo,decoder:BlockDecoder):Pixels {
         require(o.classId==TEXTURE && o.size<=12*1024*1024)
         val (b,f)=fields(o)
         fun get(name:String)=b.getInt(f.getValue(name).first)
@@ -115,6 +118,12 @@ internal object PortableSkin {
                 rgb
             }
             10,12 -> UnityTexture.decodeDxt(bytes,w,h,1,format==12)
+            34,in 45..59 -> {
+                val block=if(format<48)4 else intArrayOf(4,5,6,8,10,12)[(format-48)%6]
+                val stride=if(format<47)8 else 16
+                require(bytes.size==((w+block-1)/block)*((h+block-1)/block)*stride)
+                decoder.decode(bytes,w,h,format).also{require(it.size==w*h*4)}
+            }
             else -> error("不支持的图集像素格式")
         }
         return Pixels(w,h,data)
@@ -254,13 +263,16 @@ internal object PortableSkin {
         require(n in 1..512 && span.last-span.first+1==4+n*12)
         return List(n){b.local(span.first+4+12*it)}
     }
-    private fun Source.motions(binding:Binding):Map<String,List<Long>> {
+    private fun Source.controller(binding:Binding):ObjectInfo {
         val obj=objects.getValue(binding.root)
         val animator=links(obj,"m_Component").mapNotNull { objects[it] }.single { it.classId==95 }
         val (b,f)=fields(animator)
         require(b.local(f.getValue("m_GameObject").first)==binding.root)
         val controller=objects.getValue(b.local(f.getValue("m_Controller").first))
         require(controller.classId==91)
+        return controller
+    }
+    private fun Source.motions(controller:ObjectInfo):Map<String,List<Long>> {
         return links(controller,"m_AnimationClips").distinct().mapNotNull { objects[it] }
             .filter { it.classId==CLIP }
             .groupBy { name(it).substringAfterLast('_').lowercase(java.util.Locale.ROOT) }
@@ -275,12 +287,18 @@ internal object PortableSkin {
         val before=base.bindings()
         if(before.isEmpty())return null
         val after=mod.bindings()
-        val path=before.keys.singleOrNull { it in after && before[it]!=after[it] } ?: return null
-        val stock=before.getValue(path)
-        val replacement=after.getValue(path)
-        val clips=mod.motions(replacement)
+        // Some exporters leave the prefab and Animator in place and redirect
+        // only the Animator's controller. Compare the two actual local routes.
+        val routes=before.mapNotNull { (path,stock)->
+            val replacement=after[path]?:return@mapNotNull null
+            val old=base.controller(stock)
+            val next=mod.controller(replacement)
+            if(stock==replacement && old.pathId==next.pathId)null else Triple(stock,old,next)
+        }
+        val (stock,old,next)=routes.singleOrNull()?:return null
+        val clips=mod.motions(next)
         val map=linkedMapOf<Long,MutableSet<Long>>()
-        for((action,source) in base.motions(stock)) {
+        for((action,source) in base.motions(old)) {
             // A stock sprite may be held or reused at several keyframes.
             // Runtime lookup is by sprite, so assign exactly one pose to it.
             val target=clips[action]?.distinct()?:continue
@@ -298,12 +316,9 @@ internal object PortableSkin {
     // Common desktop installers also patch shared particle hierarchies.
     // Classify only matched pairs whose other objects are byte-identical.
     // These cannot be bound to a single actor via a sprite override.
-    private fun reference(paths:List<String>, install:String):String? {
-        val original=install.replace(Regex("/Installation/",RegexOption.IGNORE_CASE),"/Uninstallation/")
-        return paths.singleOrNull { it.equals(original,true) && it!=install }
-    }
-    fun particleCompanion(root:Path, paths:List<String>, install:String):Boolean {
-        val rollback=reference(paths,install) ?: return false
+    fun particleCompanion(root:Path, entry:InstallerBundles.Entry):Boolean {
+        val rollback=entry.reference ?: return false
+        val install=entry.path
         RandomAccessFile(root.resolve(install).toFile(),"r").use { modFile ->
             RandomAccessFile(root.resolve(rollback).toFile(),"r").use { baseFile ->
                 val mod=Source(modFile)
@@ -329,13 +344,20 @@ internal object PortableSkin {
 
     /** A mismatched or missing reference never authorizes substituting a
      * desktop resource wholesale into an unrelated Android cache entry. */
-    fun read(root:Path, paths:List<String>, install:String): List<SkinPack.Part> {
-        val rollback=reference(paths,install) ?: return emptyList()
+    fun interface BlockDecoder {
+        fun decode(bytes:ByteArray,width:Int,height:Int,format:Int):ByteArray
+    }
+    fun read(root:Path, entry:InstallerBundles.Entry):List<SkinPack.Part> =
+        AndroidBlockTextures().use { read(root,entry,it) }
+
+    fun read(root:Path, entry:InstallerBundles.Entry, decoder:BlockDecoder): List<SkinPack.Part> {
+        val rollback=entry.reference ?: return emptyList()
+        val install=entry.path
         val output=mutableListOf<SkinPack.Part>()
         RandomAccessFile(root.resolve(install).toFile(),"r").use { modFile ->
             RandomAccessFile(root.resolve(rollback).toFile(),"r").use { baseFile ->
                 val mod=Source(modFile)
-                if(mod.table.platform !in setOf(5,19))return emptyList()
+                if(mod.table.platform !in setOf(5,13,19))return emptyList()
                 val base=Source(baseFile)
                 if (!base.table.little || !mod.table.little || mod.table.version!=22 ||
                     base.table.version!=mod.table.version || base.table.platform!=mod.table.platform) return emptyList()
@@ -348,8 +370,9 @@ internal object PortableSkin {
                     val stock=base.objects.getValue(o.pathId)
                     if (base.name(stock)!=name || mod.bytes(o).contentEquals(base.bytes(stock))) null else name to o
                 }
-                val redirected=if(changed.isEmpty())redirect(base,mod) else null
-                val id=redirected?.first ?: changed.map { it.first.substringBefore('_') }.distinct().singleOrNull() ?: return emptyList()
+                val redirected=runCatching{redirect(base,mod)}.getOrNull()
+                val id=(changed.map{it.first.substringBefore('_')} + listOfNotNull(redirected?.first))
+                    .distinct().singleOrNull() ?: return emptyList()
                 if (!unit.matches(id) || changed.map { it.first }.distinct().size!=changed.size ||
                     redirected==null && changed.none { it.first=="${id}_normal" || it.first=="${id}_gacksung" }) return emptyList()
                 var bytes=0L
@@ -361,17 +384,18 @@ internal object PortableSkin {
                     output+=SkinPack.Part(kind,key,tmp)
                 }
                 for((name,o) in changed) {
-                    val img=mod.pixels(o)
+                    val img=mod.pixels(o,decoder)
                     save(Kind.PORTRAIT,name,ModPortraitImage.png(img.data,0,img.w,img.h))
                 }
                 val styling=JSONObject()
                 val frames=collect(base,mod,id,redirected?.second.orEmpty())
                 for((page,group) in frames.entries.groupBy { it.value.region.page }) {
                     val objectInfo=mod.objects[page] ?: continue
-                    val texture=runCatching { mod.pixels(objectInfo) }.getOrNull() ?: continue
+                    val texture=runCatching { mod.pixels(objectInfo,decoder) }.getOrNull() ?: continue
                     for ((key,frame) in group) {
                         val target=frame.sprite
                         val original=frame.old
+                        if(target.atlas==0L && (texture.w!=target.w || texture.h!=target.h))continue
                         val pixels=runCatching {
                             texture.crop(target,frame.region).also { if(frame.region.tight) mod.clipMesh(target,it) }
                         }.getOrNull() ?: continue
@@ -409,11 +433,21 @@ internal object PortableSkin {
         for ((oldId,choices) in mapped.entries.take(768)) {
             val newId=choices.singleOrNull() ?: continue
             val old=runCatching { base.sprite(oldId) }.getOrNull() ?: continue
-            val stockAtlas=base.objects[old.atlas] ?: continue
-            if (stockAtlas.classId!=ATLAS || !base.name(stockAtlas).startsWith("${id}_") || !frameName.matches(old.name)) continue
+            if(!frameName.matches(old.name))continue
+            if(old.atlas!=0L) {
+                val stockAtlas=base.objects[old.atlas] ?: continue
+                if(stockAtlas.classId!=ATLAS||!base.name(stockAtlas).startsWith("${id}_"))continue
+            } else if(redirected.isEmpty()||base.objects[old.texture]?.classId!=TEXTURE)continue
             val replacement=runCatching { mod.sprite(newId) }.getOrNull() ?: continue
-            val page=atlases.getOrPut(replacement.atlas) { runCatching { mod.regions(replacement.atlas) }.getOrDefault(emptyMap()) }
-            val region=page[replacement.key] ?: continue
+            val region=if (replacement.atlas==0L) {
+                // Loose sprites use their own texture, not an atlas region. Require
+                // the entire canvas to match before accepting a local reference.
+                if(mod.objects[replacement.texture]?.classId!=TEXTURE)continue
+                Region(replacement.texture,0,0,replacement.w,replacement.h,0,0,0,false)
+            } else {
+                val page=atlases.getOrPut(replacement.atlas) { runCatching { mod.regions(replacement.atlas) }.getOrDefault(emptyMap()) }
+                page[replacement.key] ?: continue
+            }
             unique.getOrPut(old.name) { mutableListOf() }.add(Frame(old,replacement,region))
         }
         return unique.mapNotNull { (name,frames) ->

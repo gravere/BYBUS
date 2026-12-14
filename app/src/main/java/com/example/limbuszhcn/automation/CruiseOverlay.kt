@@ -67,9 +67,13 @@ internal class CruiseOverlay(private val context:Context) {
         if(root==null||layoutKey!=key) {layoutKey=key;create(collapsed,horizontal)}
         setVisible(true)
         val headline=if(collapsed) "巡航" else if(!active)"巡航待命" else if(state.optString("status")=="paused")"巡航已暂停"
+            else if(CruiseProgress.navigatorWaiting(state))"领航待命"
             else if(state.optBoolean("smartOnly"))"战斗领航"
             else CruiseProgress.location(state)?:CruisePlanRunner.progress(state)?:
                 if(state.optString("status")=="waiting")"准备进入游戏" else "巡航进行中"
+        val running=active&&state.optString("status") in setOf("running","recovering")
+        title?.scrollWhileRunning(running)
+        subtitle?.scrollWhileRunning(running)
         title?.setChangedText(headline)
         badge?.update(state)
         subtitle?.setChangedText(if(active)state.optString("label","准备中") else "选择配置，开始下一次任务")
@@ -97,10 +101,15 @@ internal class CruiseOverlay(private val context:Context) {
         runCatching{wm.updateViewLayout(view,p)}
     }
     private fun TextView.setChangedText(value:String){if(text.toString()!=value)text=value}
+    private fun TextView.scrollWhileRunning(running:Boolean) {
+        val mode=if(running)TextUtils.TruncateAt.MARQUEE else TextUtils.TruncateAt.END
+        if(ellipsize!=mode)ellipsize=mode
+        if(isSelected!=running)isSelected=running
+    }
     private fun text(value:String,size:Float=13f)=TextView(context).apply {
         text=value;textSize=size;setTextColor(ink);gravity=Gravity.CENTER_VERTICAL
-        maxLines=1;ellipsize=TextUtils.TruncateAt.MARQUEE;marqueeRepeatLimit=-1
-        setHorizontallyScrolling(true);isSelected=true;includeFontPadding=false
+        maxLines=1;ellipsize=TextUtils.TruncateAt.END;marqueeRepeatLimit=-1
+        setHorizontallyScrolling(true);isSelected=false;includeFontPadding=false
     }
     private fun button(action:String,description:String,click:()->Unit)=CruiseOverlayButton(context,action,description,click).apply {
         layoutParams=LinearLayout.LayoutParams(dp(48),dp(48))
@@ -263,10 +272,10 @@ internal class CruiseOverlay(private val context:Context) {
         detailKey=key;list.removeAllViews()
         rows.forEach {item->
             val row=LinearLayout(context).apply {orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(4),dp(8),dp(8),dp(8))}
-            row.addView(CruiseTaskMark(context,item.state),LinearLayout.LayoutParams(dp(32),dp(32)))
+            row.addView(CruiseTaskMark(context,item.icon),LinearLayout.LayoutParams(dp(32),dp(32)))
             val words=LinearLayout(context).apply {orientation=LinearLayout.VERTICAL;setPadding(dp(8),0,0,0)}
-            words.addView(text(item.title,13f).apply{typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)})
-            words.addView(text(item.detail,11f).apply{setTextColor(0xFF66756B.toInt());setPadding(0,dp(4),0,0)})
+            words.addView(text(item.title,13f).apply{scrollWhileRunning(item.state=="current");typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)})
+            words.addView(text(item.detail,11f).apply{scrollWhileRunning(item.state=="current");setTextColor(0xFF66756B.toInt());setPadding(0,dp(4),0,0)})
             row.addView(words,LinearLayout.LayoutParams(0,-2,1f));list.addView(row,LinearLayout.LayoutParams(-1,dp(56)))
         }
     }

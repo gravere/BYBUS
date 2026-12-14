@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.mods
 
+import com.example.limbuszhcn.container.GameImportRequest
+import com.example.limbuszhcn.container.LocalContainerRuntime
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -305,6 +307,111 @@ class ModPipelineTest {
     }
     private fun json(text:String)=text.toByteArray()
     private fun store()=ModStore(temporary.newFolder().toPath().resolve("mods"))
+    @Test fun localDocumentImportAndRetryDoNotRequireContainerOrPublishSelection() {
+        val s = store()
+        val archive = zip(
+            "./" to byteArrayOf(),
+            "./Wrapped/BYBUS-MOD.JSON" to json("""{"schema":1,"assets":[{"kind":"TEXT","target":"jp/JP_UI.json","file":"./Localize\\jp\\JP_UI.json"}]}"""),
+            "./Wrapped/Localize/JP/jp_ui.json" to json("""{"dataList":[{"id":1,"content":"替换"}]}""")
+        )
+        fun pick() = s.import(archive.inputStream(), "Mod.zip")
+        val first = pick()
+        val activation = ModActivation(s)
+        assertFalse(first.duplicate)
+        assertFalse(first.item.enabled)
+        val retry = pick()
+        assertTrue(retry.duplicate)
+        assertEquals(first.item.id, retry.item.id)
+        assertEquals(1, activation.prepareLocal(retry.item) { error("no game service") }.files)
+        assertFalse(Files.exists(s.root.resolve("active.json")))
+        s.changeSelection({ s.select(first.item.id, true) }) { activation.prepareLocal { error("no game service") } }
+        val active = Files.readAllBytes(s.root.resolve("active.json"))
+        val same = pick()
+        assertTrue(same.duplicate)
+        assertTrue(same.item.enabled)
+        assertEquals(1, s.list().size)
+        assertArrayEquals(active, Files.readAllBytes(s.root.resolve("active.json")))
+        assertTrue(ModRuntime.open(s.root)!!.translate("JP_UI","""{"dataList":[{"id":1,"content":"old"}]}""")!!.contains("替换"))
+    }
+
+    @Test fun zipAliasesCannotEscapeManifestOrOverwriteFiles() {
+        val s = store()
+        val bytes = json("""{"dataList":[]}""")
+        val target = "Localize/jp/JP_UI.json"
+        fun reject(vararg files: Pair<String,ByteArray>) {
+            assertThrows(IllegalArgumentException::class.java) { s.import(zip(*files).inputStream(), "Mod.zip") }
+            assertTrue(s.list().isEmpty())
+        }
+        reject("./../outside" to bytes)
+        reject(".\\..\\outside" to bytes)
+        reject(".//absolute" to bytes)
+        reject("C:\\absolute" to bytes)
+        reject("./$target" to bytes, target to bytes)
+        reject(target.uppercase() to bytes, target to bytes)
+        val manifest = json("""{"schema":1,"assets":[{"kind":"TEXT","target":"jp/JP_UI.json","file":"$target"}]}""")
+        reject("sub/bybus-mod.json" to manifest, target to bytes)
+        reject("sub/bybus-mod.json" to manifest, "sub/other/JP_UI.json" to bytes)
+        reject("sub/bybus-mod.json" to manifest, "sub/BYBUS-MOD.JSON" to manifest, "sub/$target" to bytes)
+        assertFalse(Files.exists(s.root.parent.resolve("outside")))
+    }
+
+    @Test fun assetCheckCanFailAndRetryAfterWorkspaceImportWithoutChangingLiveSelection() {
+        val s = store()
+        val activation = ModActivation(s)
+        val text = s.import(zip("Localize/jp/JP_UI.json" to json("""{"dataList":[]}""")).inputStream(), "base.zip").item
+        s.select(text.id, true)
+        activation.prepareLocal { error("local text") }
+        val pointer = s.root.resolve("active.json")
+        val active = Files.readAllBytes(pointer)
+        val manifest = json("""{"schema":1,"assets":[{"kind":"OBJECT","target":"0123456789abcdef0123456789abcdef/1.2","file":"one"}]}""")
+        val patch = s.import(zip("bybus-mod.json" to manifest, "one" to byteArrayOf(1,2,3)).inputStream(), "patch.zip").item
+        val missing = assertThrows(ModActivation.Blocked::class.java) {
+            activation.prepareLocal(patch) { error("no installed game") }
+        }
+        assertEquals(ModActivation.Category.MISSING_GAME_RESOURCE, missing.category)
+        assertFalse(s.list().single { it.id == patch.id }.enabled)
+        assertArrayEquals(active, Files.readAllBytes(pointer))
+        val workspace = LocalContainerRuntime(s.root.resolveSibling("container-workspace"))
+        val source = temporary.newFile("base.apk").toPath().also { Files.write(it, byteArrayOf(1)) }
+        workspace.importGame(GameImportRequest(listOf(source.toString()), 509, "installed"))
+        val noTarget = assertThrows(ModActivation.Blocked::class.java) {
+            activation.prepareLocal(patch) { emptyMap() }
+        }
+        assertEquals(ModActivation.Category.UNVERIFIED_TARGET, noTarget.category)
+        assertThrows(IllegalStateException::class.java) {
+            s.changeSelection({ s.select(patch.id, true) }) {
+                activation.prepareLocal { error("resource provider unavailable") }
+            }
+        }
+        assertEquals(listOf(text.id), s.list().filter { it.enabled }.map { it.id })
+        assertArrayEquals(active, Files.readAllBytes(pointer))
+        val local = activation.prepareLocal { error("text only") }
+        assertEquals(activation.prepare(emptyMap(),"509").generation, local.generation)
+    }
+
+    @Test fun preflightResolvesEnabledDependenciesWithoutActivatingTheCandidate() {
+        val s = store()
+        val base = s.import(zip("Localize/jp/JP_base.json" to json("""{"dataList":[]}""")).inputStream(), "base.zip").item
+        val manifest = json("""{"schema":1,"dependencies":["${base.id}"],"assets":[{"kind":"TEXT","target":"jp/JP_UI.json","file":"text.json"}]}""")
+        val dependent = s.import(zip("bybus-mod.json" to manifest,"text.json" to json("""{"dataList":[]}""")).inputStream(), "extra.zip").item
+        val activation = ModActivation(s)
+        val blocked = assertThrows(ModActivation.Blocked::class.java) {
+            activation.prepareLocal(dependent) { error("text only") }
+        }
+        assertEquals(ModActivation.Category.MISSING_DEPENDENCY, blocked.category)
+        assertTrue(blocked.message!!.contains(base.name))
+        assertNull(ModAiCompatibility.issueFor(blocked.category))
+        s.select(base.id, true)
+        activation.prepareLocal { error("text only") }
+        val pointer = s.root.resolve("active.json")
+        val published = Files.readAllBytes(pointer)
+        assertEquals(1, activation.prepareLocal(dependent) { error("text only") }.files)
+        assertArrayEquals(published, Files.readAllBytes(pointer))
+        assertFalse(s.list().single { it.id == dependent.id }.enabled)
+        s.select(dependent.id, true)
+        assertEquals(2, activation.prepareLocal { error("text only") }.packages)
+    }
+
     @Test fun importsTextWithExactLocaleAndContentDeduplication() {
         val s=store();val bytes=zip("Localize/jp/JP_UI.json" to json("{\"dataList\":[{\"id\":1,\"content\":\"自定义\"}]}"))
         val first=s.import(ByteArrayInputStream(bytes),"A.zip");val second=s.import(ByteArrayInputStream(bytes),"另一个文件名.zip")
@@ -544,6 +651,45 @@ class ModPipelineTest {
         assertEquals(255,converted[24].toInt()and 255)
         assertThrows(IllegalArgumentException::class.java){UnityTypeTree(listOf(node("bad",65)),strings.toByteArray())}
     }
+    @Test fun readsSparseUnityStreamLargerThanHalfAGigabyteWithoutWholeFileAllocation() {
+        val cab = serialized()
+        val engine = "6000.0.37f1"
+        val id = "CAB-sparse"
+        val stub = UnityArchive.write(UnityArchive.Bundle(8, "5.x.x", engine, listOf(
+            UnityArchive.Entry(id,4,cab), UnityArchive.Entry("$id.resS",0,byteArrayOf(0))
+        )))
+        val header = ByteBuffer.wrap(stub)
+        val sizeField = 8 + 4 + 6 + engine.length + 1
+        val info = (sizeField + 20 + 15) / 16 * 16
+        val body = stub.size - cab.size - 1
+        fun archive(streamBytes: Int): java.nio.file.Path {
+            val total = cab.size + streamBytes
+            header.putLong(sizeField, body.toLong()+total)
+            header.putInt(info+20,total).putInt(info+24,total)
+            header.putLong(info+34+21+id.length+8, streamBytes.toLong())
+            val path = temporary.root.toPath().resolve("sparse-$total")
+            java.nio.channels.FileChannel.open(path, java.nio.file.StandardOpenOption.CREATE_NEW,
+                java.nio.file.StandardOpenOption.SPARSE,java.nio.file.StandardOpenOption.WRITE).use { out ->
+                val data=ByteBuffer.wrap(stub)
+                while (data.hasRemaining()) out.write(data)
+                out.write(ByteBuffer.wrap(byteArrayOf(99)), body.toLong()+total-1)
+            }
+            return path
+        }
+        val n = 600 * 1024 * 1024
+        val path = archive(n)
+        UnityArchive.checkFile(path)
+        assertEquals(n.toLong()+cab.size, UnityArchive.expandedSize(path))
+        java.io.RandomAccessFile(path.toFile(),"r").use {
+            val source = UnityArchive.Source(it)
+            assertEquals("original text",String(source.bytes(source.objects.getValue(1L))))
+            assertArrayEquals(byteArrayOf(0,99),source.texture("$id.resS",n-2L,2))
+            assertThrows(IllegalArgumentException::class.java) { source.texture("$id.resS",n-1L,2) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { UnityArchive.checkFile(archive(1024*1024*1024)) }
+        assertTrue(UnityArchive.rewriteByteBudget() <= 64L*1024*1024)
+    }
+
     private fun serialized():ByteArray {
         val meta=ByteArrayOutputStream()
         fun n(value:Long,size:Int=4){val b=ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);if(size==8)b.putLong(value)else b.putInt(value.toInt());meta.write(b.array())}

@@ -157,6 +157,81 @@ class SmartBattleTest {
         assertTrue(s.getString("smartEvidence").contains("confirmed=1"))
         assertFalse(SmartBattle.next(s,frame(b,8),1700).handled)
     }
+    @Test fun focusedRyoshuKeepsPortraitGuardAndTargetsOnFreshFrameBeforeStarting() {
+        val r=row(10415).put("targetAction",52)
+        val battle=board(r,row(10716,2).put("targetAction",53)).put("focused",true)
+        val s=state(auto.copy(rules=auto.rules.filter{it.family==SmartFamily.Spider}))
+        fun step(gen:Long,now:Long)=CruiseBattle.next(s,frame(battle,gen),now)?.control?.id
+        assertEquals(101,step(5,1000))
+        r.put("selectedDefense",true).put("equipped",true).put("picked",201).put("targetAction",0)
+        battle.put("selectedAll",false)
+        assertNull(step(6,1300))
+        battle.put("defenseTargets",JSONArray().put(JSONObject().put("action",52).put("control",402)))
+        assertEquals(402,step(7,1500))
+        assertEquals(52,s.getJSONObject("smartInput").getInt("target"))
+        assertNull(step(7,1810))
+        r.put("targetAction",52)
+        battle.put("selectedAll",true).put("endEnabled",true)
+        assertEquals(500,step(8,1990))
+        assertEquals(1,s.getJSONObject("smartHand").getInt("confirmed"))
+    }
+
+    @Test fun focusedGuardSurvivesMissingSlotAndUsesLiveIncomingWhenOriginalVanished() {
+        val r=row(10415).put("targetAction",55).put("threats",JSONArray().put(JSONObject().put("action",52)))
+        val b=board(r).put("focused",true)
+        val s=state()
+        assertEquals(101,SmartBattle.next(s,frame(b),1000).action?.control?.id)
+        b.put("selectedAll",false).put("defenseSlots",JSONArray())
+        assertNull(SmartBattle.next(s,frame(b,6),1300).action)
+        r.put("equipped",true).put("picked",0).put("targetAction",0)
+        b.put("defenseSlots",JSONArray().put(r))
+        assertEquals(201,SmartBattle.next(s,frame(b,7),1480).action?.control?.id)
+        b.put("defenseTargets",JSONArray().put(JSONObject().put("action",52).put("control",402)))
+        assertEquals(402,SmartBattle.next(s,frame(b,8),1810).action?.control?.id)
+        r.put("selectedDefense",true).put("targetAction",52)
+        assertFalse(SmartBattle.next(s,frame(b.put("selectedAll",true),9),2110).handled)
+    }
+
+    @Test fun noFocusedResetWhenNoLiveTargetOrAnUnconfirmedTap() {
+        for(visible in listOf(true,false)) {
+            val r=row(10415).put("targetAction",52)
+            val b=board(r).put("focused",true)
+            val s=state()
+            assertEquals(101,SmartBattle.next(s,frame(b),1000).action?.control?.id)
+            b.put("selectedAll",false)
+            r.put("selectedDefense",true).put("equipped",true).put("targetAction",0)
+            if(visible)b.put("defenseTargets",JSONArray().put(JSONObject().put("action",52).put("control",402)))
+            val target=SmartBattle.next(s,frame(b,6),1400).action?.control?.id
+            assertEquals(if(visible)402 else null,target)
+            for(gen in 7L..10L)assertNull(SmartBattle.next(s,frame(b,gen),gen*500).action)
+            assertFalse(s.has("smartInput"))
+        }
+    }
+
+    @Test fun focusedGuardDoesNotResetWhenAnotherAttackLosesItsLink() {
+        val r=row(10415).put("targetAction",52)
+        val tail=row(10716,2).put("targetAction",53)
+        val b=board(r,tail).put("focused",true)
+        val s=state(auto.copy(rules=auto.rules.filter{it.family==SmartFamily.Spider}))
+        fun step(gen:Long):Int? {
+            val f=frame(b,gen)
+            val controls=f.controls+CruiseControl(21,"hand/21", emptyList(),90.0,90.0,role="battle_smart_skill")
+            return SmartBattle.next(s,CruiseFrame(12,gen,3000,1600,720,controls,"battle",f.raw),gen*400).action?.control?.id
+        }
+        assertEquals(101,step(5))
+        b.put("selectedAll",false)
+        r.put("selectedDefense",true).put("equipped",true)
+        tail.put("picked",0).put("targetAction",0)
+        assertEquals(21,step(6))
+        b.put("defenseTargets",JSONArray().put(JSONObject().put("action",53).put("control",402)))
+        assertEquals(402,step(7))
+        assertEquals(2,s.getJSONObject("smartInput").getInt("action"))
+        tail.put("picked",21).put("targetAction",53)
+        b.put("selectedAll",true)
+        assertNull(step(8))
+        assertEquals(1,s.getJSONObject("smartHand").getInt("confirmed"))
+    }
+
     @Test fun focusedTargetAndStaleReceipt() {
         val b=board(row(10415)).put("focused",true).put("defenseTargets",JSONArray()
             .put(JSONObject().put("action",52).put("control",402).put("hp",42)))

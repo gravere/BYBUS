@@ -4,6 +4,10 @@ import org.json.JSONObject
 
 internal object CruiseTeamApply {
     private const val POPUP="LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup"
+    fun activeEditor(f:CruiseFrame):JSONObject? {
+        if(!f.raw.optBoolean("teamCodeEditor"))return null
+        return CruisePlanRunner.data(f,POPUP).singleOrNull()?.takeIf{it.optBoolean("pasting")}
+    }
     private fun team(s:JSONObject)=s.optJSONObject("teamSnapshot")
     private fun code(s:JSONObject)=team(s)?.optString("team_code").orEmpty()
     private fun expected(s:JSONObject)=(FormationCode.read(code(s)) as? FormationRead.Known)?.formation
@@ -36,10 +40,10 @@ internal object CruiseTeamApply {
             member.egos.none{it>0}||egos!=null&&member.egos.filter{it>0}.all{wanted->(0 until egos.length()).any{egos.optInt(it)==wanted}}
         }
     }
-    fun next(s:JSONObject,f:CruiseFrame,m:JSONObject,now:Long):CruiseBattle.Action? {
-        val wanted=team(s)?:return CruisePlanRunner.stop(s,"请结束任务并选择队伍后再开始")
+    fun next(s:JSONObject,f:CruiseFrame,m:JSONObject,now:Long,transfer:JSONObject?=null):CruiseBattle.Action? {
+        val wanted=transfer?:team(s)?:return CruisePlanRunner.stop(s,"请结束任务并选择队伍后再开始")
         if(lockedMirror(f))return CruisePlanRunner.stop(s,"镜像迷宫已锁定队伍，当前人格或 E.G.O 与所选配置不符")
-        val code=code(s)
+        val code=wanted.optString("team_code")
         val key="${f.pid}:${m.optInt("instance")}:${wanted.optString("profileId")}:$code"
         val waiting=s.optJSONObject("teamApplyWait")
         if(waiting!=null && waiting.optString("key")==key) {

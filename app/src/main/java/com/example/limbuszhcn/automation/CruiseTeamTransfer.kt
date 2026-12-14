@@ -109,11 +109,9 @@ internal object CruiseTeamTransfer {
         }
         if(!same) {
             if(namePopup!=null)return CruisePlanRunner.stop(s,"请关闭名称窗口后继续导入")
-            val shadow=JSONObject(s.toString()).put("teamSnapshot",wanted)
-            val action=CruiseTeamApply.next(shadow,f,panel,now)
-            listOf("teamApplyWait","teamCodeInput","appliedTeamCode","verifiedGameSlot","planNavigation","label","status","jobSceneSince").forEach {k->
-                if(shadow.has(k))s.put(k,shadow.get(k)) else s.remove(k)
-            }
+            // Keep the original itinerary frozen, but retain all wait/receipt state
+            // on the transaction that actually dispatched the input.
+            val action=CruiseTeamApply.next(s,f,panel,now,transfer=wanted)
             tx.put("at",now)
             return action
         }

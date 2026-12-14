@@ -137,6 +137,14 @@ class ModsActivity : ComponentActivity() {
             val showMusic = pager.currentPage == 1
             val musicGridState = rememberLazyGridState()
             val gridState = rememberLazyGridState()
+            var showImportResult by remember { mutableStateOf(false) }
+            // Scroll when the keyed receipt is in the grid, not before the import.
+            LaunchedEffect(busy, showImportResult, diagnosis) {
+                if (!busy && (showImportResult || diagnosis != null)) {
+                    gridState.scrollToItem(0)
+                    showImportResult = false
+                }
+            }
             val exportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
                 val id=exporting;exporting=null
                 if(uri!=null&&id!=null)work("正在导出 Mod") {store.export(id,requireNotNull(contentResolver.openOutputStream(uri)));"Mod 已导出"}
@@ -144,17 +152,22 @@ class ModsActivity : ComponentActivity() {
             val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
                 if(picked.isNotEmpty()) {
                     diagnosis=null;expanded=null;category=if(category==ModCategory.Fonts)ModCategory.Fonts else ModCategory.All
-                    scope.launch {gridState.scrollToItem(0)}
+                    showImportResult = true
                     val uris=picked.distinct()
                     work("正在导入 Mod") {
                         var added=0;var duplicates=0;val failed=mutableListOf<String>()
                         for((i,uri) in uris.withIndex())try {
                             withContext(Dispatchers.Main){message="正在检查 ${i+1} / ${uris.size}"}
-                            require(uri.scheme=="content")
-                            val name = contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { c ->
-                                if(c.moveToFirst()) c.getString(0) else null
-                            } ?: "Mod.zip"
-                            val imported = store.import(requireNotNull(contentResolver.openInputStream(uri)), name) { source, output ->
+                            require(uri.scheme=="content") { "请通过系统文件选择器导入 Mod" }
+                            // A document provider can allow streaming without a display name.
+                            val name = try {
+                                contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { c ->
+                                    if(c.moveToFirst() && c.columnCount > 0) c.getString(0) else null
+                                }
+                            } catch (e: CancellationException) { throw e }
+                              catch (_: Exception) { null }
+                            val input = requireNotNull(contentResolver.openInputStream(uri)) { "无法读取所选文件，请先下载到本机再导入" }
+                            val imported = store.import(input, name?.takeIf { it.isNotBlank() } ?: "Mod.zip") { source, output ->
                                 try {
                                     MusicWavConverter.convert(source.toFile(), output.toFile())
                                 } catch (e: CancellationException) {
@@ -167,17 +180,31 @@ class ModsActivity : ComponentActivity() {
                                     throw IllegalArgumentException("事件音频解码失败。请检查音频文件和剩余空间。", e)
                                 }
                             }
+                            PersistentDiagnosticLog.info("LimbusMods", "stage=save result=ok duplicate=${imported.duplicate} enabled=${imported.item.enabled} kinds=${imported.item.kinds.joinToString { it.name }}")
                             if(uris.size==1 || i==0)withContext(Dispatchers.Main) {
                                 category=if(imported.item.font!=null)ModCategory.Fonts else ModCategory.All
                                 if(imported.item.font!=null)expanded=imported.item.id
+                                if (uris.size == 1 && !imported.item.enabled && imported.item.font == null) {
+                                    message = "已保存，正在检查兼容性"
+                                    refresh()
+                                }
                             }
                             if(imported.duplicate)duplicates++ else added++
-                            if(uris.size==1){
-                                if(imported.duplicate)return@work "已在库中 · ${imported.item.name}"
-                                return@work checkCandidate(imported.item)
-                            }
+                            if(uris.size==1) return@work checkCandidate(imported.item, imported.duplicate)
                         } catch(e:CancellationException){throw e}
-                        catch(e:Exception){if(uris.size==1)throw e else failed.add(e.message.orEmpty().take(100))}
+                        catch(e:Exception) {
+                            val (reason, detail) = when (e) {
+                                is SecurityException -> "permission" to "无法访问文件，请重新选择本地文件"
+                                is java.util.zip.ZipException -> "zip" to "ZIP 目录无法读取，请检查压缩包是否完整"
+                                is java.io.IOException -> "io" to "文件读写失败，请确认文件已下载且存储空间充足"
+                                is org.json.JSONException -> "json" to "Mod 清单或 JSON 数据格式有误，请检查必填字段"
+                                is IllegalArgumentException -> "validation" to (e.message ?: "无法识别所选文件，请检查 Mod 格式")
+                                else -> "other" to "导入未完成，请检查文件格式或重新选择文件"
+                            }
+                            PersistentDiagnosticLog.info("LimbusMods", "stage=save result=failed reason=$reason")
+                            if(uris.size==1) throw IllegalArgumentException(detail, e)
+                            failed.add(detail.take(100))
+                        }
                         listOfNotNull("新增 $added 个",if(duplicates>0)"已跳过 $duplicates 个重复项" else null,
                             if(failed.isNotEmpty())"${failed.size} 个失败 · ${failed.first()}" else null).joinToString("  ·  ")
                     }
@@ -257,7 +284,7 @@ class ModsActivity : ComponentActivity() {
                                                 Text("兼容性检查未通过",style=MaterialTheme.typography.titleSmall,color=C.Error)
                                                 Text(issue.message,style=MaterialTheme.typography.bodyMedium)
                                                 Text(if(issue.aiIssue!=null) "Mod 未启用。可重新检测，或请 AI 分析兼容方案。"
-                                                     else "未能确认目标资源，Mod 保持停用。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
+                                                     else "原文件已保留，可在处理后重新检测。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
                                                 FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                                     TextButton(enabled=!busy,onClick={packages.find{it.id==issue.packageId}?.let { p ->
                                                         diagnosis=null; work("重新检查 Mod 兼容性") {checkCandidate(p)}
@@ -315,6 +342,7 @@ class ModsActivity : ComponentActivity() {
                                                         if(on)withContext(Dispatchers.Main){diagnosis=Compatibility(p.id,e.category,e.message.orEmpty())}
                                                         throw e
                                                     }
+                                                    withContext(Dispatchers.Main) { if(diagnosis?.packageId == p.id) diagnosis = null }
                                                     if(on) p.portraitHint ?: "已选用「${p.name}」，运行中会自动同步"
                                                     else "已停用「${p.name}」，运行中会自动同步"
                                                 }},
@@ -361,28 +389,32 @@ class ModsActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun checkCandidate(p: ModStore.Package): String {
-        if(p.font!=null)return "已导入「${p.name}」，可分别选择标题和正文"
-        val status=runtime.status()
-        if ((status.importedVersionCode ?: 0L) <= 0L && p.assets.any { it.kind!=ModStore.Kind.TEXT }) {
-            withContext(Dispatchers.Main) { diagnosis=Compatibility(p.id,ModActivation.Category.MISSING_GAME_RESOURCE,"请先导入当前游戏版本和资源，再重试。") }
-            return "已导入「${p.name}」，未启用。"
+    private suspend fun checkCandidate(p: ModStore.Package, duplicate: Boolean = false): String {
+        val saved = if (duplicate) "已在库中" else "已导入"
+        if (p.enabled) return "「${p.name}」已启用，保留当前设置"
+        if (p.font != null) return "$saved「${p.name}」，可分别选择标题和正文"
+        val result = try {
+            ModActivation(store).prepareLocal(p) { runtime.storage().resourceMigrationRoots() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val blocked = e as? ModActivation.Blocked
+            val kind = blocked?.category ?: ModActivation.Category.INCOMPATIBLE_DATA
+            val reason = blocked?.message ?: "本机未能完成资源检查，原文件和当前选择已保留。"
+            PersistentDiagnosticLog.info("LimbusMods", "stage=check result=blocked category=$kind")
+            withContext(Dispatchers.Main) { diagnosis = Compatibility(p.id, kind, reason) }
+            return "$saved「${p.name}」，未启用。可重新检测。"
         }
-        val result=try {
-            ModActivation(store).prepareCandidate(p,if(p.assets.all { it.kind==ModStore.Kind.TEXT }) emptyMap() else runtime.storage().resourceMigrationRoots(),status.importedVersionCode.toString())
-        } catch (e:CancellationException) {throw e}
-          catch (e:Exception) {
-            val kind=(e as? ModActivation.Blocked)?.category ?: ModActivation.Category.INCOMPATIBLE_DATA
-            val reason=(e as? ModActivation.Blocked)?.message ?: "本地兼容转换没有通过校验；原 Mod 与游戏资源未修改。"
-            withContext(Dispatchers.Main) { diagnosis=Compatibility(p.id,kind,reason) }
-            return "已导入「${p.name}」，未启用。"
-        }
-        withContext(Dispatchers.Main) { diagnosis=null }
-        return "「${p.name}」的 ${result.files} 项资源已通过本机准备，尚未启用。"
+        PersistentDiagnosticLog.info("LimbusMods", "stage=check result=ready files=${result.files}")
+        withContext(Dispatchers.Main) { diagnosis = null }
+        return "$saved「${p.name}」，${result.files} 项资源检查通过。请在列表中启用。"
     }
+
     private fun apply() {
         check(ExtensionGate.MODS.enabled(filesDir.toPath())) { "请先启用 Mod" }
-        val status=runtime.status(); ModActivation(store).prepare(runtime.storage().resourceMigrationRoots(),status.importedVersionCode.toString()) }
+        ModActivation(store).prepareLocal { runtime.storage().resourceMigrationRoots() }
+    }
+
     private fun reorder(id:String,delta:Int) = work("正在调整优先级") {store.changeSelection({store.move(id,delta)},::apply);"优先级已更新，运行中会自动同步"}
     private var refreshId=0
     private fun refresh() {

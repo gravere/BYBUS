@@ -631,6 +631,7 @@ int main() {
             assert((c->writes == std::vector<int>{Wrap, Wrap}));
             c->rect.height = 0;
         }
+        c->fitted = false; // no vertical fitter on this fixed rectangle
         c->values[Wrap] = 1; c->values[AutoSize] = 0; c->writes.clear();
         prepare_card_title_soft_wrap(c, &prepared_title);
         c->values[AutoSize] = 1; c->values[Overflow] = 5;
@@ -676,6 +677,38 @@ int main() {
             auto value = codec.from_bytes(other);
             assert(apply_tmp_component_layout_markup(c, &value) == &value);
         }
+    }
+    // Same translated identity in the lineup and in the scroll/picker.
+    // The game can send a mixture of hard breaks and presenter-inserted ones.
+    const std::string card_name = "脑叶公司E.G.O::\n庄严哀悼";
+    g_package_line_breaks["脑叶公司E.G.O::庄严哀悼"] = card_name;
+    for (auto *c : {&title, &upper}) {
+        auto fragmented = codec.from_bytes("脑叶公司\nE.G.O::\n庄严哀悼");
+        auto *restored = static_cast<std::u16string *>(apply_tmp_component_layout_markup(c,&fragmented));
+        assert(codec.to_bytes(*restored) == card_name);
+        assert(apply_tmp_component_layout_markup(c,restored) == restored);
+        auto distinct=codec.from_bytes("其他组织\nE.G.O::\n庄严哀悼");
+        assert(apply_tmp_component_layout_markup(c,&distinct) == &distinct);
+        c->fitted = c->fitter = true;
+        c->values[FitterEnabled] = c->values[FitY] = 1;
+        c->values[FitX] = c->values[AutoSize] = 0;
+        c->values[Size] = 30; c->glyph_em=8;
+        c->rect={192,0}; c->values[Wrap]=1;
+        c->writes.clear();
+        prepare_card_title_soft_wrap(c,restored);
+        assert(c->values[Size]>22.2 && c->values[Size]<=22.5 && c->values[Wrap]==0);
+        c->rect.height=80;
+        float fitted=c->values[Size]; c->writes.clear();
+        apply_translated_tmp_style(c,restored,c->tmp);
+        assert(c->values[Size]==fitted && c->writes.empty());
+        c->glyph_em=2;
+        auto shorter=codec.from_bytes("短名");
+        prepare_card_title_soft_wrap(c,&shorter);
+        assert(c->values[Size]==30);
+        c->values[FitX]=1;c->glyph_em=8;c->writes.clear();
+        prepare_card_title_soft_wrap(c,restored);
+        assert(c->values[Wrap]==1 && c->values[Size]==30);
+        c->fitted=c->fitter=false;c->values[AutoSize]=1;
     }
     title.name="ordinary";title.card_owner=nullptr;apply(title,"中文正文");assert(title.values[Spacing]==4);
     assert(apply_tmp_component_layout_markup(&title,&collapsed)==&collapsed);

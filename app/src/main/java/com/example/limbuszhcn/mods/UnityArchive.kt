@@ -18,8 +18,10 @@ import org.tukaani.xz.LZMAInputStream
  */
 internal object UnityArchive {
     const val MAX_BYTES = 64 * 1024 * 1024
-    // Only for block-by-block import inspection. This does not authorize heap rewriting or game activation.
-    private const val MAX_INSPECT_BYTES = 512L * 1024 * 1024
+    // Logical address space on disk, not an allocation allowance. A .resS stream
+    // can be much larger than its serialized object table or a rendering frame.
+    private const val MAX_STREAM_BYTES = ModStore.MAX_PACKAGE
+    private const val MAX_INFLATED_WORK = 1536L * 1024 * 1024
     fun rewriteByteBudget(): Long = minOf(MAX_BYTES.toLong(), Runtime.getRuntime().maxMemory()/6)
     data class Entry(val name: String, val flags: Int, val bytes: ByteArray)
     data class Bundle(val version: Int, val player: String, val engine: String, val entries: List<Entry>)
@@ -62,8 +64,18 @@ internal object UnityArchive {
         var bodyStart = r.pos.toLong() + if (tail) 0 else packedInfo
         if (flags and 0x200 != 0) bodyStart = (bodyStart + 15) and -16L
         info.skip(16)
-        val blocks = List(info.count(65536)) { Block(info.count(totalLimit.toInt()), info.count(totalLimit.toInt()), info.short()) }
-        val total = blocks.sumOf { it.size.toLong() }; require(total in 1..totalLimit) { "UnityFS 展开体积超过此步骤允许的上限" }
+        val blocks = List(info.count(65536)) {
+            val block = Block(info.count(Int.MAX_VALUE), info.count(Int.MAX_VALUE), info.short())
+            require(block.size > 0 && block.packed > 0 && (block.flags and 63 != 0 || block.size == block.packed)) {
+                "UnityFS 数据块长度无效"
+            }
+            block
+        }
+        val total = blocks.sumOf { it.size.toLong() }
+        require(total in 1..totalLimit) {
+            val operation = if (totalLimit == MAX_STREAM_BYTES) "分块读取" else "整包转换"
+            "UnityFS 展开后约 ${(total+1048575)/1048576} MiB，${operation}上限为 ${totalLimit/1048576} MiB"
+        }
         val dataEnd = if (tail) infoAt else length
         require(bodyStart <= dataEnd && blocks.sumOf { it.packed.toLong() } <= dataEnd - bodyStart)
         val nodes = List(info.count(16384)) { Node(info.long(), info.long(), info.int(), info.cstr()) }
@@ -86,7 +98,7 @@ internal object UnityArchive {
     fun checkFile(path: Path) {
         RandomAccessFile(path.toFile(), "r").use { file ->
             fun read(at: Long, count: Int): ByteArray = ByteArray(count).also { file.seek(at); file.readFully(it) }
-            val layout = layout(file.length(), ::read, MAX_INSPECT_BYTES)
+            val layout = layout(file.length(), ::read, MAX_STREAM_BYTES)
             val blockBudget = minOf(MAX_BYTES.toLong(), Runtime.getRuntime().maxMemory()/8)
             var pos = layout.bodyStart
             for (block in layout.blocks) {
@@ -105,7 +117,7 @@ internal object UnityArchive {
     /** Canonical hash of logical entries, independent of cache compression and block placement. */
     fun entryContentDigest(path: Path): String = RandomAccessFile(path.toFile(), "r").use { file ->
         fun range(at: Long, count: Int) = ByteArray(count).also { file.seek(at); file.readFully(it) }
-        val archive = layout(file.length(), ::range, MAX_INSPECT_BYTES)
+        val archive = layout(file.length(), ::range, MAX_STREAM_BYTES)
         val digest = java.security.MessageDigest.getInstance("SHA-256")
         val starts = LongArray(archive.blocks.size + 1)
         val packed = LongArray(archive.blocks.size + 1)
@@ -164,7 +176,7 @@ internal object UnityArchive {
         private fun read(at: Long, n: Int) = ByteArray(n).also { file.seek(at);file.readFully(it) }
         // Virtual address space only. Only requested bounded chunks will be
         // decoded, never an allocation the size of the entire desktop pack.
-        private val archive = layout(file.length(), ::read, 1024L*1024*1024)
+        private val archive = layout(file.length(), ::read, MAX_STREAM_BYTES)
         private val node = archive.nodes.single { !it.name.endsWith(".resS",true) && !it.name.endsWith(".resource",true) }
         private val offsets = LongArray(archive.blocks.size + 1)
         private val encoded = LongArray(archive.blocks.size + 1)
@@ -220,16 +232,23 @@ internal object UnityArchive {
                 val pos=node.offset+start+done
                 val i=offsets.binarySearch(pos).let { if(it>=0) it else -it-2 }
                 val b=archive.blocks[i]
-                if(cached!=i) {
-                    require(b.size<=16*1024*1024 && b.packed<=16*1024*1024)
-                    expanded += b.size
-                    require(expanded<=MAX_INSPECT_BYTES*3)
-                    block = unpack(read(encoded[i],b.packed),b.size,b.flags)
-                    cached=i
-                }
                 val offset=(pos-offsets[i]).toInt()
                 val n=minOf(count-done,b.size-offset)
-                block.copyInto(out,done,offset,offset+n)
+                if (b.flags and 63 == 0) {
+                    // Raw blocks can occupy almost the entire file. Seek straight
+                    // to the requested bytes instead of materializing the block.
+                    file.seek(encoded[i]+offset)
+                    file.readFully(out,done,n)
+                } else {
+                    if(cached!=i) {
+                        require(b.size<=16*1024*1024 && b.packed<=16*1024*1024)
+                        expanded += b.size
+                        require(expanded<=MAX_INFLATED_WORK)
+                        block = unpack(read(encoded[i],b.packed),b.size,b.flags)
+                        cached=i
+                    }
+                    block.copyInto(out,done,offset,offset+n)
+                }
                 done+=n
             }
             return out
@@ -244,7 +263,7 @@ internal object UnityArchive {
 
     fun expandedSize(path: Path): Long = RandomAccessFile(path.toFile(), "r").use { file ->
         fun read(at: Long, count: Int) = ByteArray(count).also { file.seek(at); file.readFully(it) }
-        layout(file.length(), ::read, MAX_INSPECT_BYTES).total
+        layout(file.length(), ::read, MAX_STREAM_BYTES).total
     }
 
     fun read(bytes: ByteArray): Bundle {
@@ -411,7 +430,7 @@ internal object UnityArchive {
     fun patchFile(original: Path, output: Path, patches: List<Patch>, portrait: ((ModPortraitImage.Image)->Unit)? = null): Boolean {
         RandomAccessFile(original.toFile(), "r").use { file ->
             fun read(at: Long, size: Int): ByteArray = ByteArray(size).also { file.seek(at); file.readFully(it) }
-            val source = layout(file.length(), ::read, ModStore.MAX_FILE)
+            val source = layout(file.length(), ::read, MAX_STREAM_BYTES)
             val oldBudget = minOf(MAX_BYTES.toLong(), Runtime.getRuntime().maxMemory()/6)
             if (source.total <= oldBudget && file.length() <= oldBudget) {
                 val bundle = read(Files.readAllBytes(original))
@@ -469,7 +488,7 @@ internal object UnityArchive {
             val updated = serialized.patch(patches,portrait=portrait.takeUnless { restart })
             val sizes = source.nodes.map { if (it == selected) updated.size.toLong() else it.length }
             val total = sizes.sum()
-            require(total in 1..ModStore.MAX_FILE)
+            require(total in 1..MAX_STREAM_BYTES)
             val info = ByteArrayOutputStream()
             val m = DataOutputStream(info)
             m.write(ByteArray(16))

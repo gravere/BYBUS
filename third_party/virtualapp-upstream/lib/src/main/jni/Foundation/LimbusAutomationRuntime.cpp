@@ -4,6 +4,7 @@
 #include "LimbusShopSkillTier.h"
 #include "LimbusCodeIntegrityCompat.h"
 #include "LimbusManagedState.h"
+#include "LimbusSkinMetrics.h"
 #include "LimbusCaptureBudget.h"
 #include "LimbusCruiseOutputs.h"
 #include <time.h>

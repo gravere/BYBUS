@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.limbuszhcn.automation.CruiseLaunch
 import com.example.limbuszhcn.container.AndroidContainerRuntimeFactory
 import com.example.limbuszhcn.container.AndroidInstalledGameImporter
 import com.example.limbuszhcn.container.ContainerPatchInstaller
@@ -123,14 +124,21 @@ class MainActivity : ComponentActivity() {
             }
             val resumed = rememberLifecycleAtLeast(lifecycle, androidx.lifecycle.Lifecycle.State.RESUMED)
             androidx.compose.runtime.LaunchedEffect(resumed.value, state.busy, cruiseLaunchRevision) {
-                if(resumed.value && !state.busy && withContext(Dispatchers.IO) {
-                    com.example.limbuszhcn.automation.CruiseLaunch.claim(this@MainActivity,intent)
-                }) {
-                    cruiseHomeRequest=intent.getStringExtra(com.example.limbuszhcn.automation.CruiseLaunch.REQUEST)
-                        ?:intent.getStringExtra(com.example.limbuszhcn.automation.CruiseLaunch.TASK)
-                    // Let the home consume its one-shot sheet reset before launch changes state.
-                    androidx.compose.runtime.withFrameNanos { }
+                if(!resumed.value || state.busy)return@LaunchedEffect
+                val incoming=intent
+                val entry=withContext(Dispatchers.IO) {
+                    CruiseLaunch.pending(this@MainActivity,incoming)
+                }?:return@LaunchedEffect
+                if(intent!==incoming)return@LaunchedEffect
+                cruiseHomeRequest=entry.token
+                // Dismiss sheets first. A pause, new intent or busy transition before
+                // the next frame leaves the original request eligible for delivery.
+                androidx.compose.runtime.withFrameNanos { }
+                if(intent!==incoming||!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)||
+                    model.state.busy)return@LaunchedEffect
+                CruiseLaunch.dispatch(this@MainActivity,entry) {
                     model.launch()
+                    model.state.busy
                 }
             }
             val visible = rememberLifecycleAtLeast(lifecycle, androidx.lifecycle.Lifecycle.State.STARTED)

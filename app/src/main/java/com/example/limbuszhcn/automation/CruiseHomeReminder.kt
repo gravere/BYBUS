@@ -61,11 +61,11 @@ import org.json.JSONObject
     details: () -> Unit, openGame: () -> Unit) {
     val paused = task.optString("status") == "paused"
     val tasks = CruiseProgress.tasks(task)
-    val current = tasks.firstOrNull { it.state in setOf("current", "paused") }
+    val current = tasks.firstOrNull { it.state in setOf("current", "paused", "waiting", "finished") }
     val completed = tasks.count { it.state == "done" }
     val chevronColor = C.Muted
     BybusDialog(onDismissRequest = dismiss,
-        title = { Text(if (paused) "巡航已暂停" else "巡航正在进行") },
+        title = { Text(if (paused) "巡航已暂停" else if(CruiseProgress.navigatorWaiting(task)) "领航待命" else "巡航正在进行") },
         text = {
             Surface(onClick = details, shape = RoundedCornerShape(18.dp), color = C.AccentSoft,
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = "查看任务" }) {
@@ -74,7 +74,7 @@ import org.json.JSONObject
                         CruiseGlyph(if (paused) CruiseIcon.Pause else CruiseIcon.Compass, modifier = Modifier.size(24.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(current?.title ?: "当前任务", style = MaterialTheme.typography.titleSmall)
-                            Text(CruiseProgress.location(task) ?: "已完成 $completed / ${tasks.size} 项",
+                            Text(if(CruiseProgress.navigatorWaiting(task)) task.optString("label") else CruiseProgress.location(task) ?: "已完成 $completed / ${tasks.size} 项",
                                 color = C.Muted, style = MaterialTheme.typography.bodySmall)
                         }
                         Canvas(Modifier.size(12.dp, 20.dp)) {

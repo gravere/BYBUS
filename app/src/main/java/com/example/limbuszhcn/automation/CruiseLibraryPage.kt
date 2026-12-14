@@ -86,7 +86,25 @@ import androidx.compose.ui.text.style.TextAlign
     val rows=result?.teams.orEmpty()
     val hasNext=result?.hasNext==true
     var handledRefresh by remember {mutableIntStateOf(0)}
-    val scope=rememberCoroutineScope()
+    var importing by remember(query){mutableStateOf<CommunityTeam?>(null)}
+    var failed by remember(query){mutableStateOf<Pair<String,String>?>(null)}
+    val deliver by rememberUpdatedState(onImport)
+    LaunchedEffect(importing,editable) {
+        val team=importing?:return@LaunchedEffect
+        if(!editable){importing=null;return@LaunchedEffect}
+        try {
+            val result=withContext(Dispatchers.IO){catalog.import(team)}
+            deliver(result)
+        } catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){
+            val hint=when(e) {
+                is java.io.IOException->"队伍详情加载失败，请检查网络后重试"
+                is IllegalArgumentException,is IllegalStateException->e.message?.takeIf{it.any{c->c in '\u4e00'..'\u9fff'}}
+                else->null
+            }
+            failed=team.id to (hint?:"队伍数据暂时无法识别，请刷新后重试")
+        } finally {importing=null}
+    }
     fun details(url:String){context.startActivity(Intent(context,CommunityTeamsActivity::class.java).putExtra("url",url))}
     LaunchedEffect(tab,query,refresh) {
         if(tab=="发现队伍") {
@@ -163,11 +181,20 @@ import androidx.compose.ui.text.style.TextAlign
                             CommunityTeamArt(team)
                             Text(team.title,Modifier.fillMaxWidth().clickable{details(team.source)},style=MaterialTheme.typography.titleSmall)
                             Text("${team.author} · ${team.likes} 赞 · ${team.comments} 条讨论",style=MaterialTheme.typography.bodySmall,color=C.Muted)
-                            CruiseActionPair({m->FilledTonalButton({if(!loading)scope.launch {
-                                loading=true;message=null
-                                runCatching {withContext(Dispatchers.IO){catalog.import(team)}}.onSuccess{onImport(it)}.onFailure{message=it.message}
-                                loading=false
-                            }},m,enabled=editable&&!loading&&team.importable){Text("导入并选用")}},
+                            val reading=importing?.id==team.id
+                            val error=failed?.takeIf{it.first==team.id}?.second
+                            if(error!=null)Text(error,style=MaterialTheme.typography.bodyMedium,color=C.Error)
+                            CruiseActionPair({m->FilledTonalButton({
+                                if(editable && importing==null){failed=null;importing=team}
+                            },m,enabled=editable&&importing==null&&team.importable){
+                                Text(when {
+                                    !team.importable->"暂无可用人格"
+                                    !editable->"暂不可导入"
+                                    reading->"正在读取…"
+                                    error!=null->"重试导入"
+                                    else->"导入并选用"
+                                })
+                            }},
                                 {m->TextButton({details(team.source)},m){Text("查看详情")}})
                         }
                 }

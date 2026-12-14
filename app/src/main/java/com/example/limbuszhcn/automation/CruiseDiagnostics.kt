@@ -117,7 +117,7 @@ internal object CruiseDiagnostics {
             "selectedCount wantedCount maximum cost remaining quotedBalance inventoryBalance availableBalance tableCost",
             "fresh canObserve starlightReadable costReadable remainingReadable"))
         out.put("observationTransaction",select(task?.optJSONObject("observationTx"),"pid at cost before ledgerBefore","acquired","phase"))
-        out.put("entryCheck",select(task?.optJSONObject("expectedBattleEntry"),"at retryAt retries","delivered",""))
+        out.put("entryCheck",select(task?.optJSONObject("expectedBattleEntry"),"at retryAt retries freeStage","delivered recheck",""))
         out.put("formation",select(task?.optJSONObject("formationCheck"),"maximum activeMaximum selected dataSelected displaySelected blocked visible wanted","","dailyKind"))
         out.put("existingExploration",select(task?.optJSONObject("existingMirrorTx"),"pid at sentAt modulesBefore","hard","mode phase"))
         out.put("existingExplorationChecked",task?.optBoolean("existingMirrorChecked")==true)

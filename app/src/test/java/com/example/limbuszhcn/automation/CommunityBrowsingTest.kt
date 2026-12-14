@@ -19,11 +19,70 @@ class CommunityBrowsingTest {
         assertEquals(12,(team.activeIdentities+team.reserveIdentities).distinct().size)
     }
     @Test fun absentOrInvalidDeploymentDoesNotInventActiveMembers() {
-        for(order in listOf(JSONArray(),JSONArray(listOf(1,1,3)),JSONArray(listOf(0,13)),JSONArray(listOf(1,2)))) {
+        for(order in listOf(JSONArray(),JSONArray(listOf(1,1,3)),JSONArray(listOf(0,13)))) {
             val team=NativeTeamCatalog.parse(JSONArray().put(row().put("deployment_order",order))).single()
             assertTrue(team.activeIdentities.isEmpty());assertTrue(team.importable)
         }
     }
+    private fun detail(order:List<Int>)=row().put("deployment_order",JSONArray(order))
+        .put("ego_ids",JSONArray((1..12).map{i->listOf(20001+i*100,null,null,null,null)}))
+
+    private fun verifyImport(data:JSONObject) {
+        val team=NativeTeamCatalog.parse(JSONArray().put(data)).single()
+        val result=NativeTeamCatalog(File(".")).buildImport(team,data)
+        val read=FormationCode.read(result.data.getString("team_code")) as FormationRead.Known
+        val actual=read.formation.active.sortedBy{it.order}.map{it.identity}
+        assertTrue(actual.isNotEmpty())
+        if(team.deploymentOrder.isEmpty()) {
+            assertTrue(result.warnings.isNotEmpty())
+            assertEquals(team.identities.filter{it>0}.take(7),actual)
+        } else {
+            assertEquals(team.activeIdentities,actual)
+            assertTrue(result.warnings.isEmpty())
+        }
+        read.formation.members.forEach { member->
+            assertEquals(data.getJSONArray("identity_ids").optInt(member.sinner-1),member.identity)
+            val egos=data.getJSONArray("ego_ids").getJSONArray(member.sinner-1)
+            assertEquals(List(5){egos.optInt(it)},member.egos)
+        }
+    }
+    @Test fun explicitSmallTeamsAreNotPaddedToCapacity() {
+        for(order in listOf(listOf(4),listOf(9,1),listOf(7,3,9,11,2,1),emptyList())) {
+            val data=detail(order)
+            assertEquals(order.size,NativeTeamCatalog.parse(JSONArray().put(data)).single().activeIdentities.size)
+            verifyImport(data)
+        }
+        for(order in listOf(listOf(3,3),listOf(0),listOf(14))) {
+            val data=detail(order)
+            val team=NativeTeamCatalog.parse(JSONArray().put(data)).single()
+            assertThrows(IllegalArgumentException::class.java){NativeTeamCatalog(File(".")).buildImport(team,data)}
+        }
+    }
+
+    @Test fun byteCountedProseCannotConsumeOrImpersonateFollowingBuild() {
+        val data=detail(listOf(11,3))
+        val id=data.getString("id")
+        val prose="多行简介🌱\n6:"+detail(listOf(1)).toString()+"\nEnd"
+        val head="12:T"+prose.toByteArray().size.toString(16)+","+prose
+        fun script(line:String)="<script>self.__next_f.push("+JSONArray(listOf(1,line))+")</script>"
+        val html=script(head.take(14))+script(head.drop(14)+"6:[\"$\","+data+"]\n")
+        verifyImport(NativeTeamCatalog.publicObject(html,id).also{
+            assertEquals(11,it.getJSONArray("deployment_order").getInt(0))
+        })
+        assertThrows(IllegalStateException::class.java){NativeTeamCatalog.publicObject(script(head),id)}
+    }
+
+    @Test fun verifyPublicSnapshotsWhenPresent() {
+        val dir=System.getenv("BYBUS_PUBLIC_TEAMS")?.let(::File)
+        org.junit.Assume.assumeTrue(dir?.isDirectory==true)
+        val snapshots=requireNotNull(dir).listFiles{file->file.extension=="html"}.orEmpty()
+        assertTrue(snapshots.isNotEmpty())
+        snapshots.forEach { file->
+            val id=file.resolveSibling(file.nameWithoutExtension+".id").readText().trim()
+            verifyImport(NativeTeamCatalog.publicObject(file.readText(),id))
+        }
+    }
+
     @Test fun sharedCachePreservesOrderAndSeparatesSearchPagesWithoutPrivateFields() {
         val root=Files.createTempDirectory("community-cache").toFile()
         try {

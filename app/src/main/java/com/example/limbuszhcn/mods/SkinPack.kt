@@ -67,6 +67,7 @@ internal object SkinPack {
                         Kind.PORTRAIT -> if(short.startsWith("${id}_")&&ModPortraitImage.validName.matches(short))short else continue
                         Kind.LOCALE,Kind.SHARED -> if(name.substringBefore('/') in (if(kind==Kind.LOCALE)tables else sharedTables))"$id/$name" else continue
                         Kind.VOICE -> if(id in short && stem.matches(short))"$id/$short" else continue
+                        Kind.FRAME -> if(motionFile.matches(name))"$id/$name" else continue
                         else -> if(stem.matches(name))"$id/$name" else continue
                     }
                     parts+=Part(kind,keyName,root.resolve(file))

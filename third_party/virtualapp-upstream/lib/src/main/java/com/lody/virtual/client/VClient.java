@@ -60,6 +60,7 @@ import com.lody.virtual.client.ipc.VirtualStorageManager;
 import com.lody.virtual.client.service.ServiceManager;
 import com.lody.virtual.client.stub.StubManifest;
 import com.lody.virtual.helper.compat.BuildCompat;
+import com.lody.virtual.helper.compat.ClipboardMethodCompat;
 import com.lody.virtual.helper.compat.NativeLibraryHelperCompat;
 import com.lody.virtual.helper.compat.StorageManagerCompat;
 import com.lody.virtual.helper.compat.StrictModeCompat;
@@ -837,6 +838,7 @@ public final class VClient extends IVClient.Stub {
             @Override
             public void onActivityResumed(Activity activity) {
                 logGameLifecycle(activity, "resume");
+                ClipboardMethodCompat.resumed(activity);
                 if (LIMBUS_PACKAGE_NAME.equals(activity.getPackageName())) NativeEngine.refreshLimbusAutomation();
                 if (NativeEngine.isLimbusAutomationEnabled()) com.lody.virtual.client.automation.LimbusAutomationGuest.resumed(activity);
                 // Limbus 是面向普通玩家的游戏，不应继承上游企业容器的防截屏策略。
@@ -862,6 +864,7 @@ public final class VClient extends IVClient.Stub {
             @Override
             public void onActivityPaused(Activity activity) {
                 if (NativeEngine.isLimbusAutomationEnabled()) com.lody.virtual.client.automation.LimbusAutomationGuest.paused(activity);
+                ClipboardMethodCompat.paused(activity);
                 logGameLifecycle(activity, "pause");
             }
             @Override

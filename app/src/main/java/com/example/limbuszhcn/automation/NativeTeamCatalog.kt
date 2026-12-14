@@ -37,22 +37,30 @@ internal class NativeTeamCatalog(private val cache:File) {
     }
     fun import(team:CommunityTeam):AalcImportResult {
         require(UUID.matches(team.id))
-        val value=publicObject(fetch("/builds/${team.id}"),team.id)
+        return buildImport(team,publicObject(fetch("/builds/${team.id}"),team.id))
+    }
+
+    internal fun buildImport(team:CommunityTeam,value:JSONObject):AalcImportResult {
+        require(UUID.matches(team.id)&&value.optString("id")==team.id){"队伍详情与所选队伍不一致"}
         require(value.optBoolean("is_published",true)) {"这支队伍已不再公开"}
         val identities=value.getJSONArray("identity_ids");val egos=value.getJSONArray("ego_ids")
         require(identities.length()==12 && egos.length()==12) {"社区队伍数据不完整，未导入"}
-        val order=value.getJSONArray("deployment_order").let{a->(0 until a.length()).map(a::getInt)}
-        require(order.size in 1..12 && order.distinct().size==order.size && order.all{it in 1..12})
-        val count=value.getInt("active_sinners").also{require(it in 1..order.size)}
+        val requested=requireNotNull(deployment(value)){"队伍的出战顺序有重复或超出范围"}
+        val capacity=value.optInt("active_sinners")
+        require(capacity in 1..12){"社区队伍的出战人数无法识别"}
+        val order=requested.ifEmpty { (1..12).filter { identities.optInt(it-1)>0 } }
+        require(order.isNotEmpty()){"这支队伍还没有可用的人格"}
+        val count=minOf(order.size,capacity)
+        val warnings=if(requested.isEmpty())listOf("作者未指定出战顺序，暂按罪人编号选取前 ${count} 人，可在导入后调整。") else emptyList()
         val members=(1..12).map {i->
-            val equipped=egos.getJSONArray(i-1);require(equipped.length()==5)
+            val equipped=egos.getJSONArray(i-1);require(equipped.length()==5){"社区队伍的 E.G.O 栏位不完整"}
             FormationMember(i,identities.optInt(i-1,0),order.take(count).indexOf(i).let{if(it<0)0 else it+1},
                 (0..4).map{equipped.optInt(it,0)})
         }
         require(members.filter{it.order>0}.all{it.identity>0}){"社区队伍的参战人格不完整"}
         val code=FormationCode.write(Formation("bitset-553",members))
         return AalcImportResult(AalcImportKind.TeamCode,JSONObject().put("team_code",code).put("use_team_code",true)
-            .put("remark_name",team.title).put("source_url",team.source),emptyList(),1)
+            .put("remark_name",team.title).put("source_url",team.source),warnings,1)
     }
     private fun fetch(path:String):String {
         val c=URL("https://limbus.eldritchtools.com$path").openConnection() as HttpURLConnection
@@ -80,6 +88,40 @@ internal class NativeTeamCatalog(private val cache:File) {
             return (JSONTokener(text.substring(match.range.last+1)).nextValue() as? JSONArray)
                 ?.also{require(it.length()<=200)}?:error("社区队伍格式无法识别")
         }
+        // React Flight's T records are byte-counted, can contain newlines and
+        // can end directly before a JSON record. Never parse a team out of prose.
+        private fun payloads(text:String)=sequence {
+            val data=text.toByteArray(Charsets.UTF_8)
+            var pos=0
+            while(pos<data.size) {
+                val start=pos
+                while(pos<data.size && data[pos].toInt().toChar().digitToIntOrNull(16)!=null)pos++
+                if(pos>start && pos<data.size && data[pos].toInt()==':'.code) {
+                    pos++
+                    if(pos<data.size && data[pos].toInt()=='T'.code) {
+                        val header=++pos
+                        while(pos<data.size && data[pos].toInt().toChar().digitToIntOrNull(16)!=null)pos++
+                        if(pos>=data.size||pos-header !in 1..8||data[pos].toInt()!=','.code)break
+                        val len=String(data,header,pos-header,Charsets.US_ASCII).toIntOrNull(16)?:break
+                        pos++
+                        if(len>data.size-pos)break
+                        pos+=len
+                        continue
+                    }
+                }
+                val from=pos
+                while(pos<data.size && data[pos].toInt()!='\n'.code)pos++
+                if(from<pos && (data[from].toInt()=='['.code || data[from].toInt()=='{'.code))
+                    yield(String(data,from,pos-from,Charsets.UTF_8))
+                pos++
+            }
+        }
+        private fun deployment(row:JSONObject):List<Int>? {
+            val source=row.optJSONArray("deployment_order")?:return null
+            if(source.length()>12)return null
+            val order=(0 until source.length()).map{source.optInt(it)}
+            return order.takeIf{it.distinct().size==it.size && it.all{n->n in 1..12}}
+        }
         internal fun publicObject(html:String,id:String):JSONObject {
             require(UUID.matches(id));var visited=0
             fun find(v:Any?,depth:Int):JSONObject? {
@@ -90,8 +132,8 @@ internal class NativeTeamCatalog(private val cache:File) {
                 }else if(v is JSONArray)for(i in 0 until v.length())find(v.opt(i),depth+1)?.let{return it}
                 return null
             }
-            for(line in flight(html).lineSequence()) {
-                val payload=line.substringAfter(':',"");if(!payload.startsWith('[')&&!payload.startsWith('{'))continue
+            for(payload in payloads(flight(html))) {
+                if(!payload.contains("ego_ids"))continue
                 val objectValue=runCatching{JSONTokener(payload).nextValue()}.getOrNull()?:continue
                 find(objectValue,0)?.let{return it}
             }
@@ -105,10 +147,11 @@ internal class NativeTeamCatalog(private val cache:File) {
                 val members=(0..11).map{j->ids.optInt(j,0).also{require(it==0||it/100==101+j)}}
                 val k=o.optJSONArray("keyword_ids")?:JSONArray();require(k.length()<=30)
                 val systems=(0 until k.length()).mapNotNull{keywordIds[k.optInt(it)]}.distinct()
-                val deployment=o.optJSONArray("deployment_order")?:JSONArray()
-                val order=(0 until minOf(deployment.length(),13)).map{deployment.optInt(it)}
-                    .takeIf{it.size<=12&&it.distinct().size==it.size&&it.all{n->n in 1..12}}?:emptyList()
-                val count=o.optInt("active_sinners").takeIf{it in 1..order.size&&order.take(it).all{n->members[n-1]>0}}?:0
+                val order=deployment(o).orEmpty()
+                // active_sinners is a limit. Solo and underfilled teams often
+                // publish a shorter explicit order even when the limit is seven.
+                val count=o.optInt("active_sinners").takeIf{it in 1..12}?.coerceAtMost(order.size)
+                    ?.takeIf{order.take(it).all{n->members[n-1]>0}}?:0
                 CommunityTeam(id,o.optString("title").trim().take(160).ifBlank{"未命名队伍"},
                     o.optString("username","社区作者").take(60),o.optInt("like_count").coerceAtLeast(0),o.optInt("comment_count").coerceAtLeast(0),
                     systems,members,o.optString("title").take(160),order,count)

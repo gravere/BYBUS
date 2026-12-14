@@ -202,12 +202,19 @@ class CruiseService : Service() {
             }
         } else when (if(teamChangeBlocked)"team_changed" else state.optString("status")) {
             "waiting" -> if (frame != null && executable(frame) && CruiseTeamRestoration.ready(state,frame) &&
-                (if(state.optBoolean("smartOnly")) frame.raw.optJSONObject("battle")?.optBoolean("active")==true
+                (if(state.optBoolean("smartOnly")) SmartBattle.canStart(frame)
                     else CruisePopups.present(frame) || CruiseLogin.present(frame) || if(state.optBoolean("inventoryOnly")||state.optBoolean("syncOnly")||state.optBoolean("catalogOnly")||state.optBoolean("teamSyncOnly")||state.optBoolean("prepareTeams")||CruisePlanRunner.hasPlan(state))CruisePlanRunner.ready(frame)
                     else CruiseBattle.readyToBegin(frame, state.optString("policy", "winrate")))) {
                 state.remove("smartAbsent")
+                state.remove("smartBetweenBattles")
                 state.put("status", "running").put("checkpoint", frame.checkpoint())
-                    .put("label", if(CruisePlanRunner.hasPlan(state))"准备执行任务" else "等待进入战斗")
+                    .put("label",when {
+                        state.has(CruiseTeamRestoration.KEY)->"正在核对目标编队"
+                        state.optBoolean("teamSyncOnly")->"正在同步游戏队伍"
+                        state.optBoolean("smartOnly")->"正在读取当前战斗"
+                        CruisePlanRunner.hasPlan(state)->"准备执行任务"
+                        else->"等待进入战斗"
+                    })
             } else if (!state.optBoolean("smartOnly") && System.currentTimeMillis() - state.optLong("waitingAt",state.optLong("startedAt")) > 300_000) {
                 state.put("status", "paused").put("label", "未进入游戏，任务已暂停")
             }
@@ -393,7 +400,7 @@ class CruiseService : Service() {
     }
 
     private fun recover(state: JSONObject, frame: CruiseFrame) {
-        if (!CruisePlanRunner.hasPlan(state) && CruiseBattle.finishedAtMap(state, frame)) return
+        if (CruiseBattle.finishedSingle(state,frame))return
         val routes = data.read("routes.json")?.optJSONArray("edges") ?: JSONArray()
         CruiseResume.next(state, frame, SystemClock.elapsedRealtime(), routes)?.let {
             send(state, frame, it.control, it.purpose, it.dragY, it.dragX,it.holdMs)
@@ -481,7 +488,7 @@ class CruiseService : Service() {
 
     companion object {
         private fun executable(frame:CruiseFrame)=frame.raw.optBoolean("focused")||frame.raw.optBoolean("privateDisplay")||
-            frame.raw.optBoolean("teamCodeEditor")&&CruisePlanRunner.data(frame,"LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup").singleOrNull()?.optBoolean("pasting")==true
+            CruiseTeamApply.activeEditor(frame)!=null
         private val lock = Any()
         private const val ID = 4112
         private const val CHANNEL = "bybus_cruise"

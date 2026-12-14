@@ -50,4 +50,68 @@ class CruiseBenchEntryTest {
         assertNull(tick(50000));assertNull(tick(52000))
         assertEquals(2,tx.getInt("retries"))
     }
+
+    private fun sent():JSONObject {
+        assertNotNull(CruiseMirrorEntry.begin(s,frame(500),panel,start,500))
+        return s.getJSONObject("expectedBattleEntry").put("delivered",true)
+    }
+
+    @Test fun newPanelMustStabilizeAndReuseOnlyItsCurrentButton() {
+        val tx=sent()
+        fun fresh(at:Long)=frame(at).copy(controls=listOf(start.copy(id=61)))
+        panel.put("instance",85).put("start",61)
+        assertNull(CruiseMirrorEntry.retry(s,fresh(11000),tx,11000))
+        panel.put("instance",86)
+        assertNull(CruiseMirrorEntry.retry(s,fresh(12000),tx,12000))
+        assertEquals(61,CruiseMirrorEntry.retry(s,fresh(13000),tx,13000)?.control?.id)
+        assertEquals(1,tx.getInt("retries"))
+    }
+
+    @Test fun blockedPartyReturnsToSelectionWithoutAddingAnUnrequestedReserve() {
+        val tx=sent()
+        people.forEachIndexed { i,p ->
+            p.put("blocked",i !in setOf(3,4,11)).put("selected",i==3).put("order",if(i==3)1 else 0)
+        }
+        panel.put("dataSelectedCount",1).put("selectedCount",1)
+        fun current(at:Long)=frame(at).copy(controls=listOf(start,start.copy(id=5),start.copy(id=12)))
+        assertNull(CruiseMirrorEntry.retry(s,current(11000),tx,11000))
+        assertTrue(s.has("expectedBattleEntry"))
+        assertNull(CruiseMirrorEntry.retry(s,current(12000),tx,12000))
+        assertFalse(s.has("expectedBattleEntry"))
+        assertEquals(5,CruiseFormation.select(s,current(13000),panel,13000)?.control?.id)
+        people[4].put("order",2).put("selected",true)
+        panel.put("dataSelectedCount",2).put("selectedCount",2)
+        assertTrue(CruiseFormation.ready(s,current(14000),panel))
+        assertNotNull(CruiseMirrorEntry.begin(s,current(14000),panel,start,14000))
+        assertEquals(1,s.getJSONObject("expectedBattleEntry").getInt("retries"))
+    }
+
+    @Test fun explicitContinueAfterTimeoutDoesNotReplayEntryOrExpireImmediately() {
+        val tx=sent().put("retries",2)
+        s.put("status","paused")
+        assertTrue(CruiseResume.begin(s,frame(150000),null,150000))
+        assertEquals(150000L,tx.getLong("at"))
+        s.put("status","running")
+        assertNull(CruiseMirrorEntry.retry(s,frame(151500),tx,151500))
+        assertEquals(51,CruiseMirrorEntry.retry(s,frame(152500),tx,152500)?.control?.id)
+    }
+
+    @Test fun alteredStageOrCostAndTransitionsNeverReleaseTheEntryGuard() {
+        val tx=sent()
+        fun reject(f:CruiseFrame) {
+            CruiseMirrorEntry.resume(s,f,11500)
+            assertEquals(500L,tx.getLong("at"))
+            assertNull(CruiseMirrorEntry.retry(s,f,tx,12000))
+            assertNull(CruiseMirrorEntry.retry(s,f.copy(generation=14000),tx,14000))
+            assertTrue(s.has("expectedBattleEntry"))
+        }
+        panel.put("stage",1010);reject(frame(11100))
+        panel.put("stage",1001).put("cost",1);reject(frame(11100))
+        panel.remove("cost");reject(frame(11100))
+        panel.put("cost",0).put("dailyKind","thread");reject(frame(11100))
+        panel.remove("dailyKind")
+        reject(frame(11100).also{it.raw.put("displayTransition",true)})
+        reject(frame(11100).copy(pid=9))
+        s.put("pending",JSONObject());reject(frame(11100))
+    }
 }

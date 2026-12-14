@@ -149,13 +149,29 @@ class CruiseTeamChangesTest {
                 .put("formationId",6).put("instance",5).put("battle",false).put("deckCode",11))
             if(code!=null)models.put(JSONObject().put("type","LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup")
                 .put("pasting",editing).put("paste",12).put("input",13).put("confirm",14).put("code",code))
-            f.raw.put("teamCodeEditor",editing)
-            return f.copy(controls=(11..14).map{CruiseControl(it,"UI/$it",emptyList(),150.0,175.0)})
+            // Unity's EditText dialog owns focus while the code is being pasted.
+            f.raw.put("teamCodeEditor",editing).put("focused",!editing)
+            return f.copy(controls=(11..14).map{CruiseControl(it,"UI/$it",emptyList(),150.0,175.0,
+                if(it==13)"formation_code_input" else "")})
         }
         fun step(f:CruiseFrame)=CruiseTeamRestoration.next(s,f,f.elapsed,lib)
         assertEquals(11,step(screen(8200))?.control?.id)
         assertEquals("plan_team_paste",step(screen(9600,""))?.purpose)
-        assertEquals("plan_team_input",step(screen(10900,"",true))?.purpose)
+        val editor=screen(10900,"",true)
+        assertFalse(CruiseTeamRestoration.ready(s,editor.copy(pid=editor.pid+1)))
+        assertFalse(CruiseTeamRestoration.ready(s,editor.copy(controls=editor.controls.map{it.copy(role="")})))
+        for(key in listOf("privateDisplay","displayTransition","truncated","touchActive"))
+            assertFalse(CruiseTeamRestoration.ready(s,screen(10900,"",true).also{it.raw.put(key,true)}))
+        assertFalse(CruiseTeamRestoration.ready(s,screen(10900,"",true).also{
+            it.raw.getJSONArray("models").getJSONObject(1).put("formationId",4)
+        }))
+        val original=s.getJSONObject("transferTeamSnapshot")
+        s.put("transferTeamSnapshot",JSONObject().put("team_code",CruiseTestTeams.code(3)))
+        assertFalse(CruiseTeamRestoration.ready(s,editor))
+        s.put("transferTeamSnapshot",original)
+        assertEquals("plan_team_input",step(editor)?.purpose)
+        assertNull(step(screen(11000,"",true)))
+        assertNull(step(screen(11500,CruiseTestTeams.code(),true)))
         assertEquals(CruiseTestTeams.code(),s.getJSONObject("transferTeamSnapshot").getString("team_code"))
         assertEquals("plan_team_confirm",step(screen(12200,CruiseTestTeams.code()))?.purpose)
         assertNull(step(screen(12700,CruiseTestTeams.code())))
@@ -163,6 +179,15 @@ class CruiseTeamChangesTest {
         assertNull(step(foreground(1,14000)))
         assertEquals(CruiseTeamRestoration.COMPLETED,s.optString("label"))
         assertFalse(s.has("teamApplyWait"));assertFalse(s.has("teamTransfer"))
+    }
+    @Test fun slotOnlyPresetUsesItsOwnLastKnownFormationWhenRestored() {
+        val saved=JSONObject().put("use_team_code",false).put("team_code","").put("_gameCode",CruiseTestTeams.code())
+        val target=JSONObject().put("_gameCode",CruiseTestTeams.code(2))
+        CruiseTeamChanges.restoreTeam(target,saved)
+        assertEquals(CruiseTestTeams.code(),target.getString("team_code"))
+        assertEquals(CruiseTestTeams.code(2),target.getString("_gameCode"))
+        assertTrue(target.getBoolean("use_team_code"))
+        assertTrue(runCatching{CruiseTeamChanges.restoreTeam(target,JSONObject())}.isFailure)
     }
     @Test fun restorationOnlyCancelsAModuleSheetAndNeverConfirmsIt()=store {lib->
         val s=restoring(create(lib))
@@ -180,6 +205,33 @@ class CruiseTeamChangesTest {
         assertEquals(CruiseTestTeams.code(3),s.getJSONObject(CruiseTeamChanges.TASK).getString("current"))
         assertEquals(CruiseTestTeams.code(),lib.profiles().single().configuration.getString("_gameCode"))
         assertFalse(s.has("teamTransfer"))
+    }
+    @Test fun secondEditDuringStandaloneRestoreRequiresFreshChoiceWithoutLosingOriginal()=store {lib->
+        val p=create(lib);sync(lib,2)
+        val selected=lib.chooseGameChange(p.id,CruiseTestTeams.code(2),true)
+        val s=JSONObject().put("id","restore").put("status","running").put("teamSyncOnly",true).put("prepareTeams",true)
+        CruiseTeamRestoration.standalone(s,selected,6000)
+        assertEquals(90,CruiseTeamRestoration.next(s,foreground(2),8000,lib)?.control?.id)
+        assertNull(CruiseTeamRestoration.next(s,foreground(3,10100),10100,lib))
+        assertFalse(CruiseRecovery.unfinished(s))
+        assertFalse(s.has("teamTransfer"));assertFalse(s.has(CruiseTeamRestoration.KEY))
+        val c=lib.profiles().single().configuration
+        assertFalse(c.has(CruiseTeamChanges.RESTORE))
+        assertEquals(CruiseTestTeams.code(3),c.getJSONObject(CruiseTeamChanges.SAVED).getString("current"))
+        val fresh=lib.chooseGameChange(p.id,CruiseTestTeams.code(3),true)
+        assertEquals(CruiseTestTeams.code(),CruiseTeams.resolve(fresh).getString("team_code"))
+    }
+    @Test fun restoreLaunchIsOnlyConsumedByAnAcceptedStart() {
+        val request=CruiseLaunch.Entry("game_entry_claim","request")
+        var previous:String?=null
+        var starts=0
+        fun deliver(accepted:Boolean)=request.dispatch(previous,{ starts++; accepted }){previous=it}
+        deliver(false)
+        assertNull(previous)
+        deliver(true)
+        deliver(true)
+        assertEquals("request",previous)
+        assertEquals(2,starts)
     }
     @Test fun standaloneRestoreLeavesOtherPendingImportsUntouched()=store {lib->
         val p=create(lib);sync(lib,2)

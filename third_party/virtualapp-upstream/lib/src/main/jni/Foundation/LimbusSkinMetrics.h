@@ -1,0 +1,36 @@
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <string>
+
+namespace limbus_skin {
+struct Metrics {
+    float x, y, ppu, localX, localY;
+};
+// Offsets from image packs are in the source canvas, not in the resampled
+// texture or the game's trimmed sprite. Bundle redirects use the stock frame.
+inline bool metrics(float stockW, float stockH, float pivotX, float pivotY, float originalPpu,
+                    float canvasW, float canvasH, float dx, float dy, float zoom,
+                    int w, int h, Metrics &out) {
+    if (!(stockW>0 && stockH>0 && canvasW>0 && canvasH>0 && zoom>0 &&
+          originalPpu>0 && originalPpu<=10000 && w>0 && h>0)) return false;
+    const float x=pivotX/stockW-dx/canvasW, y=pivotY/stockH-dy/canvasH;
+    const float density=originalPpu*std::max(w/stockW,h/stockH)/zoom;
+    if (!(density>0 && density<=100000 && std::isfinite(zoom) &&
+          std::abs(dx)<=canvasW && std::abs(dy)<=canvasH &&
+          x>=-1 && x<=2 && y>=-1 && y<=2)) return false;
+    // A trimmed stock pose often has its origin at the feet. A perfectly
+    // valid pack offset can therefore put the desired pivot outside the
+    // sprite. Keep Sprite.Create in range and carry just the remainder on
+    // the presentation child, in local units independent of upload density.
+    const float px=std::max(0.f,std::min(1.f,x)), py=std::max(0.f,std::min(1.f,y));
+    out={px,py,density,(px-x)*w/density,(py-y)*h/density};
+    return std::isfinite(out.localX) && std::isfinite(out.localY);
+}
+inline float heightFit(float source, float child) {
+    if (!(std::isfinite(source) && std::isfinite(child) && source>0.001f && child>source*1.15f))return 1.f;
+    return source/child;
+}
+constexpr size_t idleBudget=12u*1024u*1024u;
+} // namespace limbus_skin

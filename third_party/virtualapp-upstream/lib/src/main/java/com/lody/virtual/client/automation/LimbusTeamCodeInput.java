@@ -3,7 +3,7 @@ package com.lody.virtual.client.automation;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.ClipData;
-import android.content.ClipboardManager;
+import com.lody.virtual.client.hook.proxies.clipboard.ClipBoardStub;
 import android.text.InputType;
 import android.view.View;
 import android.view.ViewGroup;
@@ -96,8 +96,8 @@ final class LimbusTeamCodeInput {
     }
     static boolean paste(Activity activity,EditText editor,String code) {
         if(editor==null||editor!=editor(activity)||code.isEmpty()||code.length()>8192||!code.matches("[A-Za-z0-9+/=]+"))return false;
-        ClipboardManager clipboard=activity.getSystemService(ClipboardManager.class);if(clipboard==null)return false;
-        clipboard.setPrimaryClip(ClipData.newPlainText("BYBUS 编队",code));
+        // Automation pastes into the guest editor, never into the device clipboard.
+        ClipBoardStub.cachePrivateClip(ClipData.newPlainText("BYBUS 编队",code));
         editor.selectAll();
         if(!editor.onTextContextMenuItem(android.R.id.paste)||!code.contentEquals(editor.getText()))return false;
         editor.onEditorAction(EditorInfo.IME_ACTION_DONE);

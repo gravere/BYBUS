@@ -247,13 +247,7 @@ internal class ModLiveControls(context: Context) {
         }
         var result: ModActivation.Result? = null
         store.changeSelection({store.select(id,enabled)}) {
-            val version = runtime.status().importedVersionCode
-            val selected = store.list().filter { it.enabled && it.font==null }
-            val needsResources = selected.any { item -> item.assets.any { it.kind != ModStore.Kind.TEXT && it.kind != ModStore.Kind.WAVE && it.kind != ModStore.Kind.PLUGIN } }
-            if (needsResources && (version ?: 0) <= 0)
-                throw ModActivation.Blocked(ModActivation.Category.MISSING_GAME_RESOURCE, "请先导入当前游戏资源")
-            result = ModActivation(store).prepare(
-                if (needsResources) runtime.storage().resourceMigrationRoots() else emptyMap(), version.toString())
+            result = ModActivation(store).prepareLocal { runtime.storage().resourceMigrationRoots() }
         }
         return checkNotNull(result)
     }

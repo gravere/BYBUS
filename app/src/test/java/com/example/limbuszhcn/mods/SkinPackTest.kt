@@ -227,6 +227,78 @@ class SkinPackTest {
         }
     }
 
+    @Test fun groupedFramesAreSparseAndPreserveTheLayerAndExactOverride() {
+        val dir=tmp.newFolder().toPath()
+        val rows=org.json.JSONArray()
+        fun add(name:String) {
+            rows.put(JSONObject().put("kind","FRAME").put("target","10315/$name.png").put("file","$name.png"))
+        }
+        add("skill1_5,7");add("skill1_5");add("skill3_6,8_p2_b")
+        add("skill2_1,2");add("skill2_2,3")
+        val runtime=SkinRuntime(dir,rows)
+        fun file(key:String)=runtime.request("skin-frame",key)?.substringBefore('|')?.let { File(it).name }
+        assertEquals("skill1_5.png",file("10315/skill1_5"))
+        assertEquals("skill1_5,7.png",file("10315/skill1_7"))
+        assertNull(file("10315/skill1_6"))
+        assertNull(file("10315/skill2_2"))
+        assertNull(file("10315/skill3_8"))
+        assertNull(file("10316/skill3_8_p2_b"))
+        assertEquals("skill3_6,8_p2_b.png",file("10315/skill3_8_p2_b"))
+    }
+
+    @Test fun actionCacheUsesBottomUpAlphaAndRejectsChangedFiles() {
+        val dir=tmp.newFolder().toPath()
+        val rgba=ByteArray(32*32*4)
+        for(y in 3..17) for(x in 4..23)rgba[(y*32+x)*4+3]=(-1).toByte()
+        val pixels=SkinBattleFrames.Pixels(32,32,rgba)
+        assertEquals(SkinBattleFrames.Box(4/32f,14/32f,24/32f,29/32f),SkinBattleFrames.box(pixels))
+        val row=JSONObject().put("kind","FRAME").put("target","10315/Default.png").put("file","f.png")
+        val rows=org.json.JSONArray().put(row)
+        Files.write(dir.resolve("f.png"),ModPortraitImage.png(rgba,0,32,32))
+        SkinBattleFrames.compile(dir,rows)
+        SkinBattleFrames.verify(dir,row)
+        val raw=dir.resolve(row.getJSONObject("render").getString("file"))
+        Files.write(raw,ByteArray(32*32*4))
+        assertThrows(IllegalArgumentException::class.java) { SkinBattleFrames.verify(dir,row) }
+    }
+
+    @Test fun originalMotionArchiveRetainsAllPosesAndReusesPreparedPixels() {
+        val archive=System.getenv("BYBUS_MOTION_PACK")?.let(::File)
+        Assume.assumeTrue(archive?.isFile==true)
+        val store=ModStore(tmp.newFolder().toPath().resolve("mods"))
+        val pack=checkNotNull(archive)
+        val expected=java.util.zip.ZipFile(pack).use { z ->
+            z.entries().asSequence().filter { it.name.endsWith(".png") && "/sd_frames/" in it.name }
+                .map { it.name.substringAfterLast('/') }.toSet()
+        }
+        val item=store.import(pack.inputStream(),pack.name).item
+        val frames=item.assets.filter { it.kind==ModStore.Kind.FRAME }
+        assertEquals(expected,frames.map { it.target.substringAfter('/') }.toSet())
+        assertTrue(frames.isNotEmpty())
+        store.select(item.id,true)
+        val plan=ModActivation(store)
+        val active=plan.prepareLocal { error("standalone images") }
+        val r=ModRuntime.open(store.root)!!.skins
+        var bytes=0L
+        for (f in frames) {
+            val key=f.target.removeSuffix(".png")
+            val wire=checkNotNull(r.request("skin-frame",key))
+            val file=File(wire.substringBefore('|'))
+            val (sw,sh)=SkinPixels.size(file.toPath(),false)
+            assertEquals("${sw}x$sh",wire.substringAfterLast('|'))
+            val data=checkNotNull(r.request("skin-raw",file.name))
+            val cache=File(data.substringBefore('|'))
+            assertTrue(cache.name.startsWith(".visual-"))
+            assertEquals(data,r.request("skin-raw",file.name))
+            val (w,h)=data.split('|').drop(1).map(String::toInt)
+            assertTrue(w in 1..512 && h in 1..512)
+            assertEquals(w*h*4L,cache.length())
+            bytes+=cache.length()
+        }
+        assertEquals(active.generation,plan.prepareLocal { error("cached") }.generation)
+        println("motion-archive poses=${frames.size} rawBytes=$bytes")
+    }
+
     @Test fun locallySuppliedSkins() {
         val root=System.getenv("BYBUS_SKIN_PACKS")?.let(::File)
         Assume.assumeTrue(root!=null)

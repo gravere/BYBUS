@@ -35,6 +35,7 @@ public class ClipboardCompatibilityTest {
 
     public interface ClipboardContract {
         void setPrimaryClip(ClipData clip, String pkg, String tag, int user, int device);
+        void setPrimaryClip(ClipData clip, String pkg, String tag, int user, int device, boolean flag);
         ClipData getPrimaryClip(String pkg, String tag, int user, int device);
         ClipDescription getPrimaryClipDescription(String pkg, String tag, int user, int device);
         boolean hasPrimaryClip(String pkg, String tag, int user, int device);
@@ -72,6 +73,42 @@ public class ClipboardCompatibilityTest {
         VAppPermissionManager.get().cacheClipData(null);
     }
     @After public void restore() { VAppPermissionManager.get().cacheClipData(saved); }
+
+    @Test public void writesOnlyOnePlainTextItemWithoutChangingThePrivateCopy() throws Exception {
+        Method set = ClipboardContract.class.getMethod("setPrimaryClip", ClipData.class, String.class,
+                String.class, int.class, int.class);
+        String host = context().getPackageName();
+        for (String text : new String[]{"X123456789", "ABCde+/123=="}) {
+            ClipData src = ClipData.newPlainText("fixture", text);
+            Object[] args = {src, GUEST, "tag", 3, 7};
+            Object[] out = ClipboardMethodCompat.gameCopy(set, args, GUEST, host);
+            assertNotNull(out);
+            assertNotSame(src, out[0]);
+            assertEquals(GUEST, args[1]);
+            assertEquals(host, out[1]);
+            assertEquals("tag", out[2]);
+            assertEquals(3, out[3]);
+            assertEquals(7, out[4]);
+            assertEquals(text, ((ClipData) out[0]).getItemAt(0).getText());
+            Method set37 = ClipboardContract.class.getMethod("setPrimaryClip", ClipData.class, String.class,
+                    String.class, int.class, int.class, boolean.class);
+            for (boolean flag : new boolean[]{false,true}) {
+                Object[] modern = ClipboardMethodCompat.gameCopy(set37,
+                        new Object[]{src, GUEST, null, 3, 7, flag}, GUEST, host);
+                assertNotNull(modern);
+                assertEquals(host, modern[1]);
+                assertEquals(flag, modern[5]);
+                assertEquals(text, ((ClipData) modern[0]).getItemAt(0).getText());
+            }
+            src.addItem(new ClipData.Item("second"));
+            assertNull(ClipboardMethodCompat.gameCopy(set, args, GUEST, host));
+        }
+        for (ClipData src : new ClipData[]{ClipData.newPlainText("fixture", ""),
+                ClipData.newHtmlText("fixture","label","<b>label</b>"),
+                ClipData.newRawUri("fixture", Uri.parse("content://bybus.test/item"))}) {
+            assertNull(ClipboardMethodCompat.gameCopy(set, new Object[]{src,GUEST,null,0,0},GUEST,host));
+        }
+    }
 
     @Test public void honorQueryUsesTheSameCacheThroughCopyAndClear() throws Throwable {
         assertEquals(false, query("hasHnPrimaryClip"));

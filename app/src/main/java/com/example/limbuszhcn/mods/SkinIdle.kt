@@ -81,7 +81,7 @@ internal object SkinIdle {
                     require(cycle in 200..60000)
                     SpineTextures(pose) { page ->
                         file(paths.getValue("SPINE/"+page.ifEmpty { "$name.png" }))
-                    }.use { draw(it,pose,size,output) }
+                    }.use { draw(it,pose,size,frame.optJSONArray("ink"),output) }
                     val hash=ModStore.digest(output)
                     frame.put("sheet",output.fileName.toString()).put("cycle",cycle).put("sheetSha",hash)
                     prepared++
@@ -103,7 +103,7 @@ internal object SkinIdle {
         val (w,h)=SkinPixels.size(file,false)
         require(w%SIDE==0&&h%SIDE==0&&maxOf(w,h)<=SIDE*LIMIT)
     }
-    private fun draw(textures:SpineTextures,pose:SpinePose,size:Pair<Int,Int>,output:Path) {
+    private fun draw(textures:SpineTextures,pose:SpinePose,size:Pair<Int,Int>,ink:JSONArray?,output:Path) {
         val scale=LIMIT.toFloat()/maxOf(size.first,size.second)
         val w=(size.first*scale).roundToInt()
         val h=(size.second*scale).roundToInt()
@@ -114,7 +114,12 @@ internal object SkinIdle {
             for(cmd in pose.draws)for(j in cmd.xy.indices step 2)area.union(cmd.xy[j],cmd.xy[j+1])
         }
         require(area.width().isFinite()&&area.height().isFinite()&&area.width()>1&&area.height()>1)
-        val ratio=minOf((w-4)/area.width(),(h-4)/area.height())
+        // The SD sprite and its animated variant share a pivot. Preserve the
+        // reference's padding and foot line instead of filling a second canvas.
+        val target=if(ink!=null) RectF(ink.getDouble(0).toFloat()*w,ink.getDouble(1).toFloat()*h,
+            ink.getDouble(2).toFloat()*w,ink.getDouble(3).toFloat()*h) else RectF(2f,2f,w-2f,h-2f)
+        require(target.width()>0 && target.height()>0)
+        val ratio=minOf(target.width()/area.width(),target.height()/area.height())
         val sheet=Bitmap.createBitmap(w*SIDE,h*SIDE,Bitmap.Config.ARGB_8888)
         try {
             val canvas=Canvas(sheet)
@@ -127,9 +132,9 @@ internal object SkinIdle {
                 val y=i/SIDE*h
                 val saved=canvas.save()
                 canvas.clipRect(x,y,x+w,y+h)
-                canvas.translate(x+w*.5f,y+h*.5f)
+                canvas.translate(x+target.centerX(),y+target.bottom)
                 canvas.scale(ratio,ratio)
-                canvas.translate(-area.centerX(),-area.centerY())
+                canvas.translate(-area.centerX(),-area.bottom)
                 textures.draw(pose,canvas)
                 canvas.restoreToCount(saved)
                 sheet.getPixels(samples,0,w,x,y,w,h)

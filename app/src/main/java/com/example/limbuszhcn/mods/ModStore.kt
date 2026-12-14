@@ -122,7 +122,7 @@ internal class ModStore(val root: Path) {
             val wrapped = outerEntries.filter {
                 it.endsWith(".carra", true) || it.endsWith(".carra2", true)
             }.takeIf { displayName.endsWith(".zip",true) || displayName.endsWith(".7z",true) }.orEmpty()
-            val hasExplicitManifest = outerEntries.any { it.substringAfterLast('/') == "bybus-mod.json" }
+            val hasExplicitManifest = outerEntries.any { it.substringAfterLast('/').equals("bybus-mod.json", true) }
             val converted = if (hasExplicitManifest) emptyList() else wrapped
             require(converted.size <= 8) { "一个压缩包最多包含 8 个 Carra Mod" }
             val expandedEntries = (outerEntries - converted.toSet()).toMutableList()
@@ -147,7 +147,7 @@ internal class ModStore(val root: Path) {
             }
             val entries = expandedEntries.toList()
             require(entries.none { it.lowercase().split('/').any { part -> part in setOf("lethe", "openlethe", "modularskillscripts.dll", "lethe.dll") } }) { "此包依赖私服运行环境，不能在官方游戏中启用" }
-            val manifests = entries.filter { it.substringAfterLast('/') == "bybus-mod.json" }
+            val manifests = entries.filter { it.substringAfterLast('/').equals("bybus-mod.json", true) }
             require(manifests.size <= 1) { "压缩包包含多个 Mod 清单，请分别导入" }
             val manifest = manifests.singleOrNull()?.let { readObject(raw.resolve(it)) }
             if (manifest != null) require(manifest.getInt("schema") == 1) { "Mod 清单版本不受支持" }
@@ -178,7 +178,7 @@ internal class ModStore(val root: Path) {
             val community = if (manifest == null && skin==null && converted.isEmpty()) CommunityLanguagePack.entries(raw, entries) else emptyList()
             // Legacy community installers ship both replacements and stock rollback files.
             // Rollback data is not a second mod, and installer scripts are never run.
-            val legacyInstall = if (manifest == null && skin==null && community.isEmpty()) legacyInstallerBundles(entries) else emptyList()
+            val legacyInstall = if (manifest == null && skin==null && community.isEmpty()) InstallerBundles.find(entries) else emptyList()
             if (manifest == null && (community.isNotEmpty() || legacyInstall.isNotEmpty())) {
                 require(entries.none { AudioModImport.eventTarget(it) != null }) {
                     "此混合包同时包含安装资源和事件音频，请用 BYBUS Mod 清单明确列出所有资源。"
@@ -186,25 +186,30 @@ internal class ModStore(val root: Path) {
             }
             if (manifest != null) {
                 val prefix = manifests.single().substringBeforeLast('/', "")
+                // Keep the manifest's own directory. Never guess by basename or cross
+                // between nested archives. Ambiguous case variants must stay rejected.
+                val paths = entries.associateBy { it.lowercase() }
+                require(paths.size == entries.size) { "Mod 清单对应的路径有重名文件" }
                 val array = manifest.getJSONArray("assets"); require(array.length() in 1..MAX_ENTRIES)
                 repeat(array.length()) { i -> val a = array.getJSONObject(i)
-                    val file = safePath(a.getString("file")); val relative = if (prefix.isEmpty()) file else "$prefix/$file"
-                    require(relative in entries) { "Mod 清单缺少文件：$file" }
-                    add(Kind.valueOf(a.getString("kind").uppercase()), a.getString("target"), raw.resolve(relative), a.optBoolean("xz"))
+                    val file = archivePath(a.getString("file"))
+                    val relative = if (prefix.isEmpty()) file else "$prefix/$file"
+                    val actual = requireNotNull(paths[relative.lowercase()]) { "Mod 清单缺少文件：$file（相对于清单所在目录）" }
+                    add(Kind.valueOf(a.getString("kind").uppercase()), a.getString("target"), raw.resolve(actual), a.optBoolean("xz"))
                 }
             } else if (skin!=null) {
                 skin.parts.forEach { add(it.kind,it.target,it.source) }
             } else if (community.isNotEmpty()) {
                 community.forEach { (path, target) -> add(Kind.TEXT, target, raw.resolve(path)) }
             } else if (legacyInstall.isNotEmpty()) {
-                val parts = legacyInstall.map { (path,target) ->
-                    Triple(path,target,runCatching { PortableSkin.read(raw,entries,path) }.getOrDefault(emptyList()))
+                val parts = legacyInstall.map { entry ->
+                    entry to runCatching { PortableSkin.read(raw,entry) }.getOrDefault(emptyList())
                 }
-                val hasFrames=parts.any { (_,_,mapped) -> mapped.any { it.kind==Kind.FRAME } }
-                for((path,target,mapped) in parts) {
+                val hasFrames=parts.any { (_,mapped) -> mapped.any { it.kind==Kind.FRAME } }
+                for((entry,mapped) in parts) {
                     if(mapped.isNotEmpty()) mapped.forEach { add(it.kind,it.target,it.source) }
-                    else if(!hasFrames || !runCatching { PortableSkin.particleCompanion(raw,entries,path) }.getOrDefault(false))
-                        add(Kind.BUNDLE,target,raw.resolve(path))
+                    else if(!hasFrames || !runCatching { PortableSkin.particleCompanion(raw,entry) }.getOrDefault(false))
+                        add(Kind.BUNDLE,entry.target,raw.resolve(entry.path))
                 }
             } else entries.sorted().forEach { path ->
                 val name = path.substringAfterLast('/'); val lower = path.lowercase(); val parts = path.split('/')
@@ -263,7 +268,10 @@ internal class ModStore(val root: Path) {
             }
             val item = Package(id, name, assets, dependencies = deps, format = format)
             val destination = packages.resolve(id)
-            if (Files.isDirectory(destination)) return@synchronized Imported(readPackage(destination.resolve("package.json")), true, converted.size, convertedAudio)
+            if (Files.isDirectory(destination)) {
+                val existing = list().single { it.id == id }
+                return@synchronized Imported(existing, true, converted.size, convertedAudio)
+            }
             writeJson(output.resolve("package.json"), serialize(item)); AtomicFiles.move(output, destination)
             saveSelection(list()); Imported(item, false, converted.size, convertedAudio)
         } finally { AtomicFiles.deleteOwnedTree(root, stage) }
@@ -287,13 +295,19 @@ internal class ModStore(val root: Path) {
         }
     }
 
+    // Only normalize archive spelling. Targets and paths in the installed store
+    // still use safePath directly. Do not collapse ".." even inside the archive.
+    private fun archivePath(name: String): String =
+        safePath(name.replace('\\', '/').removePrefix("./"))
+
     private fun unpackZip(source: Path, root: Path, budget: Long = MAX_PACKAGE): List<String> {
         val names = mutableListOf<String>(); val seen=hashSetOf<String>();var total = 0L
         ZipFile.builder().setPath(source).get().use { zip ->
             val entries = zip.entries
             while (entries.hasMoreElements()) {
                 val e = entries.nextElement(); require(!e.isUnixSymlink) { "Mod 包不能包含软链接" }
-                val path = safePath(e.name.trimEnd('/')); if (e.isDirectory) continue
+                if (e.isDirectory && e.name == "./") continue
+                val path = archivePath(e.name.trimEnd('/')); if (e.isDirectory) continue
                 require(e.method in setOf(0,8,12,14,95)) { "此 ZIP 使用了尚未提供的压缩算法，请改用普通 ZIP 或 7z" }
                 require(zip.canReadEntryData(e)) { "加密或不支持的压缩文件" }
                 require(names.size < MAX_ENTRIES && seen.add(path.lowercase())) { "Mod 文件重复或过多" }
@@ -345,25 +359,6 @@ internal class ModStore(val root: Path) {
             try { java.io.FileOutputStream(temp.toFile()).use { it.write(data.toString().toByteArray()); it.fd.sync() }; AtomicFiles.move(temp, path, true) }
             finally { Files.deleteIfExists(temp) }
         }
-        private val installerPath = Regex(
-            "(?:.*/)?Assets/Installation/([a-f0-9]{32})/([a-f0-9]{32})/__data", RegexOption.IGNORE_CASE
-        )
-        private fun legacyInstallerBundles(entries: List<String>): List<Pair<String, String>> {
-            val installed = entries.mapNotNull { path ->
-                val hit = installerPath.matchEntire(path) ?: return@mapNotNull null
-                path to hit.groupValues[2].lowercase(java.util.Locale.ROOT)
-            }
-            require(installed.isNotEmpty() || entries.none {
-                Regex("(?:.*/)?Assets/Uninstallation/.*", RegexOption.IGNORE_CASE).matches(it)
-            }) { "安装包只有卸载数据，没有替换资源" }
-            if (installed.isNotEmpty()) {
-                require(installed.map { it.second }.distinct().size == installed.size) {
-                    "安装包对同一缓存版本提供了多个替换资源"
-                }
-            }
-            return installed.sortedBy { it.first }
-        }
-
         /** Reject definite format contradictions without treating an unknown layout as compatible. */
         internal fun bankFormatIssue(path: Path, target: String): String? =
             when (AudioBankQualifier.inspect(path).status) {

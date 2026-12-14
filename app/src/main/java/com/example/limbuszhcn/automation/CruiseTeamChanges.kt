@@ -42,13 +42,18 @@ internal object CruiseTeamChanges {
             for(key in listOf("chosen_sinners","sinner_order","sinners_be_select"))team.put(key,updated.get(key))
         }
     }
+    // A slot-only preset has no explicit code. Use its frozen pre-edit snapshot,
+    // never the current code of the destination slot.
+    fun savedCode(saved:JSONObject)=saved.optString("team_code").ifBlank{saved.optString("_gameCode")}
+
     fun restoreTeam(target:JSONObject,saved:JSONObject) {
-        putCode(target,saved.getString("team_code"))
+        putCode(target,savedCode(saved))
+        target.remove("_requestedCode")
         for(key in listOf("chosen_sinners","sinner_order","sinners_be_select"))
             if(saved.has(key))target.put(key,saved.get(key))else target.remove(key)
     }
     fun differences(saved:JSONObject,current:String):List<String> {
-        val a=known(saved.optString("team_code"))?:return listOf("编队内容已变更")
+        val a=known(savedCode(saved))?:return listOf("编队内容已变更")
         val b=known(current)?:return listOf("等待读取游戏编队")
         val pairs=a.members.zip(b.members)
         return buildList {

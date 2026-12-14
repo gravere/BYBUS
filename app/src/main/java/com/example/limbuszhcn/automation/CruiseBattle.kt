@@ -21,6 +21,18 @@ internal object CruiseBattle {
         return true // A return to the map proves completion, not victory or a claimed reward.
     }
 
+    /** Only a one-battle request ends here. A daily/maze plan owns its result buttons. */
+    fun finishedSingle(state:JSONObject,frame:CruiseFrame):Boolean {
+        if(CruisePlanRunner.hasPlan(state)||state.optBoolean("smartOnly"))return false
+        if(finishedAtMap(state,frame))return true
+        if((!state.optBoolean("seenBattle")&&state.optInt("turns")<=0)||state.has("pending"))return false
+        val result=CruisePlanRunner.data(frame,"MainUI.BattleResultUIPanel").singleOrNull()?:return false
+        if(result.opt("victory") !is Boolean)return false
+        if(result.getBoolean("victory"))state.put("status","done").put("label","本场战斗已结束")
+        else state.put("status","ended").put("label","本场战斗未通关")
+        return true
+    }
+
     internal fun outro(frame:CruiseFrame):CruiseControl? {
         val b=frame.raw.optJSONObject("battle")?:return null
         val id=b.optInt("outro")
@@ -44,7 +56,7 @@ internal object CruiseBattle {
             return null
         }
         if(CruiseDefeat.present(frame))return CruiseDefeat.next(state,frame,now)
-        if (!CruisePlanRunner.hasPlan(state) && finishedAtMap(state, frame)) return null
+        if (finishedSingle(state,frame))return null
         val battle = frame.raw.optJSONObject("battle")
         val active = battle?.optBoolean("active") == true
         if(active&&battle?.optBoolean("turnKnown")==true&&frame.controls.any {it.role=="battle_winrate"}) {

@@ -31,6 +31,11 @@ struct Lease {
     int64_t started,cycle;
     Ref child,display,owner,skin,mesh;
     bool hiddenMesh,hiddenBody;
+    std::string cacheKey;
+    size_t bytes;
+    float unitScale;
+    float localX,localY;
+    bool flipped;
 };
 struct Api {
     Method sprite=find(renderer,"get_sprite","",sprite_type),setSprite=find(renderer,"set_sprite",sprite_type,"System.Void");
@@ -66,19 +71,22 @@ struct Api {
     Method apply=find(texture_type,"Apply","System.Boolean,System.Boolean","System.Void");
     Method applyImpl=find(texture_type,"ApplyImpl","System.Boolean,System.Boolean","System.Void");
     Method shorter=find(sprite_type,"Create","UnityEngine.Texture2D,UnityEngine.Rect,UnityEngine.Vector2",sprite_type,true);
-    Ref decode(const std::string &file,int &w,int &h) {
+    Ref decode(const std::string &file,int &w,int &h,bool prepared=false) {
         if(!read||!destroy||!api.string_new||file.empty())return {};
-        if(!ctor||(!load&&!brief)||!width||!height) {
-            if(!(rawCtor||rawLinear)||!(upload||impl)||!(apply||applyImpl))return {};
+        const bool canRaw=(rawCtor||rawLinear)&&(upload||impl)&&(apply||applyImpl);
+        if((prepared&&canRaw)||!ctor||(!load&&!brief)||!width||!height) {
+            if(!canRaw)return {};
             auto fields=split(ask(file.substr(file.rfind('/')+1),"skin-raw"));
             const auto dir=file.substr(0,file.rfind('/')+1);
-            if(fields.size()!=3||dir.empty()||fields[0].compare(0,dir.size()+7,dir+".frame-")!=0||
-               fields[0].find('/',dir.size())!=std::string::npos||fields[0].substr(fields[0].size()-5)!=".rgba")return {};
+            if(fields.size()!=3 || dir.empty() || fields[0].find('/',dir.size())!=std::string::npos ||
+               fields[0].size()<dir.size()+12 || fields[0].substr(fields[0].size()-5)!=".rgba")return {};
+            const bool temporary=fields[0].compare(0,dir.size()+7,dir+".frame-")==0;
+            if(!temporary&&fields[0].compare(0,dir.size()+8,dir+".visual-")!=0)return {};
             auto filename=keep(api.string_new(fields[0].c_str()));
             if(!filename)return {};
             void *args[]={filename->get()};
             auto bytes=keep(api.call(read,nullptr,args));
-            unlink(fields[0].c_str());
+            if(temporary)unlink(fields[0].c_str());
             w=atoi(fields[1].c_str());h=atoi(fields[2].c_str());
             int32_t count=0,rgba=4;bool mip=false,discard=true,ok=false;
             if(!bytes||w<1||w>4096||h<1||h>4096||w*h>4194304||
@@ -173,6 +181,8 @@ struct Api {
         l.hiddenBody=l.hiddenMesh=false;
     }
     Method onScreen=find("UnityEngine.Renderer","get_isVisible","","System.Boolean");
+    Method localPosition=find("UnityEngine.Transform","get_localPosition","","UnityEngine.Vector3");
+    Method setLocalPosition=find("UnityEngine.Transform","set_localPosition","UnityEngine.Vector3","System.Void");
     Method opacity=find("CharacterSpineSkin","get_TransparencyAlpha","","System.Single");
     bool follow(Lease &l) {
         struct Color {float r,g,b,a;};
@@ -190,9 +200,25 @@ struct Api {
             float fade=1;
             if(opacity&&api.value(opacity,l.skin->get(),fade)&&fade>=0&&fade<=1)color.a=fade;
             void *args[]={&color};
-            if(setTint)api.perform(setTint,dst,args);
+            Color previous{};
+            if(setTint&&(!tint||!api.value(tint,dst,previous)||std::memcmp(&previous,&color,sizeof(color))!=0))
+                api.perform(setTint,dst,args);
         }
         sync<bool>(mirror,setMirror,src,dst);
+        if(l.localX!=0) {
+            bool flipped=false;
+            if(!api.value(mirror,dst,flipped))return false;
+            if(flipped!=l.flipped) {
+                // Preserve vertical Spine alignment when flipX changes.
+                auto node=keep(api.call(get_transform,dst));
+                Vector p{};
+                if(!node||!api.value(localPosition,node->get(),p))return false;
+                p.x=flipped?-l.localX:l.localX;
+                void *args[]={&p};
+                if(!api.perform(setLocalPosition,node->get(),args))return false;
+                l.flipped=flipped;
+            }
+        }
         bool stock=false,skeletal=false;
         if(!api.value(enabled,src,stock)||(l.mesh&&!api.value(enabled,l.mesh->get(),skeletal)))return false;
         if(!stock&&!skeletal)return false;
@@ -202,13 +228,55 @@ struct Api {
         Color actual{};
         const bool ready=api.value(onScreen,dst,drawn)&&drawn&&api.value(tint,dst,actual)&&actual.a>0;
         static unsigned confirmed=0;
-        if(ready&&!l.hiddenBody&&confirmed<4) {
+        if(ready&&!l.hiddenBody&&confirmed<32) {
             ++confirmed;
             __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-visible mesh=%d loop=%d",!!l.mesh,int(l.loop.size()));
         }
         if(!ready){reveal(l);return true;}
         if(l.mesh&&!l.hiddenMesh&&!(l.hiddenMesh=hide(l.mesh,true)))return false;
         return l.hiddenBody||(l.hiddenBody=hide(l.component,true));
+    }
+    struct Vector {float x,y,z;};
+    struct Bounds {Vector center,extent;};
+    Method bounds=find("UnityEngine.Renderer","get_bounds","","UnityEngine.Bounds");
+    Method setScale=find("UnityEngine.Transform","set_localScale","UnityEngine.Vector3","System.Void");
+    Method position=find("UnityEngine.Transform","get_position","","UnityEngine.Vector3");
+    Method setPosition=find("UnityEngine.Transform","set_position","UnityEngine.Vector3","System.Void");
+    bool fit(const Lease &l,void *node) {
+        auto scaleTo=[&](float k){
+            Vector v{k,k,k};void *args[]={&v};
+            return k==1.f||(setScale&&api.perform(setScale,node,args));
+        };
+        // Some Unity builds only expose Create(Texture2D,Rect,Vector2), whose
+        // default PPU ignores our fourth argument. Correct the child, never the actor.
+        if(!scaleTo(l.unitScale))return false;
+        if(l.localX!=0||l.localY!=0) {
+            Vector offset{l.localX,l.localY,0};
+            void *args[]={&offset};
+            if(!setLocalPosition||!api.perform(setLocalPosition,node,args))return false;
+        }
+        if(!l.mesh||!bounds||!setScale)return true;
+        Bounds base{},drawn{};
+        if(!api.value(bounds,l.mesh->get(),base)||!api.value(bounds,l.display->get(),drawn))return true;
+        const float k=limbus_skin::heightFit(base.extent.y,drawn.extent.y);
+        if(k!=1.f){
+            if(!scaleTo(l.unitScale*k))return false;
+            Vector p{};
+            if(position&&setPosition&&api.value(position,node,p)&&api.value(bounds,l.display->get(),drawn)){
+                const float offset=(base.center.y-base.extent.y)-(drawn.center.y-drawn.extent.y);
+                if(std::isfinite(offset)&&std::abs(offset)<2*base.extent.y) {
+                    p.y+=offset;
+                    void *args[]={&p};api.perform(setPosition,node,args);
+                }
+            }
+        }
+        static unsigned samples=0;
+        if(samples<5&&base.extent.y>0&&drawn.extent.y>0){
+            ++samples;
+            __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-fit height=%.3f ref=%.3f scale=%.3f",
+                                drawn.extent.y,base.extent.y,k);
+        }
+        return true;
     }
     bool attach(Lease &l) {
         if(!(gameCtor||emptyCtor)||!add||!parent||!transform||!enabled||!setEnabled||!layer||!setLayer)return false;
@@ -240,7 +308,7 @@ struct Api {
             }
             void *arg[]={l.replacement->get()};
             if(!api.perform(setSprite,dst,arg)||api.call(sprite,dst)!=l.replacement->get()||
-                !show(dst,true)||!onScreen||!tint)return false;
+                !show(dst,true)||!onScreen||!tint||!fit(l,node->get()))return false;
             return follow(l);
         };
         if(configure()){l.child=go;return true;}
@@ -255,7 +323,59 @@ struct Api {
         void *args[]={to};
         return api.perform(l.write,o,args)&&api.call(l.read,o)==to;
     }
+    std::vector<Lease> idle;
+    size_t idleBytes=0;
+    unsigned loads=0,hits=0;
+    const char *stage="init";
+    int diagnosticFrames=0;
+    // Only report coarse stages and the fixed public motion names. Never
+    // record an asset path, account identifier or a user-provided label.
+    void pose(const std::string &name,const char *result) {
+        if(diagnosticFrames>=48)return;
+        ++diagnosticFrames;
+        const bool ordinary=name=="Default"||name=="Move"||name=="Cut"||name=="Damaged"||name=="Evade"||name=="Guard";
+        const bool skill=name.size()>5&&name.size()<19&&name.compare(0,5,"skill")==0&&name.find_first_not_of("0123456789_,",5)==std::string::npos;
+        __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-pose kind=%s result=%s",
+            ordinary||skill?name.c_str():"other",result);
+    }
+    std::string staticWire(const std::vector<std::string>& spec,const std::string& canvas){
+        return spec[0]+"|"+spec[1]+"|"+spec[2]+"|"+spec[3]+(canvas.empty()?"":"|"+canvas);
+    }
+    void discard(const Lease &l) {
+        if(l.loop.empty())dispose(l.replacement);
+        else for(auto &f:l.loop)dispose(f);
+        dispose(l.image);
+    }
+    // Texture2D and Sprite are UnityEngine.Objects, NOT Components. Asking
+    // either for Component.gameObject invokes the native getter on the wrong
+    // receiver. A GC handle alone also survives native resource destruction.
+    Method assetAlive=find("UnityEngine.Object","op_Implicit","UnityEngine.Object","System.Boolean",true);
+    bool aliveAsset(const Ref &asset) {
+        if(!assetAlive||!asset)return false;
+        void *args[]={asset->get()};
+        bool alive=false;
+        return args[0]&&api.value(assetAlive,nullptr,alive,args)&&alive;
+    }
+    bool reusable(const Lease &l) {
+        if(!aliveAsset(l.image))return false;
+        if(l.loop.empty())return aliveAsset(l.replacement);
+        return l.loop.size()==16&&std::all_of(l.loop.begin(),l.loop.end(),[&](const Ref &f){return aliveAsset(f);});
+    }
+    void recycle(Lease &l) {
+        if(!assetAlive||!l.bytes||l.bytes>limbus_skin::idleBudget){discard(l);return;}
+        while(!idle.empty()&&(idleBytes+l.bytes>limbus_skin::idleBudget||idle.size()>=12)){
+            idleBytes-=idle.front().bytes;
+            discard(idle.front());idle.erase(idle.begin());
+        }
+        idleBytes+=l.bytes;
+        l.component={};l.original={};l.display={};l.child={};l.mesh={};l.owner={};l.skin={};
+        idle.push_back(std::move(l));
+    }
     void release(std::vector<Lease> &leases,bool clear) {
+        if(clear){
+            for(auto &entry:idle)discard(entry);
+            idle.clear();idleBytes=0;hits=loads=0;
+        }
         for(auto it=leases.begin();it!=leases.end();) {
             void *object=it->component->get();
             auto current=object?api.call(it->read,object):nullptr;
@@ -272,9 +392,9 @@ struct Api {
                 if(!clear&&live(object)){++it;continue;}
                 if(!set(*it,true)&&api.call(it->read,object)==it->replacement->get()){++it;continue;}
             }
-            if(it->loop.empty())dispose(it->replacement);
-            else for(auto &f:it->loop)dispose(f);
-            dispose(it->image);it=leases.erase(it);
+            if(!clear&&it->read==sprite)recycle(*it);
+            else discard(*it);
+            it=leases.erase(it);
         }
     }
     void animate(std::vector<Lease> &leases,int64_t now) {
@@ -290,52 +410,103 @@ struct Api {
         }
     }
     bool frame(std::vector<Lease> &leases,const Ref &obj,const Ref &src,const std::string &wire,int64_t now) {
-        const auto spec=split(wire);
-        if((spec.size()!=4&&spec.size()!=6)||!rect||!pivot||!ppu||(!full&&!extended&&!create&&!shorter)||!setSprite)return false;
+        stage="geometry";
+        auto spec=split(wire);
+        if(!rect||!pivot||!ppu||(!full&&!extended&&!create&&!shorter)||!setSprite)return false;
         Rect r{};V2 v{};float units=0;
         if(!api.value(rect,src->get(),r)||!api.value(pivot,src->get(),v)||!api.value(ppu,src->get(),units)||
            !(r.w>0&&r.h>0&&units>0&&units<=10000))return false;
-        int w=0,h=0;
-        const bool animated=spec.size()==6;
-        int cycle=animated?atoi(spec[5].c_str()):0;
-        auto img=decode(animated?spec[4]:spec[0],w,h);
-        if(animated&&(!img||w%4||h%4||w>1280||h>1280||cycle<200||cycle>60000)){
-            dispose(img);
-            return frame(leases,obj,src,wire.substr(0,wire.rfind('|',wire.rfind('|')-1)),now);
+        float canvasW=r.w,canvasH=r.h;
+        std::string canvas;
+        if(spec.size()==5||spec.size()==7){
+            canvas=spec.back();spec.pop_back();
+            const auto size=split(canvas,'x');
+            if(size.size()!=2)return false;
+            canvasW=strtof(size[0].c_str(),nullptr);canvasH=strtof(size[1].c_str(),nullptr);
+            if(!(canvasW>0&&canvasW<=4096&&canvasH>0&&canvasH<=4096))return false;
         }
-        if(!img)return false;
-        if(animated){w/=4;h/=4;}
-        const float zoom=strtof(spec[1].c_str(),nullptr);
-        v.x=(v.x-strtof(spec[2].c_str(),nullptr))/r.w;
-        v.y=(v.y-strtof(spec[3].c_str(),nullptr))/r.h;
-        units*=std::max(w/r.w,h/r.h)/zoom;
-        if(!std::isfinite(units)||units<=0||units>100000||!(v.x>=0&&v.x<=1&&v.y>=0&&v.y<=1)){dispose(img);return false;}
-        r={0,0,float(w),float(h)};
-        uint32_t extrude=0;int32_t mesh=0;float border[4]={};bool fallback=false;
-        void *args[]={img->get(),&r,&v,&units,&extrude,&mesh,border,&fallback,nullptr};
-        Lease l{obj,src,{},img,sprite,setSprite,{},now,cycle,{},{},{},{},{},false,false};
-        const int count=animated?16:1;
-        for(int i=0;i<count;++i) {
-            if(animated){r.x=float((i%4)*w);r.y=float((3-i/4)*h);}
-            auto f=keep(api.call(full?full:extended?extended:create?create:shorter,nullptr,args));
-            if(!f)break;
-            if(i==0)l.replacement=f;
-            if(animated)l.loop.push_back(f);
+        if(spec.size()!=4&&spec.size()!=6)return false;
+        const bool animated=spec.size()==6;
+        const int cycle=animated?atoi(spec[5].c_str()):0;
+        Lease l{obj,src,{},{},sprite,setSprite,{},now,cycle,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false};
+        bool visibleBody=false;
+        if(!api.value(enabled,obj->get(),visibleBody))return false;
+        stage="await-renderer";
+        if(!visibleBody){
+            l.mesh=activeMesh(l);
+            if(!l.mesh)return false;
+        }
+        // Pool detached Unity assets, never scene objects. A new stock pivot or
+        // density requires a new sprite even if the action filename is identical.
+        const float geometry[]={r.w,r.h,v.x,v.y,units};
+        l.cacheKey=wire;
+        l.cacheKey.append(reinterpret_cast<const char*>(geometry),sizeof(geometry));
+        auto cached=std::find_if(idle.begin(),idle.end(),[&](const Lease &old){return old.cacheKey==l.cacheKey;});
+        if(cached!=idle.end()&&!reusable(*cached)){
+            idleBytes-=cached->bytes;
+            discard(*cached);
+            idle.erase(cached);
+            cached=idle.end(); // reload in this same motion, without a retry gap
+        }
+        if(cached!=idle.end()){
+            idleBytes-=cached->bytes;
+            l.image=std::move(cached->image);
+            l.loop=std::move(cached->loop);
+            l.replacement=l.loop.empty()?std::move(cached->replacement):l.loop.front();
+            l.unitScale=cached->unitScale;l.bytes=cached->bytes;
+            l.localX=cached->localX;l.localY=cached->localY;
+            idle.erase(cached);
+            if(++hits<=4)__android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-reuse hits=%d poolKiB=%d",hits,int(idleBytes/1024));
+        } else {
+            const auto started=millis();
+            int w=0,h=0;
+            stage="decode";
+            l.image=decode(animated?spec[4]:spec[0],w,h,true);
+            if(animated&&(!l.image||w%4||h%4||w>1280||h>1280||cycle<200||cycle>60000)){
+                dispose(l.image);
+                return frame(leases,obj,src,staticWire(spec,canvas),now);
+            }
+            if(!l.image)return false;
+            l.bytes=size_t(w)*h*4;
+            if(animated){w/=4;h/=4;}
+            stage="pivot";
+            limbus_skin::Metrics shape{};
+            if(!limbus_skin::metrics(r.w,r.h,v.x,v.y,units,canvasW,canvasH,strtof(spec[2].c_str(),nullptr),
+                                      strtof(spec[3].c_str(),nullptr),strtof(spec[1].c_str(),nullptr),w,h,shape)){
+                if(diagnosticFrames<16)__android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-pivot wh=%.1fx%.1f xy=%.2f/%.2f normalized=%.3f/%.3f",r.w,r.h,v.x,v.y,shape.x,shape.y);
+                dispose(l.image);return false;
+            }
+            stage="create";
+            v={shape.x,shape.y};units=shape.ppu;
+            l.localX=shape.localX;l.localY=shape.localY;
+            r={0,0,float(w),float(h)};
+            uint32_t extrude=0;int32_t mesh=0;float border[4]={};bool fallback=false;
+            void *args[]={l.image->get(),&r,&v,&units,&extrude,&mesh,border,&fallback,nullptr};
+            const int count=animated?16:1;
+            for(int i=0;i<count;++i) {
+                if(animated){r.x=float((i%4)*w);r.y=float((3-i/4)*h);}
+                auto f=keep(api.call(full?full:extended?extended:create?create:shorter,nullptr,args));
+                if(!f)break;
+                if(i==0)l.replacement=f;
+                if(animated)l.loop.push_back(f);
+            }
+            if(l.replacement){
+                float actual=0;
+                if(!api.value(ppu,l.replacement->get(),actual)||!(actual>0&&actual<=100000)){
+                    discard(l);return false;
+                }
+                l.unitScale=actual/units;
+                if(++loads<=5)__android_log_print(ANDROID_LOG_INFO,"BybusMods",
+                    "skin-upload %dx%d ms=%lld ppuScale=%.3f",w,h,(long long)(millis()-started),l.unitScale);
+            }
         }
         if(l.replacement&&(!animated||l.loop.size()==16)){
-            bool visibleBody=false;
-            const bool known=api.value(enabled,obj->get(),visibleBody);
-            if(known&&!visibleBody)l.mesh=activeMesh(l);
+            stage="attach";
             const bool child=attach(l);
-            // A disabled renderer may be only an animation key. If we cannot
-            // verify the child, leave the live Spine renderer untouched.
-            const bool bound=child||(known&&visibleBody&&set(l,false));
-            if(bound){leases.push_back(std::move(l));return true;}
+            if(child||(visibleBody&&l.unitScale==1.f&&l.localX==0&&l.localY==0&&set(l,false))){leases.push_back(std::move(l));return true;}
         }
-        if(animated)for(auto &f:l.loop)dispose(f);
-        else dispose(l.replacement);
-        dispose(img);
-        if(animated)return frame(leases,obj,src,wire.substr(0,wire.rfind('|',wire.rfind('|')-1)),now);
+        discard(l);
+        if(animated)return frame(leases,obj,src,staticWire(spec,canvas),now);
         return false;
     }
     bool effect(std::vector<Lease> &leases,const Ref &obj,const std::string &id) {
@@ -367,7 +538,7 @@ struct Api {
             int w=0,h=0;img=decode(asset,w,h);
             if(img){void *arg[]={img->get()};changed|=api.perform(setImage,clone->get(),arg);}
         }
-        Lease l{obj,base,clone,img,shared,bind,{},0,0,{},{},{},{},{},false,false};
+        Lease l{obj,base,clone,img,shared,bind,{},0,0,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false};
         if(changed&&set(l,false)){leases.push_back(l);return true;}
         dispose(clone);dispose(img);return false;
     }
@@ -380,6 +551,8 @@ struct View {
     std::vector<Lease> leases;
     std::vector<std::pair<Ref,std::string>> actors;
     std::map<std::string,std::string> frames;
+    std::map<std::string,int64_t> retry;
+    int64_t noBattleSince=0;
     std::vector<std::pair<Ref,std::string>> last;
     bool reported=false;
     int diagnostic=0;
@@ -400,7 +573,8 @@ struct View {
             check=now+1000;
             const auto key=ask("","skin-generation");
             if(key!=generation) {
-                a.release(leases,true);actors.clear();last.clear();frames.clear();reported=false;diagnostic=0;
+                a.release(leases,true);actors.clear();last.clear();frames.clear();retry.clear();reported=false;diagnostic=0;
+                noBattleSince=0;
                 generation=key;ids=key.empty()?std::vector<std::string>{}:split(ask("","skin-units"));
                 scan=0;
             }
@@ -415,13 +589,26 @@ struct View {
         a.release(leases,false);
         a.animate(leases,now);
         if(now>=scan){
-            scan=now+920;last.swap(actors);actors.clear();
+            scan=now+920;
             auto battle=api.klass("BattleUI.Operation.NewOperationController");
             auto activeBattles=battle?objects(battle):ObjectListPtr{};
-            if(!activeBattles||length(activeBattles)==0){a.release(leases,true);return;}
+            // During attacks the selection panel is briefly inactive. Do not tear
+            // down healthy presentation objects on one absent controller sample.
+            if(!activeBattles||length(activeBattles)==0){
+                if(!noBattleSince)noBattleSince=now;
+                // Selection UI is not a battle lifetime signal. Keep tracking only
+                // previously matched, active battle owners during long animations.
+                if(actors.empty()||(now-noBattleSince>1800&&std::none_of(actors.begin(),actors.end(),[](const std::pair<Ref,std::string> &p){
+                    return p.first&&p.first->get()&&live(p.first->get());
+                }))){
+                    a.release(leases,true);actors.clear();last.clear();retry.clear();return;
+                }
+                scan=now+300;
+            }else noBattleSince=0;
+            last.swap(actors);actors.clear();
             auto cls=api.klass(renderer);
             auto list=cls?objects(cls):ObjectListPtr{};
-            if(!list)return;
+            if(!list){last.swap(actors);return;}
             int n=length(list),sd=0,matched=0;
             for(int i=0;i<n&&i<640&&actors.size()<48;++i) {
                 auto actor=keep(element(list,i));if(!actor||!live(actor->get()))continue;
@@ -451,7 +638,7 @@ struct View {
             }
         }
         for(auto &actor:actors){
-            if(!live(actor.first->get())||leases.size()>=12)continue;
+            if(!live(actor.first->get())||leases.size()>=24)continue;
             if(std::any_of(leases.begin(),leases.end(),[&](const Lease &l){
                 return l.read==a.sprite&&l.component->get()==actor.first->get();
             }))continue;
@@ -463,13 +650,26 @@ struct View {
             const auto scoped=owner("",atlas);
             if(scoped!=actor.second&&(!scoped.empty()||owner(path(actor.first->get()),atlas)!=actor.second))continue;
             auto key=actor.second+"/"+name;
+            auto wait=retry.find(key);
+            if(wait!=retry.end()){
+                if(now<wait->second)continue;
+                retry.erase(wait);
+            }
             if(!frames.count(key)&&frames.size()<640){
                 const auto value=ask(key,"skin-frame");
                 if(frames.size()<4)__android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-lookup matched=%d idle=%d",!value.empty(),name=="idle");
+                if(value.empty()){
+                    a.pose(name,"missing");
+                    // A transient bridge failure must not poison this pose
+                    // for the rest of the generation.
+                    if(retry.size()<640)retry.emplace(key,now+1500);
+                    continue;
+                }
                 frames.emplace(key,value);
             }
             auto it=frames.find(key);
             if(it!=frames.end()&&!it->second.empty()&&a.frame(leases,actor.first,src,it->second,now)){
+                a.pose(name,leases.back().mesh?"spine":leases.back().localY!=0||leases.back().localX!=0?"offset":leases.back().child?"child":"direct");
                 if(!reported){
                     auto &bound=leases.back();
                     bool renderable=false;
@@ -477,11 +677,14 @@ struct View {
                     __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-sprite-bound child=%d mesh=%d stock=%d loop=%d",
                         !!bound.child,!!bound.mesh,renderable,int(bound.loop.size()));
                 }
-                reported=true;break;
+                reported=true;
             }else if(it!=frames.end()&&!it->second.empty()) {
-                // A stripped image decoder or unsupported pivot must not allocate every frame.
-                if(frames.size()<4)__android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-frame-upload-rejected");
-                it->second.clear();
+                // Keep the resolved path. The owner/mesh can be temporarily
+                // unavailable during a motion transition or camera cut.
+                a.pose(name,a.stage);
+                // The active renderer can change in a single game frame.
+                // Rate-limit expensive file failures, never a renderer hand-off.
+                if(retry.size()<640 && std::string(a.stage)!="await-renderer")retry[key]=now+320;
             }
         }
     }

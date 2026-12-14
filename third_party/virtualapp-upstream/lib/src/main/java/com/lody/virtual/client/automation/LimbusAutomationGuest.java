@@ -510,9 +510,8 @@ public final class LimbusAutomationGuest {
                             model.optInt("paste")==target.optInt("id"))matches++;
                     }
                     if(matches!=1||code.length()<1||code.length()>8192||!code.matches("[A-Za-z0-9+/=]+"))return;
-                    android.content.ClipboardManager clipboard=activity.getSystemService(android.content.ClipboardManager.class);
-                    if(clipboard==null)return;
-                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("BYBUS 编队",code));
+                    com.lody.virtual.client.hook.proxies.clipboard.ClipBoardStub.cachePrivateClip(
+                            android.content.ClipData.newPlainText("BYBUS 编队",code));
                 }
                 rejection = "invalid_gesture";
                 final double dragLimit=purpose.equals("plan_theme")&&target.optString("role").equals("mirror_theme")?.70:.35;

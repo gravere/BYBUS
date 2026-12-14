@@ -1,0 +1,37 @@
+#include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusSkinMetrics.h"
+#include <cassert>
+#include <limits>
+
+static bool near(float a,float b) { return std::abs(a-b)<0.0001f; }
+
+int main() {
+    using namespace limbus_skin;
+    Metrics original{}, reduced{};
+    for (const float zoom : {.837f, 1.f, 1.229f}) {
+        for (const int h : {768, 1536}) {
+            assert(metrics(300,300,150,120,100,1536,h,-45,47,zoom,1536,h,original));
+            assert(metrics(300,300,150,120,100,1536,h,-45,47,zoom,512,h/3,reduced));
+            assert(near(original.x,reduced.x) && near(original.y,reduced.y));
+            assert(near(original.x,.5f+45.f/1536));
+            assert(near(original.y,.4f-47.f/h));
+            assert(near(1536/original.ppu,512/reduced.ppu));
+            const float defaultPpu=100.f;
+            assert(near(512/defaultPpu*(defaultPpu/reduced.ppu),3.f*zoom));
+        }
+    }
+    // Low motion pivots and off-centre frames preserve the exact world-space
+    // displacement even if the upload is reduced or the pivot crosses an edge.
+    assert(metrics(832,560,462,7,100,1792,1344,-22,56,1.032f,512,384,reduced));
+    assert(reduced.y==0 && reduced.localY>0 && reduced.localX==0);
+    assert(near(reduced.localY,(56.f/1344-7.f/560)*384/reduced.ppu));
+    assert(metrics(832,560,462,7,100,1792,1344,-22,56,1.032f,1792,1344,original));
+    assert(near(reduced.localY,original.localY));
+    assert(metrics(512,512,512,512,100,512,512,-32,-16,1,512,512,reduced));
+    assert(near(reduced.localX,-.32f)&&near(reduced.localY,-.16f));
+    assert(!metrics(512,512,12,17,100,512,512,NAN,0,1,512,512,reduced));
+    assert(heightFit(1,1.1f)==1.f && heightFit(0,2)==1.f && near(heightFit(1,4),.25f));
+    assert(heightFit(1,std::numeric_limits<float>::quiet_NaN())==1.f);
+    assert(!metrics(300,300,100,125,0,1500,1500,0,0,1,512,512,reduced));
+    assert(!metrics(300,300,100,125,100,1500,1500,5000,0,1,512,512,reduced));
+    assert(!metrics(300,300,100,125,100,1500,1500,0,0,0,512,512,reduced));
+}

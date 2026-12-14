@@ -124,7 +124,7 @@ internal object CruisePlanRunner {
             if(step.job !in setOf(AutomationJob.Experience,AutomationJob.Thread,AutomationJob.Mirror,AutomationJob.Battle))
                 return pause(s,"当前正在战斗，请先结束战斗后继续任务")
             s.put("seenBattle",true)
-            s.remove("expectedBattleEntry")
+            s.remove("expectedBattleEntry");s.remove("entryRepair")
             s.remove("formationRefresh")
             if(s.optJSONObject("planTransaction")?.optString("kind")=="daily_entry") {
                 val tx=s.getJSONObject("planTransaction")
@@ -145,8 +145,14 @@ internal object CruisePlanRunner {
         val entry=s.optJSONObject("planTransaction")?.takeIf{it.optString("kind")=="daily_entry"}
             ?:s.optJSONObject("expectedBattleEntry")
         if(entry!=null) {
-            if(dailyEntry==null&&step.job==AutomationJob.Mirror)
+            if(dailyEntry==null&&step.job==AutomationJob.Mirror) {
                 CruiseMirrorEntry.retry(s,f,entry,now)?.let{return it}
+                if(!s.has("expectedBattleEntry"))return null
+                if(models(f,"MainUI.FormationUIPanel").any{it.optBoolean("mirrorFormation")&&it.optBoolean("battle")}) {
+                    if(CruiseWaitClock.expired(s,entry.optLong("at"),now))return pause(s,"仍在出战页，请检查可出战人员或开始按钮")
+                    s.put("label","正在确认是否已进入战斗");return null
+                }
+            }
             if(CruiseWaitClock.expired(s,entry.optLong("at"),now))return pause(s,"战斗加载尚未完成，进度已保留")
             s.put("label","正在载入战斗");return null
         }

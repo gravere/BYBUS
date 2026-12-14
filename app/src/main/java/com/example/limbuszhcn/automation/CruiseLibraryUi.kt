@@ -189,7 +189,9 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             if(missing.isNotEmpty())Text("${missing.size} 个人格未拥有，游戏内使用初始人格，原配置保留。",style=MaterialTheme.typography.bodyMedium,color=C.Error)
         }
         if(result.kind==AalcImportKind.Configuration&&result.teamCount>1)Text("配置中包含 ${result.teamCount} 支队伍，先使用配置中的首支启用队伍。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
-        if(result.warnings.isNotEmpty())DetailDisclosure("${result.warnings.size} 项配置提醒") {
+        if(result.data.has("source_url") && result.warnings.size==1)
+            Text(result.warnings.single(),style=MaterialTheme.typography.bodyMedium,color=C.Accent)
+        else if(result.warnings.isNotEmpty())DetailDisclosure("${result.warnings.size} 项配置提醒") {
             result.warnings.forEach {Text(it,style=MaterialTheme.typography.bodySmall)}
         }
     }

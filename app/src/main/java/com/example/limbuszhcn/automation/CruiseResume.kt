@@ -51,7 +51,7 @@ internal object CruiseResume {
         if(!s.has(CruiseTeamRestoration.KEY))CruiseModuleRecovery.begin(s,f,receipt,now,automatic)
         val previousPid = s.optJSONObject("checkpoint")?.optInt("pid") ?: f.pid
         transient.forEach(s::remove)
-        if(!automatic)CruisePopups.resumed(s,now)
+        if(!automatic){CruisePopups.resumed(s,now);CruiseMirrorEntry.resume(s,f,now)}
         // Keep the import confirmation journal. Its result is reconciled against the
         // same saved slot; resuming is not permission to submit a second import.
         s.optJSONObject("teamApplyWait")?.let {

@@ -168,7 +168,7 @@ internal class LiveTranslationStore(private val cache: Path) {
     companion object {
         // Covers typed model proof semantics as well as the wire shape. Existing
         // release files otherwise legitimately reuse a catalogue with old proofs.
-        private const val SCHEMA = 28
+        private const val SCHEMA = 29
         private const val OLDEST_COMPATIBLE_SCHEMA = 10
         const val MAX_JSON_BYTES = 16L * 1024 * 1024
         private val SHA = Regex("[0-9a-f]{64}")
@@ -196,8 +196,15 @@ internal class ReleasedModelFields {
 
     fun add(path: String, json: TranslationSnapshot.Decoded) {
         val file = sourceTableName(path)
-        TranslationJsonPairer.releasedModelRecords(path, json).forEach { row ->
+        val rows = TranslationJsonPairer.releasedModelRecords(path, json)
+        // The game's integer OriginalId defaults to zero for rows without an
+        // id. A scene-only row must never supply a text-independent override
+        // for the whole scene, or borrow the real opening line in that scene.
+        val hasAnonymousLine = rows.any { it.stableId?.startsWith("@story:") == true && '/' !in it.stableId }
+        rows.forEach { row ->
             val rawId = row.stableId ?: return@forEach
+            if (hasAnonymousLine && rawId.startsWith("@story:") &&
+                ('/' !in rawId || rawId.endsWith("/dialog:0"))) return@forEach
             // At the render boundary the scoped Mirror popup may have kept a prefab's
             // English caption. Import only the release rows needed to prove its role.
             val id = if (row.field == "content" && when (file) {

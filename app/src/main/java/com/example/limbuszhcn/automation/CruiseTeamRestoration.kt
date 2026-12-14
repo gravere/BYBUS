@@ -17,7 +17,7 @@ internal object CruiseTeamRestoration {
         }
         require(slot==team.optInt("_gameFormationId",-1)&&!team.optBoolean("_gameCreatePending")){"编队位置已变化"}
         val saved=change.getJSONObject("savedTeam")
-        val intended=saved.optString("team_code").ifBlank{saved.optString("_gameCode")}
+        val intended=CruiseTeamChanges.savedCode(saved)
         val frozen=JSONObject(team.toString())
         if(frozen.optString("team_code").isBlank())CruiseTeamChanges.putCode(frozen,intended)
         require(CruiseTeamBinding.sameCode(intended,frozen.optString("team_code"))){"待恢复编队已变化，请重新核对"}
@@ -35,7 +35,7 @@ internal object CruiseTeamRestoration {
         val team=CruiseTeams.resolve(profile)
         val restore=target(profile.id,config.optInt("_gameFormationId",-1),
             config.optString(CruiseTeamChanges.RESTORE),team,now)
-        s.put(KEY,restore).put("profileId",profile.id).put("teamSnapshot",team).put("label","正在打开游戏恢复编队")
+        s.put(KEY,restore).put("teamRestoreOnly",true).put("profileId",profile.id).put("teamSnapshot",team).put("label","正在打开游戏恢复编队")
     }
 
     private fun target(id:String,slot:Int,expected:String,team:JSONObject,now:Long):JSONObject {
@@ -44,12 +44,31 @@ internal object CruiseTeamRestoration {
         return JSONObject().put("profile",id).put("slot",slot).put("expected",expected).put("at",now)
     }
 
+    // Unity gives focus to its EditText dialog while pasting. Only a previously
+    // opened, verified code editor can take over from the focused game window.
+    private fun ownsEditor(s:JSONObject,f:CruiseFrame,request:JSONObject):Boolean {
+        val popup=CruiseTeamApply.activeEditor(f)?:return false
+        val slot=request.optInt("slot",-1)
+        val tx=s.optJSONObject("teamTransfer")?:return false
+        val code=tx.optJSONObject("teamSnapshot")?.optString("team_code")?.takeIf{it.isNotBlank()}?:return false
+        if(s.optJSONObject("transferTeamSnapshot")?.optString("team_code")!=code||
+            slot !in 0..39||tx.optInt("slot",-1)!=slot||tx.optString("profile")!=request.optString("profile")||
+            s.optString("verifiedGameSlot")!="${f.pid}:$slot"||CruiseTeamSelection.selected(f)!=slot||
+            f.raw.optJSONObject("battle")?.optBoolean("active")==true||
+            CruisePlanRunner.data(f,"MainUI.FormationUIPanel").singleOrNull()?.optBoolean("battle",true)!=false||
+            CruisePlanRunner.data(f,"MainUI.PurchaseEnkephalinModulePanel").isNotEmpty())return false
+        val row=CruiseTeamChanges.row(f.raw.optJSONArray("formations"),slot)?:return false
+        return CruiseTeamBinding.sameCode(request.optString("expected"),row.getString("code"))&&
+            CruisePlanRunner.button(f,popup,"input")?.role=="formation_code_input"
+    }
+
     fun ready(s:JSONObject,f:CruiseFrame):Boolean {
         val request=s.optJSONObject(KEY)?:return !s.has(KEY)
         val captured=f.raw.optLong("capturedElapsed",-1)
-        return captured>request.optLong("at") && captured<=f.elapsed && f.raw.optBoolean("focused") &&
+        return captured>request.optLong("at") && captured<=f.elapsed &&
             !f.raw.optBoolean("privateDisplay") && !f.raw.optBoolean("truncated") &&
-            !f.raw.optBoolean("displayTransition") && !f.raw.optBoolean("touchActive")
+            !f.raw.optBoolean("displayTransition") && !f.raw.optBoolean("touchActive") &&
+            (f.raw.optBoolean("focused") || ownsEditor(s,f,request))
     }
 
     fun next(s:JSONObject,f:CruiseFrame,now:Long,store:AutomationStore):CruiseBattle.Action? {
@@ -84,11 +103,16 @@ internal object CruiseTeamRestoration {
             !CruiseTeamBinding.sameCode(s.getJSONObject("teamSnapshot").optString("team_code"),row.getString("code"))&&
             !CruiseTeamBinding.sameCode(tx?.optJSONObject("teamSnapshot")?.optString("team_code").orEmpty(),row.getString("code"))) {
             // A second edit supersedes the prompt. Never carry approval to it.
-            if(!s.optBoolean("teamSyncOnly")) {
-                listOf(KEY,"prepareTeams","teamTransfer","transferTeamSnapshot").forEach(s::remove)
-                s.put("checkTeamChange",true)
-                CruiseTeamChanges.checkTask(s,f)
+            listOf(KEY,"prepareTeams","teamTransfer","transferTeamSnapshot","verifiedGameSlot",
+                "teamApplyWait","teamCodeInput","appliedTeamCode","planNavigation","planWait").forEach(s::remove)
+            if(s.optBoolean("teamSyncOnly")) {
+                store.supersedeRestore(id,slot,expected,row.getString("code"))
+                // A paused sync would hide the new library prompt as an unfinished job.
+                s.put("status","ended").put("label","编队再次变动，请重新确认")
+                return null
             }
+            s.put("checkTeamChange",true)
+            CruiseTeamChanges.checkTask(s,f)
             return CruisePlanRunner.stop(s,"游戏编队再次变化，未覆盖；请返回 BYBUS 重新确认")
         }
         var verified=false
@@ -99,6 +123,7 @@ internal object CruiseTeamRestoration {
                     s.getJSONObject("transferTeamSnapshot").getString("team_code"),actual.getString("code")))
                 store.bind(target,actual,expected).also{verified=true}
             },id)
+        if(!f.raw.optBoolean("focused")&&action?.purpose!="plan_team_input")return null
         if(verified) {
             listOf(KEY,"prepareTeams","planWait","takeoverRequested","failureReason","checkTeamChange").forEach(s::remove)
             if(s.optBoolean("teamSyncOnly"))s.put("status","done").put("label","编队已同步到游戏")

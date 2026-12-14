@@ -672,7 +672,7 @@ class AutomationActivity : ComponentActivity() {
                         }.onFailure { error="队伍已保存，附带任务无法载入" }
                     }
                     notice=if(duplicate!=null&&!forceNew)"已沿用「${it.displayName}」" else "已导入「${it.displayName}」"
-                }.onFailure {error=it.message;preview=null}
+                }.onFailure {error=it.message?:"导入失败，请检查队伍数据";preview=null}
                 busy=false
             }}
             if(duplicate!=null)CruiseDuplicateDialog(duplicate.displayName,busy=busy,dismiss={if(!busy)preview=null},reuse={saveImport(false)},create={saveImport(true)})

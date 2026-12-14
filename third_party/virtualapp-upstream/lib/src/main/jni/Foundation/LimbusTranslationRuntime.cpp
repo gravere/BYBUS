@@ -892,6 +892,10 @@ void *translate_managed_string(void *managed_text, const std::string &stable_id 
         translated = source;
     } else if (!paired_skill.empty()) {
         translated = paired_skill;
+    } else if (context != g_contextual_index.end() && context_id.compare(0,7,"@story:")==0) {
+        // The same numeric ID can be shared by two lines (or by a missing
+        // OriginalId and line zero). The matched source is the stronger key.
+        translated = context->second;
     } else if (model != g_model_fields.end()) {
         translated = model->second;
     } else if (context != g_contextual_index.end()) {
@@ -3714,11 +3718,16 @@ void replacement_tmp_line_spacing(void *instance, float value, const void *metho
     if (original && !prepare_tmp_line_spacing(instance, Slot, value)) original(instance, value, method);
 }
 
+void prepare_card_title_soft_wrap(void *instance, void *managed_text);
 void (*g_original_title_size_check)(void *, void *, const void *) = nullptr;
 void replacement_title_size_check(void *instance, void *text, const void *method) {
     g_original_title_size_check(instance, text, method);
     // IL2CPP may inline a property setter into the game's line-count checker.
     // Reconcile at that completed input operation too, never in mesh rendering.
+    if (text && !g_inside_tmp_parse && g_tmp_get_text_info &&
+            (text_layout_owner(text, g_card_title_owner) || text_layout_owner(text, g_card_upper_title_owner))) {
+        prepare_card_title_soft_wrap(text, invoke_object_getter(g_tmp_get_text_info, text));
+    }
     prepare_tmp_line_spacing(text);
 }
 
@@ -3836,7 +3845,7 @@ float read_tmp_layout_size(void *instance) {
 }
 
 // The fitter owns either dimension, or its contract is unknown: leave sizing to it.
-bool fixed_label_dimensions(void *instance) {
+bool fixed_label_dimensions(void *instance, bool width_only = false) {
     if (!g_content_fitter_runtime_type || !g_content_fitter_horizontal_info ||
             !g_content_fitter_vertical_info || !g_component_get_component_info ||
             !g_behaviour_get_active_info || !g_runtime_invoke) return false;
@@ -3849,8 +3858,8 @@ bool fixed_label_dimensions(void *instance) {
     if (!enabled) return true;
     int32_t horizontal = -1, vertical = -1;
     return invoke_int_getter(g_content_fitter_horizontal_info, fitter, &horizontal) &&
-            invoke_int_getter(g_content_fitter_vertical_info, fitter, &vertical) &&
-            horizontal == 0 && vertical == 0;
+            horizontal == 0 && (width_only ||
+            (invoke_int_getter(g_content_fitter_vertical_info, fitter, &vertical) && vertical == 0));
 }
 
 // Measure only the referenced graphic's own rectangle. RelativeRectTransformBounds
@@ -4388,7 +4397,8 @@ bool align_mirror_exp_caption(void *caption, void *gain, TmpComponentState &stat
     return true;
 }
 void fit_fixed_tmp_label(void *instance, void *managed_text, const std::string &text,
-                         bool single, bool material_name, ComponentRect rect, TmpComponentState &state) {
+                         bool single, bool material_name, ComponentRect rect, TmpComponentState &state,
+                         bool before_card_measure = false, bool *row_fits = nullptr) {
     if (g_fitting_fixed_label) return;
     bool automatic = true;
     float current = 0;
@@ -4407,10 +4417,13 @@ void fit_fixed_tmp_label(void *instance, void *managed_text, const std::string &
             text_layout_owner(instance, g_card_upper_title_owner);
     const bool announcer_name = is_announcer_name(instance);
     const bool plain_label = single && text.find_first_of("<\r\n") == std::string::npos;
+    // A vertical fitter derives the level anchor from the title after assignment.
+    // Fit its fixed width once before that measurement. Never dirty it at render.
+    if (card_title && !before_card_measure && has_content_fitted_height(instance)) return;
     const bool eligible = (material_name || card_title || announcer_name || is_exp_counter_caption(instance)) &&
             (plain_label || card_title || announcer_name) && han && count_visible_codepoints(text) <= (card_title || material_name || announcer_name ? 128 : 12) &&
-            rect.height > 0 && (card_title || announcer_name || rect.height <= baseline * 1.8f) && rect.width >= baseline &&
-            std::isfinite(rect.width) && fixed_label_dimensions(instance);
+            (before_card_measure || rect.height > 0) && (card_title || announcer_name || rect.height <= baseline * 1.8f) && rect.width >= baseline &&
+            std::isfinite(rect.width) && fixed_label_dimensions(instance, before_card_measure && card_title);
     if (eligible && g_fixed_label_preferred_info && g_fixed_label_margin_info &&
             g_fixed_label_size_info && g_runtime_invoke && g_object_unbox) {
         struct Guard { Guard() { g_fitting_fixed_label = true; } ~Guard() { g_fitting_fixed_label = false; } } guard;
@@ -4418,11 +4431,16 @@ void fit_fixed_tmp_label(void *instance, void *managed_text, const std::string &
         void *error = nullptr;
         void *boxed = g_runtime_invoke(g_fixed_label_margin_info, instance, nullptr, &error);
         const auto *m = !error && boxed ? static_cast<float *>(g_object_unbox(boxed)) : nullptr;
-        if (m && std::isfinite(m[0]) && std::isfinite(m[2]) && (announcer_name || (m[0] >= 0 && m[2] >= 0))) {
-            const float available = rect.width - m[0] - m[2];
+        if (m && std::isfinite(m[0]) && std::isfinite(m[2]) && (announcer_name || card_title || (m[0] >= 0 && m[2] >= 0))) {
+            // The gold border is not usable text area. Do not count negative TMP
+            // margins as extra room inside a portrait.
+            const float margins = std::max(0.f, m[0]) + std::max(0.f, m[2]);
+            // Reserve the left frame/outline on the right-aligned name strip.
+            // The extra inset is proportional to one glyph, not to title length.
+            const float inset = before_card_measure ? std::min(baseline * .45f, rect.width * .07f) : 0;
+            const float available = card_title ? rect.width - margins - inset : rect.width - m[0] - m[2];
             const float available_height = rect.height - m[1] - m[3];
             const float vertical_margins = std::max(0.f, m[1]) + std::max(0.f, m[3]);
-            const float margins = std::max(0.f, m[0]) + std::max(0.f, m[2]);
             void *args[] = {managed_text}; error = nullptr;
             boxed = g_runtime_invoke(g_fixed_label_preferred_info, instance, args, &error);
             const auto *preferred = !error && boxed ? static_cast<float *>(g_object_unbox(boxed)) : nullptr;
@@ -4441,10 +4459,18 @@ void fit_fixed_tmp_label(void *instance, void *managed_text, const std::string &
                     else if (fitted >= baseline * 0.5f) desired = std::min(baseline, fitted);
                 }
                 if (std::fabs(desired - current) < 0.05f) desired = current;
+                if (row_fits) *row_fits = std::isfinite(fitted) && desired <= fitted + .05f;
             }
         }
     }
-    if (desired != current) invoke_float_setter(g_fixed_label_size_info, instance, desired);
+    if (desired != current) {
+        invoke_float_setter(g_fixed_label_size_info, instance, desired);
+        if (row_fits) {
+            float assigned = 0;
+            if (!invoke_float_getter(g_tmp_get_font_size_info, instance, &assigned) ||
+                    !std::isfinite(assigned) || std::fabs(assigned-desired) > .05f) *row_fits = false;
+        }
+    }
     state.label_size.record(desired);
 }
 
@@ -4453,7 +4479,7 @@ void fit_fixed_tmp_label(void *instance, void *managed_text, const std::string &
 // existing auto-sizer fit each hard line instead. Change the wrapping mode
 // only at assignment, never while measuring or drawing the fitted card.
 void prepare_card_title_soft_wrap(void *instance, void *managed_text) {
-    if (!instance || g_inside_tmp_parse || !g_tmp_measuring_field || !g_field_get_value ||
+    if (!instance || g_fitting_fixed_label || g_inside_tmp_parse || !g_tmp_measuring_field || !g_field_get_value ||
             !g_tmp_get_font || !g_tmp_font_asset ||
             !limbus_mod_fonts::faces.owns(g_tmp_get_font(instance, g_tmp_get_font_info),g_tmp_font_asset)) return;
     TmpComponentState state;
@@ -4473,10 +4499,19 @@ void prepare_card_title_soft_wrap(void *instance, void *managed_text) {
         han |= (c >= 0x3400 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff);
         plain &= c != '<' && c != '>';
     }
-    const bool fit_title = han && plain &&
-            invoke_bool_getter(g_tmp_get_auto_sizing_info, instance, &automatic) && automatic &&
+    const bool owned_plain = han && plain &&
+            invoke_bool_getter(g_tmp_get_auto_sizing_info, instance, &automatic) &&
             invoke_int_getter(g_tmp_get_overflow_mode_info, instance, &overflow) &&
             overflow >= 0 && overflow < 4;
+    bool fit_title = owned_plain && automatic;
+    if (owned_plain && !automatic && has_content_fitted_height(instance)) {
+        std::string name;
+        if (utf16_to_utf8(chars,count,&name)) {
+            fit_fixed_tmp_label(instance, managed_text, name, false, false,
+                    read_component_rect(instance, g_tmp_get_rect_transform_info), state, true, &fit_title);
+            save_tmp_layout_state(instance, state);
+        }
+    }
     if (!fit_title && !state.wrapping.active) return;
     const int32_t original = state.wrapping.observe(wrap);
     const int32_t desired = fit_title ? tmp_wrapping_mode(original, false) : original;
@@ -4634,9 +4669,13 @@ void *apply_tmp_component_layout_markup(void *instance, void *managed_text) {
     // have passed a flattened variant. Restore only the exact package form.
     // Never add character-count breaks: both TMP fields have their own
     // measured width and auto-sizing, including when reused in a new card.
-    if (text.find('\n') != std::string::npos) return managed_text;
-    const auto package_layout = g_package_line_breaks.find(text);
-    if (package_layout == g_package_line_breaks.end()) return managed_text;
+    std::string key = text;
+    if (text.find('\n') != std::string::npos) {
+        if (text.find_first_of("<>") != std::string::npos) return managed_text;
+        key.erase(std::remove(key.begin(), key.end(), '\n'), key.end());
+    }
+    const auto package_layout = g_package_line_breaks.find(key);
+    if (package_layout == g_package_line_breaks.end() || package_layout->second == text) return managed_text;
     const std::string &formatted = package_layout->second;
     void *replacement = new_managed_string(formatted);
     if (replacement == nullptr) return managed_text;

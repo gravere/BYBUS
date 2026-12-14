@@ -253,6 +253,12 @@ internal object TranslationJsonPairer {
                 }.groupBy({ it.first }, { it.second })
                 val sources = identities(original)
                 val targets = identities(translated)
+                val story = path.substringBeforeLast('/', "").endsWith("/StoryData")
+                // Only an ambiguous row needs the surrounding speaker/ID sequence.
+                // Use the game and release documents, never the playback position.
+                val storyMatches by lazy(LazyThreadSafetyMode.NONE) {
+                    anchoredStoryRows(original, translated)
+                }
                 for (index in 0 until original.length()) {
                     val source = original.opt(index)
                     val key = (source as? JSONObject)?.let(::identity)
@@ -261,13 +267,11 @@ internal object TranslationJsonPairer {
                         val targetGroup = targets[key].orEmpty()
                         if (sourceGroup.size == 1 && targetGroup.size == 1) targetGroup.single()
                         else {
-                            // Repeated story IDs may share a speaker but differ in display
-                            // structure (e.g. only one row also sets a place). Compare the
-                            // structure, never the translated value or the row position.
-                            val story = path.substringBeforeLast('/', "").endsWith("/StoryData")
                             val metadata = duplicateIdentity(source as JSONObject, story)
-                            if (metadata == null || sourceGroup.count { duplicateIdentity(it, story) == metadata } != 1) null
-                            else targetGroup.filter { duplicateIdentity(it, story) == metadata }.singleOrNull()
+                            val byShape = if (metadata != null && sourceGroup.count { duplicateIdentity(it, story) == metadata } == 1)
+                                targetGroup.singleOrNull { duplicateIdentity(it, story) == metadata }
+                            else null
+                            byShape ?: if (story) storyMatches[source] else null
                         }
                     } else if (original.length() == translated.length()) {
                         translated.opt(index).takeUnless { it is JSONObject && identity(it) != null }
@@ -432,6 +436,38 @@ internal object TranslationJsonPairer {
     private fun belongsTo(path: String, family: String): Boolean {
         val file = sourceTableName(path)
         return file == "$family.json" || file.startsWith("${family}_") || file.startsWith("$family-")
+    }
+
+    private data class StoryRow(val id:String?,val speaker:Map<String,String>,val fields:Set<String>)
+    private data class StoryWindow(val before:StoryRow,val line:StoryRow,val after:StoryRow)
+
+    // Some scripts repeat a run of line IDs (including narrator lines with no
+    // model). Accept only a unique, two-sided match in the same scene. Adjacent
+    // identical records, partial releases and repeated windows remain ambiguous.
+    private fun anchoredStoryRows(source:JSONArray, target:JSONArray): IdentityHashMap<Any,Any> {
+        val result = IdentityHashMap<Any,Any>()
+        if (source.length() != target.length() || source.length() < 3) return result
+        fun windows(rows:JSONArray): Map<StoryWindow,JSONObject?> {
+            val keys = List(rows.length()) { i ->
+                rows.optJSONObject(i)?.let { StoryRow(identity(it),stableMetadata(it),displayShape(it)) }
+            }
+            val found = hashMapOf<StoryWindow,JSONObject?>()
+            for (i in 1 until rows.length()-1) {
+                val left=keys[i-1] ?: continue
+                val row=keys[i] ?: continue
+                val right=keys[i+1] ?: continue
+                if (left.id==null || right.id==null || row.id==null || row.id==left.id ||
+                    row.id==right.id || "content" !in row.fields) continue
+                val key=StoryWindow(left,row,right)
+                found[key]=if (key in found) null else rows.getJSONObject(i)
+            }
+            return found
+        }
+        val targets=windows(target)
+        for ((window,row) in windows(source)) {
+            if (row != null) targets[window]?.let { result[row]=it }
+        }
+        return result
     }
 
     private fun identity(value: JSONObject): String? = ID_FIELDS.firstNotNullOfOrNull { field ->
