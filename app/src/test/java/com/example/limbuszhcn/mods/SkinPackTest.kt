@@ -83,6 +83,14 @@ class SkinPackTest {
         assertTrue(SkinIdle.layers("sample_idle","sd",parts+"idle_f1_l3_b.png",style,JSONObject()).isEmpty())
     }
 
+    @Test fun pairedIdleFormsRequireTwoDistinctReciprocalMatches() {
+        val wide=1171f/1229;val tall=526f/1540
+        assertTrue(SkinIdle.reversedForms(wide,tall,tall,wide))
+        assertFalse(SkinIdle.reversedForms(wide,tall,wide,tall))
+        assertFalse(SkinIdle.reversedForms(wide,wide,wide,wide))
+        assertFalse(SkinIdle.reversedForms(wide,tall,tall,0f))
+    }
+
     @Test fun onlyBindsOneIdleLayerAndKeepsFrameOnFailure() {
         assertEquals("test_idle" to "idle.png",SkinIdle.target(listOf("test_idle"),null,listOf("hit.png","idle.png")))
         assertEquals("base" to "Default.png",SkinIdle.target(listOf("base"),JSONObject().put("base","sd"),listOf("Default.png")))
@@ -244,6 +252,23 @@ class SkinPackTest {
         assertNull(file("10315/skill3_8"))
         assertNull(file("10316/skill3_8_p2_b"))
         assertEquals("skill3_6,8_p2_b.png",file("10315/skill3_8_p2_b"))
+    }
+
+    @Test fun bodyFallbackKeepsUnitLayerAndFrameBoundaries() {
+        val dir=tmp.newFolder().toPath()
+        val rows=org.json.JSONArray()
+        for (name in listOf("idle_f1_l1_p2","idle_f1_l2_b","s1_f2_l2_b","s2_f1_l2_p1",
+            "gud_f1_l2_b","gud","move_f1_l2_b","move_f1_l1_b","dmg_f2_l1_b")) {
+            rows.put(JSONObject().put("kind","FRAME").put("target","11216/$name.png").put("file","$name.png"))
+        }
+        val runtime=SkinRuntime(dir,rows)
+        fun file(key:String)=runtime.request("skin-frame",key)?.substringBefore('|')?.let { File(it).name }
+        assertEquals("idle_f1_l2_b.png",file("11216/idle"))
+        assertEquals("idle_f1_l1_p2.png",file("11216/idle_f1_l1_p2"))
+        assertEquals("s1_f2_l2_b.png",file("11216/skill1_2"))
+        assertEquals("gud.png",file("11216/gud"))
+        for (key in listOf("11216/skill1_3","11216/skill2_1","11216/move","11216/dmg",
+            "11216/idle_b","11215/idle")) assertNull(file(key))
     }
 
     @Test fun actionCacheUsesBottomUpAlphaAndRejectsChangedFiles() {

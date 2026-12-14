@@ -99,13 +99,24 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
     // continuous range. Never alias across units, forms or accessory layers.
     private val frameAliases by lazy {
         val grouped=Regex("""^([0-9]+/skill[0-9]+_)([0-9]+(?:,[0-9]+)+)([a-zA-Z0-9_]*[.]png)$""")
+        // A layered export identifies its body with the b suffix. A client
+        // may request just the motion name. Never promote p1/p2 (props),
+        // alternate forms, or an ambiguous body to the stock actor.
+        val body=Regex("""^([0-9]{5}/)(idle|move|gud|miss|dmg)_f1_l[1-9]_b[.]png$""")
+        val skillBody=Regex("""^([0-9]{5}/)s([1-9])_f([1-9][0-9]?)_l[1-9]_b[.]png$""")
         val candidates=mutableMapOf<String,String?>()
+        fun add(key:String,target:String) {
+            candidates[key]=if (key in candidates) null else target
+        }
         for ((kind,target) in index.keys) {
             if(kind!=Kind.FRAME)continue
+            body.matchEntire(target)?.destructured?.let { (unit,action) -> add("$unit$action.png",target) }
+            skillBody.matchEntire(target)?.destructured?.let { (unit,skill,n) ->
+                add("${unit}skill${skill}_$n.png",target)
+            }
             val (prefix,poses,suffix)=grouped.matchEntire(target)?.destructured ?: continue
             for (n in poses.split(',').distinct()) {
-                val key=prefix+n+suffix
-                candidates[key]=if (key in candidates) null else target
+                add(prefix+n+suffix,target)
             }
         }
         candidates

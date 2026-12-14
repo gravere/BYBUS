@@ -36,6 +36,7 @@ struct Lease {
     float unitScale;
     float localX,localY;
     bool flipped;
+    bool layered;
 };
 struct Api {
     Method sprite=find(renderer,"get_sprite","",sprite_type),setSprite=find(renderer,"set_sprite",sprite_type,"System.Void");
@@ -157,8 +158,29 @@ struct Api {
     // The base SpriteRenderer is still animated on Spine-backed identities,
     // but can be hidden. Follow the exact presentation owner, never a sibling
     // located by atlas alone. No calls to change the character's motion.
+    // With split frames the main renderer is an empty root. Only a body layer
+    // inside that very appearance may follow its live skeleton. A weapon layer,
+    // even on the same atlas, must never take ownership of the mesh.
+    Ref layeredOwner(void *component) {
+        auto cls=api.klass("SD.CharacterAppearance");
+        if(!component||!cls||(!get_canvas&&!get_canvas_with_inactive))return {};
+        auto type=keep(api.type_object(api.class_type(cls)));
+        if(!type)return {};
+        bool inactive=false;
+        void *args[]={type->get(),&inactive};
+        auto owner=keep(api.call(get_canvas?get_canvas:get_canvas_with_inactive,component,args));
+        if(!owner||!live(owner->get()))return {};
+        auto main=ref_field(owner->get(),"sprenderer_charactermotion",renderer);
+        if(!main||main==component||api.call(sprite,main))return {};
+        return owner;
+    }
     Ref activeMesh(Lease &l) {
-        l.owner=hot_portrait::visualOwner(l.component->get(),"SD.CharacterAppearance",
+        const auto name=nameOf(l.original);
+        if(limbus_skin::layeredBody(name)){
+            l.owner=layeredOwner(l.component->get());
+            l.layered=!!l.owner;
+        }
+        if(!l.owner)l.owner=hot_portrait::visualOwner(l.component->get(),"SD.CharacterAppearance",
                                           "sprenderer_charactermotion",renderer);
         if(!l.owner)return {};
         l.skin=keep(ref_field(l.owner->get(),"_currentSpineSkin","CharacterSpineSkin"));
@@ -170,9 +192,14 @@ struct Api {
            !api.value(enabled,mesh->get(),showing)||!showing)return {};
         return mesh;
     }
+    bool layerMatches(const Lease &l) {
+        auto parent=layeredOwner(l.component->get());
+        return parent&&parent->get()==l.owner->get();
+    }
     bool currentSkin(const Lease &l) {
         return l.mesh&&l.owner&&l.skin&&live(l.mesh->get())&&
-            ref_field(l.owner->get(),"sprenderer_charactermotion",renderer)==l.component->get()&&
+            (l.layered ? layerMatches(l) :
+                ref_field(l.owner->get(),"sprenderer_charactermotion",renderer)==l.component->get())&&
             ref_field(l.owner->get(),"_currentSpineSkin","CharacterSpineSkin")==l.skin->get();
     }
     void reveal(Lease &l) {
@@ -333,7 +360,10 @@ struct Api {
     void pose(const std::string &name,const char *result) {
         if(diagnosticFrames>=48)return;
         ++diagnosticFrames;
-        const bool ordinary=name=="Default"||name=="Move"||name=="Cut"||name=="Damaged"||name=="Evade"||name=="Guard";
+        const bool body=(name=="idle"||name=="idle_b"||name=="move"||name=="dmg"||name=="gud"||name=="miss");
+        const bool layered=(name.compare(0,6,"idle_f")==0||name.compare(0,6,"move_f")==0)
+            &&name.size()<24&&name.find_first_not_of("0123456789_lpb",6)==std::string::npos;
+        const bool ordinary=body||layered||name=="Default"||name=="Move"||name=="Cut"||name=="Damaged"||name=="Evade"||name=="Guard";
         const bool skill=name.size()>5&&name.size()<19&&name.compare(0,5,"skill")==0&&name.find_first_not_of("0123456789_,",5)==std::string::npos;
         __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-pose kind=%s result=%s",
             ordinary||skill?name.c_str():"other",result);
@@ -428,14 +458,14 @@ struct Api {
         if(spec.size()!=4&&spec.size()!=6)return false;
         const bool animated=spec.size()==6;
         const int cycle=animated?atoi(spec[5].c_str()):0;
-        Lease l{obj,src,{},{},sprite,setSprite,{},now,cycle,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false};
+        Lease l{obj,src,{},{},sprite,setSprite,{},now,cycle,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false};
         bool visibleBody=false;
         if(!api.value(enabled,obj->get(),visibleBody))return false;
         stage="await-renderer";
-        if(!visibleBody){
-            l.mesh=activeMesh(l);
-            if(!l.mesh)return false;
-        }
+        // A Spine-backed motion can have an enabled but fully transparent
+        // SpriteRenderer. Bind only its own current mesh, never an FX sibling.
+        if(!visibleBody||animated||limbus_skin::layeredBody(nameOf(src)))l.mesh=activeMesh(l);
+        if(!visibleBody&&!l.mesh)return false;
         // Pool detached Unity assets, never scene objects. A new stock pivot or
         // density requires a new sprite even if the action filename is identical.
         const float geometry[]={r.w,r.h,v.x,v.y,units};
@@ -538,7 +568,7 @@ struct Api {
             int w=0,h=0;img=decode(asset,w,h);
             if(img){void *arg[]={img->get()};changed|=api.perform(setImage,clone->get(),arg);}
         }
-        Lease l{obj,base,clone,img,shared,bind,{},0,0,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false};
+        Lease l{obj,base,clone,img,shared,bind,{},0,0,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false};
         if(changed&&set(l,false)){leases.push_back(l);return true;}
         dispose(clone);dispose(img);return false;
     }
@@ -622,6 +652,7 @@ struct View {
             __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-bind idCount=%d renderer=%d/%d texture=%d png=%d raw=%d create=%d",
                 int(ids.size()),!!a.sprite,!!a.setSprite,!!a.texture,!!(a.ctor&&(a.load||a.brief)),
                 !!((a.rawCtor||a.rawLinear)&&(a.upload||a.impl)&&(a.apply||a.applyImpl)),!!(a.full||a.extended||a.create||a.shorter));
+            a.diagnosticFrames=0;
             ++diagnostic;
         }
         if(ids.empty()||!active||!get_name||!get_transform||!transform_parent||!a.sprite||!a.texture)return;
@@ -730,7 +761,10 @@ struct View {
                 a.pose(name,a.stage);
                 // The active renderer can change in a single game frame.
                 // Rate-limit expensive file failures, never a renderer hand-off.
-                if(retry.size()<640 && std::string(a.stage)!="await-renderer")retry[key]=now+320;
+                if(retry.size()<640) {
+                    if(std::string(a.stage)!="await-renderer")retry[key]=now+320;
+                    else if(name.compare(0,6,"idle_f")==0)retry[key]=now+120;
+                }
             }
         }
     }

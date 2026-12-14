@@ -14,6 +14,9 @@ int main() {
     assert(!directMotion("10203","10204","",true));
     assert(!directMotion("","","",true));
     assert(!directMotion("1234_","1234_","",true));
+    assert(layeredBody("idle_f1_l2_b") && !layeredBody("idle_f1_l1_p2"));
+    assert(!layeredBody("idle_f2_l2_b") && !layeredBody("skill1_f1_l2_b"));
+    assert(near(heightFit(1.226f,.768f),1.226f/.768f));
     Metrics original{}, reduced{};
     for (const float zoom : {.837f, 1.f, 1.229f}) {
         for (const int h : {768, 1536}) {
@@ -38,6 +41,8 @@ int main() {
     assert(near(reduced.localX,-.32f)&&near(reduced.localY,-.16f));
     assert(!metrics(512,512,12,17,100,512,512,NAN,0,1,512,512,reduced));
     assert(heightFit(1,1.1f)==1.f && heightFit(0,2)==1.f && near(heightFit(1,4),.25f));
+    assert(near(heightFit(1,.25f),4.f) && near(heightFit(1,.4f),2.5f));
+    assert(heightFit(1,.7f)==1.f && heightFit(1,0)==1.f && heightFit(1,.1f)==4.f);
     assert(heightFit(1,std::numeric_limits<float>::quiet_NaN())==1.f);
     assert(!metrics(300,300,100,125,0,1500,1500,0,0,1,512,512,reduced));
     assert(!metrics(300,300,100,125,100,1500,1500,5000,0,1,512,512,reduced));

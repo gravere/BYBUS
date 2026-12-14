@@ -49,6 +49,36 @@ internal object SkinIdle {
             style.optJSONObject("frame")?.has(body.removeSuffix(".png"))!=true)return emptyList()
         return listOf(Layer(body,bodyPage="$name.png"))
     }
+    // Spine skin numbers are local to the atlas. They do not specify which of
+    // idle and idle_b they replace. Reorder only for two distinct, reciprocal
+    // matches against the visible artwork (transparent padding excluded).
+    internal fun reversedForms(a:Float,b:Float,first:Float,second:Float):Boolean {
+        fun close(x:Float,y:Float)=x.isFinite()&&y.isFinite()&&x>0 && y>0 && x/y in .88f..1.14f
+        return close(a,second)&&close(b,first)&&!close(a,first)&&!close(b,second)
+    }
+    private fun pairForms(layers:List<Layer>,paths:Map<String,JSONObject>,doc:JSONObject,layout:String):List<Layer> {
+        if(layers.size!=2 || layers.any { it.skin==null })return layers
+        fun ink(frame:String):Float {
+            val row=paths.getValue("FRAME/$frame")
+            val box=row.getJSONArray("ink")
+            return ((box.getDouble(2)-box.getDouble(0))*row.getInt("sourceW") /
+                ((box.getDouble(3)-box.getDouble(1))*row.getInt("sourceH"))).toFloat()
+        }
+        fun region(layer:Layer):Float {
+            val uv=SpinePose(doc,layout,layer.skin,null).draws.single().uv
+            var x0=Float.POSITIVE_INFINITY;var x1=Float.NEGATIVE_INFINITY
+            var y0=x0;var y1=x1
+            for(i in uv.indices step 2) {
+                x0=minOf(x0,uv[i]);x1=maxOf(x1,uv[i])
+                y0=minOf(y0,uv[i+1]);y1=maxOf(y1,uv[i+1])
+            }
+            return (x1-x0)/(y1-y0)
+        }
+        val (a,b)=layers
+        val reversed=try { reversedForms(ink(a.frame),ink(b.frame),region(a),region(b)) }
+            catch(_:Exception){false}
+        return if(reversed)listOf(a.copy(skin=b.skin),b.copy(skin=a.skin)) else layers
+    }
     fun compile(dir:Path,rows:JSONArray) {
         val byId=(0 until rows.length()).map(rows::getJSONObject).filter {
             it.getString("kind") in setOf("FRAME","SPINE","STYLE")
@@ -71,7 +101,7 @@ internal object SkinIdle {
             val targets=layers(name,declared?.optString(name),frames,spec,doc)
             if(targets.isEmpty() || prepared+targets.size>8)continue
             val layout=String(Files.readAllBytes(file(atlas)),Charsets.UTF_8)
-            for(layer in targets) {
+            for(layer in pairForms(targets,paths,doc,layout)) {
                 val frame=paths.getValue("FRAME/"+layer.frame)
                 val output=dir.resolve("idle-$prepared.png")
                 try {

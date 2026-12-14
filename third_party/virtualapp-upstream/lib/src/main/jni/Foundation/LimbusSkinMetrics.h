@@ -12,6 +12,10 @@ inline bool directMotion(const std::string& target,const std::string& appearance
     return sameRenderer && target.size()==5 && target.find_first_not_of("0123456789")==std::string::npos &&
            target==appearance && (atlasOwner.empty()||atlasOwner==target);
 }
+inline bool layeredBody(const std::string &name) {
+    return name.size()==12 && name.compare(0,9,"idle_f1_l")==0 &&
+        name[9]>='1' && name[9]<='9' && name.compare(10,2,"_b")==0;
+}
 struct Metrics {
     float x, y, ppu, localX, localY;
 };
@@ -36,8 +40,11 @@ inline bool metrics(float stockW, float stockH, float pivotX, float pivotY, floa
     return std::isfinite(out.localX) && std::isfinite(out.localY);
 }
 inline float heightFit(float source, float child) {
-    if (!(std::isfinite(source) && std::isfinite(child) && source>0.001f && child>source*1.15f))return 1.f;
-    return source/child;
+    if (!(std::isfinite(source) && std::isfinite(child) && source>0.001f && child>0.001f))return 1.f;
+    // A hidden, tightly trimmed motion sprite can be a small fraction of
+    // the actual idle mesh. Use that mesh only for clear size outliers.
+    if (child<source*.68f) return std::min(4.f,source/child);
+    return child>source*1.15f?source/child:1.f;
 }
 constexpr size_t idleBudget=12u*1024u*1024u;
 } // namespace limbus_skin
