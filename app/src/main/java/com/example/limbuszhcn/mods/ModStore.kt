@@ -26,11 +26,13 @@ internal class ModStore(val root: Path) {
         val portraitHint by lazy {
             val names=assets.filter { it.kind==Kind.PORTRAIT }.map { it.target }
             when {
+                format == "Unity · 战斗动作" -> "已转换角色动作。战斗时序与共享粒子特效沿用游戏原版。"
+                format == "Unity · 外观转换" -> "已转为移动端立绘和可匹配的战斗帧。战斗时序、脚本和着色器沿用游戏原版。"
                 names.isEmpty() -> null
                 names.all { it.substringAfter('_').substringBefore('_')=="normal" } ->
-                    "仅替换一破静态立绘，请在游戏的人格外观中切回一破查看。"
+                    "仅含一破图，同尺寸的三破立绘也会使用这套图。"
                 names.all { it.substringAfter('_').substringBefore('_')=="gacksung" } ->
-                    "仅替换三破立绘，请在游戏的人格外观中切换到三破查看。"
+                    "仅含三破图，同尺寸的一破立绘也会使用这套图。"
                 else -> null
             }
         }
@@ -168,6 +170,7 @@ internal class ModStore(val root: Path) {
                 else Files.copy(path, destination)
                 val size = Files.size(destination); expanded += size
                 require(size in 1..MAX_FILE && expanded <= MAX_PACKAGE) { "Mod 解压体积超过上限" }
+                if (kind == Kind.BANK) AudioBankQualifier.normalizeStagedBank(destination)
                 validate(kind, target, destination)
                 assets += Asset(kind, if(kind==Kind.TEXT) textTarget(target) else safePath(target), file, digest(destination), size)
             }
@@ -194,7 +197,15 @@ internal class ModStore(val root: Path) {
             } else if (community.isNotEmpty()) {
                 community.forEach { (path, target) -> add(Kind.TEXT, target, raw.resolve(path)) }
             } else if (legacyInstall.isNotEmpty()) {
-                legacyInstall.forEach { (path, target) -> add(Kind.BUNDLE, target, raw.resolve(path)) }
+                val parts = legacyInstall.map { (path,target) ->
+                    Triple(path,target,runCatching { PortableSkin.read(raw,entries,path) }.getOrDefault(emptyList()))
+                }
+                val hasFrames=parts.any { (_,_,mapped) -> mapped.any { it.kind==Kind.FRAME } }
+                for((path,target,mapped) in parts) {
+                    if(mapped.isNotEmpty()) mapped.forEach { add(it.kind,it.target,it.source) }
+                    else if(!hasFrames || !runCatching { PortableSkin.particleCompanion(raw,entries,path) }.getOrDefault(false))
+                        add(Kind.BUNDLE,target,raw.resolve(path))
+                }
             } else entries.sorted().forEach { path ->
                 val name = path.substringAfterLast('/'); val lower = path.lowercase(); val parts = path.split('/')
                 val objectMatch = Regex("(-?\\d+)\\.(\\d+)").matchEntire(name)
@@ -213,8 +224,11 @@ internal class ModStore(val root: Path) {
                     lower.endsWith(".json") && parts.any { it.equals("Localize", true) } -> {
                         val at = parts.indexOfFirst { it.equals("Localize", true) }; add(Kind.TEXT, parts.drop(at + 1).joinToString("/"), raw.resolve(path))
                     }
+                    name.startsWith("Voice_") && lower.endsWith(".json") ->
+                        SkinPack.voiceTable(name, raw.resolve(path))?.let { add(it.kind,it.target,it.source) }
                     lower.endsWith(".bundle") || lower.endsWith(".unity3d") -> add(Kind.BUNDLE, name.substringBeforeLast('.'), raw.resolve(path))
-                    lower.endsWith(".dll") -> add(Kind.PLUGIN, name, raw.resolve(path))
+                    lower.endsWith(".dll") && parts.none { it.equals("python",true) } ->
+                        add(Kind.PLUGIN, name, raw.resolve(path))
                 }
             }
             if(assets.isEmpty() && manifest==null) {
@@ -239,7 +253,14 @@ internal class ModStore(val root: Path) {
             val name = skin?.name ?: manifest?.optString("name")?.takeIf { it.isNotBlank() } ?: displayName.substringBeforeLast('.', displayName)
             require(name.length in 1..120 && name.none { it.isISOControl() })
             val id = sha256((assets.sortedWith(compareBy({it.kind.name}, {it.target})).joinToString("\n") { "${it.kind}|${it.target}|${it.sha256}" } + "\n" + deps.sorted().joinToString()).toByteArray())
-            val format = if(assets.first().kind==Kind.FONT) assets.first().target.substringAfterLast('.').uppercase() else if(assets.any { it.kind in SkinPack.kinds }) "Mod Spec 2" else if (community.isNotEmpty()) "LANG" else displayName.substringAfterLast('.', "包").uppercase()
+            val format = when {
+                assets.first().kind==Kind.FONT -> assets.first().target.substringAfterLast('.').uppercase()
+                legacyInstall.isNotEmpty() && assets.any { it.kind==Kind.PORTRAIT } -> "Unity · 外观转换"
+                legacyInstall.isNotEmpty() && assets.any { it.kind==Kind.FRAME } -> "Unity · 战斗动作"
+                assets.any { it.kind in SkinPack.kinds } -> "Mod Spec 2"
+                community.isNotEmpty() -> "LANG"
+                else -> displayName.substringAfterLast('.', "包").uppercase()
+            }
             val item = Package(id, name, assets, dependencies = deps, format = format)
             val destination = packages.resolve(id)
             if (Files.isDirectory(destination)) return@synchronized Imported(readPackage(destination.resolve("package.json")), true, converted.size, convertedAudio)

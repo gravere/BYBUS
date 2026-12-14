@@ -73,7 +73,7 @@ internal data class CompiledTranslationIndex(
 /**
  * 将各语言原文与所选译文的结构化配对编译为确定性全文和术语索引。
  */
-internal class TranslationIndexCompiler {
+internal class TranslationIndexCompiler(private val parallelProofs: Boolean = false) {
     private val records = mutableListOf<TranslationIndexRecord>()
     // The three locales share the same released wording and record identities.
     // Keep one in-process copy, without using the VM's global intern table.
@@ -122,10 +122,57 @@ internal class TranslationIndexCompiler {
         version: String,
         archiveSha256: String,
         candidateSourceFileCount: Int = 0,
-        availableSourceFileCount: Int = 0
+        availableSourceFileCount: Int = 0,
+        progress: (Int, Int) -> Unit = { _, _ -> }
     ): CompiledTranslationIndex {
+        // One milestone per completed pass; callbacks never execute inside the comparator.
+        progress(0, 1000)
         val legacyKeywords=LegacyKeywordMarkup(records)
-        val sorted = records.map(legacyKeywords::restore).toMutableList().apply {
+        // Sorting and glossary lookup never change records. The proof pass
+        // reads the same snapshot in input order and owns the suffix cache.
+        // Only this thread touches the replacement-rule cache and the index.
+        val inspected = java.util.concurrent.atomic.AtomicInteger()
+        val pending = if (parallelProofs && records.size >= 16_384) {
+            java.util.concurrent.FutureTask { proveSkills(legacyKeywords, inspected::set) }.also {
+                Thread(it, "bybus-status-links").start()
+            }
+        } else null
+        try {
+            return assemble(version, archiveSha256, candidateSourceFileCount, availableSourceFileCount,
+                legacyKeywords, pending, inspected, progress)
+        } finally {
+            pending?.cancel(true)
+        }
+    }
+
+    private data class Proof(val row: TranslationIndexRecord, val output: String?, val conserved: Boolean)
+
+    private fun proveSkills(markup: LegacyKeywordMarkup, report: (Int) -> Unit): List<Proof> {
+        val result=ArrayList<Proof>()
+        records.forEachIndexed { index,row ->
+            if (index % 1024 == 0) {
+                if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
+                report(index)
+            }
+            if (KeywordModelScope.isPairedStatusField(row.stableId, row.field)) {
+                // Keep unproved candidates in the consensus check.
+                val conserved = markup.conservedPair(row)
+                result.add(Proof(row, conserved ?: LegacySkillKeywordProof.restore(row), conserved != null))
+            }
+        }
+        return result
+    }
+
+    private fun assemble(
+        version: String, archiveSha256: String, candidateSourceFileCount: Int, availableSourceFileCount: Int,
+        legacyKeywords: LegacyKeywordMarkup, pendingProofs: java.util.concurrent.FutureTask<List<Proof>>?,
+        inspected: java.util.concurrent.atomic.AtomicInteger,
+        progress: (Int, Int) -> Unit
+    ): CompiledTranslationIndex {
+        fun pass(n: Int) = progress(n * 100, 1000)
+        pass(1)
+        val sorted = records.mapTo(ArrayList(records.size), legacyKeywords::restore).apply {
+            pass(2)
             sortWith(compareBy(
                 TranslationIndexRecord::source,
                 TranslationIndexRecord::translation,
@@ -139,6 +186,7 @@ internal class TranslationIndexCompiler {
             for (i in indices) if (kept == 0 || this[i] != this[kept - 1]) this[kept++] = this[i]
             subList(kept, size).clear()
         }
+        pass(3)
         // A player skill summary is relative to its exact coin-description model.
         // Neither a raw release summary nor its proved links belong in a global lookup.
         val (skillSummaries, globalRecords) = sorted.partition {
@@ -161,6 +209,7 @@ internal class TranslationIndexCompiler {
                 first = end
             }
         }
+        pass(4)
         val unique = linkedMapOf<String, String>()
         val terms = linkedMapOf<String, String>()
         val contextual = linkedMapOf<String, String>()
@@ -187,6 +236,7 @@ internal class TranslationIndexCompiler {
                 conflicts += 1
             }
         }
+        pass(5)
         val termCandidates = mutableListOf<TermCandidate>()
         val namedFields = setOf("name", "shortName", "abName", "title")
         val priorities = HashMap<String,Int>()
@@ -213,6 +263,7 @@ internal class TranslationIndexCompiler {
                     }
             }
         }
+        pass(6)
         termCandidates.groupBy(TermCandidate::source).toSortedMap().forEach { (source, candidates) ->
             // Terms have no identity/field context. They cannot override a
             // spelling explicitly retained elsewhere in the same release.
@@ -256,6 +307,7 @@ internal class TranslationIndexCompiler {
                 }
             }
         }
+        pass(7)
         skillSummaries.groupBy { row -> contextKey(row.stableId!!, row.field, row.source) }
             .forEach { (key, rows) ->
                 val target = rows.map { it.translation }.distinct().singleOrNull()
@@ -263,27 +315,43 @@ internal class TranslationIndexCompiler {
             }
         // Scope synthesized syntax to the exact paired field. Plain lines may
         // recur in unrelated skills, so never feed this output to unique/terms.
-        val skillProofs = records.asSequence().filter {
-            // An unproved candidate with the same summary identity must be
-            // present in the consensus check rather than silently filtered out.
-            KeywordModelScope.isPairedStatusField(it.stableId, it.field)
+        var previous = 0
+        fun report(count: Int) {
+            val step=(100L * count / records.size.coerceAtLeast(1)).toInt()
+            if (step > previous) {
+                previous=step
+                progress(700+step,1000)
+            }
         }
-            .map { row -> row to (legacyKeywords.conservedPair(row) ?: LegacySkillKeywordProof.restore(row)) }.toList()
+        val skillProofs = if (pendingProofs == null) proveSkills(legacyKeywords,::report) else {
+            try {
+                // Only the calling thread owns the progress observer.
+                while (!pendingProofs.isDone) {
+                    try {
+                        pendingProofs.get(350, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    } catch (_: java.util.concurrent.TimeoutException) {
+                        report(inspected.get())
+                    }
+                }
+                pendingProofs.get()
+            } catch (e: java.util.concurrent.ExecutionException) {
+                throw e.cause ?: e
+            }
+        }
+        pass(8)
         val pairedStatusOutputs = mutableMapOf<String, MutableSet<String>>()
         skillProofs.groupBy { (row,_) -> row.stableId?.let { contextKey(it,row.field,row.source) } }
             .forEach { (key, proofs) ->
-                val output = proofs.map { it.second }.distinct().singleOrNull()
+                val output = proofs.map { it.output }.distinct().singleOrNull()
                 if (key != null && output != null) {
                     contextual[LegacySkillKeywordProof.INDEX_PROOF_PREFIX + key] = output
                     // If the live loader sees the exact current original,
                     // bind this indexed result to the *current* raw model
                     // bytes; no global lookup or old cache can substitute.
-                    val raw = proofs.map { it.first.translation }.distinct().singleOrNull()
-                    if (raw != null && raw != output && proofs.all { (row, _) ->
-                        legacyKeywords.conservedPair(row) == output
-                    }) {
+                    val raw = proofs.map { it.row.translation }.distinct().singleOrNull()
+                    if (raw != null && raw != output && proofs.all { it.conserved }) {
                         contextual["@status-pair-raw:" + key] = raw
-                        val row = proofs.first().first
+                        val row = proofs.first().row
                         contextKey(row.stableId, row.field, output)?.let {
                             pairedStatusOutputs.getOrPut(it) { mutableSetOf() }.add(raw)
                         }
@@ -297,12 +365,13 @@ internal class TranslationIndexCompiler {
         // an earlier translation. This is not a global Chinese substitution.
         skillProofs.groupBy { (row,_) -> row.stableId?.let { contextKey(it,row.field,row.translation) } }
             .forEach { (key, proofs) ->
-                val paired = proofs.mapNotNull { it.second }.distinct().singleOrNull()
+                val paired = proofs.mapNotNull { it.output }.distinct().singleOrNull()
                 if (key != null && paired != null && proofs.all { (row,_) ->
                     LegacySkillKeywordProof.liveWitness(row) == paired &&
                         !LegacySkillKeywordProof.contradictsCachedWitness(row,paired)
                 }) contextual[LegacySkillKeywordProof.CACHED_PROOF_PREFIX + key] = paired
             }
+        pass(9)
         val digest = MessageDigest.getInstance("SHA-256")
         // Same length-prefixed SHA-256 stream, without millions of single-byte
         // calls into the Android crypto provider.
@@ -322,6 +391,7 @@ internal class TranslationIndexCompiler {
             updateDigest(record.stableId.orEmpty()); updateDigest(record.singleCoinDescription.toString())
         }
         sink.flush()
+        pass(10)
         return CompiledTranslationIndex(
             version = version,
             archiveSha256 = archiveSha256,
@@ -465,7 +535,7 @@ internal class TranslationIndexCompiler {
         // literal blocks, font/sprite controls and unknown tags stay opaque to
         // derived terms instead of creating a different standalone phrase.
         private fun stripDecorativeTags(value: String): String =
-            if (NO_PARSE.containsMatchIn(value)) value else DECORATION_TAG.replace(value, "")
+            if ('<' !in value || NO_PARSE.containsMatchIn(value)) value else DECORATION_TAG.replace(value, "")
         private val NO_PARSE = Regex("</?noparse\\s*>", RegexOption.IGNORE_CASE)
         private val DECORATION_TAG = Regex(
             "</?(?:b|i|u|s|color|alpha|size|line-height|cspace|mspace|voffset|mark|smallcaps|uppercase|lowercase|allcaps)(?:=[^<>\\r\\n]{1,100})?>|<#[0-9a-f]{6}(?:[0-9a-f]{2})?>",
@@ -492,7 +562,8 @@ internal class TranslationIndexStore(private val root: Path) {
      * @param index 已完成冲突与质量校验的编译结果。
      * @return 当前激活的二进制索引绝对路径。
      */
-    fun activate(index: CompiledTranslationIndex, bootstrap: Boolean = false): Path {
+    fun activate(index: CompiledTranslationIndex, bootstrap: Boolean = false,
+                 progress: (Int, Int) -> Unit = { _, _ -> }): Path {
         val versions = root.resolve("versions")
         versions.createDirectories()
         val directoryName =
@@ -501,7 +572,7 @@ internal class TranslationIndexStore(private val root: Path) {
         if (validatedManifest(versionDirectory) == null) {
             val staging = versions.resolve(".$directoryName.staging-${System.nanoTime()}")
             staging.createDirectories()
-            writeIndex(staging.resolve(INDEX_FILE), index.uniqueEntries, index.termEntries, index.contextualEntries)
+            writeIndex(staging.resolve(INDEX_FILE), index.uniqueEntries, index.termEntries, index.contextualEntries, progress)
             writeManifest(staging.resolve(MANIFEST_FILE), index, bootstrap)
             if (versionDirectory.isDirectory()) {
                 // Repair only an invalid generation; never overwrite a validated active index.
@@ -616,7 +687,8 @@ internal class TranslationIndexStore(private val root: Path) {
         path: Path,
         entries: Map<String, String>,
         terms: Map<String, String>,
-        contextual: Map<String, String>
+        contextual: Map<String, String>,
+        progress: (Int, Int) -> Unit
     ) {
         DataOutputStream(BufferedOutputStream(path.outputStream(),128*1024)).use { output ->
             output.write(INDEX_MAGIC)
@@ -624,18 +696,16 @@ internal class TranslationIndexStore(private val root: Path) {
             output.writeInt(entries.size)
             output.writeInt(terms.size)
             output.writeInt(contextual.size)
-            entries.forEach { (source, translation) ->
-                output.writeSizedUtf8(source)
-                output.writeSizedUtf8(translation)
-            }
-            terms.forEach { (source, translation) ->
-                output.writeSizedUtf8(source)
-                output.writeSizedUtf8(translation)
-            }
-            contextual.forEach { (key, translation) ->
+            val total = entries.size + terms.size + contextual.size
+            var done = 0
+            progress(0, total)
+            for (group in listOf(entries, terms, contextual)) group.forEach { (key, translation) ->
                 output.writeSizedUtf8(key)
                 output.writeSizedUtf8(translation)
+                if (++done % 4096 == 0) progress(done, total)
             }
+            output.flush()
+            progress(done, total)
         }
     }
 

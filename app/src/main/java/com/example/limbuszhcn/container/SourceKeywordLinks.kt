@@ -3,7 +3,10 @@ package com.example.limbuszhcn.container
 /** Resolve links from the game's glossary and the exact typed source leaf, not
  * from a Chinese phrase shared by unrelated skills. Some original locales use
  * plain glossary names where another locale retains the canonical [id]. */
-internal class SourceKeywordLinks(records: List<TranslationIndexRecord>) {
+internal class SourceKeywordLinks(
+    records: List<TranslationIndexRecord>,
+    relevant: (String) -> Boolean = { true }
+) {
     private val token = Regex("\\[([A-Za-z][A-Za-z0-9_]*)]")
     private val opaque = Regex("<noparse>.*?</noparse>|<[^>]*>|\\[[^]\\r\\n]*]", RegexOption.DOT_MATCHES_ALL)
     private val noParse = Regex("<noparse>.*?</noparse>", RegexOption.DOT_MATCHES_ALL)
@@ -43,7 +46,8 @@ internal class SourceKeywordLinks(records: List<TranslationIndexRecord>) {
         val translatedOwners = glossary.groupBy({ it.translation.trim() }, { it.stableId!!.substringAfter(':') })
         uniqueTranslatedNames = translatedOwners.filter { (name, owners) -> name.length >= 2 && owners.distinct().size == 1 }
             .entries.groupBy({ it.value.first() }, { it.key })
-        pairedRows = records.filter { KeywordModelScope.isPairedStatusField(it.stableId, it.field) }.toSet()
+        val scoped = records.filter { KeywordModelScope.isPairedStatusField(it.stableId, it.field) }
+        pairedRows = scoped.toSet()
         statusIds = glossary.filter { it.stableId!!.startsWith("@buf:") }
             .mapTo(hashSetOf()) { it.stableId!!.substringAfter(':') }
         lexicons = glossary.groupBy { locale(it.path) }
@@ -57,11 +61,11 @@ internal class SourceKeywordLinks(records: List<TranslationIndexRecord>) {
                     .mapValues { it.value.distinct() }.filterKeys { it.isNotEmpty() }
                 if (names.isEmpty()) null else language to Lexicon(names, NameTrie(names.keys))
             }.toMap()
-        val scopedRows = records.filter { KeywordModelScope.isPairedStatusField(it.stableId, it.field) }.groupBy(::key)
+        val scopedRows = scoped.groupBy(::key)
         authorities = scopedRows.mapNotNull { (scope, rows) ->
                 // One source leaf per locale; conflicting records or translated
                 // generations must never lend each other a status identity.
-                if (scope == null || rows.map { it.translation }.distinct().size != 1 ||
+                if (scope == null || !relevant(rows.first().translation) || rows.any { it.translation != rows.first().translation } ||
                     rows.groupBy { locale(it.path) }.any { (language, same) ->
                         language == null || same.map { it.source }.distinct().size != 1
                     }) return@mapNotNull null
@@ -100,8 +104,8 @@ internal class SourceKeywordLinks(records: List<TranslationIndexRecord>) {
         if (!KeywordModelScope.isPairedStatusField(row.stableId, row.field) ||
             row.source == row.translation || row.source.length > 4096 || row !in pairedRows) return null
         val lexicon = lexicons[locale(row.path)] ?: return null
-        val authority = authorities[key(row)].orEmpty()
-        if (key(row) !in authorities) return null
+        val scope = key(row) ?: return null
+        val authority = authorities[scope] ?: return null
         val source = SkillRichKeywordEvidence.normalize(row.source)
         val currentIds = token.findAll(source.replace(noParse, "")).map { it.groupValues[1] }.toSet()
         val directIds = currentIds.toMutableSet()
@@ -133,7 +137,7 @@ internal class SourceKeywordLinks(records: List<TranslationIndexRecord>) {
         val out = StringBuilder(source)
         for ((range, id) in edits.asReversed()) out.replace(range.first, range.last + 1, "[$id]")
         val resolved = token.findAll(out).map { it.groupValues[1] }.filter { it in knownIds }.toSet()
-        val consensus = corroborated[key(row)].orEmpty()
+        val consensus = corroborated[scope].orEmpty()
         // A locale can retain an obsolete spelling absent from its own glossary.
         // Two independently resolved original locales of this exact field may
         // supply metadata, provided the current locale has no dissenting ID.
@@ -141,7 +145,13 @@ internal class SourceKeywordLinks(records: List<TranslationIndexRecord>) {
         if (currentIds.all { it in knownIds } && resolved.all { it in consensus }) {
             for (id in consensus - resolved) {
                 val marked = uniqueTranslatedNames[id].orEmpty().any { name ->
-                    Regex(Regex.escape(name) + "(?=[ \\t\\r\\n\\u00a0])").containsMatchIn(row.translation)
+                    var at = row.translation.indexOf(name)
+                    while (at >= 0) {
+                        if (row.translation.getOrNull(at+name.length)?.let { it in " \t\r\n\u00a0" } == true)
+                            return@any true
+                        at = row.translation.indexOf(name,at+1)
+                    }
+                    false
                 }
                 if (marked) { out.append(" [").append(id).append(']'); direct = false }
             }

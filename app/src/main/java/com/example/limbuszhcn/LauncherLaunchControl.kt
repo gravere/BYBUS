@@ -172,8 +172,15 @@ internal fun LaunchButton(action: LaunchAction, enabled: Boolean, step: Int,
                         softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Clip)
                 }
             }
-            if (busy && progressText.isNotBlank()) Text(progressText, style = MaterialTheme.typography.labelMedium,
-                color = C.Muted, textAlign = TextAlign.Center, maxLines = 1)
+            if (busy && progressText.isNotBlank()) {
+                if (progressFraction != null) LinearProgressIndicator(
+                    progress = { progressFraction.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(.78f).height(4.dp),
+                    color = accent, trackColor = accent.copy(alpha = .13f)
+                )
+                Text(progressText, style = MaterialTheme.typography.labelMedium, color = C.Muted,
+                    textAlign = TextAlign.Center, maxLines = 2)
+            }
             }
         }
     }

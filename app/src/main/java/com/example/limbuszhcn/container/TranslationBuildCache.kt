@@ -16,7 +16,8 @@ internal class TranslationBuildCache(private val receipt: Path) {
 
     fun fingerprint(identity: String, inputs: List<Input>, storage: GameStorage,
                     fileDigest: (Path) -> String = { it.sha256() },
-                    readOriginal: (String, Int) -> ByteArray? = storage::readAtMost): String {
+                    readOriginal: (String, Int) -> ByteArray? = storage::readAtMost,
+                    progress: (Int, Int) -> Unit = { _, _ -> }): String {
         val digest = MessageDigest.getInstance("SHA-256")
         fun field(value: String) { digest.update(value.toByteArray(Charsets.UTF_8)); digest.update(0) }
         // Bump when JSON pairing/text policy changes, independently of the native file format.
@@ -32,10 +33,13 @@ internal class TranslationBuildCache(private val receipt: Path) {
         val worker = if (storage is ContainerWorkspaceStorage && sorted.size>=128 &&
             Runtime.getRuntime().availableProcessors()>=4) java.util.concurrent.Executors.newSingleThreadExecutor() else null
         try {
+            var completed = 0
+            progress(0, sorted.size)
             fun append(input:Input, hash:String) {
                 field(input.originalPath)
                 field(translationHashes.getOrPut(input.translation) { fileDigest(input.translation) })
                 field(hash)
+                if (++completed % 32 == 0 || completed == sorted.size) progress(completed, sorted.size)
             }
             if(worker==null) sorted.forEach { append(it,originalHash(it)) }
             else for (start in sorted.indices step 32) {

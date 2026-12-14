@@ -4,7 +4,6 @@ package com.example.limbuszhcn.container
  * Recover only IDs present in the SAME original description, using the package's own glossary.
  * No global Chinese substitutions, guessed buff IDs, or changes to translated wording. */
 internal class LegacyKeywordMarkup(records:List<TranslationIndexRecord>) {
-    private val sourceLinks = SourceKeywordLinks(records)
     private data class Rule(val matcher:Regex,val names:Map<String,String>)
     private val rules=object:LinkedHashMap<List<String>,Rule?>(32,.75f,true) {
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<List<String>,Rule?>)=size>256
@@ -17,6 +16,19 @@ internal class LegacyKeywordMarkup(records:List<TranslationIndexRecord>) {
     private val globalAliases by lazy {
         names.flatMap { (id, aliases) -> aliases.map { it to id } }.groupBy({ it.first }, { it.second })
     }
+    // A necessary condition for any edit in StatusLinkConservation. Exclude
+    // completed rows before tokenizing the original or comparing locales.
+    private val endings by lazy { globalAliases.keys.groupBy { it.last() } }
+    private fun mayNeedSpan(text:String):Boolean {
+        val aliases=endings
+        for(end in 2 until text.length) {
+            if(text[end] !in " \t\r\n\u00a0" && !text.startsWith("层数",end) && !text.startsWith("强度",end))continue
+            for(alias in aliases[text[end-1]] ?: continue)
+                if(end>=alias.length && text.regionMatches(end-alias.length,alias,0,alias.length))return true
+        }
+        return false
+    }
+    private val sourceLinks = SourceKeywordLinks(records, ::mayNeedSpan)
     private val statusIds = records.asSequence().filter { it.field == "name" }
         .mapNotNull { row -> row.stableId?.takeIf { it.startsWith("@buf:") }?.substringAfter(':') }
         .toSet()
@@ -40,6 +52,7 @@ internal class LegacyKeywordMarkup(records:List<TranslationIndexRecord>) {
     /** Index fallback needs an exact witness, not just a difference caused by
      * the historical unscoped keyword substitution. */
     fun conservedPair(record: TranslationIndexRecord): String? {
+        if(!mayNeedSpan(record.translation))return null
         val evidence = sourceLinks.evidence(record)
         val source = evidence?.source
         val bound = if (source == null) record else record.copy(source = source)
@@ -51,7 +64,7 @@ internal class LegacyKeywordMarkup(records:List<TranslationIndexRecord>) {
             .takeUnless { it == record.translation }
     }
 
-    private fun longerSuffixes(alias: String): List<String> = aliasOverlaps.getOrPut(alias) {
+    @Synchronized private fun longerSuffixes(alias: String): List<String> = aliasOverlaps.getOrPut(alias) {
         globalAliases.keys.filter { it.length > alias.length && it.endsWith(alias) }
     }
 

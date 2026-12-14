@@ -124,7 +124,7 @@ class LimbusZhCNApplication : Application() {
                 "battle-sidecar-report-v2" -> null.also { if (LocalModQaFlags.battleSidecar) mods?.reportBattleSidecarQa(path) }
                 "bundle" -> mods?.resolveBundle(path)
                 "detail-portrait" -> mods?.detailPortrait()
-                "skin-generation","skin-voices","skin-voice","skin-units","skin-frame","skin-effect","skin-texture","skin-spine" ->
+                "skin-generation","skin-voices","skin-voice","skin-units","skin-frame","skin-dialogue","skin-raw","skin-effect","skin-texture","skin-spine" ->
                     mods?.current?.skins?.request(kind,path)
                 "portrait-generation" -> mods?.portraitKey
                 "portrait-receipt-token" -> mods?.portraitReceiptToken()

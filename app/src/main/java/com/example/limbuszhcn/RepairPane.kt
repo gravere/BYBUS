@@ -40,7 +40,9 @@ internal fun RepairPane(state: LauncherUiState, onRepair: () -> Unit, onExport: 
                 }
             }
         }
-        repair.message?.let {
+        if (state.busy && repair.phase == RepairPhase.Running) {
+            DetailCard { OperationProgress(state) }
+        } else repair.message?.let {
             Text(it, color = if (repair.phase == RepairPhase.Failed) C.Error else C.Ink,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })

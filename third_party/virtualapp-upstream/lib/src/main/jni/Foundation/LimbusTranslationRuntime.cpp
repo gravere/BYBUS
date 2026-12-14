@@ -167,6 +167,7 @@ thread_local std::string g_ui_text_key;
 thread_local std::string g_story_scene_key;
 void *g_skill_text_class = nullptr;
 void *g_passive_text_class = nullptr;
+void *g_voice_text_class = nullptr;
 void *g_ego_gift_text_class = nullptr;
 void *g_ego_gift_ability_class = nullptr;
 void *g_action_event_text_class = nullptr;
@@ -1120,6 +1121,32 @@ bool missing_localized_model(void *instance) {
 
 std::string tutorial_model_context(void *instance, const std::string &id);
 
+// A character's voice model can be deserialized before its localized JSON
+// becomes visible. The key comes from this exact model; never match phrases.
+void *voice_line(const std::string &id) {
+    if(id.empty()||id.size()>128||!nativeEngineClass||!g_string_new_utf16||
+       id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789-")!=id.npos)return nullptr;
+    LimbusResourceJniScope jni;
+    if(!jni.valid())return nullptr;
+    auto env=jni.env;
+    auto bridge=env->GetStaticMethodID(nativeEngineClass,"resolveLimbusModResource",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+    if(!bridge||env->ExceptionCheck())return nullptr;
+    auto key=env->NewStringUTF(id.c_str()),kind=env->NewStringUTF("skin-dialogue");
+    if(!key||!kind)return nullptr;
+    auto value=static_cast<jstring>(env->CallStaticObjectMethod(nativeEngineClass,bridge,key,kind));
+    if(!value||env->ExceptionCheck())return nullptr;
+    int size=env->GetStringLength(value);
+    if(size<1||size>4096)return nullptr;
+    auto chars=env->GetStringChars(value,nullptr);if(!chars)return nullptr;
+    auto line=g_string_new_utf16(reinterpret_cast<const uint16_t *>(chars),size);
+    env->ReleaseStringChars(value,chars);
+    if(line){
+        static std::atomic<unsigned> shown{0};
+        if(shown.fetch_add(1)<3)__android_log_print(ANDROID_LOG_INFO,"BybusMods","voice dialogue selected");
+    }
+    return line;
+}
 void translate_object_string_fields(void *instance, bool story_dialog = false,
                                     std::vector<std::string> *translated_fields = nullptr,
                                     const std::string &object_context = {}) {
@@ -1195,7 +1222,12 @@ void translate_object_string_fields(void *instance, bool story_dialog = false,
             if (!is_string) continue;
             void *value = nullptr;
             g_field_get_value(instance, field, &value);
-            void *replacement = translate_managed_string(value, stable_id, display_name);
+            void *replacement = nullptr;
+            if(g_voice_text_class&&g_object_get_class(instance)==g_voice_text_class&&
+               strcmp(display_name,"dlg")==0&&limbus_mods::active()) {
+                replacement=voice_line(stable_id);
+            }
+            if(!replacement)replacement=translate_managed_string(value, stable_id, display_name);
             if (replacement != value) g_field_set_value(instance, field, replacement);
             if (translated_fields != nullptr && translated_fields->size() < 64 &&
                 replacement != nullptr && is_translated_managed_string(replacement)) {
@@ -6064,6 +6096,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
             ui_text_data_class = class_from_name(image, "", "TextData_UI");
         if (g_skill_text_class == nullptr)
             g_skill_text_class = class_from_name(image, "", "TextData_Skill");
+        if (!g_voice_text_class) g_voice_text_class = class_from_name(image, "", "TextData_PersonalityVoice");
         if (g_passive_text_class == nullptr)
             g_passive_text_class = class_from_name(image, "", "TextData_Passive");
         if (g_ego_gift_text_class == nullptr)

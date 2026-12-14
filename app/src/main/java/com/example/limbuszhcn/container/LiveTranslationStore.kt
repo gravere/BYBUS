@@ -21,6 +21,7 @@ internal class LiveTranslationStore(private val cache: Path) {
     private val fonts = root.resolve("live-fonts.bin")
 
     fun prepare(directory: Path, manifest: PatchManifest, forceRebuild: Boolean = false,
+                checking: (Int, Int) -> Unit = { _, _ -> },
                 progress: (Int, Int) -> Unit = { _, _ -> },
                 resourceKey: (String) -> String): Snapshot {
         // Android can expose the same private directory through /data/user/0 and
@@ -28,7 +29,9 @@ internal class LiveTranslationStore(private val cache: Path) {
         val cacheRoot = cache.toRealPath()
         val patchRoot = cacheRoot.resolve("patch-cache").toRealPath()
         require(patchRoot.startsWith(cacheRoot)) { "汉化缓存目录无效" }
-        val entries = manifest.entries.filter { it.cachePath.endsWith(".json", true) }.map { entry ->
+        val jsonEntries = manifest.entries.filter { it.cachePath.endsWith(".json", true) }
+        val entries = jsonEntries.mapIndexed { index, entry ->
+            if (index % 32 == 0) checking(index, jsonEntries.size)
             val path = directory.resolve(entry.cachePath).toRealPath()
             require(path.startsWith(patchRoot) && Files.size(path) == entry.size) { "汉化资源路径或大小无效" }
             Entry(resourceKey(entry.targetPath), cacheRoot.relativize(path).toString().replace('\\', '/'),
@@ -36,6 +39,7 @@ internal class LiveTranslationStore(private val cache: Path) {
         }
         require(entries.isNotEmpty() && entries.size <= 5000 && entries.map { it.key }.toSet().size == entries.size)
         require(entries.all { validKey(it.key) && SHA.matches(it.hash) && it.size in 1..MAX_JSON_BYTES })
+        checking(entries.size, entries.size)
         if (!forceRebuild) read()?.takeIf { previous ->
             previous.catalogueRevision == SCHEMA && previous.entries.size == entries.size &&
                 previous.entries.indices.all { i ->
@@ -47,7 +51,11 @@ internal class LiveTranslationStore(private val cache: Path) {
             // Repackaging a release may change its path or tag but not a single table.
             if (previous.entries == entries && previous.version == manifest.requestedVersion &&
                 previous.archive == manifest.archiveSha256) return previous
-            entries.forEach { require(cache.resolve(it.path).sha256()==it.hash) { "汉化资源校验失败" } }
+            entries.forEachIndexed { index, entry ->
+                if (index % 16 == 0) progress(index, entries.size)
+                require(cache.resolve(entry.path).sha256()==entry.hash) { "汉化资源校验失败" }
+            }
+            progress(entries.size, entries.size)
             return saveSnapshot(previous.copy(version=manifest.requestedVersion, archive=manifest.archiveSha256, entries=entries))
         }
 

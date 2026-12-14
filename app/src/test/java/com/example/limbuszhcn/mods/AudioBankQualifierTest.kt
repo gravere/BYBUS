@@ -28,6 +28,23 @@ class AudioBankQualifierTest {
     private fun save(data: ByteArray) = Files.write(temporary.newFile().toPath(), data)
     private fun state(data: ByteArray) = AudioBankQualifier.inspect(save(data)).status
 
+    @Test fun onlyRepairsStaleSizeOfAnOtherwiseCompleteTrailingSampleChunk() {
+        val stream = mark("FSB5") + ints(1, 1, 8, 0, 2, 15) + ByteArray(32 + 8 + 2)
+        val block = chunk("SND ", ByteArray(12) + stream)
+        val header = arrayOf(chunk("FMT ", ints(142, 140)), chunk("LIST", mark("PROJ")))
+        val good = riff("FEV ", *header, block)
+        ints(999999).copyInto(block, 4)
+        val staged = save(riff("FEV ", *header, block))
+        assertEquals(AudioBankQualifier.Status.INVALID_CONTAINER, AudioBankQualifier.inspect(staged).status)
+        AudioBankQualifier.normalizeStagedBank(staged)
+        org.junit.Assert.assertArrayEquals(good, Files.readAllBytes(staged))
+        assertEquals(AudioBankQualifier.Container.FEV_SAMPLES, AudioBankQualifier.inspect(staged).profile?.container)
+        val clipped = riff("FEV ", *header, block.dropLast(2).toByteArray())
+        val invalid = save(clipped)
+        AudioBankQualifier.normalizeStagedBank(invalid)
+        org.junit.Assert.assertArrayEquals(clipped, Files.readAllBytes(invalid))
+    }
+
     @Test fun distinguishesMetadataAndSampleBanksFromRenamedWave() {
         assertEquals(AudioBankQualifier.Status.NOT_FMOD, state(riff("WAVE", chunk("data", byteArrayOf(1)))))
         assertEquals(AudioBankQualifier.Container.FEV_METADATA, AudioBankQualifier.inspect(save(bank())).profile?.container)

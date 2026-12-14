@@ -15,6 +15,26 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
     }
     private val locales=index.filterKeys { it.first==Kind.LOCALE || it.first==Kind.SHARED }
     val hasText get()=locales.isNotEmpty()
+    // A voice line may come from a cached typed model rather than a new JSON
+    // load. Resolve by the exact game dialogue id in the active generation.
+    private val voiceLines by lazy {
+        buildMap {
+            for ((resource,path) in locales) {
+                val id=resource.second.substringBefore('/')
+                if (resource.second.substringAfter('/').substringBefore('/') != "personalityVoiceDlg") continue
+                val source=ModStore.readObject(path)
+                val data=source.optJSONArray("dataList")
+                val entries=if(data!=null)(0 until data.length()).mapNotNull { data.optJSONObject(it) }
+                    else source.keys().asSequence().mapNotNull { source.optJSONObject(it) }.toList()
+                for (row in entries) {
+                    val key=row.optString("id")
+                    val dlg=row.opt("dlg") as? String ?: continue
+                    if (key.length in 5..128 && id in key.split('_') && dlg.isNotBlank() &&
+                        dlg.length<=4096 && '\u0000' !in dlg) put(key,dlg)
+                }
+            }
+        }
+    }
     private val styles by lazy { index.filterKeys { it.first==Kind.STYLE }.entries.associate {
         it.key.second.substringBefore('/') to ModStore.readObject(it.value)
     } }
@@ -75,9 +95,39 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
         return TranslationJsonPairer.merge("Localize/$key",original,patch.toString())?:original
     }
 
+    // Some Android players strip LoadImage. Decode only the frame actually
+    // requested, not every PNG in a skin. The caller can address generation
+    // entries by basename only; the renderer releases the data after upload.
+    private val rawInputs by lazy {
+        buildMap<String, Path> {
+            index.filterKeys { it.first == Kind.FRAME || it.first == Kind.FX }.values.forEach { put(it.fileName.toString(),it) }
+            loops.values.forEach { path ->
+                val sheet = dir.resolve(path.substringBefore('|'))
+                put(sheet.fileName.toString(),sheet)
+            }
+        }
+    }
+    @Synchronized private fun rawFrame(name: String): String? {
+        val source = rawInputs[name] ?: return null
+        val (w,h) = SkinPixels.size(source,false)
+        if (w*h > 2048*2048) return null
+        val bytes = SkinPixels.rgba(source,portrait = false)
+        // Read synchronously on the same render thread immediately after request.
+        val file = java.nio.file.Files.createTempFile(dir, ".frame-", ".rgba")
+        return try {
+            java.nio.file.Files.write(file,bytes)
+            listOf(file,w,h).joinToString("|")
+        } catch (e:Exception) {
+            java.nio.file.Files.deleteIfExists(file)
+            throw e
+        }
+    }
+
     fun request(kind:String,input:String):String? {
         if(index.isEmpty()||input.length>220)return null
         return when(kind) {
+            "skin-dialogue" -> voiceLines[input]
+            "skin-raw" -> rawFrame(input)
             "skin-generation" -> dir.fileName.toString()
             "skin-voices" -> input.toIntOrNull()?.let { voiceKeys.getOrNull(it) }
             "skin-voice" -> voices[input]?.toString()

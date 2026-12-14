@@ -13,6 +13,7 @@ internal object SkinPack {
     val sharedTables = setOf("bufList","keywordList")
     private val folder = Regex("[A-Za-z0-9_.-]{1,96}")
     private val stem = Regex("[A-Za-z0-9_. -]{1,140}")
+    private val motionFile = Regex("[A-Za-z0-9_., -]{1,140}")
     private val unit = Regex("1(?:0[1-9]|1[0-2])[0-9]{2}")
     data class Part(val kind:Kind,val target:String,val source:Path)
     data class Pack(val name:String,val parts:List<Part>)
@@ -93,11 +94,28 @@ internal object SkinPack {
         return Pack(title.take(120),parts)
     }
 
+    /** Loose voice subtitles use their own line IDs, independent of the user's language. */
+    fun voiceTable(name: String, path: Path): Part? {
+        val stem = name.removeSuffix(".json")
+        val id = stem.substringAfterLast('_')
+        if (!name.startsWith("Voice_") || !unit.matches(id) || Files.size(path) > 2 * 1024 * 1024) return null
+        val rows = ModStore.readObject(path).optJSONArray("dataList") ?: return null
+        val seen = hashSetOf<String>()
+        if (rows.length() !in 1..4096) return null
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: return null
+            val key = row.optString("id")
+            if (id !in key.split('_') || !seen.add(key) || row.opt("dlg") !is String) return null
+        }
+        return Part(Kind.LOCALE, "$id/personalityVoiceDlg/$name", path)
+    }
+
     fun validate(kind:Kind,target:String,path:Path) {
         val segments=target.split('/')
         val name=segments.last()
         if(kind==Kind.PORTRAIT)require(ModPortraitImage.validName.matches(target))
-        else require(unit.matches(segments.first()) && segments.size==(if(kind==Kind.LOCALE||kind==Kind.SHARED)3 else 2) && stem.matches(name))
+        else require(unit.matches(segments.first()) && segments.size==(if(kind==Kind.LOCALE||kind==Kind.SHARED)3 else 2) &&
+            (if(kind==Kind.FRAME) motionFile else stem).matches(name))
         when(kind) {
             Kind.PORTRAIT,Kind.FRAME,Kind.FX->SkinPixels.size(path,kind==Kind.PORTRAIT)
             Kind.SPINE ->when(name.substringAfterLast('.').lowercase()){

@@ -109,7 +109,7 @@ internal class ModActivation(
             val saved=runCatching { ModStore.readObject(ready.resolve("generation.json")) }.getOrNull()
             val ids=saved?.optJSONArray("packages")?.let{a->(0 until a.length()).map{a.getString(it)}}
             val resources=saved?.optJSONArray("resources")
-            if (saved?.optInt("portraitCompiler")==7 && (skins.isEmpty() || saved.optInt("skinCompiler")==3) && saved.optBoolean("detailHotQa") == com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD && saved.optString("gameVersion") == gameVersion && ids == selectedIds && (saved.optJSONArray("shared") ?: JSONArray()).toString()==sharedIds.toString() && resources != null &&
+            if (saved?.optInt("portraitCompiler")==8 && (skins.isEmpty() || saved.optInt("skinCompiler")==3) && saved.optBoolean("detailHotQa") == com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD && saved.optString("gameVersion") == gameVersion && ids == selectedIds && (saved.optJSONArray("shared") ?: JSONArray()).toString()==sharedIds.toString() && resources != null &&
                 saved.optJSONArray("sourceRoots")?.toString() == sourceRoots.toString() &&
                 saved.has("voiceSampleQa") == voices.isNotEmpty() &&
                 saved.has("battleSidecarQa") == sidecarPackages.isNotEmpty()) {
@@ -163,7 +163,7 @@ internal class ModActivation(
         val sourceIdentity = JSONArray(bindings.entries.sortedBy { it.key }
             .map { (key, binding) -> binding.json().put("target", key) })
         val signature = ModStore.sha256(JSONObject().put("shared",sharedIds).put("skinCompiler",3).put("gameVersion", gameVersion).put("packages", JSONArray(selectedIds))
-            .put("sourceRoots", sourceRoots).put("sources", sourceIdentity).put("portraitCompiler",7).put("detailHotQa",com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD).apply {
+            .put("sourceRoots", sourceRoots).put("sources", sourceIdentity).put("portraitCompiler",8).put("detailHotQa",com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD).apply {
                 if (completeQaActive) put("completeBundleQa", true)
                 if (voices.isNotEmpty()) put("voiceSampleQa", VoiceSampleQaProfile.SHA)
                 if (sidecarPackages.isNotEmpty()) put("battleSidecarQa", BattleSidecarQaProfile.SHA)
@@ -281,7 +281,7 @@ internal class ModActivation(
                         Files.copy(path,stage.resolve("$name.png"))
                         val raw=stage.resolve("$name.rgba")
                         Files.write(raw,SkinPixels.rgba(path))
-                        portraits.put(bindings.getValue("png:"+a.target).json().put("name",a.target).put("width",width).put("height",height)
+                        portraits.put(bindings.getValue("png:"+a.target).json().put("wardrobe",true).put("name",a.target).put("width",width).put("height",height)
                             .put("file","$name.png").put("sha256",a.sha256).put("raw","$name.rgba").put("rawSha",ModStore.digest(raw)))
                     } else {
                         val ext=when(a.kind) {
@@ -315,7 +315,7 @@ internal class ModActivation(
                 // A resource changing while we compile never enters an active generation.
                 require(bindings.values.all(SourceBinding::stillMatches)) { "游戏资源正在更新，请更新完成后重试" }
                 ModStore.writeJson(stage.resolve("generation.json"), JSONObject().put("schema",1).put("gameVersion",gameVersion)
-                    .put("resources",resources).put("texts",texts).put("portraits",portraits).put("portraitCompiler",7).put("skinCompiler",3)
+                    .put("resources",resources).put("texts",texts).put("portraits",portraits).put("portraitCompiler",8).put("skinCompiler",3)
                     .put("detailHotQa",com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD).put("detailPortrait",detailPortrait)
                     .put("packages",JSONArray(selectedIds)).put("shared",sharedIds).put("skins",skinIndex).put("sourceRoots",sourceRoots).put("voiceSampleQa",voiceSample)
                     .put("battleSidecarQa", sidecar))
@@ -405,8 +405,25 @@ internal class ModRuntime private constructor(private val directory: Path, priva
     private var cachedBytes=0
     private val portraits = manifest.optJSONArray("portraits")?.let{a->(0 until a.length()).map { a.getJSONObject(it) }}.orEmpty()
     val hasPortraits get() = portraits.isNotEmpty()
-    fun portraitTargetShapes(allowSource: (String) -> Boolean = { true }):String = portraits.filter { allowSource(it.getString("source")) }.take(32)
-        .joinToString(";"){it.getString("name")+":"+it.getInt("width")+"x"+it.getInt("height")}
+    // Standalone wardrobe images can be shared across uptie stages. Never
+    // synthesize an alias for an object patch tied to one stock bundle. Resolve
+    // exact names first, even when an explicit override is unavailable.
+    private val portraitLookup = buildMap<String,List<JSONObject>> {
+        putAll(portraits.groupBy { it.getString("name") })
+        for (row in portraits) {
+            if (!row.optBoolean("wardrobe")) continue
+            val original = row.getString("name")
+            if (!ModPortraitImage.validName.matches(original) || get(original)?.size != 1) continue
+            val alias = if ("_normal" in original) original.replaceFirst("_normal","_gacksung")
+                else original.replaceFirst("_gacksung","_normal")
+            if (!containsKey(alias)) put(alias, listOf(row))
+        }
+    }
+    fun portraitTargetShapes(allowSource: (String) -> Boolean = { true }):String =
+        portraitLookup.entries.mapNotNull { (key, rows) ->
+            val row = rows.singleOrNull { allowSource(it.getString("source")) } ?: return@mapNotNull null
+            key + ":" + row.getInt("width") + "x" + row.getInt("height")
+        }.joinToString(";")
     private val reportedPortraitFailures=mutableSetOf<String>()
     private fun missingPortrait(name:String,detail:String):String? {
         if(reportedPortraitFailures.size<32&&reportedPortraitFailures.add("$name:$detail"))
@@ -415,7 +432,7 @@ internal class ModRuntime private constructor(private val directory: Path, priva
     }
     @Synchronized fun portrait(name:String,width:Int,height:Int,raw:Boolean=false,allowSource: (String) -> Boolean = { true }):String? {
         if(!ModPortraitImage.validName.matches(name))return null
-        val named=portraits.filter{it.getString("name")==name && allowSource(it.getString("source"))}
+        val named=portraitLookup[name].orEmpty().filter { allowSource(it.getString("source")) }
         if(named.isEmpty())return null
         val row=named.singleOrNull{it.getInt("width")==width&&it.getInt("height")==height}
             ?:return missingPortrait(name,"shape ${width}x${height}, available ${named.map{it.getInt("width") to it.getInt("height")}}")

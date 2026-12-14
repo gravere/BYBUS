@@ -23,8 +23,8 @@ internal object SkinPixels {
         require(s.readUnsignedByte()==8 && s.readUnsignedByte() in setOf(2,6) && s.readUnsignedShort()==0 && s.readByte().toInt()==0){"请提供 8 位 RGB 或 RGBA 非交错 PNG"}
         w to h
     }
-    fun rgba(p:Path):ByteArray {
-        val (w,h)=size(p,true)
+    fun rgba(p:Path, portrait:Boolean=true):ByteArray {
+        val (w,h)=size(p,portrait)
         val packed=ByteArrayOutputStream()
         var channels=0
         input(p).use { s ->

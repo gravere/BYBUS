@@ -17,16 +17,18 @@ internal class UnityTypeTree(private val nodes: List<Node>, private val strings:
         while(stack.isNotEmpty())result[stack.removeLast()]=nodes.size
     }
     private fun name(offset:Int):String? {
+        if(offset==Int.MIN_VALUE+374)return "m_GameObject"
         if(offset==Int.MIN_VALUE+427)return "m_Name" // Unity common type-tree string
         if(offset<0||offset>=strings.size)return null
         var end=offset;while(end<strings.size&&strings[end]!=0.toByte())end++
         require(end<strings.size);return strings.copyOfRange(offset,end).toString(Charsets.UTF_8)
     }
-    fun fields(data:ByteArray,little:Boolean):Map<String,IntRange> {
+    fun fields(data:ByteArray,little:Boolean, nested: ((String,IntRange)->Unit)? = null):Map<String,IntRange> {
         val r=UnityArchive.Reader(data,little);val result=linkedMapOf<String,IntRange>()
         var work=0
         fun walk(i:Int,depth:Int) {
             require(depth<=64&&++work<=1000000);val n=nodes[i];val end=ends[i]
+            val start=r.pos
             if(n.flags and 1!=0) {
                 require(end>=i+3);val count=r.count(UnityArchive.MAX_BYTES);val item=nodes[i+2]
                 if(ends[i+2]==i+3&&item.bytes>0&&item.meta and 0x4000==0)r.skip(Math.multiplyExact(count,item.bytes))
@@ -35,6 +37,7 @@ internal class UnityTypeTree(private val nodes: List<Node>, private val strings:
                 var j=i+1;while(j<end){walk(j,depth+1);j=ends[j]}
             } else {require(n.bytes>=0);r.skip(n.bytes)}
             if(n.meta and 0x4000!=0)r.align()
+            if (nested != null) name(n.name)?.let { nested(it,start until r.pos) }
         }
         require(nodes.isNotEmpty());var i=1
         while(i<nodes.size) {val start=r.pos;walk(i,0);name(nodes[i].name)?.let{result[it]=start until r.pos};i=ends[i]}

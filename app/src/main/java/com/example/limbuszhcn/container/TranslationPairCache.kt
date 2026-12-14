@@ -99,10 +99,15 @@ internal class TranslationPairCache(private val root: Path, private val enabled:
         }
         val rawKey=hash.digest()
         val key=rawKey.toLowerHex()
-        used+=key
-        val handle=open()
-        if (enabled && handle!=null && (offsets.containsKey(key) || legacyBytes>0)) runCatching {
-            val bytes=read(key)
+        // The two decoders share one seekable file. Serialize only the I/O,
+        // never table parsing, decompression, verification or compression.
+        val cached = synchronized(this) {
+            used += key
+            if (open() != null && enabled && (offsets.containsKey(key) || legacyBytes > 0))
+                runCatching { read(key) }.getOrNull() else null
+        }
+        if (cached != null) runCatching {
+            val bytes = cached
             val check=MessageDigest.getInstance("SHA-256")
             check.update(bytes,32,bytes.size-32)
             require(MessageDigest.isEqual(bytes.copyOfRange(0,32), check.digest()))
@@ -119,7 +124,7 @@ internal class TranslationPairCache(private val root: Path, private val enabled:
         val rows = build()
         // Rebuildable cache writes cannot make an otherwise valid translation unavailable.
         runCatching {
-            if (handle==null || full) return rows
+            if (synchronized(this) { file == null || full }) return rows
             val buffer = ByteArrayOutputStream()
             DataOutputStream(buffer).use { output ->
                 fun text(value: String) { val bytes = value.toByteArray(Charsets.UTF_8); require(bytes.size <= 1024*1024)
@@ -129,16 +134,20 @@ internal class TranslationPairCache(private val root: Path, private val enabled:
             }
             val payload = pack(buffer.toByteArray())
             val size=payload.size+32
-            val end=handle.length()
-            if(size <= 16*1024*1024 && size+36L<=maxDiskBytes-legacyBytes-end) {
-                val head=java.nio.ByteBuffer.allocate(68).putInt(size).put(rawKey)
-                    .put(MessageDigest.getInstance("SHA-256").digest(payload)).array()
-                handle.seek(end)
-                handle.write(head)
-                handle.write(payload)
-                offsets[key]=end
-            } else if(size<=16*1024*1024) full=true
-        }.onFailure { failed=true;close() }
+            synchronized(this) {
+                val handle = file ?: return rows
+                if (full) return rows
+                val end=handle.length()
+                if(size <= 16*1024*1024 && size+36L<=maxDiskBytes-legacyBytes-end) {
+                    val head=java.nio.ByteBuffer.allocate(68).putInt(size).put(rawKey)
+                        .put(MessageDigest.getInstance("SHA-256").digest(payload)).array()
+                    handle.seek(end)
+                    handle.write(head)
+                    handle.write(payload)
+                    offsets[key]=end
+                } else if(size<=16*1024*1024) full=true
+            }
+        }.onFailure { synchronized(this) { failed=true;close() } }
         return rows
     }
 

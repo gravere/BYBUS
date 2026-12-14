@@ -116,6 +116,14 @@ class SkinPackTest {
         val file=r.portrait("10110_normal",32,32,true)!!
         assertArrayEquals(ByteArray(32*32*4) { (it/128).toByte() }, File(file).readBytes())
         assertNull(r.portrait("10111_normal",32,32,true))
+        assertNotNull(r.portrait("10110_gacksung",32,32,true))
+        assertNull(r.portrait("10110_gacksung_profile",32,32,true))
+        assertNull(r.portrait("10110_gacksung",32,32,true) { false })
+        assertNull(r.skins.request("skin-raw","../idle.png"))
+        val frame = r.skins.request("skin-frame","10110/idle")!!.substringBefore('|')
+        val raw = r.skins.request("skin-raw",File(frame).name)!!.split('|')
+        assertEquals(listOf("32","32"),raw.drop(1))
+        assertArrayEquals(SkinPixels.rgba(File(frame).toPath(),false),File(raw.first()).readBytes())
         assertNotNull(r.skins.request("skin-frame","10110/idle"))
         assertNull(r.skins.request("skin-frame","10111/idle"))
         val base="""{"dataList":[{"id":10110,"name":"old"},{"id":10111,"name":"other"}]}"""
@@ -133,11 +141,92 @@ class SkinPackTest {
         activation.prepare(emptyMap(),"509")
         assertNull(ModRuntime.open(store.root))
     }
+    @Test fun looseVoiceSubtitlesStayBoundToTheirPersonality() {
+        val root=tmp.newFolder().toPath()
+        val path=root.resolve("lines.json")
+        val id="lobby_morning_10110_1"
+        val json="""{"dataList":[{"id":"$id","dlg":"new"}]}"""
+        Files.write(path,json.toByteArray())
+        val part=SkinPack.voiceTable("Voice_Artist_10110.json",path)!!
+        assertNull(SkinPack.voiceTable("Voice_Artist_10111.json",path))
+        val rows=org.json.JSONArray().put(JSONObject().put("kind",part.kind.name)
+            .put("target",part.target).put("file",path.fileName.toString()))
+        val runtime=SkinRuntime(root,rows)
+        val original=json.replace("new","old")
+        val key="en/EN_Voice_Artist_10110.json"
+        assertTrue(runtime.translate(key,original).contains("new"))
+        assertEquals("new",runtime.request("skin-dialogue",id))
+        assertNull(runtime.request("skin-dialogue",id.replace("10110","10111")))
+        val other=original.replace("10110","10111")
+        assertEquals(other,runtime.translate(key,other))
+        assertEquals(original,runtime.translate("en/EN_Passives.json",original))
+    }
+
     @Test fun rejectsManifestTraversal() {
         val store=ModStore(tmp.newFolder().toPath())
         assertThrows(IllegalArgumentException::class.java){store.import(skin("../images").inputStream(),"sample.zip")}
         assertTrue(store.list().isEmpty())
     }
+    @Test fun tightAtlasDoesNotShowNeighbouringSprites() {
+        val rgba=ByteArray(4*4*4) { 127 }
+        val xs=floatArrayOf(0f,4f,0f)
+        val ys=floatArrayOf(0f,0f,4f)
+        PortableSkin.mask(rgba,4,4,xs,ys,intArrayOf(0,1,2))
+        assertEquals(127,rgba[3].toInt())
+        assertEquals(127,rgba[(1*4+1)*4+3].toInt())
+        assertEquals(0,rgba.last().toInt())
+        assertThrows(IllegalArgumentException::class.java) {
+            PortableSkin.mask(rgba,4,4,xs,ys,intArrayOf(0,1,3))
+        }
+    }
+
+    @Test fun repeatedPoseNamesSurviveAnExportedFrame() {
+        val store=ModStore(tmp.newFolder().toPath())
+        val name="10110/skill1_5,6.png"
+        val header=JSONObject().put("schema",1).put("assets",org.json.JSONArray().put(
+            JSONObject().put("kind","FRAME").put("target",name).put("file","pose.png")))
+        val bytes=ByteArrayOutputStream()
+        ZipOutputStream(bytes).use { zip ->
+            zip.putNextEntry(ZipEntry("bybus-mod.json"))
+            zip.write(header.toString().toByteArray())
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("pose.png"))
+            zip.write(ModPortraitImage.png(ByteArray(32*32*4),0,32,32))
+            zip.closeEntry()
+        }
+        val p=store.import(bytes.toByteArray().inputStream(),"poses.zip").item
+        assertEquals(name,p.assets.single().target)
+    }
+
+    @Test fun redirectedAppearanceAndSharedEffects() {
+        val archive=System.getenv("BYBUS_PORTABLE_PACK")?.let(::File)
+        Assume.assumeTrue(archive?.isFile==true)
+        val store=ModStore(tmp.newFolder().toPath())
+        val item=store.import(archive!!.inputStream(),archive.name).item
+        assertEquals(setOf(ModStore.Kind.FRAME,ModStore.Kind.STYLE),item.kinds)
+        val frames=item.assets.filter { it.kind==ModStore.Kind.FRAME }
+        assertTrue(frames.any { it.target.endsWith("/Default.png") })
+        assertTrue(frames.any { ',' in it.target })
+        assertTrue(frames.any {
+            val (w,h)=SkinPixels.size(store.assetPath(item,it),false)
+            w*h>ModPortraitImage.MAX_PIXELS
+        })
+        store.select(item.id,true)
+        ModActivation(store).prepare(emptyMap(),"509")
+        val runtime=ModRuntime.open(store.root)!!.skins
+        val unit=frames.first().target.substringBefore('/')
+        assertEquals(unit,runtime.request("skin-units",""))
+        for(frame in frames) {
+            val key=frame.target.removeSuffix(".png")
+            val spec=runtime.request("skin-frame",key)!!
+            val file=File(spec.substringBefore('|'))
+            assertTrue(file.isFile)
+            val (w,h)=SkinPixels.size(file.toPath(),false)
+            assertEquals(w*h*4,SkinPixels.rgba(file.toPath(),false).size)
+            assertNull(runtime.request("skin-frame","0/"+key.substringAfter('/')))
+        }
+    }
+
     @Test fun locallySuppliedSkins() {
         val root=System.getenv("BYBUS_SKIN_PACKS")?.let(::File)
         Assume.assumeTrue(root!=null)

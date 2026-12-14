@@ -1,10 +1,10 @@
 // Included inside the auto-UI render namespace. Only this renderer owns Unity
-// object calls. Do not unload any game bundle or touch battle objects.
+// object calls. Never unload game bundles or mutate gameplay state.
 namespace hot_portrait {
 struct Rect {float x,y,w,h;};
 struct V2 {float x,y;};
 using Ref=limbus_managed::Ref;
-struct Item {Ref image,original,sprite,texture; bool rawImage,directSprite;};
+struct Item {Ref image,original,sprite,texture; bool rawImage,directSprite;Ref owner,overlay;};
 std::vector<Item> owned;
 std::string generation;
 int64_t next=0;
@@ -40,6 +40,81 @@ bool named(const std::string &s) {
     return t=="_normal"||t=="_gacksung"||t=="_normal_info"||t=="_gacksung_info"||t=="_normal_profile"||t=="_gacksung_profile"||t=="_normal_profile_support_personality"||t=="_gacksung_profile_support_personality";
 }
 #include "LimbusSceneDetailReload.inc"
+// These views keep an animated CG above the same owner's static image.
+// Keep the image's native rect/mask, suppress only the exact linked CG
+// while our replacement is bound, and restore it before releasing the lease.
+// During asynchronous loads the Image or renderer can be reparented under
+// a canvas or a pool. Component ownership is established by the field identity,
+// never inferred from a shared atlas name or from a neighbouring object.
+Ref visualOwner(void *target,const char *type,const char *name,const char *fieldType) {
+    auto cls=api.klass(type);
+    if(!target||!cls)return {};
+    auto matches=[&](void *candidate){
+        return candidate && ref_field(candidate,name,fieldType)==target;
+    };
+    auto t=limbus_managed::retain(api.gc,api.type_object(api.class_type(cls)));
+    if(t&&(get_canvas||get_canvas_with_inactive)){
+        bool inactive=false;
+        void *args[]={t->get(),&inactive};
+        auto owner=api.call(get_canvas?get_canvas:get_canvas_with_inactive,target,args);
+        if(matches(owner))return limbus_managed::retain(api.gc,owner);
+    }
+    auto candidates=objects(cls);
+    const int n=length(candidates);
+    if(n<=0||n>96)return {};
+    Ref matched;
+    for(int i=0;i<n;i++){
+        auto candidate=element(candidates,i);
+        if(!matches(candidate))continue;
+        if(matched)return {};
+        matched=limbus_managed::retain(api.gc,candidate);
+    }
+    return matched;
+}
+void syncIllustration(Item &item,bool release) {
+    auto &overlay=item.overlay;
+    if(!item.owner&&!release){
+        if(item.rawImage||!item.image)return;
+        const char *types[]={"BattleUI.Information.UnitInformationLeftSideIllust",
+                             "MainUI.MainLobbyPersonalityCard","MainUI.BattleResultUIPanel"};
+        for(auto type:types){
+            item.owner=visualOwner(item.image->get(),type,"img_illust",image_type);
+            if(item.owner)break;
+        }
+        static int traces=0;
+        if(traces<6){
+            ++traces;
+            __android_log_print(ANDROID_LOG_INFO,"BybusMods","portrait owner=%d cg=%d",
+                !!item.owner,item.owner&&ref_field(item.owner->get(),"_cgSpineObj","UnityEngine.GameObject")!=nullptr);
+        }
+    }
+    if(!item.owner||!item.owner->get())return;
+    auto owner=item.owner->get();
+    if(ref_field(owner,"img_illust",image_type)!=item.image->get())return;
+    auto cg=ref_field(owner,"_cgSpineObj","UnityEngine.GameObject");
+    if(!cg||cg==api.call(get_game_object,item.image->get())||(overlay&&cg!=overlay->get()))return;
+    auto self=find("UnityEngine.GameObject","get_activeSelf","","System.Boolean");
+    auto toggle=find("UnityEngine.GameObject","SetActive","System.Boolean","System.Void");
+    bool showing=false;
+    if(!self||!toggle||!api.value(self,cg,showing))return;
+    if(release&&!overlay)return;
+    if(showing==release)return;
+    auto transform=find("UnityEngine.GameObject","get_transform","","UnityEngine.Transform");
+    auto node=transform?api.call(transform,cg):nullptr;
+    // CG often lives outside the controller transform. Both bindings have
+    // already been checked on the same controller. Do not hide an ancestor.
+    if(!node||!instance_id||!transform_parent||owned_by(item.image->get(),node))return;
+    void *args[]={&release};
+    if(!api.perform(toggle,cg,args))return;
+    if(!api.value(self,cg,showing)||showing!=release||(!release&&!live(item.image->get()))) {
+        if(!release){bool undo=true;void *rev[]={&undo};api.perform(toggle,cg,rev);}
+        return;
+    }
+    if(!release&&!overlay){
+        overlay=limbus_managed::retain(api.gc,cg);
+        __android_log_print(ANDROID_LOG_INFO,"BybusMods","portrait animated overlay suspended");
+    }
+}
 void draw(int64_t now) {
     if(now<next||!limbus_mods::active())return;
     next=now+1100;
@@ -51,13 +126,14 @@ void draw(int64_t now) {
         detail=ask("","detail-portrait");
     }
     if(wanted.empty()&&owned.empty()&&detail.empty()&&!scene_detail::lease.gradient)return;
-    // Only a proven non-battle scene. The no-battle gate uses all active battle
-    // controllers, including before the first skill selection.
+    // A battle may only opt into an explicit character profile portrait.
+    // Detailed scene overrides and full-size backgrounds remain out of battle.
     auto battle=api.klass("BattleUI.Operation.NewOperationController");
     if(!battle||!active)return;
     const auto active_battles=objects(battle);
-    if(!active_battles||!active_battles->array||length(active_battles)>0){ask("busy","portrait-report");return;}
-    scene_detail::draw(detail);
+    if(!active_battles||!active_battles->array){ask("busy","portrait-report");return;}
+    const bool inBattle=length(active_battles)>0;
+    if(!inBattle)scene_detail::draw(detail);
     if(wanted.empty()&&owned.empty())return;
     auto source=find(image_type,"get_sprite","",sprite_type);
     auto over=find(image_type,"get_overrideSprite","",sprite_type);
@@ -109,13 +185,17 @@ void draw(int64_t now) {
         if(!getter||!setter){++it;continue;}
         auto replacement=it->rawImage?it->texture->get():it->sprite->get();
         bool replaced=object&&api.call(getter,object)==replacement;
-        if(generation==wanted&&replaced&&(it->rawImage||it->directSprite||api.call(source,object)==it->original->get())&&visible(object)) {++it;continue;}
+        if(generation==wanted&&replaced&&(it->rawImage||it->directSprite||api.call(source,object)==it->original->get())&&visible(object)) {
+            if(it->owner)syncIllustration(*it,false);
+            ++it;continue;
+        }
         if(replaced) {
             void *args[]={(it->rawImage||it->directSprite)?it->original->get():nullptr};
             if(!api.perform(setter,object,args)||api.call(getter,object)==replacement){++it;continue;}
             ask("restored","portrait-report");
             __android_log_print(ANDROID_LOG_INFO,"BybusMods","portrait original restored");
         }
+        if(it->overlay)syncIllustration(*it,true);
         dispose(it->sprite);dispose(it->texture);
         it=owned.erase(it);
     }
@@ -174,7 +254,13 @@ void draw(int64_t now) {
         bool rendering=true;
         if((enabled&&(!api.value(enabled,image->get(),rendering)||!rendering))||!visible(image->get())){++hidden;if(targeted)put_stage("hidden");continue;}
         if(!rawImage&&api.call(over,image->get())!=original->get()){++occupied;if(targeted)put_stage("occupied");continue;}
-        if(hierarchy.empty()||hierarchy.find("Battle")!=std::string::npos){
+        const bool profile=name.find("_profile")!=std::string::npos;
+        // The result panel is outside live combat but its path contains
+        // "Battle". Authorize only its bound character illustration.
+        const bool result=!rawImage&&targeted&&(name.size()==14||name.size()==12)&&
+            hierarchy.find("Battle")!=std::string::npos&&
+            visualOwner(image->get(),"MainUI.BattleResultUIPanel","img_illust",image_type);
+        if(hierarchy.empty()||(!result&&(inBattle||hierarchy.find("Battle")!=std::string::npos)&&(!profile||!targeted))){
             if(lookups.size()<1000)lookups+=" "+name+":scene";
             if(targeted)put_stage("scene");
             continue;
@@ -257,6 +343,7 @@ void draw(int64_t now) {
             dispose(replacement);dispose(texture);continue;
         }
         owned.push_back({image,original,replacement,texture,false,source_mode});
+        if((result||!inBattle)&&(name.size()==14||name.size()==12))syncIllustration(owned.back(),false);
         __android_log_print(ANDROID_LOG_INFO,"BybusMods","portrait reloaded name=%s mode=%s",name.c_str(),source_mode?"source":"override");
     }
     if(owned.empty()) {

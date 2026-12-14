@@ -56,6 +56,48 @@ internal object AudioBankQualifier {
         Inspection(Status.UNVERIFIED_LAYOUT)
     }
 
+    // Some bank builders rewrite RIFF and the FSB data but retain the old
+    // final SND length. Repair only our new staging copy. The outer file and
+    // the inner stream must independently end at the exact same byte.
+    fun normalizeStagedBank(path: Path) {
+        if (inspect(path).status != Status.INVALID_CONTAINER) return
+        RandomAccessFile(path.toFile(), "rw").use { file ->
+            val end = file.length()
+            if (end !in 80..MAX_BYTES || file.readInt() != RIFF || file.le32() != end - 8 ||
+                file.readInt() != FEV) return
+            var position = 12L
+            repeat(MAX_CHUNKS) {
+                if (end - position < 8) return
+                file.seek(position)
+                val type = file.readInt()
+                val size = file.le32()
+                val start = position + 8
+                if (type != SND) {
+                    position = start + size + (size and 1)
+                    return@repeat
+                }
+                val actual = end - start
+                if (actual < 60 || actual % 2 != 0L || size == actual) return
+                var header = start
+                while (header < start + 28 && file.readUnsignedByte() == 0) header++
+                if (end - header < 60 || header - start !in SOUND_PREFIXES) return
+                file.seek(header)
+                if (file.readInt() != FSB) return
+                file.seek(header + 12)
+                val headers = file.le32()
+                val names = file.le32()
+                val samples = file.le32()
+                if (header + 60 + headers + names + samples != end) return
+                if (runCatching { readStream(file, header, end) }.isFailure) return
+                file.seek(position + 4)
+                file.writeInt(Integer.reverseBytes(actual.toInt()))
+                // Full structural validation still runs after this normalization.
+                return
+            }
+        }
+    }
+
+    private val SOUND_PREFIXES = listOf(0L, 4L, 8L, 10L, 12L, 16L, 24L, 28L)
     private fun readRiff(file: RandomAccessFile, end: Long): Profile {
         if (end < 12) reject(Status.INVALID_CONTAINER)
         val declared = file.le32()
@@ -92,7 +134,7 @@ internal object AudioBankQualifier {
                 SND -> {
                     soundChunks++
                     // Accept only observed framing variants; never hunt for magic in sample payload.
-                    val headers = listOf(0L, 4L, 8L, 10L, 16L, 24L, 28L).filter { offset ->
+                    val headers = SOUND_PREFIXES.filter { offset ->
                         if (size - offset < 4) false else {
                             file.seek(start)
                             (0 until offset.toInt()).all { file.readUnsignedByte() == 0 } && file.readInt() == FSB

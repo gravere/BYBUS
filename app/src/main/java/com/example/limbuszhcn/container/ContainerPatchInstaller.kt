@@ -139,12 +139,6 @@ class ContainerPatchInstaller(
         fun sourceFor(target:String) = originalPaths.getOrPut(target) {
             japaneseSourceFor(storage.resolvePatchTarget(target))
         }
-        measureStartup("translation_catalogue") {
-            LiveTranslationStore(cacheRoot).prepare(patchDirectory, manifest, forceRebuild,
-                progress = { done, total -> onCount("读取汉化包", done, total) }) { target ->
-                sourceFor(target).removePrefix(storage.rootPath().replace('\\', '/').trimEnd('/') + "/")
-            }
-        }
         val store = TranslationIndexStore(indexRoot())
         val active = measureStartup("active_index_validation") { store.activeManifest() }
         val buildCache = TranslationBuildCache(indexRoot().resolve("build-receipt.properties"))
@@ -179,8 +173,38 @@ class ContainerPatchInstaller(
         fun sourceReader(): (String, Int) -> ByteArray? = (storage as? ContainerWorkspaceStorage)?.indexSourceReader(expectedOriginalPaths)
             ?: storage::readAtMost
         val readOriginal = sourceReader()
-        val fingerprint = measureStartup("translation_input_validation") {
-            buildCache.fingerprint(identity, localizedInputs, storage, digests::sha256, readOriginal)
+        val parallel = storage is ContainerWorkspaceStorage && inputs.size >= 128 &&
+            Runtime.getRuntime().let { it.availableProcessors() >= 4 && it.maxMemory() >= 384L * 1024 * 1024 }
+        // The catalogue and source snapshot only read immutable input files. Keep
+        // the file-digest session on one worker; UI callbacks stay on this thread.
+        val validationDone = java.util.concurrent.atomic.AtomicInteger()
+        fun validateSources() = measureStartup("translation_input_validation") {
+            buildCache.fingerprint(identity, localizedInputs, storage, digests::sha256, readOriginal) { done, total ->
+                if (parallel) validationDone.set(done) else onCount("核对游戏原文", done, total)
+            }
+        }
+        val validation = if (parallel) java.util.concurrent.FutureTask { validateSources() }.also {
+            Thread(it, "bybus-index-sources").start()
+        } else null
+        val fingerprint = try {
+            measureStartup("translation_catalogue") {
+                LiveTranslationStore(cacheRoot).prepare(patchDirectory, manifest, forceRebuild,
+                    checking = { done, total -> onCount("核对汉化目录", done, total) },
+                    progress = { done, total -> onCount("读取汉化包", done, total) }) { target ->
+                    sourceFor(target).removePrefix(storage.rootPath().replace('\\', '/').trimEnd('/') + "/")
+                }
+            }
+            if (validation == null) validateSources() else {
+                while (!validation.isDone) {
+                    onCount("核对游戏原文", validationDone.get(), localizedInputs.size)
+                    try {
+                        validation.get(200, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    } catch (_: java.util.concurrent.TimeoutException) { continue }
+                }
+                validation.get()
+            }
+        } finally {
+            if (validation != null && !validation.isDone) validation.cancel(true)
         }
         // Legacy overlays must also be cleared on the fast path.
         Files.deleteIfExists(activeRedirectFile())
@@ -203,7 +227,7 @@ class ContainerPatchInstaller(
         val availableByLocale = SOURCE_TEXT_LOCALES.associateWith { 0 }.toMutableMap()
         var readableFiles = 0
         var pairedFiles = 0
-        val indexCompiler = TranslationIndexCompiler()
+        val indexCompiler = TranslationIndexCompiler(parallelProofs = parallel)
         val startupCompiler = TranslationIndexCompiler()
         val pairCache = TranslationPairCache(cacheRoot.resolve("paired-records"), !forceRebuild)
         fun reportPairProgress(processed: Int, phase: String) = runCatching {
@@ -211,10 +235,10 @@ class ContainerPatchInstaller(
                 "translation_pair_progress phase=$phase processed=$processed/$candidateFiles " +
                     "readable=$readableFiles paired=$pairedFiles available=$availableByLocale")
         }
+        data class PairedTable(val rows: List<TranslationIndexRecord>, val startup: Boolean,
+                               val available: List<String>, val readable: Int, val paired: Int, val hasRecords: Boolean)
         pairCache.use {
-            inputs.forEachIndexed { inputNumber, input ->
-                if (inputNumber % 128 == 0) reportPairProgress(inputNumber, "pairing")
-                if (inputNumber % 8 == 0) onCount("构建汉化", inputNumber, inputs.size)
+            fun pairTable(input: TranslationBuildCache.Input): PairedTable {
                 val source = input.translation
                 val japaneseSource = input.originalPath
                 val release by lazy(LazyThreadSafetyMode.NONE) { Files.readAllBytes(source) }
@@ -226,21 +250,20 @@ class ContainerPatchInstaller(
                 val isStartupTable = sourceNameCounts[bundledName] == 1 &&
                     BundledBattleHints.isStartupTable(bundledName) &&
                     japaneseSource == "$localizeRoot/jp/$bundledName"
-                fun addRecords(records: List<TranslationIndexRecord>) {
-                    records.forEach(indexCompiler::add)
-                    if (isStartupTable) records.forEach(startupCompiler::add)
-                }
+                val rows = ArrayList<TranslationIndexRecord>()
+                val available = ArrayList<String>(3)
+                var readable = 0
+                var paired = 0
                 var hasRecords = false
                 for (locale in SOURCE_TEXT_LOCALES) {
                     val sourcePath = localizedSource(japaneseSource, locale)
                     val bundled = bundledHints[sourcePath.substringAfterLast('/')].takeIf { isStartupTable }
                     if (bundled != null) {
                         runCatching { TranslationJsonPairer.pairDecoded(sourcePath, bundled, decoded) }
-                            .getOrNull()?.records?.let(::addRecords)
+                            .getOrNull()?.records?.let(rows::addAll)
                     }
                     val original = readOriginal(sourcePath, LiveTranslationStore.MAX_JSON_BYTES.toInt()) ?: continue
-                    readableFiles += 1
-                    var sufficientlyPaired = false
+                    readable++
                     val records = runCatching { pairCache.records(sourcePath, original, release) {
                         val text = original.toString(Charsets.UTF_8)
                         val pair = TranslationJsonPairer.pairDecoded(sourcePath, text, decoded)
@@ -252,14 +275,44 @@ class ContainerPatchInstaller(
                         // A marker records pairing coverage without leaking into the runtime index.
                         all + TranslationIndexRecord("", "", "__pair_quality", if (pair.records.isNotEmpty()) "1" else "0", if (pair.sufficientlyPaired) "1" else "0")
                     } }.getOrNull() ?: continue
-                    pairedFiles += 1
-                    sufficientlyPaired = records.lastOrNull()?.takeIf { it.field == "__pair_quality" }?.translation == "1"
-                    if (sufficientlyPaired) availableByLocale[locale] = availableByLocale.getValue(locale) + 1
-                    val actual = records.filterNot { it.field == "__pair_quality" }
-                    addRecords(actual)
+                    paired++
+                    val sufficientlyPaired = records.lastOrNull()?.takeIf { it.field == "__pair_quality" }?.translation == "1"
+                    if (sufficientlyPaired) available.add(locale)
+                    records.filterNotTo(rows) { it.field == "__pair_quality" }
                     hasRecords = hasRecords || records.lastOrNull()?.source == "1"
                 }
-                if (hasRecords) activeFiles += 1
+                return PairedTable(rows, isStartupTable, available, readable, paired, hasRecords)
+            }
+            fun accept(table: PairedTable) {
+                table.rows.forEach(indexCompiler::add)
+                if (table.startup) table.rows.forEach(startupCompiler::add)
+                readableFiles += table.readable
+                pairedFiles += table.paired
+                table.available.forEach { availableByLocale[it] = availableByLocale.getValue(it) + 1 }
+                if (table.hasRecords) activeFiles++
+            }
+            // Pair at most two small files, then merge in manifest order. Large
+            // chapters stay serial so the live JSON working set remains bounded.
+            val worker = if (parallel) java.util.concurrent.Executors.newSingleThreadExecutor() else null
+            try {
+                var pos = 0
+                var lastReport = -8
+                var nextDiagnostic = 0
+                while (pos < inputs.size) {
+                    if (pos >= nextDiagnostic) { reportPairProgress(pos, "pairing"); nextDiagnostic += 128 }
+                    if (pos - lastReport >= 8) { onCount("构建汉化", pos, inputs.size); lastReport = pos }
+                    val current = inputs[pos++]
+                    if (worker != null && pos < inputs.size && Files.size(current.translation) <= 256 * 1024 &&
+                        Files.size(inputs[pos].translation) <= 256 * 1024) {
+                        val second = inputs[pos++]
+                        val next = worker.submit<PairedTable> { pairTable(second) }
+                        accept(pairTable(current))
+                        accept(next.get())
+                    } else accept(pairTable(current))
+                }
+            } finally {
+                worker?.shutdownNow()
+                worker?.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS)
             }
         }
         onCount("构建汉化", inputs.size, inputs.size)
@@ -274,7 +327,8 @@ class ContainerPatchInstaller(
             version = manifest.requestedVersion,
             archiveSha256 = manifest.archiveSha256,
             candidateSourceFileCount = candidateFiles,
-            availableSourceFileCount = availableFiles
+            availableSourceFileCount = availableFiles,
+            progress = { done, total -> onCount("整理汉化索引", done, total) }
         )
         val resourcesReady = hasSufficientOriginalSources(availableFiles, candidateFiles)
         if (!resourcesReady && storage is ContainerWorkspaceStorage) runCatching {
@@ -287,7 +341,8 @@ class ContainerPatchInstaller(
         val recordCountSafe = previousCount == 0 || compiledIndex.sourceRecordCount * 100L >= previousCount * 90L
         reportPairProgress(candidateFiles, "revalidating")
         val latestReadOriginal = sourceReader()
-        val stableInputs = fingerprint == buildCache.fingerprint(identity, localizedInputs, storage, readOriginal = latestReadOriginal) &&
+        val stableInputs = fingerprint == buildCache.fingerprint(identity, localizedInputs, storage, readOriginal = latestReadOriginal,
+            progress = { done, total -> onCount("复核索引来源", done, total) }) &&
             identity == inputIdentity(BundledBattleHints.read(installedApkPaths()))
         val activated = resourcesReady && recordCountSafe && stableInputs && compiledIndex.uniqueEntries.isNotEmpty()
         val activationReason = when {
@@ -300,7 +355,7 @@ class ContainerPatchInstaller(
         var startupAvailable = false
         var startupRecords: Int? = null
         if (activated) {
-            val activeIndex = TranslationIndexStore(indexRoot()).activate(compiledIndex)
+            val activeIndex = store.activate(compiledIndex) { done, total -> onCount("写入汉化索引", done, total) }
             runCatching { android.util.Log.i(
                 TAG,
                 "Activated multilingual full-text translation index version=${manifest.requestedVersion}" +

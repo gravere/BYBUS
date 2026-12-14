@@ -158,6 +158,90 @@ internal object UnityArchive {
     }
 
     /** Only reads bounded archive metadata; an imported asset was fully checked by checkFile. */
+    /** A desktop archive may expand to hundreds of MB. Keep only the metadata,
+     * one UnityFS block and the currently requested object in memory. */
+    internal class Source(private val file: RandomAccessFile) {
+        private fun read(at: Long, n: Int) = ByteArray(n).also { file.seek(at);file.readFully(it) }
+        // Virtual address space only. Only requested bounded chunks will be
+        // decoded, never an allocation the size of the entire desktop pack.
+        private val archive = layout(file.length(), ::read, 1024L*1024*1024)
+        private val node = archive.nodes.single { !it.name.endsWith(".resS",true) && !it.name.endsWith(".resource",true) }
+        private val offsets = LongArray(archive.blocks.size + 1)
+        private val encoded = LongArray(archive.blocks.size + 1)
+        private var cached = -1
+        private var block = ByteArray(0)
+        val table: Serialized
+        val objects: Map<Long,ObjectInfo>
+        private var expanded = 0L
+        init {
+            encoded[0] = archive.bodyStart
+            archive.blocks.forEachIndexed { i, b ->
+                require(b.size > 0 && b.packed > 0)
+                offsets[i+1] = offsets[i] + b.size
+                encoded[i+1] = encoded[i] + b.packed
+            }
+            val header = Reader(range(0,48))
+            val legacySize = header.int()
+            header.int()
+            val version = header.int()
+            require(version in 17..22)
+            header.skip(8)
+            val bytes = if (version >= 22) header.int() else legacySize
+            require(bytes in 1..(12*1024*1024))
+            table = Serialized(range(0,bytes + if (version >= 22) 48 else 20),node.length)
+            require(table.objects.size <= 100000)
+            objects = table.objects.associateBy { it.pathId }
+        }
+        fun sameStreams(other:Source):Boolean {
+            val external=archive.nodes.filter { it!=node }
+            val originals=other.archive.nodes.filter { it!=other.node }
+            if(external.size!=originals.size || external.sumOf { it.length.toLong() }>64L*1024*1024)return false
+            return external.all { stream ->
+                val old=originals.singleOrNull { it.name==stream.name && it.length==stream.length } ?:return@all false
+                (0 until stream.length.toInt() step 262144).all { pos ->
+                    val count=minOf(262144,stream.length.toInt()-pos)
+                    range(pos,count,stream).contentEquals(other.range(pos,count,old))
+                }
+            }
+        }
+        fun texture(path:String, offset:Long, size:Int):ByteArray {
+            // Resolve only an embedded stream paired to this exact CAB.
+            val name=node.name+".resS"
+            require(path=="archive:/${node.name}/$name" || path==name)
+            val stream=archive.nodes.single { it.name==name }
+            require(offset in 0..Int.MAX_VALUE.toLong() && size in 1..(16*1024*1024))
+            return range(offset.toInt(),size,stream)
+        }
+        private fun range(start:Int, count:Int, node:Node=this.node):ByteArray {
+            require(start >= 0 && count in 0..(16*1024*1024) && start.toLong()+count<=node.length)
+            val out = ByteArray(count)
+            var done = 0
+            while(done<count) {
+                val pos=node.offset+start+done
+                val i=offsets.binarySearch(pos).let { if(it>=0) it else -it-2 }
+                val b=archive.blocks[i]
+                if(cached!=i) {
+                    require(b.size<=16*1024*1024 && b.packed<=16*1024*1024)
+                    expanded += b.size
+                    require(expanded<=MAX_INSPECT_BYTES*3)
+                    block = unpack(read(encoded[i],b.packed),b.size,b.flags)
+                    cached=i
+                }
+                val offset=(pos-offsets[i]).toInt()
+                val n=minOf(count-done,b.size-offset)
+                block.copyInto(out,done,offset,offset+n)
+                done+=n
+            }
+            return out
+        }
+        fun bytes(o:ObjectInfo)=range(o.start,o.size)
+        fun name(o:ObjectInfo):String {
+            val raw=range(o.start,minOf(o.size,168))
+            val length=Reader(raw,table.little).int()
+            return if(length in 1..160 && length<=raw.size-4) String(raw,4,length,Charsets.UTF_8) else ""
+        }
+    }
+
     fun expandedSize(path: Path): Long = RandomAccessFile(path.toFile(), "r").use { file ->
         fun read(at: Long, count: Int) = ByteArray(count).also { file.seek(at); file.readFully(it) }
         layout(file.length(), ::read, MAX_INSPECT_BYTES).total
@@ -216,7 +300,7 @@ internal object UnityArchive {
     }
 
     internal data class ObjectInfo(val pathId: Long, val type: Int, val classId: Int, val start: Int, val size: Int)
-    internal class Serialized(val input: ByteArray) {
+    internal class Serialized(val input: ByteArray, serializedSize: Long = input.size.toLong()) {
         val version: Int
         val headerSize: Int
         val little: Boolean
@@ -236,7 +320,7 @@ internal object UnityArchive {
             val endian = r.u8(); require(endian in 0..1); little = endian == 0; r.skip(3)
             if (version >= 22) { metaSize = r.int(); fileSize = r.long(); dataOffset = r.long(); r.skip(8) }
             headerSize = r.pos; require(metaSize > 0 && metaSize <= input.size - headerSize); metaEnd = headerSize + metaSize
-            require(fileSize == input.size.toLong() && metaSize > 0 && dataOffset in metaEnd.toLong()..fileSize)
+            require(fileSize == serializedSize && metaSize > 0 && dataOffset in metaEnd.toLong()..fileSize)
             r.little = little; engine = r.cstr(); platformAt = r.pos; platform = r.int()
             val typeTree = r.u8() != 0
             val parsedTrees = mutableListOf<UnityTypeTree?>()

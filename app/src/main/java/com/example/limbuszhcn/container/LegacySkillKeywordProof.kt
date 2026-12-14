@@ -35,6 +35,9 @@ internal object LegacySkillKeywordProof {
     // witness above. This rule never runs on gifts, narrative, or UI.
     private data class Status(val id: String, val en: String, val jp: String, val kr: String, val zh: String,
                               val extraOriginals: List<Regex> = emptyList(), val strict: Boolean = false, val explicitOnly: Boolean = false) {
+        // Every accepted match contains the literal label. Avoid running a
+        // lookbehind at each UTF-16 position for every absent glossary entry.
+        fun matchesLabel(text: String) = zh in text && target.containsMatchIn(text)
         val target = Regex("(?<!斩击|突刺|打击|暴怒|色欲|怠惰|暴食|忧郁|傲慢|嫉妒|破裂|过度)" +
             Regex.escape(zh) + "(?=[ \\t\\r\\n\\u00a0])")
         val originals = if (explicitOnly) emptyList() else listOf(
@@ -194,9 +197,9 @@ internal object LegacySkillKeywordProof {
     fun hasScope(record:TranslationIndexRecord) = PassiveSummaryKeywordProof.prove(record,false) != null ||
         CanonicalCachedKeywordProof.prove(record,false) != null || record.field=="desc" &&
         (countedClause(record,false) != null || structuralWitness(record,false) != null || record.stableId?.let(entries::containsKey) == true ||
-            (allowUniqueStatuses(record) && (statuses.any { it.target.containsMatchIn(record.translation) } ||
-                additionalStatuses.any { it.target.containsMatchIn(record.translation) } ||
-                newStatuses.any { it.target.containsMatchIn(record.translation) })))
+            (allowUniqueStatuses(record) && (statuses.any { it.matchesLabel(record.translation) } ||
+                additionalStatuses.any { it.matchesLabel(record.translation) } ||
+                newStatuses.any { it.matchesLabel(record.translation) })))
 
     private fun matching(record:TranslationIndexRecord):Proof? {
         if(record.field!="desc" || !record.singleCoinDescription) return null
@@ -269,9 +272,9 @@ internal object LegacySkillKeywordProof {
         val target = record.translation
         // A witness describes the single full alternative, not an arbitrary
         // partial enrichment. If any candidate is unproved, leave the leaf alone.
-        val candidates = statuses.filter { it.target.containsMatchIn(target) }
-            .ifEmpty { additionalStatuses.filter { it.target.containsMatchIn(target) } }
-            .ifEmpty { newStatuses.filter { it.target.containsMatchIn(target) } }
+        val candidates = statuses.filter { it.matchesLabel(target) }
+            .ifEmpty { additionalStatuses.filter { it.matchesLabel(target) } }
+            .ifEmpty { newStatuses.filter { it.matchesLabel(target) } }
         if (candidates.isEmpty()) return null
         if (verifyOriginal) {
             val passive = record.stableId?.let(passiveLeaf::matches) == true
