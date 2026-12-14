@@ -6,6 +6,12 @@
 #include "ExecSyscallEntry.h"
 #include "LimbusDirectSyscall.h"
 #include "IoErrno.h"
+#if defined(BYBUS_LOCAL_CACHE_OVERLAY) || defined(BYBUS_LOCAL_BATTLE_BUNDLE_TRACE)
+#include "LimbusModRuntime.h"
+#endif
+#if defined(BYBUS_LOCAL_BUNDLE_TRACE)
+#include "LimbusBundleReadTrace.h"
+#endif
 #include "LimbusNetworkTrace.h"
 limbus_network::Trace limbus_network::trace;
 //
@@ -619,6 +625,21 @@ static void limbus_record_localize_open(const char *op,
                                         int flags,
                                         void *caller) {
     limbus_io::PreserveErrno preserve_errno;
+#if defined(BYBUS_LOCAL_BUNDLE_TRACE)
+    if (fd >= 0 && (flags & O_ACCMODE) == O_RDONLY) {
+        const auto match = limbus_bundle_trace::classify(relocated);
+        if (match.asset != nullptr && is_limbus_container_process()) {
+            static std::atomic<unsigned> seen{0};
+            // One receipt per target/path class per guest process. No absolute paths.
+            const unsigned bit = 1u << match.slot;
+            if ((seen.fetch_or(bit, std::memory_order_relaxed) & bit) == 0u) {
+                __android_log_print(ANDROID_LOG_INFO, "BybusBundleRead",
+                                    "read-only-open target=%s storage=%s via=%s",
+                                    match.asset, match.storage, op);
+            }
+        }
+    }
+#endif
     if (fd < 0 || (!limbus_is_localize_io_path(original) && !limbus_is_localize_io_path(relocated))) {
         return;
     }
@@ -2435,6 +2456,43 @@ HOOK_DEF(DIR *, opendir, const char *pathname) {
     return nullptr;
 }
 
+extern "C++" {
+#if defined(BYBUS_LOCAL_CACHE_OVERLAY) || defined(BYBUS_LOCAL_BATTLE_BUNDLE_TRACE)
+static inline bool limbus_overlay_open_succeeded(int fd) { return fd>=0; }
+static inline bool limbus_overlay_open_succeeded(long fd) { return fd>=0; }
+static inline bool limbus_overlay_open_succeeded(FILE *file) { return file!=nullptr; }
+#endif
+
+template<class Open>
+static auto limbus_read_only_overlay(const char *original, int flags, Open operation)
+    -> decltype(operation(original)) {
+#if defined(BYBUS_LOCAL_CACHE_OVERLAY)
+    char alternate[PATH_MAX];
+    const char *path=limbus_mods::cacheReadPath(original,flags,alternate,sizeof(alternate));
+    if(path!=original) {
+        auto result=operation(path);
+        if (limbus_overlay_open_succeeded(result)) {
+            limbus_io::PreserveErrno preserve;
+            __android_log_print(ANDROID_LOG_INFO,"BybusCacheOverlay","opened validated private sidecar");
+#if defined(BYBUS_LOCAL_BATTLE_BUNDLE_TRACE)
+            limbus_mods::observeBattleOpen(original,flags,true);
+#endif
+            return result;
+        }
+    }
+#endif
+#if defined(BYBUS_LOCAL_BATTLE_BUNDLE_TRACE)
+    auto result=operation(original);
+    if(limbus_overlay_open_succeeded(result)) {
+        limbus_io::PreserveErrno preserve;
+        limbus_mods::observeBattleOpen(original,flags,false);
+    }
+    return result;
+#else
+    return operation(original);
+#endif
+}
+} // C++ linkage for the callback template
 HOOK_DEF(int, open, const char *pathname, int flags, int mode) {
     int fake_fd = fake_limbus_proc_file(pathname, flags, mode);
     if (fake_fd != 0) {
@@ -2443,7 +2501,7 @@ HOOK_DEF(int, open, const char *pathname, int flags, int mode) {
     char temp[PATH_MAX];
     const char *relocated_path = relocate_path(pathname, temp, sizeof(temp));
     if (relocated_path != NULL) {
-        int ret = orig_open(relocated_path, flags, mode);
+        int ret = limbus_read_only_overlay(relocated_path, flags, [&](const char *p) {return orig_open(p, flags, mode);});
         limbus_record_localize_open("open", pathname, relocated_path, ret, flags, __builtin_return_address(0));
         if (ret < 0) {
             limbus_log_io_failure("open", pathname, relocated_path, ret, errno);
@@ -2463,7 +2521,7 @@ HOOK_DEF(int, open64, const char *pathname, int flags, int mode) {
     char temp[PATH_MAX];
     const char *relocated_path = relocate_path(pathname, temp, sizeof(temp));
     if (relocated_path != NULL) {
-        int ret = orig_open64(relocated_path, flags, mode);
+        int ret = limbus_read_only_overlay(relocated_path, flags, [&](const char *p) {return orig_open64(p, flags, mode);});
         limbus_record_localize_open("open64", pathname, relocated_path, ret, flags, __builtin_return_address(0));
         if (ret < 0) {
             limbus_log_io_failure("open64", pathname, relocated_path, ret, errno);
@@ -2483,7 +2541,7 @@ HOOK_DEF(int, __open_2, const char *pathname, int flags) {
     char temp[PATH_MAX];
     const char *relocated_path = relocate_path(pathname, temp, sizeof(temp));
     if (relocated_path != NULL) {
-        int ret = orig___open_2(relocated_path, flags);
+        int ret = limbus_read_only_overlay(relocated_path, flags, [&](const char *p) {return orig___open_2(p, flags);});
         limbus_record_localize_open("__open_2", pathname, relocated_path, ret, flags, __builtin_return_address(0));
         return ret;
     }
@@ -2504,7 +2562,7 @@ HOOK_DEF(int, openat64, int fd, const char *pathname, int flags, int mode) {
     if (fake_fd != 0) {
         return fake_fd;
     }
-    int ret = static_cast<int>(syscall(__NR_openat, fd, relocated_path, flags, mode));
+    int ret = limbus_read_only_overlay(relocated_path, flags, [&](const char *p) {return static_cast<int>(syscall(__NR_openat, fd, p, flags, mode));});
     limbus_record_localize_open("openat64", pathname, relocated_path, ret, flags, __builtin_return_address(0));
     if (ret < 0) {
         limbus_log_io_failure("openat64", pathname, relocated_path, ret, errno);
@@ -2521,7 +2579,7 @@ HOOK_DEF(FILE *, fopen, const char *pathname, const char *mode) {
     const char *relocated_path = relocate_path(pathname, temp, sizeof(temp));
     limbus_log_io_path("fopen", pathname, relocated_path);
     if (relocated_path != NULL) {
-        FILE *ret = orig_fopen(relocated_path, mode);
+        FILE *ret = limbus_read_only_overlay(relocated_path, (mode && (!strcmp(mode,"r") || !strcmp(mode,"rb"))) ? O_RDONLY : O_RDWR, [&](const char *p) {return orig_fopen(p, mode);});
         if (ret != NULL) {
             limbus_record_localize_open("fopen", pathname, relocated_path, fileno(ret), O_RDONLY, __builtin_return_address(0));
         }
@@ -2544,7 +2602,7 @@ HOOK_DEF(FILE *, fopen64, const char *pathname, const char *mode) {
     const char *relocated_path = relocate_path(pathname, temp, sizeof(temp));
     limbus_log_io_path("fopen64", pathname, relocated_path);
     if (relocated_path != NULL) {
-        FILE *ret = orig_fopen64(relocated_path, mode);
+        FILE *ret = limbus_read_only_overlay(relocated_path, (mode && (!strcmp(mode,"r") || !strcmp(mode,"rb"))) ? O_RDONLY : O_RDWR, [&](const char *p) {return orig_fopen64(p, mode);});
         if (ret != NULL) {
             limbus_record_localize_open("fopen64", pathname, relocated_path, fileno(ret), O_RDONLY, __builtin_return_address(0));
         }
@@ -2994,7 +3052,7 @@ HOOK_DEF(int, openat, int fd, const char *pathname, int flags, int mode) {
             flags |= O_RDWR;
         }
 
-        int ret = static_cast<int>(syscall(__NR_openat, fd, relocated_path, flags, mode));
+        int ret = limbus_read_only_overlay(relocated_path, flags, [&](const char *p) {return static_cast<int>(syscall(__NR_openat, fd, p, flags, mode));});
         limbus_record_localize_open("openat", pathname, relocated_path, ret, flags, __builtin_return_address(0));
         if (ret < 0) {
             limbus_log_io_failure("openat", pathname, relocated_path, ret, errno);
@@ -4346,7 +4404,7 @@ static long limbus_direct_openat(int dirfd, const char *pathname, int flags, mod
         errno = previous_errno;
         return limbus_direct_syscall::kernelResult(fake_fd, error);
     }
-    long ret = syscall(__NR_openat, dirfd, relocated_path, flags, mode);
+    long ret = limbus_read_only_overlay(relocated_path, flags, [&](const char *p) {return syscall(__NR_openat, dirfd, p, flags, mode);});
     const int error = errno;
     limbus_record_localize_open("direct_openat", pathname, relocated_path, static_cast<int>(ret), flags, __builtin_return_address(0));
     errno = previous_errno;

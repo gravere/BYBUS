@@ -12,9 +12,36 @@ endif
 
 LOCAL_CFLAGS += -Wno-error=format-security -fpermissive -O2
 LOCAL_CFLAGS += -DLOG_TAG=\"VA++\"
-LOCAL_CFLAGS += -fno-rtti
+LOCAL_CFLAGS += -fno-rtti -fno-strict-aliasing
 LOCAL_CPP_FEATURES := exceptions
 LOCAL_CPPFLAGS += -std=c++11
+ifeq ($(BYBUS_LOCAL_VOICE_SWAP),1)
+LOCAL_CPPFLAGS += -DBYBUS_LOCAL_VOICE_SWAP=1
+endif
+ifeq ($(BYBUS_LOCAL_BATTLE_SIDECAR),1)
+LOCAL_CPPFLAGS += -DBYBUS_LOCAL_BATTLE_SIDECAR=1
+endif
+ifeq ($(BYBUS_LOCAL_BATTLE_BUNDLE_TRACE),1)
+LOCAL_CPPFLAGS += -DBYBUS_LOCAL_BATTLE_BUNDLE_TRACE=1
+endif
+ifeq ($(BYBUS_LOCAL_VOICE_TRACE),1)
+LOCAL_CPPFLAGS += -DBYBUS_LOCAL_VOICE_TRACE=1
+endif
+ifeq ($(BYBUS_LOCAL_MUSIC_SCENE_TRACE),1)
+LOCAL_CPPFLAGS += -DBYBUS_LOCAL_MUSIC_SCENE_TRACE=1
+endif
+ifeq ($(BYBUS_LOCAL_TITLE_MUSIC),1)
+LOCAL_CPPFLAGS += -DBYBUS_LOCAL_TITLE_MUSIC=1
+endif
+ifeq ($(BYBUS_LOCAL_LOBBY_MUSIC),1)
+LOCAL_CPPFLAGS += -DBYBUS_LOCAL_LOBBY_MUSIC=1
+endif
+ifeq ($(BYBUS_LOCAL_BUNDLE_TRACE),1)
+LOCAL_CPPFLAGS += -DBYBUS_LOCAL_BUNDLE_TRACE=1
+endif
+ifeq ($(BYBUS_LOCAL_CACHE_OVERLAY),1)
+LOCAL_CPPFLAGS += -DBYBUS_LOCAL_CACHE_OVERLAY=1
+endif
 
 LOCAL_C_INCLUDES += $(MAIN_LOCAL_PATH)
 LOCAL_C_INCLUDES += $(MAIN_LOCAL_PATH)/Foundation
@@ -29,6 +56,8 @@ LOCAL_SRC_FILES := Jni/VAJni.cpp \
                    Foundation/RuntimePage.cpp \
 				   Foundation/LimbusTranslationRuntime.cpp \
                    Foundation/LimbusAutomationRuntime.cpp \
+                   Foundation/LimbusModRuntime.cpp \
+                   Foundation/LimbusCrunch.cpp \
                    Foundation/LimbusCodeIntegrityCompat.cpp \
 				   Foundation/IORelocator.cpp \
 				   Foundation/VMHook.cpp \
@@ -72,6 +101,8 @@ LOCAL_SRC_FILES := Jni/VAJni.cpp \
                    Foundation/RuntimePage.cpp \
 				   Foundation/LimbusTranslationRuntime.cpp \
                    Foundation/LimbusAutomationRuntime.cpp \
+                   Foundation/LimbusModRuntime.cpp \
+                   Foundation/LimbusCrunch.cpp \
                    Foundation/LimbusCodeIntegrityCompat.cpp \
 				   Foundation/IORelocator64.cpp \
 				   Foundation/VMHook.cpp \
@@ -114,6 +145,8 @@ LOCAL_SRC_FILES := Jni/VAJni.cpp \
                    Foundation/RuntimePage.cpp \
 				   Foundation/LimbusTranslationRuntime.cpp \
                    Foundation/LimbusAutomationRuntime.cpp \
+                   Foundation/LimbusModRuntime.cpp \
+                   Foundation/LimbusCrunch.cpp \
                    Foundation/LimbusCodeIntegrityCompat.cpp \
 				   Foundation/IORelocator.cpp \
 				   Foundation/VMHook.cpp \

@@ -35,6 +35,15 @@ internal object TeamArtwork {
     private val memory = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
+    // Compact portraits have a separate budget so a scrolling roster cannot evict the gallery.
+    private val thumbnails = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount
+    }
+    fun thumbnail(id:Int):Bitmap? = thumbnails.get("identity-$id")
+    fun loadThumbnail(context:Context,id:Int,localOnly:Boolean=false):Bitmap? {
+        if(id !in 10101..11299)return null
+        return loadAsset(context,"identity-$id",url(id),thumbnail=true,localOnly=localOnly)
+    }
     private val permits = java.util.concurrent.Semaphore(3)
     private val diskLock=Any()
     private val failed=java.util.concurrent.ConcurrentHashMap<String,Long>()
@@ -57,8 +66,9 @@ internal object TeamArtwork {
         return "https://limbus-assets.eldritchtools.com/assets/identities/${id}_$kind.webp"
     }
     fun load(context:Context,id:Int):Bitmap? = if(id in 10101..11299)loadAsset(context,"identity-$id",url(id)) else null
-    private fun loadAsset(context: Context, id: String, address:String): Bitmap? = synchronized(keyLocks[(id.hashCode() and Int.MAX_VALUE)%keyLocks.size]) {
-        memory.get(id)?.let { return@synchronized it }
+    private fun loadAsset(context: Context, id: String, address:String, thumbnail:Boolean=false, localOnly:Boolean=false): Bitmap? = synchronized(keyLocks[(id.hashCode() and Int.MAX_VALUE)%keyLocks.size]) {
+        val cache = if(thumbnail) thumbnails else memory
+        cache.get(id)?.let { return@synchronized it }
         if(System.currentTimeMillis()-(failed[id]?:0L)<60_000)return@synchronized null
         permits.acquire()
         try {
@@ -66,6 +76,7 @@ internal object TeamArtwork {
         val file = File(directory, "$id.webp")
         runCatching {
             if (!file.isFile) {
+                if(localOnly) return@synchronized null
                 val connection = URL(address).openConnection() as HttpURLConnection
                 try {
                     connection.connectTimeout = 7000; connection.readTimeout = 7000
@@ -96,10 +107,10 @@ internal object TeamArtwork {
             BitmapFactory.decodeFile(file.path, bounds)
             val sample = BitmapFactory.Options().apply {
                 inSampleSize = 1
-                val limit=if(id.startsWith("identity-"))384 else 640
+                val limit=if(thumbnail)224 else if(id.startsWith("identity-"))384 else 640
                 while (bounds.outWidth / inSampleSize > limit || bounds.outHeight / inSampleSize > limit) inSampleSize *= 2
             }
-            BitmapFactory.decodeFile(file.path, sample)?.also { memory.put(id, it) }
+            BitmapFactory.decodeFile(file.path, sample)?.also { it.prepareToDraw(); cache.put(id,it) }
                 ?: run { file.delete(); null }
         }.onFailure{failed[id]=System.currentTimeMillis()}.getOrNull()
         }finally{permits.release()}
@@ -114,7 +125,7 @@ internal fun profileMembers(profile: AutomationProfile): List<FormationMember> {
 }
 
 internal val LocalTeamPortraits=androidx.compose.runtime.compositionLocalOf{CruiseInventory.portraits(null)}
-internal val LocalCruiseInventory=staticCompositionLocalOf<org.json.JSONObject?>{null}
+internal val LocalCruiseInventory=compositionLocalOf<org.json.JSONObject?>{null}
 
 @Composable internal fun TeamPortrait(id: Int, modifier: Modifier = Modifier) {
     key(id) {

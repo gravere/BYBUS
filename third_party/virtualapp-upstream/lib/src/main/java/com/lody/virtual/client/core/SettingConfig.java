@@ -50,6 +50,11 @@ public abstract class SettingConfig {
 
     public boolean isFreshLimbusSkillMerge(String scope, String merged, String released, String field) { return false; }
 
+    public boolean isFreshLimbusSkillMerge(String scope, String merged, String released) { return false; }
+
+    public boolean hasLimbusModResources() { return false; }
+    public String resolveLimbusModResource(String path, String kind) { return null; }
+
     public void onLimbusTextLanguage(String language) { }
 
     /** Null on stable builds. A private host directory, never supplied by the guest app. */

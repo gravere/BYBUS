@@ -48,9 +48,31 @@ android {
         minSdk = 26
         targetSdk = 35
         // 显示版本使用 BYBUS 命名；内部版本号保持递增，确保旧版可直接覆盖升级。
-        versionCode = 311
-        versionName = "v1.1.34"
+        versionCode = 312
+        versionName = "v1.2.0"
         buildConfigField("boolean", "CRUISE_AVAILABLE", "true")
+        buildConfigField("boolean", "MODS_AVAILABLE", "true")
+        buildConfigField("boolean", "LOCAL_COMPLETE_BUNDLE_QA",
+            (providers.gradleProperty("bybusLocalCompleteQa").orNull == "true").toString())
+        buildConfigField("boolean", "LOCAL_CACHE_OVERLAY",
+            (providers.gradleProperty("bybusLocalCacheOverlay").orNull == "true").toString())
+        // Keep these non-constant to prevent mixed stale Kotlin inline flags
+        // when switching between a private fixture build and an ordinary build.
+        buildConfigField("boolean", "LOCAL_BATTLE_SIDECAR_QA",
+            """Boolean.parseBoolean("${providers.gradleProperty("bybusLocalBattleSidecar").orNull == "true"}")""")
+        buildConfigField("boolean", "LOCAL_VOICE_SWAP_QA",
+            """Boolean.parseBoolean("${providers.gradleProperty("bybusLocalVoiceSwap").orNull == "true"}")""")
+        buildConfigField("boolean", "LOCAL_TITLE_MUSIC_QA",
+            """Boolean.parseBoolean("${providers.gradleProperty("bybusLocalTitleMusic").map { it == "true" }.getOrElse(true)}")""")
+        buildConfigField("boolean", "LOCAL_LOBBY_MUSIC_QA",
+            """Boolean.parseBoolean("${providers.gradleProperty("bybusLocalLobbyMusic").map { it == "true" }.getOrElse(true)}")""")
+        // Enable only the byte-exact, reversible detail profile. The cache,
+        // battle and voice QA routes remain independently opt-in. Validated
+        // title and lobby music stay enabled on the 1.2 line.
+        buildConfigField("boolean", "QUALIFIED_DETAIL_RELOAD",
+            """Boolean.parseBoolean("${providers.gradleProperty("bybusLocalDetailHotQa").map { it == "true" }.getOrElse(true)}")""")
+        buildConfigField("boolean", "LOCAL_BUNDLE_WATCH",
+            (providers.gradleProperty("bybusLocalBundleWatch").orNull == "true").toString())
         // 版本页随资源更新，避免 Kotlin 增量编译保留旧的 BuildConfig 内联常量。
         resValue("string", "app_version_name", requireNotNull(versionName))
         resValue("integer", "app_version_code", versionCode.toString())

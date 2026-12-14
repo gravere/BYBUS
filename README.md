@@ -29,9 +29,9 @@
 
 ---
 
-BYBUS 让你在安卓手机和平板上使用中文游玩《边狱巴士》。默认使用[都市零协会](https://github.com/LocalizeLimbusCompany/LocalizeLimbusCompany)汉化，也支持导入自己的汉化包，或接入自己的 API 按需翻译。**1.1 新增「巡航」：把采光、体力补给和镜像迷宫组成任务，按保存的编队与策略自动执行。**
+BYBUS 让你在安卓手机和平板上使用中文游玩《边狱巴士》。默认使用[都市零协会](https://github.com/LocalizeLimbusCompany/LocalizeLimbusCompany)汉化，也支持导入自己的汉化包，或接入自己的 API 按需翻译。**1.2 新增「Mod 与背景音乐」。你可以批量管理皮肤包，给登录页和大厅分别选歌，单独设置中文标题和正文字体。**
 
-[下载 1.1 正式版](https://github.com/gravere/BYBUS/releases/latest) · [保留版 1.0.151](https://github.com/gravere/BYBUS/releases/tag/v1.0.151-build.207)
+[下载 1.2 正式版](https://github.com/gravere/BYBUS/releases/latest) · [保留版 1.0.151](https://github.com/gravere/BYBUS/releases/tag/v1.0.151-build.207)
 
 **先安装官方《边狱巴士》，不用打开原版，直接打开 BYBUS 跟着提示操作即可。** 汉化准备、游戏登录和首次资源下载都从 BYBUS 完成，以后也从 BYBUS 启动游戏。
 
@@ -60,6 +60,8 @@ https://github.com/user-attachments/assets/7949c668-7c05-4589-a17f-4e6bccf5cb2f
 
 ## 功能特点
 
+- **批量管理 Mod** — 按资源类型筛选，预览立绘、战斗动作和语音。可以单独启停、调整优先级或导出兼容的资源包。
+- **更换音乐和字体** — 为启动页和大厅分别创建歌单，中文标题和正文也能分开选用字体。
 - **巡航自动完成任务** — 自选采光关卡与次数、模块兑换和补给上限，安排普通或困难镜像迷宫；支持多轮运行、暂停续接、悬浮条操作和完成统计。
 - **编队和策略一起分享** — 同步游戏编队、查看人格等级与同步阶段，导入游戏编队码或 AALC 配置；BYBUS 分享码可同时保存队伍、任务、逐层卡包、饰品与商店设置。
 
@@ -102,6 +104,16 @@ https://github.com/user-attachments/assets/7949c668-7c05-4589-a17f-4e6bccf5cb2f
 | Source code | 项目源码，不是安装包 |
 
 </details>
+
+## Mod 与背景音乐
+
+从「设置与工具 → Mod 与背景音乐」进入。首次使用可以先导入一个包，查看预览，启用后再启动游戏。
+
+- **Mod**　支持批量选择 ZIP、7z、carra 和 carra2。多个包替换同一资源时，列表中靠后的包优先。在「查看与管理」中调整顺序或停用。
+- **背景音乐**　把音频添加到音乐库，分别设置启动页和大厅的播放列表。可以只替换其中一处，另一处保留原声。
+- **游戏中文字体**　可分别更换标题和正文，支持 TTF、OTF 和 TTC。先预览再应用，缺字由内置字体补齐。
+
+BYBUS 只加载支持的资源，不运行包内的 DLL、安装器或脚本。能否在游戏中生效取决于资源目标、格式和游戏版本。详见[支持的 Mod 格式和限制](docs/mod-package-format.md)。
 
 ## 巡航
 

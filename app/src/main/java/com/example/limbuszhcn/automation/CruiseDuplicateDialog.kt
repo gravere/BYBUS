@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.bybusTrailingAction
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -35,7 +37,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             CruiseDialogChoice("沿用已有",CruiseIcon.Check,!busy,primary=true){reuse(selected)}
             CruiseDialogChoice("新建一份",CruiseIcon.Plans,!busy,onClick=create)
         }
-    },confirmButton={TextButton(dismiss,Modifier.fillMaxWidth(),enabled=!busy){Text(if(game)"稍后选择" else "取消",style=MaterialTheme.typography.bodyMedium)}})
+    },confirmButton={TextButton(dismiss,Modifier.bybusTrailingAction(),enabled=!busy){Text(if(game)"稍后选择" else "取消",style=MaterialTheme.typography.bodyMedium)}})
 }
 
 /** Same compact hit area and text baseline for each prompt action. */

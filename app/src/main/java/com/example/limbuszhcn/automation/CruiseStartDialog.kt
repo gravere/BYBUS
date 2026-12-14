@@ -30,7 +30,7 @@ import org.json.JSONObject
                             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             CruiseGlyph(CruiseIcon.Crew)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(it.name, style = MaterialTheme.typography.titleSmall, color = C.OnAccentSoft)
+                                Text(it.displayName, style = MaterialTheme.typography.titleSmall, color = C.OnAccentSoft)
                             }
                         }
                     }

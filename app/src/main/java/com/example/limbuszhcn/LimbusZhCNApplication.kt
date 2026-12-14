@@ -1,5 +1,7 @@
 package com.example.limbuszhcn
 
+import com.example.limbuszhcn.mods.LocalModQaFlags
+
 import com.example.limbuszhcn.container.ContainerEngineHealth
 import android.app.Notification
 import android.app.Application
@@ -89,6 +91,45 @@ class LimbusZhCNApplication : Application() {
     ) : SettingConfig() {
         private var notices: com.example.limbuszhcn.translation.NoticeRuntime? = null
         private var liveTranslation: com.example.limbuszhcn.container.LiveResourceTranslator? = null
+        private var mods: com.example.limbuszhcn.mods.ModLiveGuest? = null
+        private val titleMusic by lazy {
+            com.example.limbuszhcn.mods.LobbyMusicStore(
+                VirtualCore.get().context.filesDir.toPath().resolve(com.example.limbuszhcn.mods.GameMusicSlot.TITLE.directory))
+        }
+        private val lobbyMusic by lazy {
+            com.example.limbuszhcn.mods.LobbyMusicStore(
+                VirtualCore.get().context.filesDir.toPath().resolve(com.example.limbuszhcn.mods.GameMusicSlot.LOBBY.directory))
+        }
+
+        // Install the existing resource readers even when starting with every Mod off.
+        override fun hasLimbusModResources(): Boolean = mods != null
+        override fun resolveLimbusModResource(path: String, kind: String): String? =
+            when(kind) {
+                "cache-read" -> if (BuildConfig.LOCAL_CACHE_OVERLAY) mods?.resolveCacheRead(path) else null
+                "bank" -> mods?.resolveVoiceBank(path)
+                "voice-qa-selection-v2" -> if (LocalModQaFlags.voice) mods?.voiceQaSelection() else null
+                "voice-qa-report-v2" -> null.also { if (LocalModQaFlags.voice) mods?.reportVoiceQa(path) }
+                "title-music-next" -> if(BuildConfig.LOCAL_TITLE_MUSIC_QA && mods!=null)titleMusic.nextAfter(path)?.toString() else null
+                "lobby-music-next" -> if(BuildConfig.LOCAL_LOBBY_MUSIC_QA && mods!=null)lobbyMusic.nextAfter(path)?.toString() else null
+                "title-music-qa-path" -> if (BuildConfig.LOCAL_TITLE_MUSIC_QA && mods != null)
+                    titleMusic.activeFile()?.toString() else null
+                "lobby-music-qa-path" -> if (BuildConfig.LOCAL_LOBBY_MUSIC_QA && mods != null)
+                    lobbyMusic.activeFile()?.toString() else null
+                "battle-sidecar-selection-v2" -> if (LocalModQaFlags.battleSidecar) mods?.battleSidecarSelection() else null
+                "battle-sidecar-report-v2" -> null.also { if (LocalModQaFlags.battleSidecar) mods?.reportBattleSidecarQa(path) }
+                "bundle" -> mods?.resolveBundle(path)
+                "detail-portrait" -> mods?.detailPortrait()
+                "skin-generation","skin-voices","skin-voice","skin-units","skin-frame","skin-effect","skin-texture","skin-spine" ->
+                    mods?.current?.skins?.request(kind,path)
+                "portrait-generation" -> mods?.portraitKey
+                "portrait-receipt-token" -> mods?.portraitReceiptToken()
+                "portrait-targets" -> mods?.portraitTargets()
+                "portrait-report" -> null.also { mods?.reportPortrait(path) }
+                "portrait-reload","portrait-raw" -> path.split(':').takeIf{it.size==3}?.let {
+                    mods?.portrait(it[0],it[1].toIntOrNull()?:0,it[2].toIntOrNull()?:0,raw=kind=="portrait-raw")
+                }
+                else -> mods?.current?.resolve(path, kind)
+            }
 
         private val gameOrientation by lazy {
             com.example.limbuszhcn.container.GameOrientationStore(VirtualCore.get().context.filesDir.toPath()).read().androidValue
@@ -97,7 +138,7 @@ class LimbusZhCNApplication : Application() {
         override fun getLimbusGameOrientation(): Int = gameOrientation
 
         override fun getLimbusGameFrameLimit(): Int =
-            com.example.limbuszhcn.container.GameFrameRateStore(VirtualCore.get().context.filesDir.toPath()).read()
+            com.example.limbuszhcn.container.GameFrameRateStore.read(VirtualCore.get().context)
 
         override fun getLimbusGameDisplayDirectory(): String =
             com.example.limbuszhcn.container.GameResolutionStore(VirtualCore.get().context.filesDir.toPath()).directory.toString()
@@ -132,12 +173,18 @@ class LimbusZhCNApplication : Application() {
                     PersistentDiagnosticLog.info("KeywordLinks", "table=$table stage=$stage enrichedFields=$fields")
                 }
             liveTranslation = session.translator
+            if (BuildConfig.MODS_AVAILABLE && mods == null) {
+                mods = com.example.limbuszhcn.mods.ModLiveGuest(
+                    VirtualCore.get().context.filesDir.toPath().resolve("mods"), Process.myPid()).also { it.start() }
+            }
             notices = com.example.limbuszhcn.translation.NoticeRuntime(cache, session.notices)
-            return liveTranslation != null
+            return liveTranslation != null || mods != null
         }
 
-        override fun translateLimbusResource(resource: String, original: String): String? =
-            liveTranslation?.translate(resource, original)
+        override fun translateLimbusResource(resource: String, original: String): String? {
+            val base = liveTranslation?.translate(resource, original)
+            return runCatching { mods?.current?.translate(resource,base ?: original) }.getOrNull() ?: base
+        }
 
         override fun proveLimbusSkillOriginal(scope: String, original: String, released: String, field: String): String? =
             liveTranslation?.let {

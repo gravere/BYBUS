@@ -1,3 +1,4 @@
+#include <dlfcn.h>
 #include "LimbusAutomationRuntime.h"
 #include "LimbusObservationNumber.h"
 #include "LimbusShopSkillTier.h"
@@ -6,6 +7,14 @@
 #include "LimbusCaptureBudget.h"
 #include "LimbusCruiseOutputs.h"
 #include <time.h>
+#include "LimbusModRuntime.h"
+#if defined(BYBUS_LOCAL_TITLE_MUSIC) || defined(BYBUS_LOCAL_LOBBY_MUSIC)
+#include "LimbusMusicPlayback.h"
+#endif
+#if defined(BYBUS_LOCAL_VOICE_SWAP)
+#include "LimbusVoiceTransaction.h"
+#endif
+#include "LimbusResourceBridge.h"
 #include <functional>
 #include <algorithm>
 #include <atomic>
@@ -52,6 +61,9 @@ std::mutex initialization_lock;
 limbus_runtime::Symbols deferred_symbols;
 
 struct Api {
+#if defined(BYBUS_LOCAL_BATTLE_SIDECAR)
+    void *(*resolve_battle_qa_icall)(const char *) = nullptr;
+#endif
     void *(*domain)();
     const void **(*assemblies)(const void *, size_t *);
     const void *(*image)(const void *);
@@ -86,6 +98,10 @@ struct Api {
     bool (*assignable)(void *, void *);
     const void *(*field)(void *, const char *);
     const void *(*fields)(void *, void **);
+#if defined(BYBUS_LOCAL_MUSIC_SCENE_TRACE)
+    const char *(*field_name)(const void *) = nullptr;
+    void *(*declaring_type)(void *) = nullptr;
+#endif
     uint32_t (*field_flags)(const void *);
     const void *(*field_type)(const void *);
     void (*static_value)(const void *, void *);
@@ -1181,12 +1197,56 @@ void update_mixer(CruiseMixer<T>& mixer, Method get, Method set, bool mute, T si
             return !error;
         });
 }
+#include "LimbusPortraitReload.inc"
+#include "LimbusSkinVisual.inc"
+#if defined(BYBUS_LOCAL_BATTLE_SIDECAR)
+#include "LimbusBattleSidecarQa.inc"
+#endif
+#if defined(BYBUS_LOCAL_VOICE_TRACE) || defined(BYBUS_LOCAL_VOICE_SWAP)
+#include "LimbusVoiceReadTrace.inc"
+#endif
+#if defined(BYBUS_LOCAL_VOICE_SWAP)
+#include "LimbusVoiceSwapQa.inc"
+#endif
+#if defined(BYBUS_LOCAL_BATTLE_BUNDLE_TRACE)
+#include "LimbusBattleBundleTrace.inc"
+#endif
+#if defined(BYBUS_LOCAL_MUSIC_SCENE_TRACE) || defined(BYBUS_LOCAL_TITLE_MUSIC) || defined(BYBUS_LOCAL_LOBBY_MUSIC)
+#include "LimbusMusicSceneTrace.inc"
+#endif
+#if defined(BYBUS_LOCAL_TITLE_MUSIC) || defined(BYBUS_LOCAL_LOBBY_MUSIC)
+#include "LimbusTitleMusic.inc"
+#include "LimbusSkinVoice.inc"
+#endif
+
 void render(Method method) {
     original_render(method);
     // FMOD belongs to this game's process; Android media volume is untouched.
     const bool mute=background_muted.load();
     const int64_t now=millis();
     apply_frame_limit(now,mute);
+    if(now>=input_until.load())hot_portrait::draw(now);
+    skin_visual::poll(now);
+#if defined(BYBUS_LOCAL_MUSIC_SCENE_TRACE)
+    if(now>=input_until.load())music_scene_trace::poll(now);
+#endif
+#if defined(BYBUS_LOCAL_TITLE_MUSIC) || defined(BYBUS_LOCAL_LOBBY_MUSIC)
+    title_music::poll(now,mute);
+    skin_voice::poll(now,mute);
+#endif
+#if defined(BYBUS_LOCAL_BATTLE_SIDECAR)
+    if(now>=input_until.load()) battle_sidecar_qa::poll(now);
+#endif
+#if defined(BYBUS_LOCAL_VOICE_TRACE)
+    voice_read_trace::poll(now);
+#endif
+#if defined(BYBUS_LOCAL_VOICE_SWAP)
+    voice_swap_qa::poll(now);
+#endif
+#if defined(BYBUS_LOCAL_BATTLE_BUNDLE_TRACE)
+    if(now>=input_until.load())
+        battle_bundle_trace::poll(now,limbus_mods::observedBattleOpens(),limbus_mods::observedBattleSidecars());
+#endif
     if(mute!=last_mute_request||((mute||fmod_mixer.owned||unity_mixer.owned)&&now-audio_checked>=500)) {
         audio_checked=now;
         last_mute_request=mute;
@@ -1254,9 +1314,9 @@ std::string snapshot() {std::lock_guard<std::mutex> guard(result_lock);return re
 void initialize(const limbus_runtime::Symbols &symbols) {
     std::lock_guard<std::mutex> guard(initialization_lock);
     deferred_symbols=symbols;
-    if((!available.load()&&requested_fps.load()==0)||initialized)return;
-    // Late requests can come from Android, so attach only for initialization.
-    // With cruise disabled and the game following its default target, skip setup.
+    if((!available.load()&&requested_fps.load()==0&&!limbus_mods::active())||initialized)return;
+    // Late enable runs on the Android resume thread. Attach only this call, without
+    // resolving game metadata at all while cruise is disabled.
     struct ThreadScope {
         void *thread=nullptr;
         void (*detach)(void *)=nullptr;
@@ -1302,6 +1362,13 @@ void initialize(const limbus_runtime::Symbols &symbols) {
 #undef LOAD
     // Optional key allocation for bounded, read-only localization lookups.
     api.string_new=symbols.resolve<decltype(api.string_new)>("il2cpp_string_new");
+#if defined(BYBUS_LOCAL_MUSIC_SCENE_TRACE)
+    api.field_name=symbols.resolve<decltype(api.field_name)>("il2cpp_field_get_name");
+    api.declaring_type=symbols.resolve<decltype(api.declaring_type)>("il2cpp_class_get_declaring_type");
+#endif
+#if defined(BYBUS_LOCAL_BATTLE_SIDECAR)
+    api.resolve_battle_qa_icall=symbols.resolve<decltype(api.resolve_battle_qa_icall)>("il2cpp_resolve_icall");
+#endif
     size_t n=0;const void **assemblies=api.assemblies(api.domain(),&n);
     if(!assemblies||n>512)return;
     for(size_t a=0;a<n;++a) {

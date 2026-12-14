@@ -50,3 +50,6 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+-dontwarn com.github.luben.zstd.ZstdInputStream
+# Commons Compress optionally references Zstd. ModStore rejects ZIP method 93
+# before asking the library to instantiate a decoder; no Zstd native library ships.

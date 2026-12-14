@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.bybusTrailingAction
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -61,7 +63,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                     }
                 }
             }
-        },confirmButton={TextButton({binding=null}){Text("取消")}})
+        },confirmButton={TextButton({binding=null},Modifier.bybusTrailingAction()){Text("取消")}})
     }
     deleting?.let{p->BybusDialog(onDismissRequest={deleting=null},title={Text("删除「${p.name}」？")},
         confirmButton={TextButton({presets.delete(p.id);rows=presets.list();deleting=null}){Text("删除",color=C.Error)}},

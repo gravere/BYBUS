@@ -1,0 +1,275 @@
+// Included inside the auto-UI render namespace. Only this renderer owns Unity
+// object calls. Do not unload any game bundle or touch battle objects.
+namespace hot_portrait {
+struct Rect {float x,y,w,h;};
+struct V2 {float x,y;};
+using Ref=limbus_managed::Ref;
+struct Item {Ref image,original,sprite,texture; bool rawImage,directSprite;};
+std::vector<Item> owned;
+std::string generation;
+int64_t next=0;
+std::string last_trace;
+thread_local std::string portrait_receipt_token;
+std::string ask(const std::string &input,const char *kind) {
+    bool report=std::string_view(kind)=="portrait-report";
+    if(report&&portrait_receipt_token.empty())return {};
+    const auto key=report?portrait_receipt_token+"|"+input:input;
+    LimbusResourceJniScope jni;
+    if(!jni.valid()||!nativeEngineClass)return {};
+    auto m=jni.env->GetStaticMethodID(nativeEngineClass,"resolveLimbusModResource",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+    if(!m||jni.env->ExceptionCheck())return {};
+    auto a=jni.env->NewStringUTF(key.c_str()), b=jni.env->NewStringUTF(kind);
+    if(!a||!b)return {};
+    auto r=static_cast<jstring>(jni.env->CallStaticObjectMethod(nativeEngineClass,m,a,b));
+    if(!r||jni.env->ExceptionCheck()||jni.env->GetStringUTFLength(r)>1024)return {};
+    auto v=jni.env->GetStringUTFChars(r,nullptr);
+    if(!v)return {};
+    std::string out=v;jni.env->ReleaseStringUTFChars(r,v);return out;
+}
+Method find(const char *type,const char *name,const char *args,const char *ret,bool st=false) {
+    return api.method(api.klass(type),name,args,ret,st);
+}
+const char *image_type="UnityEngine.UI.Image";
+const char *sprite_type="UnityEngine.Sprite";
+const char *texture_type="UnityEngine.Texture2D";
+bool named(const std::string &s) {
+    if(s.size()<12||s.size()>40)return false;
+    for(int i=0;i<5;++i)if(s[i]<'0'||s[i]>'9')return false;
+    auto t=s.substr(5);
+    return t=="_normal"||t=="_gacksung"||t=="_normal_info"||t=="_gacksung_info"||t=="_normal_profile"||t=="_gacksung_profile"||t=="_normal_profile_support_personality"||t=="_gacksung_profile_support_personality";
+}
+#include "LimbusSceneDetailReload.inc"
+void draw(int64_t now) {
+    if(now<next||!limbus_mods::active())return;
+    next=now+1100;
+    portrait_receipt_token=ask("","portrait-receipt-token");
+    auto wanted=ask("","portrait-generation");
+    std::string detail;
+    {
+        limbus_mods::StockCacheReadScope stock_source;
+        detail=ask("","detail-portrait");
+    }
+    if(wanted.empty()&&owned.empty()&&detail.empty()&&!scene_detail::lease.gradient)return;
+    // Only a proven non-battle scene. The no-battle gate uses all active battle
+    // controllers, including before the first skill selection.
+    auto battle=api.klass("BattleUI.Operation.NewOperationController");
+    if(!battle||!active)return;
+    const auto active_battles=objects(battle);
+    if(!active_battles||!active_battles->array||length(active_battles)>0){ask("busy","portrait-report");return;}
+    scene_detail::draw(detail);
+    if(wanted.empty()&&owned.empty())return;
+    auto source=find(image_type,"get_sprite","",sprite_type);
+    auto over=find(image_type,"get_overrideSprite","",sprite_type);
+    auto set=find(image_type,"set_overrideSprite",sprite_type,"System.Void");
+    const char *raw_type="UnityEngine.UI.RawImage";
+    auto raw_get=find(raw_type,"get_texture","","UnityEngine.Texture");
+    auto raw_set=find(raw_type,"set_texture","UnityEngine.Texture","System.Void");
+    const bool direct=!over||!set;
+    if(direct){over=source;set=find(image_type,"set_sprite",sprite_type,"System.Void");}
+    const auto source_set=find(image_type,"set_sprite",sprite_type,"System.Void");
+    auto destroy=find("UnityEngine.Object","Destroy","UnityEngine.Object","System.Void",true);
+    auto getrect=find(sprite_type,"get_rect","","UnityEngine.Rect");
+    auto getpivot=find(sprite_type,"get_pivot","","UnityEngine.Vector2");
+    auto gettex=find(sprite_type,"get_texture","","UnityEngine.Texture2D");
+    auto getwidth=find("UnityEngine.Texture","get_width","","System.Int32");
+    auto getheight=find("UnityEngine.Texture","get_height","","System.Int32");
+    auto packed=find(sprite_type,"get_packed","","System.Boolean");
+    auto enabled=find("UnityEngine.Behaviour","get_isActiveAndEnabled","","System.Boolean");
+    auto getppu=find(sprite_type,"get_pixelsPerUnit","","System.Single");
+    auto ctor=find(texture_type,".ctor","System.Int32,System.Int32","System.Void");
+    auto raw_ctor=find(texture_type,".ctor","System.Int32,System.Int32,UnityEngine.TextureFormat,System.Boolean","System.Void");
+    auto raw_ctor_linear=find(texture_type,".ctor","System.Int32,System.Int32,UnityEngine.TextureFormat,System.Boolean,System.Boolean","System.Void");
+    auto raw_upload=find(texture_type,"LoadRawTextureData","System.Byte[]","System.Void");
+    auto raw_impl=find(texture_type,"LoadRawTextureDataImplArray","System.Byte[]","System.Boolean");
+    auto apply=find(texture_type,"Apply","System.Boolean,System.Boolean","System.Void");
+    if(!apply)apply=find(texture_type,"ApplyImpl","System.Boolean,System.Boolean","System.Void");
+    const bool use_raw=(raw_ctor||raw_ctor_linear)&&(raw_upload||raw_impl)&&apply;
+    auto read=find("System.IO.File","ReadAllBytes","System.String","System.Byte[]",true);
+    auto load=find("UnityEngine.ImageConversion","LoadImage","UnityEngine.Texture2D,System.Byte[],System.Boolean","System.Boolean",true);
+    auto short_load=find("UnityEngine.ImageConversion","LoadImage","UnityEngine.Texture2D,System.Byte[]","System.Boolean",true);
+    auto create=find(sprite_type,"Create","UnityEngine.Texture2D,UnityEngine.Rect,UnityEngine.Vector2,System.Single",sprite_type,true);
+    auto shorter=find(sprite_type,"Create","UnityEngine.Texture2D,UnityEngine.Rect,UnityEngine.Vector2",sprite_type,true);
+    auto longest=find(sprite_type,"Create","UnityEngine.Texture2D,UnityEngine.Rect,UnityEngine.Vector2,System.Single,System.UInt32,UnityEngine.SpriteMeshType,UnityEngine.Vector4,System.Boolean,UnityEngine.SecondarySpriteTexture[]",sprite_type,true);
+    auto extended=find(sprite_type,"Create","UnityEngine.Texture2D,UnityEngine.Rect,UnityEngine.Vector2,System.Single,System.UInt32,UnityEngine.SpriteMeshType,UnityEngine.Vector4,System.Boolean",sprite_type,true);
+    if(!source||!over||!set||!destroy||!getrect||!getpivot||!getppu||(!use_raw&&!ctor)||!read||(!use_raw&&!load&&!short_load)||(!create&&!extended&&!longest&&!shorter)||!get_name||!api.string_new) {
+        ask("unsupported","portrait-report");
+        __android_log_print(ANDROID_LOG_WARN,"BybusMods",
+            "portrait unavailable: source=%d over=%d set=%d destroy=%d rect=%d pivot=%d ppu=%d tex=%d read=%d load=%d create=%d name=%d string=%d rawctor=%d upload=%d apply=%d",
+            !!source,!!over,!!set,!!destroy,!!getrect,!!getpivot,!!getppu,!!ctor,!!read,!!(load||short_load),
+            !!(create||extended||longest||shorter),!!get_name,!!api.string_new,!!(raw_ctor||raw_ctor_linear),!!(raw_upload||raw_impl),!!apply);
+        next=now+10000;return;
+    }
+    auto dispose=[&](const Ref &object){if(object&&object->get()){void *a[]={object->get()};api.call(destroy,nullptr,a);}};
+    for(auto it=owned.begin();it!=owned.end();) {
+        auto object=it->image->get();
+        if(it->rawImage&&(!raw_get||!raw_set)){++it;continue;}
+        const auto getter=it->rawImage?raw_get:it->directSprite?source:over;
+        const auto setter=it->rawImage?raw_set:it->directSprite?source_set:set;
+        if(!getter||!setter){++it;continue;}
+        auto replacement=it->rawImage?it->texture->get():it->sprite->get();
+        bool replaced=object&&api.call(getter,object)==replacement;
+        if(generation==wanted&&replaced&&(it->rawImage||it->directSprite||api.call(source,object)==it->original->get())&&visible(object)) {++it;continue;}
+        if(replaced) {
+            void *args[]={(it->rawImage||it->directSprite)?it->original->get():nullptr};
+            if(!api.perform(setter,object,args)||api.call(getter,object)==replacement){++it;continue;}
+            ask("restored","portrait-report");
+            __android_log_print(ANDROID_LOG_INFO,"BybusMods","portrait original restored");
+        }
+        dispose(it->sprite);dispose(it->texture);
+        it=owned.erase(it);
+    }
+    if(generation!=wanted&&!owned.empty())return;
+    generation=wanted;
+    if(wanted.empty()||owned.size()>=8)return;
+    bool diagnosed=false;
+    auto images=objects(api.klass(image_type));
+    int candidates=0, matched=0, hidden=0, geometry=0, occupied=0;
+    std::string seen, lookups, stage, inline_trace;
+    const auto targets=ask("","portrait-targets");
+    auto put_stage=[&](const std::string &v){if(stage.size()<110&&stage.find(v)==std::string::npos)stage+=" "+v;};
+    auto asset_name=[&](void *object) {
+        auto encoded=managed_json(api.call(get_name,object),48);
+        return encoded.substr(1,encoded.size()-2);
+    };
+    auto rawImages=raw_get&&raw_set?objects(api.klass(raw_type)):ObjectListPtr{};
+    auto texture_class=api.klass(texture_type);
+    auto image_class=api.klass(image_type);
+    auto raw_class=api.klass(raw_type);
+    for(int i=0,n=length(images),limit=n+length(rawImages);i<limit&&owned.size()<8;++i) {
+        const bool rawImage=i>=n;
+        auto image=limbus_managed::retain(api.gc,element(rawImage?rawImages:images,rawImage?i-n:i));
+        if(!image)continue;
+        const auto klass=api.object_class(image->get());
+        const auto target_class=rawImage?raw_class:image_class;
+        if(klass!=target_class&&(!api.assignable||!api.assignable(target_class,klass)))continue;
+        auto original=limbus_managed::retain(api.gc,api.call(rawImage?raw_get:source,image->get()));
+        if(!original)continue;
+        auto base_texture=rawImage?original:gettex?limbus_managed::retain(api.gc,api.call(gettex,original->get())):Ref{};
+        if(rawImage&&(!base_texture||api.object_class(base_texture->get())!=texture_class))continue;
+        auto name=base_texture?asset_name(base_texture->get()):std::string();
+        if(!rawImage&&!named(name))name=asset_name(original->get());
+        if(!named(name))continue;
+        // Inspect only the known personality detail image. Record the actual
+        // renderer input even when the asset is not in the submitted Mod.
+        auto hierarchy=path(image->get());
+        const bool inline_illustration=hierarchy.find("[Script]UnitInformationController_Renewal")!=std::string::npos&&
+            hierarchy.find("[Script]LeftSidePersonalityIllust")!=std::string::npos&&
+            hierarchy.find("[Mask]Illust")!=std::string::npos&&hierarchy.find("[Image]Illust")!=std::string::npos;
+        if(inline_illustration&&inline_trace.size()<350){
+            auto src_name=asset_name(original->get());
+            auto tex_name=base_texture?asset_name(base_texture->get()):std::string();
+            auto printable=[](const std::string &v){return named(v)?v:(v.empty()?"none":"unqualified");};
+            auto main_get=find(rawImage?raw_type:image_type,"get_mainTexture","","UnityEngine.Texture");
+            auto effective=main_get?limbus_managed::retain(api.gc,api.call(main_get,image->get())):Ref{};
+            const auto effective_name=effective?asset_name(effective->get()):std::string();
+            inline_trace+=" inline:"+(rawImage?std::string("raw"):std::string("sprite"))+
+                " src="+printable(src_name)+" tex="+printable(tex_name)+" main="+printable(effective_name)+
+                " visible="+std::to_string(visible(image->get()));
+        }
+        ++candidates;
+        bool targeted=targets.find(name+":")!=std::string::npos;
+        if(targeted)put_stage(name);
+        if(seen.size()<1200&&seen.find(name)==std::string::npos)seen+=" "+name;
+        bool rendering=true;
+        if((enabled&&(!api.value(enabled,image->get(),rendering)||!rendering))||!visible(image->get())){++hidden;if(targeted)put_stage("hidden");continue;}
+        if(!rawImage&&api.call(over,image->get())!=original->get()){++occupied;if(targeted)put_stage("occupied");continue;}
+        if(hierarchy.empty()||hierarchy.find("Battle")!=std::string::npos){
+            if(lookups.size()<1000)lookups+=" "+name+":scene";
+            if(targeted)put_stage("scene");
+            continue;
+        }
+        Rect rect{}; V2 pivot{}; float ppu=0; bool atlased=false;
+        if(!rawImage&&(!api.value(getrect,original->get(),rect)||!api.value(getpivot,original->get(),pivot)||
+           !api.value(getppu,original->get(),ppu)||!(ppu>0&&ppu<10000)||
+           !(rect.w>0&&rect.w<=2048&&rect.h>0&&rect.h<=2048)||
+           (packed&&(!api.value(packed,original->get(),atlased)||atlased)))){++geometry;if(targeted)put_stage("geometry");continue;}
+        int w=static_cast<int>(rect.w),h=static_cast<int>(rect.h);
+        bool full_texture=false;
+        if(base_texture&&getwidth&&getheight&&asset_name(base_texture->get())==name) {
+            int tw=0,th=0;
+            full_texture=api.value(getwidth,base_texture->get(),tw)&&api.value(getheight,base_texture->get(),th);
+            if(full_texture){w=tw;h=th;}
+        }
+        if(!full_texture&&(rawImage||w!=rect.w||h!=rect.h||rect.x!=0||rect.y!=0)){++geometry;if(targeted)put_stage("geometry");continue;}
+        if(w<32||w>2048||h<32||h>2048||(!rawImage&&
+           !(rect.x>=0&&rect.y>=0&&rect.x+rect.w<=w&&rect.y+rect.h<=h&&
+             pivot.x>=0&&pivot.x<=rect.w&&pivot.y>=0&&pivot.y<=rect.h))){++geometry;if(targeted)put_stage("geometry");continue;}
+        auto query=name+":"+std::to_string(w)+":"+std::to_string(h);
+        if(lookups.size()<1000&&lookups.find(query)==std::string::npos)lookups+=" "+query;
+        std::string png;
+        if(targeted) {
+            // Otherwise hashing this original from the guest recursively reads the
+            // selected patch through BYBUS's own cosmetic overlay.
+            limbus_mods::StockCacheReadScope original_source;
+            png=ask(query,use_raw?"portrait-raw":"portrait-reload");
+        }
+        if(targeted)put_stage(std::to_string(w)+"x"+std::to_string(h)+(png.empty()?"-reject":"-bound"));
+        if(png.empty())continue;
+        ++matched;
+        if(ask("","portrait-generation")!=wanted)return;
+        auto filename=limbus_managed::retain(api.gc,api.string_new(png.c_str()));
+        if(!filename)continue;
+        void *file_args[]={filename->get()};
+        auto bytes=limbus_managed::retain(api.gc,api.call(read,nullptr,file_args));
+        if(!bytes){diagnosed=true;ask("decode","portrait-report");continue;}
+        auto texture=limbus_managed::retain(api.gc,api.object_new(api.klass(texture_type)));
+        int32_t rgba32=4;bool no_mips=false;
+        void *size[]={&w,&h,&rgba32,&no_mips,&no_mips};
+        if(!texture||!api.perform(use_raw?(raw_ctor?raw_ctor:raw_ctor_linear):ctor,texture->get(),size))continue;
+        bool mark=true,decoded=false;
+        if(use_raw) {
+            void *upload_args[]={bytes->get()},*apply_args[]={&no_mips,&mark};
+            int32_t count=0;bool accepted=false;
+            if(api.value(array_length,bytes->get(),count)&&count==w*h*4) {
+                if(raw_upload)accepted=api.perform(raw_upload,texture->get(),upload_args);
+                else if(!api.value(raw_impl,texture->get(),accepted,upload_args))accepted=false;
+            }
+            decoded=accepted&&api.perform(apply,texture->get(),apply_args);
+        } else {
+            void *args[]={texture->get(),bytes->get(),&mark};
+            if(!api.value(load?load:short_load,nullptr,decoded,args))decoded=false;
+        }
+        if(!decoded){diagnosed=true;ask("decode","portrait-report");dispose(texture);continue;}
+        if(rawImage) {
+            void *args[]={texture->get()};
+            if(!api.perform(raw_set,image->get(),args)||api.call(raw_get,image->get())!=texture->get()){
+                dispose(texture);continue;
+            }
+            owned.push_back({image,original,{},texture,true,false});
+            __android_log_print(ANDROID_LOG_INFO,"BybusMods","portrait RawImage reloaded name=%s",name.c_str());
+            continue;
+        }
+        pivot.x/=rect.w;pivot.y/=rect.h;
+        uint32_t extrude=0;int32_t mesh=0;float border[4]={};bool fallback=false;
+        void *create_args[]={texture->get(),&rect,&pivot,&ppu,&extrude,&mesh,border,&fallback,nullptr};
+        auto replacement=limbus_managed::retain(api.gc,api.call(longest?longest:extended?extended:create?create:shorter,nullptr,create_args));
+        if(!replacement){dispose(texture);continue;}
+        // The inline portrait controller can use Image.sprite as its animation
+        // input independently of uGUI's overrideSprite. Change only this
+        // qualified component's source; retain and restore it on disable.
+        const bool inline_cg=source_set&&inline_illustration;
+        const bool source_mode=direct||inline_cg;
+        auto selected_get=source_mode?source:over;
+        auto selected_set=source_mode?source_set:set;
+        void *sprite_arg[]={replacement->get()};
+        if(!selected_set||!api.perform(selected_set,image->get(),sprite_arg)||api.call(selected_get,image->get())!=replacement->get()){
+            dispose(replacement);dispose(texture);continue;
+        }
+        owned.push_back({image,original,replacement,texture,false,source_mode});
+        __android_log_print(ANDROID_LOG_INFO,"BybusMods","portrait reloaded name=%s mode=%s",name.c_str(),source_mode?"source":"override");
+    }
+    if(owned.empty()) {
+        auto trace="images="+std::to_string(length(images))+" raw="+std::to_string(length(rawImages))+" named="+std::to_string(candidates)+
+            " match="+std::to_string(matched)+" hidden="+std::to_string(hidden)+
+            " geometry="+std::to_string(geometry)+" occupied="+std::to_string(occupied)+seen+" requests="+lookups+inline_trace;
+        if(trace!=last_trace) {
+            last_trace=trace;
+            __android_log_print(ANDROID_LOG_INFO,"BybusMods","portrait scan %s",trace.c_str());
+        }
+    }
+    if(!owned.empty())ask("applied","portrait-report");
+    else if(!stage.empty())ask("diag:"+stage+(diagnosed?" decode":"")+" / "+targets.substr(0,45),"portrait-report");
+    else if(!diagnosed)ask("diag:no UI match / "+targets.substr(0,45),"portrait-report");
+}
+}

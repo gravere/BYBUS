@@ -18,7 +18,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.unit.dp
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
-internal enum class CruiseIcon { Compass, Daily, Maze, Energy, Rewards, Crew, Plans, Library, Shop, Fusion, Signal, Import, Search, Check, Pause, End, Start, Trash, More, Export, Sync, Edit }
+internal enum class CruiseIcon { Compass, Daily, Maze, Energy, Rewards, Crew, Plans, Library, Shop, Fusion, Signal, Import, Search, Check, Pause, End, Start, Trash, More, Export, Sync, Edit, Music }
 
 /** Cruise-specific 24dp geometry. Kept vector-native for every screen density. */
 @Composable internal fun CruiseGlyph(icon:CruiseIcon,color:Color=C.Accent,modifier:Modifier=Modifier.size(24.dp)) {
@@ -62,6 +62,7 @@ internal enum class CruiseIcon { Compass, Daily, Maze, Energy, Rewards, Crew, Pl
                     }
                     drawPath(p,color,style=stroke)
                 }
+                CruiseIcon.Music->{path(9f,17f,9f,6f,20f,3f,20f,14f);path(9f,9f,20f,6f);drawCircle(color,2.75f,androidx.compose.ui.geometry.Offset(6.25f,17.5f),style=stroke);drawCircle(color,2.75f,androidx.compose.ui.geometry.Offset(17.25f,14.5f),style=stroke)}
                 CruiseIcon.Edit->{path(4f,16f,4f,21f,9f,21f,21f,9f,16f,4f,4f,16f);path(13f,7f,18f,12f)}
             }
         }

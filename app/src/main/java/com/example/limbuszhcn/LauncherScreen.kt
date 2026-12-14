@@ -206,7 +206,7 @@ internal fun LauncherScreen(
                         (page == "coverage" && state.coverage.loading && state.coverage.report == null) || page == "ai-base-update",
                     onBack = parentSheets.lastOrNull()?.let { parent -> { sheet = parent; parentSheets = parentSheets.dropLast(1) } },
                     footer = { active -> when (active) {
-                        "app-update" -> AppUpdateControls(appUpdateState, state, onDownloadAppUpdate, onInstallAppUpdate, onCancelAppUpdate, layout.detailPadding.dp)
+                        "app-update" -> if (appUpdateState.publicChannel) AppUpdateControls(appUpdateState, state, onDownloadAppUpdate, onInstallAppUpdate, onCancelAppUpdate, layout.detailPadding.dp)
                         "translation" -> TranslationUpdateControls(state, {
                             val selected = state.sources.selected
                             if (selected.kind == "ai" && (selected.independent || selected.baseId != null && selected.baseId != "zero"))

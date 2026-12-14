@@ -61,7 +61,7 @@ internal fun AiUpstreamDialog(offer: AiUpstreamOffer, hasKey: Boolean, enabled: 
                 OutlinedButton({ onChoice(AiUpdateChoice.Current) }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
                     Text(if (offer.launchAfter) "继续当前汉化进入" else "保留当前汉化")
                 }
-                TextButton({ onChoice(null) }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("取消") }
+                TextButton({ onChoice(null) }, enabled = enabled, modifier = Modifier.bybusTrailingAction()) { Text("取消") }
             }
         })
 }

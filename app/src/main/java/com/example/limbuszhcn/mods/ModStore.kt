@@ -1,0 +1,385 @@
+package com.example.limbuszhcn.mods
+
+import com.example.limbuszhcn.storage.AtomicFiles
+import org.apache.commons.compress.archivers.sevenz.SevenZFile
+import org.apache.commons.compress.archivers.zip.ZipFile
+import org.json.JSONArray
+import org.json.JSONObject
+import org.tukaani.xz.XZInputStream
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.UUID
+
+/** Packages are immutable. The switch list and the compiled activation are separate transactions. */
+internal class ModStore(val root: Path) {
+    enum class Kind(val label: String) { TEXT("文本"), OBJECT("对象补丁"), BUNDLE("图片与资源"), BANK("音频资源"), WAVE("事件音效"), PLUGIN("代码插件"),
+        PORTRAIT("立绘"), FRAME("战斗帧"), SPINE("骨骼"), FX("特效"), VOICE("语音"), LOCALE("专属文本"), SHARED("共享词条"), STYLE("样式"), FONT("字体") }
+    data class Asset(val kind: Kind, val target: String, val file: String, val sha256: String, val bytes: Long)
+    data class Package(val id: String, val name: String, val assets: List<Asset>, val enabled: Boolean = false,
+        val dependencies: List<String> = emptyList(), val note: String = "", val format: String = "", val shared: Boolean = false,
+        val fontRoles: Int = 0) {
+        val font get() = assets.singleOrNull()?.takeIf { it.kind == Kind.FONT }
+        val kinds = assets.mapTo(linkedSetOf()) { it.kind }
+        val cover = assets.firstOrNull { it.kind == Kind.PORTRAIT && it.target.endsWith("_profile") }
+        val summary by lazy { assets.groupingBy { it.kind }.eachCount().entries.joinToString(" · ") { "${it.key.label} ${it.value}" } }
+    }
+    data class Imported(val item: Package, val duplicate: Boolean, val convertedArchives: Int = 0, val convertedAudio: Int = 0)
+    val packages: Path get() = root.resolve("packages")
+    private val orderFile get() = root.resolve("selection.json")
+
+    fun list(): List<Package> = synchronized(lock) {
+        val selection = readObject(orderFile).optJSONArray("packages") ?: JSONArray()
+        val selected = (0 until selection.length()).associate { val x = selection.getJSONObject(it); x.getString("id") to x }
+        if (!Files.isDirectory(packages)) return@synchronized emptyList()
+        val found = Files.list(packages).use { paths -> paths.filter { Files.isDirectory(it) && !Files.isSymbolicLink(it) }
+            .map { runCatching { readPackage(it.resolve("package.json")) }.getOrNull() }.filter { it != null }.iterator().asSequence().toList() }
+            .filterNotNull().associateBy { it.id }
+        (selected.keys + found.keys).distinct().mapNotNull { id ->
+            val item=found[id] ?: return@mapNotNull null
+            val state=selected[id]
+            val enabled=state?.optBoolean("enabled")==true
+            val roles=if(enabled && item.font!=null) state?.optInt("fontRoles")?.takeIf { it in 1..GameFonts.BOTH } ?: 0 else 0
+            item.copy(enabled=if(item.font!=null) roles!=0 else enabled, shared=state?.optBoolean("shared")==true, fontRoles=roles)
+        }
+    }
+
+    fun select(id: String, enabled: Boolean) = synchronized(lock) {
+        val items = list(); require(items.any { it.id == id })
+        if(items.first { it.id==id }.font!=null) assignFont(items,id,if(enabled)GameFonts.BOTH else 0)
+        else saveSelection(items.map { if (it.id == id) it.copy(enabled = enabled) else it })
+    }
+    fun setFontRoles(id:String,roles:Int) = synchronized(lock) { assignFont(list(),id,roles) }
+    private fun assignFont(items:List<Package>,id:String,roles:Int) {
+        require(roles in 0..GameFonts.BOTH)
+        val item=items.single { it.id==id }
+        val font=requireNotNull(item.font)
+        if(roles!=0)GameFonts.validate(font.target,assetPath(item,font))
+        // A role has exactly one owner. Changing the title never evicts a different body.
+        saveSelection(items.map { other ->
+            if(other.font==null)other else {
+                val mask=if(other.id==id)roles else other.fontRoles and roles.inv()
+                other.copy(enabled=mask!=0,fontRoles=mask)
+            }
+        })
+    }
+    fun resetFonts() = synchronized(lock) {
+        saveSelection(list().map { if(it.font!=null)it.copy(enabled=false,fontRoles=0) else it })
+    }
+    fun share(id:String,enabled:Boolean)=synchronized(lock) {
+        val items=list();require(items.any { it.id==id && it.assets.any { a -> a.kind==Kind.SHARED } })
+        saveSelection(items.map { if(it.id==id)it.copy(shared=enabled) else it })
+    }
+    fun move(id: String, delta: Int) = synchronized(lock) {
+        val items = list().toMutableList(); val i = items.indexOfFirst { it.id == id }; require(i >= 0)
+        val j = (i + delta).coerceIn(items.indices); val item = items.removeAt(i); items.add(j, item); saveSelection(items)
+    }
+    fun disableAll() = synchronized(lock) { saveSelection(list().map { it.copy(enabled = false,fontRoles=0) }) }
+    /** The selection and its activation must agree, including failed edits. */
+    fun changeSelection(change: () -> Unit, activate: () -> Unit) = synchronized(lock) {
+        val previous = list()
+        var committed = false
+        try { change(); activate(); committed = true }
+        finally { if (!committed) saveSelection(previous) }
+    }
+    fun remove(id: String, activate: () -> Unit) = synchronized(lock) {
+        val items = list(); require(items.any { it.id == id })
+        // Keep the package intact until dependencies and the remaining selection
+        // have been compiled successfully. Existing guest generations own copies.
+        changeSelection({ select(id, false) }, activate)
+        saveSelection(items.filterNot { it.id == id }); AtomicFiles.deleteOwnedTree(root, packages.resolve(id))
+    }
+    private fun saveSelection(items: List<Package>) = writeJson(orderFile, JSONObject().put("schema", 1).put("packages", JSONArray().apply {
+        items.forEach { put(JSONObject().put("id", it.id).put("enabled", it.enabled).put("shared",it.shared).apply { if(it.font!=null)put("fontRoles",it.fontRoles) }) }
+    }))
+
+    fun import(input: InputStream, displayName: String, audioConverter: ((Path, Path) -> Unit)? = null): Imported = synchronized(lock) {
+        Files.createDirectories(packages)
+        val stage = root.resolve("import-${UUID.randomUUID()}"); Files.createDirectory(stage)
+        try {
+            val source = stage.resolve("source"); input.use { copyBounded(it, source, MAX_PACKAGE) }
+            val raw = stage.resolve("raw"); Files.createDirectory(raw)
+            val magic = prefix(source,8)
+            val outerEntries = when {
+                magic.size >= 4 && magic[0] == 0x50.toByte() && magic[1] == 0x4b.toByte() -> unpackZip(source, raw)
+                magic.take(6) == listOf(0x37,0x7a,0xbc,0xaf,0x27,0x1c).map { it.toByte() } -> unpackSeven(source, raw)
+                else -> { val name = safePath(displayName.substringAfterLast('/').substringAfterLast('\\')); Files.copy(source, raw.resolve(name)); listOf(name) }
+            }
+            val wrapped = outerEntries.filter {
+                it.endsWith(".carra", true) || it.endsWith(".carra2", true)
+            }.takeIf { displayName.endsWith(".zip",true) || displayName.endsWith(".7z",true) }.orEmpty()
+            val hasExplicitManifest = outerEntries.any { it.substringAfterLast('/') == "bybus-mod.json" }
+            val converted = if (hasExplicitManifest) emptyList() else wrapped
+            require(converted.size <= 8) { "一个压缩包最多包含 8 个 Carra Mod" }
+            val expandedEntries = (outerEntries - converted.toSet()).toMutableList()
+            val legacyPaths = hashSetOf<String>()
+            var expandedBytes = outerEntries.sumOf { Files.size(raw.resolve(it)) }
+            converted.forEachIndexed { i, entry ->
+                val prefix = ".bybus-converted-$i"
+                require(outerEntries.none { it.substringBefore('/').equals(prefix,true) })
+                val dest = raw.resolve(prefix)
+                Files.createDirectory(dest)
+                val extracted = unpackZip(raw.resolve(entry), dest, (MAX_PACKAGE - expandedBytes).coerceAtLeast(0))
+                require(extracted.isNotEmpty() && extracted.all {
+                    it.matches(Regex("[a-fA-F0-9]{32}/[a-fA-F0-9]{32}/-?\\d+(?:\\.\\d+)?"))
+                }) { "Carra 压缩包含不支持的目录或文件" }
+                expandedBytes += extracted.sumOf { Files.size(dest.resolve(it)) }
+                require(expandedEntries.size + extracted.size <= MAX_ENTRIES)
+                extracted.forEach { sub ->
+                    val relative = "$prefix/$sub"
+                    expandedEntries += relative
+                    if (entry.endsWith(".carra", true)) legacyPaths += relative
+                }
+            }
+            val entries = expandedEntries.toList()
+            require(entries.none { it.lowercase().split('/').any { part -> part in setOf("lethe", "openlethe", "modularskillscripts.dll", "lethe.dll") } }) { "此包依赖私服运行环境，不能在官方游戏中启用" }
+            val manifests = entries.filter { it.substringAfterLast('/') == "bybus-mod.json" }
+            require(manifests.size <= 1) { "压缩包包含多个 Mod 清单，请分别导入" }
+            val manifest = manifests.singleOrNull()?.let { readObject(raw.resolve(it)) }
+            if (manifest != null) require(manifest.getInt("schema") == 1) { "Mod 清单版本不受支持" }
+            val output = stage.resolve("package"); Files.createDirectory(output); Files.createDirectory(output.resolve("files"))
+            val assets = mutableListOf<Asset>(); var expanded = 0L; var convertedAudio = 0
+            fun add(kind: Kind, target: String, path: Path, compressed: Boolean = false) {
+                require(assets.size < MAX_ENTRIES); val file = "files/${assets.size}"
+                val destination = output.resolve(file)
+                if (kind == Kind.WAVE || kind == Kind.VOICE) {
+                    safePath(target)
+                    require(!compressed) { "音频文件不能再套一层 XZ。" }
+                    if (AudioModImport.isPcm16Wave(path)) Files.copy(path, destination)
+                    else {
+                        require(AudioModImport.isAudioFile(path.fileName.toString())) { "事件音频请使用 WAV、MP3、M4A、AAC、FLAC、OGG 或 Opus。" }
+                        val convert = requireNotNull(audioConverter) { "当前入口无法转换事件音频。" }
+                        convert(path, destination)
+                        convertedAudio++
+                    }
+                } else if (compressed) XZInputStream(Files.newInputStream(path), decoderMemoryKiB()).use { copyBounded(it, destination, MAX_FILE) }
+                else Files.copy(path, destination)
+                val size = Files.size(destination); expanded += size
+                require(size in 1..MAX_FILE && expanded <= MAX_PACKAGE) { "Mod 解压体积超过上限" }
+                validate(kind, target, destination)
+                assets += Asset(kind, if(kind==Kind.TEXT) textTarget(target) else safePath(target), file, digest(destination), size)
+            }
+            val skin = if(manifest==null && converted.isEmpty()) SkinPack.read(raw,entries) else null
+            val community = if (manifest == null && skin==null && converted.isEmpty()) CommunityLanguagePack.entries(raw, entries) else emptyList()
+            // Legacy community installers ship both replacements and stock rollback files.
+            // Rollback data is not a second mod, and installer scripts are never run.
+            val legacyInstall = if (manifest == null && skin==null && community.isEmpty()) legacyInstallerBundles(entries) else emptyList()
+            if (manifest == null && (community.isNotEmpty() || legacyInstall.isNotEmpty())) {
+                require(entries.none { AudioModImport.eventTarget(it) != null }) {
+                    "此混合包同时包含安装资源和事件音频，请用 BYBUS Mod 清单明确列出所有资源。"
+                }
+            }
+            if (manifest != null) {
+                val prefix = manifests.single().substringBeforeLast('/', "")
+                val array = manifest.getJSONArray("assets"); require(array.length() in 1..MAX_ENTRIES)
+                repeat(array.length()) { i -> val a = array.getJSONObject(i)
+                    val file = safePath(a.getString("file")); val relative = if (prefix.isEmpty()) file else "$prefix/$file"
+                    require(relative in entries) { "Mod 清单缺少文件：$file" }
+                    add(Kind.valueOf(a.getString("kind").uppercase()), a.getString("target"), raw.resolve(relative), a.optBoolean("xz"))
+                }
+            } else if (skin!=null) {
+                skin.parts.forEach { add(it.kind,it.target,it.source) }
+            } else if (community.isNotEmpty()) {
+                community.forEach { (path, target) -> add(Kind.TEXT, target, raw.resolve(path)) }
+            } else if (legacyInstall.isNotEmpty()) {
+                legacyInstall.forEach { (path, target) -> add(Kind.BUNDLE, target, raw.resolve(path)) }
+            } else entries.sorted().forEach { path ->
+                val name = path.substringAfterLast('/'); val lower = path.lowercase(); val parts = path.split('/')
+                val objectMatch = Regex("(-?\\d+)\\.(\\d+)").matchEntire(name)
+                val hashes = parts.dropLast(1).filter { it.matches(Regex("[a-fA-F0-9]{32}")) }
+                when {
+                    (displayName.endsWith(".carra", true) || path in legacyPaths) && hashes.size == 2 &&
+                        name.matches(Regex("-?\\d+")) -> add(Kind.OBJECT, "${hashes.joinToString("/")}/$name".lowercase(java.util.Locale.ROOT), raw.resolve(path), true)
+                    objectMatch != null && hashes.isNotEmpty() -> add(Kind.OBJECT, "${hashes.last()}/$name", raw.resolve(path), true)
+                    name == "__data" && hashes.isNotEmpty() -> add(Kind.BUNDLE, hashes.last(), raw.resolve(path))
+                    lower.endsWith(".bank") -> add(Kind.BANK, name, raw.resolve(path))
+                    AudioModImport.isAudioFile(name) -> {
+                        val target = AudioModImport.eventTarget(path)
+                        if (target != null) add(Kind.WAVE, target, raw.resolve(path))
+                        else require(!name.endsWith(".wav", true)) { "WAV 音效需保留 Sound/事件路径.wav 目录或在清单里指定事件。" }
+                    }
+                    lower.endsWith(".json") && parts.any { it.equals("Localize", true) } -> {
+                        val at = parts.indexOfFirst { it.equals("Localize", true) }; add(Kind.TEXT, parts.drop(at + 1).joinToString("/"), raw.resolve(path))
+                    }
+                    lower.endsWith(".bundle") || lower.endsWith(".unity3d") -> add(Kind.BUNDLE, name.substringBeforeLast('.'), raw.resolve(path))
+                    lower.endsWith(".dll") -> add(Kind.PLUGIN, name, raw.resolve(path))
+                }
+            }
+            if(assets.isEmpty() && manifest==null) {
+                val fonts=entries.filter { it.substringAfterLast('.').lowercase() in GameFonts.formats }
+                require(fonts.size<=1) { "请解压后多选导入字体，每个字体可分别指定用途。" }
+                fonts.singleOrNull()?.let { add(Kind.FONT,"font."+it.substringAfterLast('.').lowercase(),raw.resolve(it)) }
+            }
+            require(assets.isNotEmpty()) {
+                if (entries.any { it.substringAfterLast('.').lowercase(java.util.Locale.ROOT) in setOf("ttf", "otf", "ttc", "woff", "woff2") })
+                    "请使用 TTF、OTF 或 TTC 格式的独立字体。"
+                else if (entries.any(AudioModImport::isAudioFile))
+                    "无法从音乐文件名判断要替换的游戏事件。请使用 Sound/事件路径/音频或在 Mod 清单中指定目标。"
+                else "没有找到可识别的 Mod 文件。请导入原始 Mod 包或带 bybus-mod.json 的资源包"
+            }
+            require(assets.map { it.kind to it.target }.distinct().size == assets.size) { "同一个包重复修改了相同资源" }
+            val deps = manifest?.optJSONArray("dependencies")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+            require(deps.size <= 64 && deps.all { it.matches(Regex("[a-f0-9]{64}")) }) { "依赖需要完整的 Mod 指纹" }
+            if(assets.any { it.kind==Kind.FONT })require(assets.size==1 && deps.isEmpty()) { "请将字体和其他 Mod 分开导入" }
+            val name = skin?.name ?: manifest?.optString("name")?.takeIf { it.isNotBlank() } ?: displayName.substringBeforeLast('.', displayName)
+            require(name.length in 1..120 && name.none { it.isISOControl() })
+            val id = sha256((assets.sortedWith(compareBy({it.kind.name}, {it.target})).joinToString("\n") { "${it.kind}|${it.target}|${it.sha256}" } + "\n" + deps.sorted().joinToString()).toByteArray())
+            val format = if(assets.first().kind==Kind.FONT) assets.first().target.substringAfterLast('.').uppercase() else if(assets.any { it.kind in SkinPack.kinds }) "Mod Spec 2" else if (community.isNotEmpty()) "LANG" else displayName.substringAfterLast('.', "包").uppercase()
+            val item = Package(id, name, assets, dependencies = deps, format = format)
+            val destination = packages.resolve(id)
+            if (Files.isDirectory(destination)) return@synchronized Imported(readPackage(destination.resolve("package.json")), true, converted.size, convertedAudio)
+            writeJson(output.resolve("package.json"), serialize(item)); AtomicFiles.move(output, destination)
+            saveSelection(list()); Imported(item, false, converted.size, convertedAudio)
+        } finally { AtomicFiles.deleteOwnedTree(root, stage) }
+    }
+
+    fun assetPath(item: Package, asset: Asset): Path {
+        require(item.id.matches(Regex("[a-f0-9]{64}")))
+        val dir = packages.resolve(item.id); val file = dir.resolve(safePath(asset.file))
+        require(file.toRealPath().startsWith(dir.toRealPath()) && !Files.isSymbolicLink(file))
+        require(Files.size(file) == asset.bytes && digest(file) == asset.sha256) { "Mod 文件已改变，请重新导入：${item.name}" }
+        return file
+    }
+
+    fun export(id: String, output: java.io.OutputStream) = synchronized(lock) {
+        val p = list().single { it.id == id }
+        val manifest = JSONObject().put("schema",1).put("name",p.name).put("dependencies",JSONArray(p.dependencies))
+            .put("assets",JSONArray().apply { p.assets.forEach { put(JSONObject().put("kind",it.kind.name).put("target",it.target).put("file",it.file)) } })
+        java.util.zip.ZipOutputStream(output).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("bybus-mod.json"));zip.write(manifest.toString(2).toByteArray());zip.closeEntry()
+            p.assets.forEach { a -> zip.putNextEntry(java.util.zip.ZipEntry(a.file));Files.newInputStream(assetPath(p,a)).use{it.copyTo(zip)};zip.closeEntry() }
+        }
+    }
+
+    private fun unpackZip(source: Path, root: Path, budget: Long = MAX_PACKAGE): List<String> {
+        val names = mutableListOf<String>(); val seen=hashSetOf<String>();var total = 0L
+        ZipFile.builder().setPath(source).get().use { zip ->
+            val entries = zip.entries
+            while (entries.hasMoreElements()) {
+                val e = entries.nextElement(); require(!e.isUnixSymlink) { "Mod 包不能包含软链接" }
+                val path = safePath(e.name.trimEnd('/')); if (e.isDirectory) continue
+                require(e.method in setOf(0,8,12,14,95)) { "此 ZIP 使用了尚未提供的压缩算法，请改用普通 ZIP 或 7z" }
+                require(zip.canReadEntryData(e)) { "加密或不支持的压缩文件" }
+                require(names.size < MAX_ENTRIES && seen.add(path.lowercase())) { "Mod 文件重复或过多" }
+                val target = root.resolve(path); Files.createDirectories(target.parent)
+                zip.getInputStream(e).use { total += copyBounded(it, target, minOf(MAX_FILE, budget - total)) }; require(total <= budget)
+                names += path
+            }
+        }; return names
+    }
+    private fun unpackSeven(source: Path, root: Path): List<String> {
+        val names = mutableListOf<String>();val seen=hashSetOf<String>(); var total = 0L
+        SevenZFile.builder().setPath(source).setMaxMemoryLimitKiB(decoderMemoryKiB()).get().use { zip ->
+            while (true) {
+                val e = zip.nextEntry ?: break; val path = safePath(e.name.trimEnd('/')); if (e.isDirectory) continue
+                require(!e.isAntiItem && names.size < MAX_ENTRIES && seen.add(path.lowercase()))
+                val target = root.resolve(path); Files.createDirectories(target.parent)
+                val stream = object : InputStream() { override fun read() = zip.read(); override fun read(b: ByteArray, off: Int, len: Int) = zip.read(b, off, len) }
+                total += copyBounded(stream, target, MAX_FILE); require(total <= MAX_PACKAGE); names += path
+            }
+        }; return names
+    }
+
+    companion object {
+        internal val lock = Any()
+        const val MAX_FILE = 256L * 1024 * 1024
+        const val MAX_PACKAGE = 1024L * 1024 * 1024
+        const val MAX_ENTRIES = 10000
+        private fun decoderMemoryKiB() = minOf(256L*1024,Runtime.getRuntime().maxMemory()/4096).toInt()
+        fun safePath(raw: String): String {
+            require(raw.length in 1..1024 && !raw.startsWith('/') && !raw.contains('\\') && !raw.contains(':') && raw.none { it.isISOControl() }) { "Mod 文件路径无效" }
+            require(raw.split('/').all { it.isNotBlank() && it != "." && it != ".." && !it.endsWith('.') && !it.endsWith(' ') }) { "Mod 文件路径越界" }
+            return raw
+        }
+        fun copyBounded(input: InputStream, target: Path, limit: Long): Long {
+            var total = 0L
+            Files.newOutputStream(target).use { out -> val buffer = ByteArray(65536); while (true) {
+                val n = input.read(buffer); if (n < 0) break; if (n == 0) continue
+                total += n; require(total <= limit) { "文件超过导入上限" }; out.write(buffer, 0, n)
+            } }; return total
+        }
+        fun digest(path: Path): String { val d = MessageDigest.getInstance("SHA-256"); Files.newInputStream(path).use { stream -> val b = ByteArray(65536); while (true) { val n = stream.read(b); if (n < 0) break; d.update(b, 0, n) } }; return hex(d.digest()) }
+        fun sha256(bytes: ByteArray) = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+        fun readObject(path: Path): JSONObject = if (Files.exists(path)) {
+            require(Files.size(path) <= 8 * 1024 * 1024); val text=String(Files.readAllBytes(path),Charsets.UTF_8).removePrefix("\uFEFF");checkJsonDepth(text);JSONObject(text)
+        } else JSONObject()
+        fun writeJson(path: Path, data: JSONObject) {
+            Files.createDirectories(path.parent); val temp = path.resolveSibling(".${path.fileName}.${UUID.randomUUID()}.tmp")
+            try { java.io.FileOutputStream(temp.toFile()).use { it.write(data.toString().toByteArray()); it.fd.sync() }; AtomicFiles.move(temp, path, true) }
+            finally { Files.deleteIfExists(temp) }
+        }
+        private val installerPath = Regex(
+            "(?:.*/)?Assets/Installation/([a-f0-9]{32})/([a-f0-9]{32})/__data", RegexOption.IGNORE_CASE
+        )
+        private fun legacyInstallerBundles(entries: List<String>): List<Pair<String, String>> {
+            val installed = entries.mapNotNull { path ->
+                val hit = installerPath.matchEntire(path) ?: return@mapNotNull null
+                path to hit.groupValues[2].lowercase(java.util.Locale.ROOT)
+            }
+            require(installed.isNotEmpty() || entries.none {
+                Regex("(?:.*/)?Assets/Uninstallation/.*", RegexOption.IGNORE_CASE).matches(it)
+            }) { "安装包只有卸载数据，没有替换资源" }
+            if (installed.isNotEmpty()) {
+                require(installed.map { it.second }.distinct().size == installed.size) {
+                    "安装包对同一缓存版本提供了多个替换资源"
+                }
+            }
+            return installed.sortedBy { it.first }
+        }
+
+        /** Reject definite format contradictions without treating an unknown layout as compatible. */
+        internal fun bankFormatIssue(path: Path, target: String): String? =
+            when (AudioBankQualifier.inspect(path).status) {
+                AudioBankQualifier.Status.NOT_FMOD -> "不是 FMOD 音频包：$target。WAV 不能改名为 .bank 使用。"
+                AudioBankQualifier.Status.INVALID_CONTAINER -> "FMOD 音频包结构不完整：$target。请重新导出对应版本的音频包。"
+                else -> null
+            }
+
+        private fun validate(kind: Kind, target: String, path: Path) {
+            safePath(target)
+            when (kind) {
+                Kind.TEXT -> {
+                    textTarget(target)
+                    require(Files.size(path) <= 4 * 1024 * 1024); val text = String(Files.readAllBytes(path), Charsets.UTF_8).trimStart('\ufeff',' ','\n','\r','\t')
+                    checkJsonDepth(text)
+                    if (text.startsWith('{')) JSONObject(text) else JSONArray(text)
+                }
+                Kind.OBJECT -> require(target.matches(Regex("(?:[a-fA-F0-9]{32}/-?\\d+\\.\\d+|[a-fA-F0-9]{32}/[a-fA-F0-9]{32}/-?\\d+)")))
+                Kind.FONT -> GameFonts.validate(target,path)
+                Kind.BUNDLE -> UnityArchive.checkFile(path)
+                Kind.BANK -> bankFormatIssue(path, target)?.let { throw IllegalArgumentException(it) }
+                Kind.WAVE -> require(AudioModImport.isPcm16Wave(path)) { "事件音频未能生成有效的 PCM16 WAV。" }
+                Kind.PLUGIN -> { val h = prefix(path,2); require(h.contentEquals(byteArrayOf(0x4d, 0x5a))) { "不是托管程序集" } }
+                else -> SkinPack.validate(kind,target,path)
+            }
+        }
+        private fun prefix(path: Path, count: Int): ByteArray = Files.newInputStream(path).use { input ->
+            val out = java.io.ByteArrayOutputStream(); repeat(count) { val b = input.read(); if(b < 0) return@use out.toByteArray(); out.write(b) }; out.toByteArray()
+        }
+        fun textTarget(target: String): String {
+            safePath(target)
+            val locale = when(target.substringBefore('/').lowercase()) { "english","en"->"en";"japanese","jp"->"jp";"korean","kr"->"kr";else->error("文本需使用 Localize/jp、en 或 kr/表名.json 的完整路径") }
+            require('/' in target && target.endsWith(".json") && target.substringAfterLast('/').startsWith(locale.uppercase()+"_")) { "文本的语言目录与文件前缀不一致" }
+            return locale+"/"+target.substringAfter('/')
+        }
+        private fun checkJsonDepth(text:String) {
+            var depth=0;var quoted=false;var escaped=false
+            text.forEach { c ->
+                if(quoted){if(escaped)escaped=false else if(c=='\\')escaped=true else if(c=='"')quoted=false}
+                else when(c){'"'->quoted=true;'[','{'->{depth++;require(depth<=64){"Mod JSON 嵌套过深"}};']','}'->{depth--;require(depth>=0)}}
+            };require(depth==0&&!quoted){"Mod JSON 不完整"}
+        }
+        private fun serialize(p: Package) = JSONObject().put("schema",1).put("id",p.id).put("name",p.name).put("format",p.format)
+            .put("dependencies",JSONArray(p.dependencies)).put("assets",JSONArray().apply { p.assets.forEach { a -> put(JSONObject().put("kind",a.kind.name).put("target",a.target).put("file",a.file).put("sha256",a.sha256).put("bytes",a.bytes)) } })
+        private fun readPackage(path: Path): Package {
+            val j = readObject(path); require(j.getInt("schema") == 1)
+            val id = j.getString("id"); require(id.matches(Regex("[a-f0-9]{64}")) && path.parent.fileName.toString() == id)
+            val a = j.getJSONArray("assets"); require(a.length() in 1..MAX_ENTRIES)
+            val assets = (0 until a.length()).map { val x = a.getJSONObject(it); Asset(Kind.valueOf(x.getString("kind")), safePath(x.getString("target")),safePath(x.getString("file")),x.getString("sha256"),x.getLong("bytes")) }
+            val deps = j.optJSONArray("dependencies") ?: JSONArray()
+            return Package(id, j.getString("name"), assets, dependencies = (0 until deps.length()).map { deps.getString(it) }, format = j.optString("format"))
+        }
+    }
+}

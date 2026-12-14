@@ -1,0 +1,450 @@
+package com.example.limbuszhcn.mods
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Path
+import java.io.RandomAccessFile
+import java.io.OutputStream
+import java.nio.file.Files
+import org.apache.commons.compress.compressors.lz4.BlockLZ4CompressorInputStream
+import org.tukaani.xz.LZMAInputStream
+
+/** UnityFS and serialized-object adapter. Originals are always immutable inputs.
+ * Format reference: UnityPy (MIT), BundleFile/SerializedFile/ObjectReader.
+ * Versions outside the qualified format fail before an activation is committed.
+ */
+internal object UnityArchive {
+    const val MAX_BYTES = 64 * 1024 * 1024
+    // Only for block-by-block import inspection. This does not authorize heap rewriting or game activation.
+    private const val MAX_INSPECT_BYTES = 512L * 1024 * 1024
+    fun rewriteByteBudget(): Long = minOf(MAX_BYTES.toLong(), Runtime.getRuntime().maxMemory()/6)
+    data class Entry(val name: String, val flags: Int, val bytes: ByteArray)
+    data class Bundle(val version: Int, val player: String, val engine: String, val entries: List<Entry>)
+    data class Patch(val pathId: Long, val typeIndex: Int?, val bytes: ByteArray)
+
+    internal class Reader(val bytes: ByteArray, var little: Boolean = false) {
+        var pos = 0
+        fun take(n: Int): ByteArray { require(pos in 0..bytes.size && n >= 0 && n <= bytes.size - pos) { "Mod 资源被截断" }; return bytes.copyOfRange(pos, pos + n).also { pos += n } }
+        fun skip(n: Int) { require(pos in 0..bytes.size && n >= 0 && n <= bytes.size - pos); pos += n }
+        fun align(n: Int = 4) { skip((n - pos % n) % n) }
+        fun u8() = take(1)[0].toInt() and 255
+        fun int() = ByteBuffer.wrap(take(4)).order(order()).int
+        fun long() = ByteBuffer.wrap(take(8)).order(order()).long
+        fun short() = ByteBuffer.wrap(take(2)).order(order()).short.toInt() and 65535
+        fun order() = if (little) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN
+        fun cstr(): String { val start = pos; while (pos < bytes.size && bytes[pos] != 0.toByte()) { pos++; require(pos - start <= 4096) }; require(pos < bytes.size); return bytes.copyOfRange(start, pos++).toString(Charsets.UTF_8) }
+        fun count(max: Int): Int = int().also { require(it in 0..max) { "Mod 资源表大小无效" } }
+    }
+
+    private data class Block(val size: Int, val packed: Int, val flags: Int)
+    private data class Node(val offset: Long, val length: Long, val flags: Int, val name: String)
+    private data class Layout(val version: Int, val player: String, val engine: String,
+        val bodyStart: Long, val blocks: List<Block>, val total: Long, val nodes: List<Node>)
+
+    private fun layout(length: Long, read: (Long, Int) -> ByteArray, totalLimit: Long): Layout {
+        require(length >= 32)
+        val r = Reader(read(0, minOf(length, 8320L).toInt()))
+        require(r.cstr() == "UnityFS") { "Expected a UnityFS bundle" }
+        val version = r.int(); require(version in 6..8) { "Unsupported UnityFS version: $version" }
+        val player = r.cstr(); val engine = r.cstr()
+        require(r.long() == length) { "UnityFS file length mismatch" }
+        val metaLimit = minOf(16L * 1024 * 1024, Runtime.getRuntime().maxMemory()/16).toInt()
+        val packedInfo = r.count(metaLimit); val infoSize = r.count(metaLimit)
+        val flags = r.int(); require(flags and 0x40 != 0 && flags and 0x400 == 0)
+        if (aligned(version, engine)) r.align(16)
+        val tail = flags and 0x80 != 0
+        val infoAt = if (tail) length - packedInfo else r.pos.toLong()
+        require(infoAt >= r.pos && packedInfo.toLong() <= length - infoAt)
+        val info = Reader(unpack(read(infoAt, packedInfo), infoSize, flags))
+        var bodyStart = r.pos.toLong() + if (tail) 0 else packedInfo
+        if (flags and 0x200 != 0) bodyStart = (bodyStart + 15) and -16L
+        info.skip(16)
+        val blocks = List(info.count(65536)) { Block(info.count(totalLimit.toInt()), info.count(totalLimit.toInt()), info.short()) }
+        val total = blocks.sumOf { it.size.toLong() }; require(total in 1..totalLimit) { "UnityFS 展开体积超过此步骤允许的上限" }
+        val dataEnd = if (tail) infoAt else length
+        require(bodyStart <= dataEnd && blocks.sumOf { it.packed.toLong() } <= dataEnd - bodyStart)
+        val nodes = List(info.count(16384)) { Node(info.long(), info.long(), info.int(), info.cstr()) }
+        val padding = info.bytes.size - info.pos
+        require(padding == 0 || (flags and 0x200 != 0 && padding in 1..15 && info.take(padding).all { it == 0.toByte() }))
+        require(nodes.isNotEmpty() && nodes.map { it.name }.distinct().size == nodes.size)
+        var lastEnd = 0L
+        for (node in nodes.sortedBy { it.offset }) {
+            require(node.offset in 0..total && node.length in 0..(total - node.offset))
+            if (node.length > 0) {
+                require(node.offset >= lastEnd)
+                lastEnd = node.offset + node.length
+            }
+        }
+        return Layout(version, player, engine, bodyStart, blocks, total, nodes)
+    }
+
+    // The import check holds at most one compressed block and its decoded bytes.
+    // Preparing a rewritten bundle still has a separate, lower heap budget.
+    fun checkFile(path: Path) {
+        RandomAccessFile(path.toFile(), "r").use { file ->
+            fun read(at: Long, count: Int): ByteArray = ByteArray(count).also { file.seek(at); file.readFully(it) }
+            val layout = layout(file.length(), ::read, MAX_INSPECT_BYTES)
+            val blockBudget = minOf(MAX_BYTES.toLong(), Runtime.getRuntime().maxMemory()/8)
+            var pos = layout.bodyStart
+            for (block in layout.blocks) {
+                val compression = block.flags and 63
+                if (compression == 0) {
+                    require(block.size == block.packed)
+                } else {
+                    require(block.size <= blockBudget && block.packed <= blockBudget)
+                    unpack(read(pos, block.packed), block.size, block.flags)
+                }
+                pos += block.packed
+            }
+        }
+    }
+
+    /** Canonical hash of logical entries, independent of cache compression and block placement. */
+    fun entryContentDigest(path: Path): String = RandomAccessFile(path.toFile(), "r").use { file ->
+        fun range(at: Long, count: Int) = ByteArray(count).also { file.seek(at); file.readFully(it) }
+        val archive = layout(file.length(), ::range, MAX_INSPECT_BYTES)
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val starts = LongArray(archive.blocks.size + 1)
+        val packed = LongArray(archive.blocks.size + 1)
+        packed[0] = archive.bodyStart
+        archive.blocks.forEachIndexed { i, b ->
+            require(b.size > 0 && b.packed > 0)
+            starts[i + 1] = starts[i] + b.size
+            packed[i + 1] = packed[i] + b.packed
+        }
+        val budget = minOf(MAX_BYTES.toLong(), Runtime.getRuntime().maxMemory()/8)
+        val buffer = ByteArray(64 * 1024)
+        var decodedIndex = -1
+        var bytes = ByteArray(0)
+        for (node in archive.nodes.sortedBy { it.name }) {
+            val name = node.name.toByteArray(Charsets.UTF_8)
+            digest.update(ByteBuffer.allocate(4).putInt(name.size).array())
+            digest.update(name)
+            digest.update(ByteBuffer.allocate(8).putLong(node.length).array())
+            var pos = node.offset
+            val end = pos + node.length
+            if (end == pos) continue
+            var i = starts.binarySearch(pos).let { if (it < 0) -it - 2 else it }
+            while (pos < end) {
+                val block = archive.blocks[i]
+                val offset = (pos - starts[i]).toInt()
+                val count = (minOf(starts[i + 1], end) - pos).toInt()
+                if (block.flags and 63 == 0) {
+                    require(block.size == block.packed)
+                    file.seek(packed[i] + offset)
+                    var left = count
+                    while (left > 0) {
+                        val n = minOf(left, buffer.size)
+                        file.readFully(buffer, 0, n)
+                        digest.update(buffer, 0, n)
+                        left -= n
+                    }
+                } else {
+                    if (decodedIndex != i) {
+                        require(block.packed <= budget && block.size <= budget)
+                        bytes = unpack(range(packed[i], block.packed), block.size, block.flags)
+                        decodedIndex = i
+                    }
+                    digest.update(bytes, offset, count)
+                }
+                pos += count
+                i++
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** Only reads bounded archive metadata; an imported asset was fully checked by checkFile. */
+    fun expandedSize(path: Path): Long = RandomAccessFile(path.toFile(), "r").use { file ->
+        fun read(at: Long, count: Int) = ByteArray(count).also { file.seek(at); file.readFully(it) }
+        layout(file.length(), ::read, MAX_INSPECT_BYTES).total
+    }
+
+    fun read(bytes: ByteArray): Bundle {
+        require(bytes.size in 32..MAX_BYTES && bytes.size <= Runtime.getRuntime().maxMemory()/6)
+        fun range(at: Long, count: Int) = bytes.copyOfRange(at.toInt(), at.toInt() + count)
+        val layout = layout(bytes.size.toLong(), ::range, rewriteByteBudget())
+        val data = ByteArray(layout.total.toInt())
+        var src = layout.bodyStart
+        var dst = 0
+        for (block in layout.blocks) {
+            val decoded = unpack(range(src, block.packed), block.size, block.flags)
+            decoded.copyInto(data, dst)
+            src += block.packed
+            dst += block.size
+        }
+        return Bundle(layout.version, layout.player, layout.engine, layout.nodes.map {
+            Entry(it.name, it.flags, data.copyOfRange(it.offset.toInt(), (it.offset + it.length).toInt()))
+        })
+    }
+
+    private fun aligned(version: Int, engine: String): Boolean = version >= 7 ||
+        Regex("2019\\.4\\.(\\d+)").find(engine)?.groupValues?.get(1)?.toIntOrNull()?.let { it >= 15 } == true
+
+    private fun unpack(input: ByteArray, expected: Int, flags: Int): ByteArray {
+        require(expected <= MAX_BYTES)
+        if (flags and 63 == 0) { require(input.size == expected); return input }
+        val stream = when (flags and 63) {
+            1 -> { require(input.size >= 5); val dict = ByteBuffer.wrap(input, 1, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                require(dict.toLong() in 1L..minOf(MAX_BYTES.toLong(), Runtime.getRuntime().maxMemory()/8)); LZMAInputStream(ByteArrayInputStream(input, 5, input.size - 5), expected.toLong(), input[0], dict) }
+            2, 3 -> BlockLZ4CompressorInputStream(ByteArrayInputStream(input))
+            else -> error("不支持的 UnityFS 压缩类型：${flags and 63}")
+        }
+        return stream.use { val out = ByteArray(expected); var n = 0
+            while (n < out.size) { val read = it.read(out, n, out.size - n); require(read > 0) { "资源解压不完整" }; n += read }
+            require(it.read() == -1) { "资源解压长度超出声明" }; out }
+    }
+
+    fun write(bundle: Bundle): ByteArray {
+        val total = bundle.entries.sumOf { it.bytes.size.toLong() }; require(total in 1..MAX_BYTES.toLong())
+        val meta = ByteArrayOutputStream(); val m = DataOutputStream(meta)
+        m.write(ByteArray(16)); val blocks = (total + 131071) / 131072; m.writeInt(blocks.toInt())
+        var remaining = total.toInt()
+        repeat(blocks.toInt()) { val count = minOf(remaining, 131072); m.writeInt(count); m.writeInt(count); m.writeShort(0); remaining -= count }
+        m.writeInt(bundle.entries.size); var offset = 0L
+        bundle.entries.forEach { m.writeLong(offset); m.writeLong(it.bytes.size.toLong()); m.writeInt(it.flags); m.write(it.name.toByteArray()); m.writeByte(0); offset += it.bytes.size }
+        val out = ByteArrayOutputStream(); val w = DataOutputStream(out)
+        fun text(s: String) { w.write(s.toByteArray(Charsets.UTF_8)); w.writeByte(0) }
+        text("UnityFS"); w.writeInt(bundle.version); text(bundle.player); text(bundle.engine)
+        val sizeAt = out.size(); w.writeLong(0); w.writeInt(meta.size()); w.writeInt(meta.size()); w.writeInt(64)
+        if (aligned(bundle.version, bundle.engine)) while (out.size() % 16 != 0) w.writeByte(0)
+        meta.writeTo(out); bundle.entries.forEach { out.write(it.bytes) }
+        return out.toByteArray().also { ByteBuffer.wrap(it).putLong(sizeAt, it.size.toLong()) }
+    }
+
+    internal data class ObjectInfo(val pathId: Long, val type: Int, val classId: Int, val start: Int, val size: Int)
+    internal class Serialized(val input: ByteArray) {
+        val version: Int
+        val headerSize: Int
+        val little: Boolean
+        val engine: String
+        val platform: Int
+        val platformAt: Int
+        val objects: List<ObjectInfo>
+        val classes: List<Int>
+        val trees: List<UnityTypeTree?>
+        private val tableAt: Int
+        private val tableEnd: Int
+        private val metaEnd: Int
+        init {
+            val r = Reader(input); var metaSize = r.int(); var fileSize = r.int().toLong() and 0xffffffffL
+            version = r.int(); var dataOffset = r.int().toLong() and 0xffffffffL
+            require(version in 17..22) { "序列化资源版本未适配：$version" }
+            val endian = r.u8(); require(endian in 0..1); little = endian == 0; r.skip(3)
+            if (version >= 22) { metaSize = r.int(); fileSize = r.long(); dataOffset = r.long(); r.skip(8) }
+            headerSize = r.pos; require(metaSize > 0 && metaSize <= input.size - headerSize); metaEnd = headerSize + metaSize
+            require(fileSize == input.size.toLong() && metaSize > 0 && dataOffset in metaEnd.toLong()..fileSize)
+            r.little = little; engine = r.cstr(); platformAt = r.pos; platform = r.int()
+            val typeTree = r.u8() != 0
+            val parsedTrees = mutableListOf<UnityTypeTree?>()
+            classes = List(r.count(4096)) {
+                val id = r.int(); r.skip(3); if (id == 114) r.skip(16); r.skip(16)
+                if (typeTree) {
+                    parsedTrees += UnityTypeTree.read(r, version)
+                    if (version >= 21) r.skip(Math.multiplyExact(r.count(4096), 4))
+                } else parsedTrees += null
+                id
+            }
+            trees = parsedTrees
+            tableAt = r.pos
+            objects = List(r.count(1000000)) {
+                r.align(); val id = r.long(); val relative = if (version >= 22) r.long() else r.int().toLong() and 0xffffffffL
+                val size = r.count(MAX_BYTES); val type = r.int()
+                require(type in classes.indices && relative >= 0 && relative <= fileSize - dataOffset && size <= fileSize - dataOffset - relative)
+                ObjectInfo(id, type, classes[type], (dataOffset + relative).toInt(), size)
+            }
+            tableEnd = r.pos; require(tableEnd <= metaEnd && objects.map { it.pathId }.distinct().size == objects.size)
+        }
+        // Do not publish independent portrait overrides from an inseparable scene patch.
+        // Existing texture and sprite substitutions retain their previous live behavior.
+        fun patchesSceneGraph(patches: List<Patch>): Boolean {
+            val byId = objects.associateBy { it.pathId }
+            return patches.any { patch ->
+                byId[patch.pathId]?.classId !in setOf(28, 213)
+            }
+        }
+
+        fun patch(patches: List<Patch>, normalize: (Int, ByteArray) -> ByteArray = { _, b -> b },
+            external: (String, Long, Int) -> ByteArray = { _,_,_->error("外部纹理资源未随包导入") },
+            portrait: ((ModPortraitImage.Image)->Unit)? = null): ByteArray {
+            val map = patches.associateBy { it.pathId }; require(map.size == patches.size)
+            val existing = objects.associateBy { it.pathId }
+            val rows = objects + patches.filter { it.pathId !in existing }.map {
+                val type = requireNotNull(it.typeIndex) { "新增对象缺少类型编号" }; require(type in classes.indices)
+                ObjectInfo(it.pathId, type, classes[type], 0, 0)
+            }
+            val meta = ByteArrayOutputStream(); meta.write(input, headerSize, tableAt - headerSize)
+            val data = ByteArrayOutputStream()
+            fun number(value: Long, size: Int, target: ByteArrayOutputStream = meta) {
+                val b = ByteBuffer.allocate(size).order(if (little) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN)
+                if (size == 8) b.putLong(value) else b.putInt(value.toInt()); target.write(b.array())
+            }
+            number(rows.size.toLong(), 4)
+            rows.forEach { row ->
+                val patch = map[row.pathId]
+                require(patch?.typeIndex == null || patch.typeIndex == row.type) { "资源对象类型发生变化：${row.pathId}" }
+                // Android shaders must stay paired with the official Android renderer.
+                val bytes = if (patch != null && row.classId != 48) normalize(row.classId,
+                    if(row.classId == 28) UnityTexture.normalize(patch.bytes,trees[row.type],little,external) else patch.bytes)
+                    else { require(row.size > 0); input.copyOfRange(row.start, row.start + row.size) }
+                if (portrait!=null&&patch!=null&&row.classId==28&&row.size>0)
+                    ModPortraitImage.prepare(input.copyOfRange(row.start,row.start+row.size),bytes,trees[row.type],little)?.let(portrait)
+                while ((headerSize + meta.size()) % 4 != 0) meta.write(0)
+                number(row.pathId, 8); number(data.size().toLong(), if (version >= 22) 8 else 4)
+                number(bytes.size.toLong(), 4); number(row.type.toLong(), 4)
+                data.write(bytes); while (data.size() % 8 != 0) data.write(0)
+                require(data.size() <= MAX_BYTES)
+            }
+            meta.write(input, tableEnd, metaEnd - tableEnd)
+            val dataOffset = (headerSize + meta.size() + 15) / 16 * 16
+            require(dataOffset.toLong() + data.size() <= MAX_BYTES)
+            val output = ByteArray(dataOffset + data.size()); input.copyInto(output, 0, 0, headerSize)
+            meta.toByteArray().copyInto(output, headerSize); data.toByteArray().copyInto(output, dataOffset)
+            val h = ByteBuffer.wrap(output)
+            if (version >= 22) { h.putInt(20, meta.size()); h.putLong(24, output.size.toLong()); h.putLong(32, dataOffset.toLong()) }
+            else { h.putInt(0, meta.size()); h.putInt(4, output.size); h.putInt(12, dataOffset) }
+            return output
+        }
+    }
+
+    fun patch(bundle: Bundle, patches: List<Patch>, normalize: (Int, ByteArray) -> ByteArray = { _, b -> b },
+        portrait: ((ModPortraitImage.Image)->Unit)? = null): Bundle {
+        val serial = bundle.entries.mapIndexedNotNull { i, e -> runCatching { Serialized(e.bytes) }.getOrNull()?.let { i to it } }
+        require(serial.size == 1) { "资源包没有唯一的对象表，不能猜测补丁目标" }
+        val (index, file) = serial.single()
+        require(file.platform == 13) { "原资源不是 Android 版本" }
+        val output = file.patch(patches, normalize, portrait=portrait)
+        return bundle.copy(entries = bundle.entries.mapIndexed { i, e -> if (i == index) e.copy(bytes = output) else e })
+    }
+
+    /**
+     * File-backed object patching: only the serialized CAB and one UnityFS block are on heap.
+     * Other entries, notably .resS, are copied byte-for-byte without interpreting them.
+     */
+    fun patchFile(original: Path, output: Path, patches: List<Patch>, portrait: ((ModPortraitImage.Image)->Unit)? = null): Boolean {
+        RandomAccessFile(original.toFile(), "r").use { file ->
+            fun read(at: Long, size: Int): ByteArray = ByteArray(size).also { file.seek(at); file.readFully(it) }
+            val source = layout(file.length(), ::read, ModStore.MAX_FILE)
+            val oldBudget = minOf(MAX_BYTES.toLong(), Runtime.getRuntime().maxMemory()/6)
+            if (source.total <= oldBudget && file.length() <= oldBudget) {
+                val bundle = read(Files.readAllBytes(original))
+                val serialized = bundle.entries.mapNotNull { runCatching { Serialized(it.bytes) }.getOrNull() }.single()
+                val restart = serialized.patchesSceneGraph(patches)
+                Files.write(output, write(patch(bundle, patches, portrait=portrait.takeUnless { restart })))
+                return restart
+            }
+            val selected = source.nodes.filter { it.flags and 4 != 0 }.singleOrNull()
+                ?: error("资源没有唯一的序列化对象文件")
+            val budget = minOf(MAX_BYTES.toLong(), Runtime.getRuntime().maxMemory()/8)
+            require(selected.length in 1..budget && patches.sumOf { it.bytes.size.toLong() } <= budget)
+            val starts = LongArray(source.blocks.size + 1)
+            val packed = LongArray(source.blocks.size + 1)
+            packed[0] = source.bodyStart
+            source.blocks.forEachIndexed { i, block ->
+                require(block.size > 0 && block.packed > 0)
+                starts[i + 1] = starts[i] + block.size
+                packed[i + 1] = packed[i] + block.packed
+            }
+            val transfer = ByteArray(65536)
+            fun copy(node: Node, sink: OutputStream) {
+                var pos = node.offset
+                val end = node.offset + node.length
+                if (pos == end) return
+                var i = starts.binarySearch(pos).let { if (it < 0) -it - 2 else it }
+                while (pos < end) {
+                    val block = source.blocks[i]
+                    val count = (minOf(starts[i+1], end) - pos).toInt()
+                    val offset = (pos - starts[i]).toInt()
+                    if (block.flags and 63 == 0) {
+                        require(block.size == block.packed)
+                        file.seek(packed[i] + offset)
+                        var remaining = count
+                        while (remaining > 0) {
+                            val n = minOf(remaining, transfer.size)
+                            file.readFully(transfer, 0, n)
+                            sink.write(transfer, 0, n)
+                            remaining -= n
+                        }
+                    } else {
+                        require(block.packed <= budget && block.size <= budget)
+                        val decoded = unpack(read(packed[i], block.packed), block.size, block.flags)
+                        sink.write(decoded, offset, count)
+                    }
+                    pos += count
+                    i++
+                }
+            }
+            val cab = ByteArrayOutputStream(selected.length.toInt())
+            copy(selected,cab)
+            val serialized = Serialized(cab.toByteArray())
+            require(serialized.platform == 13) { "原资源不是 Android 版本" }
+            val restart = serialized.patchesSceneGraph(patches)
+            val updated = serialized.patch(patches,portrait=portrait.takeUnless { restart })
+            val sizes = source.nodes.map { if (it == selected) updated.size.toLong() else it.length }
+            val total = sizes.sum()
+            require(total in 1..ModStore.MAX_FILE)
+            val info = ByteArrayOutputStream()
+            val m = DataOutputStream(info)
+            m.write(ByteArray(16))
+            m.writeInt(((total + 131071) / 131072).toInt())
+            var remaining = total
+            while(remaining>0) {
+                val size = minOf(remaining,131072).toInt()
+                m.writeInt(size); m.writeInt(size); m.writeShort(0); remaining-=size
+            }
+            m.writeInt(source.nodes.size)
+            var offset = 0L
+            source.nodes.forEachIndexed { i, node ->
+                m.writeLong(offset);m.writeLong(sizes[i]);m.writeInt(node.flags)
+                m.write(node.name.toByteArray(Charsets.UTF_8)); m.writeByte(0)
+                offset += sizes[i]
+            }
+            val header = ByteArrayOutputStream()
+            val h = DataOutputStream(header)
+            fun text(value: String) { h.write(value.toByteArray(Charsets.UTF_8)); h.writeByte(0) }
+            text("UnityFS");h.writeInt(source.version);text(source.player);text(source.engine)
+            val lengthAt=header.size()
+            h.writeLong(0);h.writeInt(info.size());h.writeInt(info.size());h.writeInt(64)
+            if (aligned(source.version,source.engine)) while(header.size()%16!=0)h.writeByte(0)
+            val head=header.toByteArray()
+            val length=head.size+info.size()+total
+            ByteBuffer.wrap(head).putLong(lengthAt,length)
+            require(output.parent.toFile().usableSpace > length + 8L*1024*1024) { "转换可用空间不足" }
+            Files.newOutputStream(output).buffered().use { sink ->
+                sink.write(head);info.writeTo(sink)
+                source.nodes.forEach { if (it == selected) sink.write(updated) else copy(it,sink) }
+            }
+            require(Files.size(output) == length)
+            return restart
+        }
+    }
+
+    fun adapt(original: Bundle, incoming: Bundle): Bundle {
+        require(incoming.engine == original.engine) { "Mod 的 Unity 版本与当前游戏不符" }
+        val base=original.entries.mapIndexedNotNull { i,e->runCatching{Serialized(e.bytes)}.getOrNull()?.let{i to it} }
+        val patch=incoming.entries.mapIndexedNotNull { i,e->runCatching{Serialized(e.bytes)}.getOrNull()?.let{i to it} }
+        require(base.size==1&&patch.size==1) { "完整资源包需要唯一的对象表" }
+        val (baseAt,target)=base.single();val (patchAt,source)=patch.single()
+        require(target.platform==13&&source.version==target.version&&source.little==target.little)
+        val originals=target.objects.associateBy{it.pathId}
+        val patches=source.objects.filter{it.classId!=48}.map { item ->
+            val existing=originals[item.pathId]
+            val type=existing?.also{require(it.classId==item.classId){"资源对象类型不匹配"}}?.type
+                ?: target.classes.indices.singleOrNull { target.classes[it]==item.classId }
+            require(type!=null) { "新增资源对象的类型不唯一" }
+            Patch(item.pathId,type,source.input.copyOfRange(item.start,item.start+item.size))
+        }
+        val output=target.patch(patches,external={name,offset,length->
+            val file=incoming.entries.singleOrNull{it.name==name||it.name==name.substringAfterLast('/')} ?: error("缺少纹理资源：$name")
+            require(offset>=0&&offset<=file.bytes.size&&length<=file.bytes.size-offset)
+            file.bytes.copyOfRange(offset.toInt(),offset.toInt()+length)
+        })
+        val entries=linkedMapOf<String,Entry>();original.entries.forEach{entries[it.name]=it}
+        incoming.entries.forEachIndexed{i,e->if(i!=patchAt)entries[e.name]=e}
+        val main=original.entries[baseAt];entries[main.name]=main.copy(bytes=output)
+        return original.copy(entries=entries.values.toList())
+    }
+}

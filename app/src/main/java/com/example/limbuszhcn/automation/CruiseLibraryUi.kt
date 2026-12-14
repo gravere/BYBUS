@@ -1,11 +1,8 @@
 package com.example.limbuszhcn.automation
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -113,26 +110,19 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 /** Bounded portraits form a compact strip rather than stretching a single member into a banner. */
 @Composable internal fun CruiseRosterStrip(identities:List<Int>,modifier:Modifier=Modifier) {
-    if(identities.isEmpty())return
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        val width=((maxWidth-6.dp*5)/6).coerceIn(42.dp,88.dp)
-        LazyRow(Modifier.fillMaxWidth().height(width*1.12f),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            items(identities){TeamPortrait(it,Modifier.width(width).fillMaxHeight())}
-        }
-    }
+    if(identities.isNotEmpty()) CompactRoster(identities,modifier)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun ProfileCard(profile:AutomationProfile,selected:Boolean,modifier:Modifier,
+@Composable internal fun ProfileCard(profile:AutomationProfile,selected:Boolean,modifier:Modifier,members:List<Int> = emptyList(),
     onSelect:()->Unit,onDelete:()->Unit,onEdit:()->Unit,onExport:()->Unit,editable:Boolean=true,onRemark:()->Unit={}) {
-    val members=remember(profile.id,profile.configuration){profileMembers(profile)}
     var more by remember {mutableStateOf(false)}
-    val outline by animateColorAsState(if(selected)C.Accent.copy(alpha=.55f) else C.Line.copy(alpha=.45f),label="队伍选择")
+    val outline=if(selected)C.Accent.copy(alpha=.55f) else C.Line.copy(alpha=.45f)
     val theme=profile.kind==AalcImportKind.ThemeWeights
     Surface(modifier.fillMaxWidth(),color=C.Panel,shape=RoundedCornerShape(20.dp),border=BorderStroke(1.dp,outline)) {
         Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                if(members.size==1)TeamPortrait(members.single().identity,Modifier.width(54.dp).height(64.dp))
+                if(members.size==1)TeamPortrait(members.single(),Modifier.width(54.dp).height(64.dp))
                 else if(theme)CruiseIconTile(CruiseIcon.Plans)
                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                     Text(profile.displayName,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
@@ -144,13 +134,13 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                 }
                 Box {
                     IconButton({more=true},Modifier.semantics{contentDescription="管理${profile.displayName}"},enabled=editable){CruiseGlyph(CruiseIcon.More,C.Muted,Modifier.size(20.dp))}
-                    CruiseMenu(more,{more=false}) {
+                    if(more)CruiseMenu(true,{more=false}) {
                         if(!theme)DropdownMenuItem(text={Text("编辑备注")},onClick={more=false;onRemark()},leadingIcon={CruiseGlyph(CruiseIcon.Edit)})
                         DropdownMenuItem(text={Text("删除队伍",color=C.Error)},onClick={more=false;onDelete()},leadingIcon={CruiseGlyph(CruiseIcon.Trash,C.Error)})
                     }
                 }
             }
-            if(members.size>1)CruiseRosterStrip(members.map{it.identity})
+            if(members.size>1)CruiseRosterStrip(members)
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 FilledTonalButton(onSelect,Modifier.weight(1f).heightIn(min=48.dp),enabled=editable,contentPadding=PaddingValues(horizontal=10.dp,vertical=8.dp)) {
                     if(selected){CruiseGlyph(CruiseIcon.Check,C.Accent,Modifier.size(17.dp));Spacer(Modifier.width(6.dp))}

@@ -16,11 +16,11 @@ import androidx.compose.ui.unit.dp
 import com.example.limbuszhcn.BybusDialog
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
-/** Keep task actions in reading order, with the primary action on the right.
+/** Dialogs use the same trailing cancellation action as BybusDialog.
  * Measure the actual labels instead of assuming a phone width or system font scale. */
 @Composable internal fun CruiseActionPair(
     secondary: String, primary: String, cancel: () -> Unit, confirm: () -> Unit,
-    enabled: Boolean = true, secondaryEnabled: Boolean = true
+    enabled: Boolean = true, secondaryEnabled: Boolean = true, inlineActions: Boolean = false
 ) {
     val style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
     val measure = rememberTextMeasurer()
@@ -43,14 +43,17 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         val label = maxOf(measure.measure(secondary, style, softWrap = false).size.width,
             measure.measure(primary, style, softWrap = false).size.width)
         if (constraints.maxWidth < label * 2 + with(androidx.compose.ui.platform.LocalDensity.current) { 46.dp.roundToPx() }) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                secondaryButton(Modifier.fillMaxWidth())
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.End) {
+                if (inlineActions) secondaryButton(Modifier.fillMaxWidth())
                 primaryButton(Modifier.fillMaxWidth())
+                if (!inlineActions) secondaryButton(Modifier.widthIn(min = 112.dp))
             }
         } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                secondaryButton(Modifier.weight(1f))
+                if (inlineActions) secondaryButton(Modifier.weight(1f))
                 primaryButton(Modifier.weight(1f))
+                if (!inlineActions) secondaryButton(Modifier.weight(1f))
             }
         }
     }
@@ -110,7 +113,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             }
             Text(task?:"此队伍还未保存任务",style=MaterialTheme.typography.bodyMedium,color=if(task==null)C.Muted else C.Ink,
                 maxLines=2,overflow=TextOverflow.Ellipsis)
-            CruiseActionPair("保存到队伍", "载入任务", save, load, editable && task != null, editable)
+            CruiseActionPair("保存到队伍", "载入任务", save, load, editable && task != null, editable, inlineActions = true)
         }
     }
 }

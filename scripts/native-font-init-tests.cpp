@@ -1,3 +1,4 @@
+#include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusModFonts.h"
 #include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusManagedState.h"
 #include <cassert>
 #include <cstdio>
@@ -9,6 +10,8 @@
 int g_lock = 0, simulated_thread = 1, g_unity_init_thread = 2;
 void pthread_mutex_lock(int *mutex) { assert(!*mutex); *mutex = 1; }
 void pthread_mutex_unlock(int *mutex) { assert(*mutex); *mutex = 0; }
+#define pthread_self test_self
+#define pthread_equal test_equal
 int pthread_self() { return simulated_thread; }
 bool pthread_equal(int a, int b) { return a == b; }
 bool g_font_ready = false, g_font_gc_validated = false, g_hook_installed = true;
@@ -26,7 +29,7 @@ void *keep(void *object, bool) { if (!object) return nullptr; ++roots; return ob
 void *target(void *handle) { return handle; }
 void release(void *) { --roots; }
 limbus_managed::GcApi g_gc{keep, keep, target, release};
-limbus_managed::Ref g_tmp_font_root, g_ui_font_root;
+limbus_managed::Ref g_tmp_font_root, g_ui_font_root, g_body_mod_root, g_title_mod_root;
 void *g_tmp_font_asset = nullptr, *g_ui_font = nullptr;
 bool g_ui_uses_system_font = true;
 const void *g_current_thread_is_main_info = &main_method;
@@ -79,6 +82,7 @@ void *invoke(const void *entry, void *object, void **args, void **exception) {
     return nullptr;
 }
 auto g_runtime_invoke = invoke;
+struct NativeStartupTiming { explicit NativeStartupTiming(const char *) {} };
 #include "runtime-font-init-under-test.inc"
 
 void reset() {
@@ -90,6 +94,15 @@ void reset() {
     g_current_thread_is_main_info = &main_method;
 }
 int main() {
+    using namespace limbus_mod_fonts;
+    const std::string file="bybus-"+std::string(64,'a')+".ttf";
+    assert(valid(file) && valid("-") && !valid("../"+file) && !valid("bybus-abc.ttf"));
+    assert(!valid(file+".ttc") && !valid("bybus-"+std::string(64,'Z')+".ttf"));
+    int title=1, body=2, stock=3;
+    Faces split{&body,&title};
+    assert(split.for_role(true,&stock)==&title && split.for_role(false,&stock)==&body);
+    split.title=nullptr;
+    assert(split.for_role(true,&stock)==&stock && !split.owns(nullptr,&stock));
     // Main UI thread differs from init thread; the Unity API takes precedence.
     assert(simulated_thread != g_unity_init_thread && ensure_tmp_font());
     assert(g_font_ready && creates == 1 && adds == 1 && ui_loads == 1 && roots == 2);

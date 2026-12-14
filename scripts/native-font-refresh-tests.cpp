@@ -1,3 +1,4 @@
+#include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusModFonts.h"
 #include <cassert>
 #include <cstdio>
 #include <cstdint>

@@ -1,3 +1,4 @@
+#include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusModFonts.h"
 #include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusManagedState.h"
 #include <cassert>
 #include <cstdio>
@@ -69,6 +70,7 @@ bool is_translated_tmp_fragment(void *,void *) {return false;}
 void set_font(void *p,void *font,const void *) {static_cast<Component *>(p)->font=static_cast<Font *>(font);}
 auto g_tmp_set_font=set_font;
 #include "runtime-language-font-under-test.inc"
+void prepare_tmp_line_spacing(void *) {}
 #include "runtime-font-refresh-under-test.inc"
 void original(void *p,int32_t,const void *) {
     auto &o=*static_cast<Owner *>(p);
@@ -95,6 +97,11 @@ int main() {
     g_language_font_bindings[4].language=&language_field;
     g_language_font_bindings[5].category=nullptr;
     Component a,b;b.id=2;Owner oa{&a},ob{&b};
+    g_language_font_bindings[0].title_categories={1};
+    oa.category=1;
+    assert(bind_language_font_target(&oa,0,20)==&a && explicit_title_role(&a));
+    oa.category=0;
+    assert(bind_language_font_target(&oa,0,20)==&a && !explicit_title_role(&a) && is_language_font_target(&a));
     for(auto language:{10,20,30}) {
         g_font_language.store(language);oa.language=ob.language=language;
         oa.requested=ob.requested=language==10?&ja:language==20?&en:&kr;

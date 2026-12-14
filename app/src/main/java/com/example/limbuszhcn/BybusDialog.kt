@@ -59,3 +59,7 @@ internal fun BybusDialog(onDismissRequest: () -> Unit, confirmButton: @Composabl
         }
     }
 }
+
+/** For dialogs whose primary choices are in the content, keep the footer action at the trailing edge. */
+internal fun Modifier.bybusTrailingAction() =
+    fillMaxWidth().wrapContentWidth(Alignment.End).widthIn(min = 104.dp).heightIn(min = 48.dp)

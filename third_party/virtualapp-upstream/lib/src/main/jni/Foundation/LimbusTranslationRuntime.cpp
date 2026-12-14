@@ -1,5 +1,6 @@
 #include "LimbusTranslationRuntime.h"
 #include "LimbusAutomationRuntime.h"
+#include "LimbusModRuntime.h"
 #include "LimbusCodeIntegrityCompat.h"
 #include "LimbusUiLabels.h"
 #include "LimbusTextProvenance.h"
@@ -8,6 +9,7 @@
 #error "Localization scopes require C++ exception cleanup across game calls"
 #endif
 #include "LimbusFontProof.h"
+#include "LimbusModFonts.h"
 #include "LimbusTermTrie.h"
 #include "LimbusMappedIndex.h"
 #include "LimbusLegacyKeywords.h"
@@ -204,7 +206,7 @@ bool g_ui_uses_system_font = true;
 limbus_managed::GcApi g_gc;
 limbus_managed::Registry<bool> g_translated_objects(g_gc, 262144);
 limbus_managed::RecentOutputs g_recent_font_outputs;
-limbus_managed::Ref g_tmp_font_root;
+limbus_managed::Ref g_tmp_font_root, g_body_mod_root, g_title_mod_root;
 limbus_managed::Ref g_ui_font_root;
 // Called with g_font_state_lock held. Identity survives GC safely and content
 // evidence is used only for styling copies, never to veto another source.
@@ -2043,7 +2045,8 @@ bool prepare_tmp_font(void *fallback_list) {
     auto path_root = limbus_managed::retain(g_gc, new_managed_string(font_file));
     void *font_path = path_root ? path_root->get() : nullptr;
     if (!font_path) return false;
-    if (!g_tmp_font_root) {
+    auto create_face = [&](void *font_path) -> limbus_managed::Ref {
+        if (!font_path) return {};
         // Match the shipped Japanese body/title SDF assets (34pt, padding 5).
         // Keeping only the material's numeric effects while changing this ratio
         // enlarged shadows/outlines relative to the Chinese glyphs.
@@ -2057,15 +2060,20 @@ bool prepare_tmp_font(void *fallback_list) {
                         &atlas_width, &atlas_height, &population_mode, &multi_atlas};
         void *exception = nullptr;
         void *asset = g_create_tmp_font_info ? g_runtime_invoke(g_create_tmp_font_info, nullptr, args, &exception) : nullptr;
-        if (exception || !asset) return false;
-        g_tmp_font_root = limbus_managed::retain(g_gc, asset);
-        if (!g_tmp_font_root) {
+        if (exception || !asset) return {};
+        auto root = limbus_managed::retain(g_gc, asset);
+        if (!root) {
             if (g_destroy_object_info) {
                 void *destroy_args[] = {asset};
                 g_runtime_invoke(g_destroy_object_info, nullptr, destroy_args, &exception);
             }
-            return false;
+            return {};
         }
+        return root;
+    };
+    if (!g_tmp_font_root) {
+        g_tmp_font_root=create_face(font_path);
+        if (!g_tmp_font_root) return false;
         g_tmp_font_asset = g_tmp_font_root->get();
     }
     // Keep a successfully created asset rooted if TMP settings are not ready
@@ -2081,6 +2089,33 @@ bool prepare_tmp_font(void *fallback_list) {
     if (!contained || !*static_cast<uint8_t *>(contained)) {
         g_runtime_invoke(add_method, fallback_list, args, &exception);
         if (exception) return false;
+    }
+    // Always register Sarasa first, including when both roles are replaced. TMP
+    // uses it for glyphs absent from a selected face and for stock-only labels.
+    const auto selected=limbus_mod_fonts::read(font_file.substr(0,font_file.find_last_of('/')+1));
+    auto load_mod = [&](const std::string &path, bool body) -> limbus_managed::Ref {
+        if (path.empty()) return {};
+        auto ref=limbus_managed::retain(g_gc,new_managed_string(path));
+        if (!ref) return {};
+        auto face=create_face(ref->get());
+        if (face && body && !g_ui_font_root) g_ui_font_root=load_bundled_ui_font(ref->get());
+        return face;
+    };
+    if (!selected.body.empty() || !selected.title.empty()) {
+        g_body_mod_root=load_mod(selected.body,true);
+        g_title_mod_root=selected.title==selected.body ? g_body_mod_root : load_mod(selected.title,false);
+        auto &faces=limbus_mod_fonts::faces;
+        faces.body=g_body_mod_root ? g_body_mod_root->get() : nullptr;
+        faces.title=g_title_mod_root ? g_title_mod_root->get() : nullptr;
+        append_native_metadata("font-state.log",faces.body ? "mod_body=ready" : "mod_body=bundled");
+        append_native_metadata("font-state.log",faces.title ? "mod_title=ready" : "mod_title=bundled");
+        LT_LOGI("Mod fonts loaded body=%d title=%d shared=%d",faces.body!=nullptr,faces.title!=nullptr,
+                faces.body && faces.body==faces.title);
+        if (g_ui_font_root) {
+            g_ui_font=g_ui_font_root->get();
+            g_ui_uses_system_font=false;
+            append_native_metadata("font-state.log","legacy_font=mod-validated");
+        }
     }
     if (!g_ui_font_root) {
         g_ui_font_root = load_bundled_ui_font(font_path);
@@ -2877,7 +2912,7 @@ void observe_popup_font(void *instance, void *managed_text, bool legacy) {
     char row[3072];
     snprintf(row, sizeof(row), "kind=%d type=%s component=%p proof=%d primary=%d font=%s style=%d weight=%d material=%p converted=%d dilate=%.4f normal=%.4f bold=%.4f outline=%.4f scale=%.4f gradient=%.4f shadow_x=%.4f shadow_y=%.4f shadow_softness=%.4f shadow_dilate=%.4f tags_font=%d tags_sprite=%d wrap=%d overflow=%d rect=%.1fx%.1f breaks=%zu text_hash=%016llx size=%.2f auto=%d min=%.2f max=%.2f point=%.2f padding=%d source_point=%.2f source_padding=%d atlas_match=%d underlay_on=%d underlay_inner=%d scale_c=%.4f source_material=%p source_gradient=%.4f source_shadow_x=%.4f source_shadow_y=%.4f source_shadow_softness=%.4f source_shadow_dilate=%.4f shape=%s",
             kind, legacy ? "ui" : "tmp", instance, proof,
-            font && font == (legacy ? g_ui_font : g_tmp_font_asset), font_name.c_str(), style, weight,
+            font && (legacy ? font == g_ui_font : limbus_mod_fonts::faces.owns(font,g_tmp_font_asset)), font_name.c_str(), style, weight,
             material, g_converted_font_materials.find(material) != nullptr,
             read_material_number(material, "_FaceDilate"), read_material_number(material, "_WeightNormal"),
             read_material_number(material, "_WeightBold"), read_material_number(material, "_OutlineWidth"),
@@ -3076,14 +3111,15 @@ void release_tmp_material(void *material) {
 
 void *translated_tmp_material(void *instance, void *requested_material) {
     TmpComponentState state;
-    if (instance == nullptr || instance == g_language_font_update_target || g_tmp_get_font == nullptr ||
-        g_tmp_get_font(instance, g_tmp_get_font_info) != g_tmp_font_asset) {
+    if (!instance || instance==g_language_font_update_target || !g_tmp_get_font) return requested_material;
+    void *face=g_tmp_get_font(instance,g_tmp_get_font_info);
+    if (!limbus_mod_fonts::faces.owns(face,g_tmp_font_asset)) {
         return requested_material;
     }
     // 游戏会在页签选择、E.G.O 等级切换和角色刷新时重新写入原日文字体材质。
     // 材质仍指向旧图集时，即使文本和中文字体正确，也会随机显示成黑块、黄块或碎字。
     void *font_material = invoke_object_getter(
-            g_tmp_font_get_material_info, g_tmp_font_asset);
+            g_tmp_font_get_material_info, face);
     if (font_material == nullptr) return requested_material;
     // Losing restoration metadata must never bind the Japanese atlas to a
     // Chinese font. The matching default is safer than corrupt glyph sampling.
@@ -3108,8 +3144,14 @@ void *translated_tmp_material(void *instance, void *requested_material) {
         return font_material;
     }
     if (auto lease = g_converted_font_materials.find(requested_material)) {
-        assign_lease(std::move(lease));
-        return requested_material;
+        if (material_main_texture(requested_material)==material_main_texture(font_material)) {
+            assign_lease(std::move(lease));
+            return requested_material;
+        }
+        // A pooled component can move from a body to a title atlas. Convert
+        // the original game preset, never use a lease backed by the other face.
+        requested_material=lease->source();
+        if (!requested_material) return font_material;
     }
     // Keep the latest game preset for recycled components, including selection
     // and disabled states. TMP's material manager copies style but replaces the
@@ -3214,7 +3256,7 @@ void replacement_material_write(void *instance, const void *method) {
     if (!instance || !g_tmp_font_asset || !g_tmp_get_font || !g_material_writer_get_text_info) return;
     void *text = invoke_object_getter(g_material_writer_get_text_info, instance);
     if (text && text != g_language_font_update_target &&
-        g_tmp_get_font(text, g_tmp_get_font_info) == g_tmp_font_asset)
+        limbus_mod_fonts::faces.owns(g_tmp_get_font(text, g_tmp_get_font_info),g_tmp_font_asset))
         refresh_tmp_component_material(text, true);
 }
 
@@ -3252,7 +3294,9 @@ void *inline_tmp_material(void *instance, void *material) {
     TmpComponentState state;
     if (!instance || !material || !g_tmp_font_asset ||
         !find_tmp_component_state(instance, &state) || !g_get_fallback_material_info) return material;
-    void *font_material = invoke_object_getter(g_tmp_font_get_material_info, g_tmp_font_asset);
+    void *face=g_tmp_get_font ? g_tmp_get_font(instance,g_tmp_get_font_info) : nullptr;
+    if (!limbus_mod_fonts::faces.owns(face,g_tmp_font_asset)) return material;
+    void *font_material = invoke_object_getter(g_tmp_font_get_material_info, face);
     if (!font_material || material == font_material) return material;
     void *source_atlas = material_main_texture(material), *target_atlas = material_main_texture(font_material);
     if (!source_atlas || !target_atlas || source_atlas == target_atlas) return material;
@@ -3284,7 +3328,7 @@ void *inline_tmp_material(void *instance, void *material) {
 }
 
 int32_t replacement_tmp_add_material(void *material, void *font, void **references, void *lookup, const void *method) {
-    void *converted = font && font == g_tmp_font_asset && g_inline_material_target ?
+    void *converted = font && limbus_mod_fonts::faces.owns(font,g_tmp_font_asset) && g_inline_material_target ?
             inline_tmp_material(g_inline_material_target, material) : material;
     return g_original_tmp_add_material(converted, font, references, lookup, method);
 }
@@ -3301,7 +3345,7 @@ bool replacement_tmp_validate_tag(void *instance, void *text, int32_t start, int
         void *font = nullptr, *material = nullptr;
         g_field_get_value(instance, g_tmp_current_font_field, &font);
         g_field_get_value(instance, g_tmp_current_material_field, &material);
-        if (font && font == g_tmp_font_asset) {
+        if (font && limbus_mod_fonts::faces.owns(font,g_tmp_font_asset)) {
             void *converted = inline_tmp_material(instance, material);
             // IL2CPP reference fields receive the object, not its address.
             // Passing &converted stores a dangling stack pointer in TMP's
@@ -3426,7 +3470,7 @@ void restore_tmp_component_state(void *instance) {
     pthread_mutex_unlock(&g_font_state_lock);
     if (!restore) return;
     if (g_tmp_get_font == nullptr ||
-        g_tmp_get_font(instance, g_tmp_get_font_info) != g_tmp_font_asset) return;
+        !limbus_mod_fonts::faces.owns(g_tmp_get_font(instance, g_tmp_get_font_info),g_tmp_font_asset)) return;
     if (g_tmp_set_font != nullptr) g_tmp_set_font(instance, state.font, g_tmp_set_font_info);
     if (state.shared_material != nullptr)
         invoke_object_setter(g_tmp_set_shared_material_info, instance, state.shared_material);
@@ -3601,7 +3645,7 @@ bool prepare_tmp_line_spacing(void *instance, int assigned = -1, float requested
     if (measuring) return false;
     TmpComponentState state;
     if (!find_tmp_component_state(instance, &state)) return false;
-    const bool title = g_tmp_get_font(instance, g_tmp_get_font_info) == g_tmp_font_asset &&
+    const bool title = limbus_mod_fonts::faces.owns(g_tmp_get_font(instance, g_tmp_get_font_info),g_tmp_font_asset) &&
             (text_layout_owner(instance, g_card_title_owner) ||
              text_layout_owner(instance, g_card_upper_title_owner));
     if (!title && !state.spacing.active && !state.line_adjustment.active) return false;
@@ -3621,7 +3665,7 @@ bool prepare_tmp_line_spacing(void *instance, int assigned = -1, float requested
     }
     if (title) {
         TmpLineMetrics metrics;
-        if (!read_tmp_line_metrics(g_tmp_font_asset, &metrics)) return false;
+        if (!read_tmp_line_metrics(g_tmp_get_font(instance,g_tmp_get_font_info), &metrics)) return false;
         metrics.fit(&desired[0], &desired[1]);
     }
     for (int slot = 0; slot < 2; ++slot) overrides[slot]->record(desired[slot]);
@@ -3881,7 +3925,7 @@ void fit_passive_width(void *box,void *heading,void *target) {
         g_fitting_fixed_label || !g_notice_set_extent_info || !g_field_get_value) return;
     bool measuring=false;
     g_field_get_value(target,g_tmp_measuring_field,&measuring);
-    if (measuring || g_tmp_get_font(target,g_tmp_get_font_info)!=g_tmp_font_asset) return;
+    if (measuring || !limbus_mod_fonts::faces.owns(g_tmp_get_font(target, g_tmp_get_font_info),g_tmp_font_asset)) return;
     TmpComponentState state;
     if (!find_tmp_component_state(target,&state) || state.passive_width.id) return;
     float preferred=0,stock=0,planned=0,free=0,parent_right=0,body_right=0;
@@ -4205,7 +4249,7 @@ void prepare_skill_description_layout(void *instance) {
             g_field_get_value(instance, g_tmp_measuring_field, &measuring);
         TmpComponentState state;
         if (!measuring && find_tmp_component_state(instance, &state) &&
-                g_tmp_get_font && g_tmp_get_font(instance, g_tmp_get_font_info) == g_tmp_font_asset)
+                g_tmp_get_font && limbus_mod_fonts::faces.owns(g_tmp_get_font(instance, g_tmp_get_font_info),g_tmp_font_asset))
             prepare_skill_description_wrap(instance, state);
     }
 }
@@ -4379,7 +4423,7 @@ void fit_fixed_tmp_label(void *instance, void *managed_text, const std::string &
 void prepare_card_title_soft_wrap(void *instance, void *managed_text) {
     if (!instance || g_inside_tmp_parse || !g_tmp_measuring_field || !g_field_get_value ||
             !g_tmp_get_font || !g_tmp_font_asset ||
-            g_tmp_get_font(instance, g_tmp_get_font_info) != g_tmp_font_asset) return;
+            !limbus_mod_fonts::faces.owns(g_tmp_get_font(instance, g_tmp_get_font_info),g_tmp_font_asset)) return;
     TmpComponentState state;
     if (!find_tmp_component_state(instance, &state) ||
             (!text_layout_owner(instance, g_card_title_owner) &&
@@ -4710,7 +4754,8 @@ struct LanguageFontBinding {
     const void *category = nullptr;
     const void *use_category = nullptr;
     const void *language = nullptr;
-    std::unordered_set<int32_t> categories;
+    std::unordered_set<int32_t> categories, title_categories;
+    const void *is_title = nullptr;
     void *original = nullptr;
 };
 constexpr size_t kLanguageFontBindingCount = 6;
@@ -4726,6 +4771,16 @@ bool is_language_font_target(void *target) {
     return owned;
 }
 
+bool explicit_title_role(void *target) {
+    const auto id=component_id(target);
+    if (!id) return false;
+    pthread_mutex_lock(&g_font_state_lock);
+    const auto value=g_language_font_targets.find(target,id);
+    const bool heading=value && *value;
+    pthread_mutex_unlock(&g_font_state_lock);
+    return heading;
+}
+
 void *bind_language_font_target(void *owner, size_t slot, int32_t language = INT32_MIN) {
     if (slot >= kLanguageFontBindingCount) return nullptr;
     auto &binding = g_language_font_bindings[slot];
@@ -4738,22 +4793,25 @@ void *bind_language_font_target(void *owner, size_t slot, int32_t language = INT
     bool use_category = binding.category != nullptr;
     if (binding.use_category) g_field_get_value(owner, binding.use_category, &use_category);
     bool owned = g_language_codes.count(language) != 0;
+    bool heading=false;
+    if (binding.is_title) g_field_get_value(owner,binding.is_title,&heading);
     if (use_category) {
         int32_t category = -1;
         g_field_get_value(owner, binding.category, &category);
         owned &= binding.categories.count(category) != 0;
+        heading = binding.title_categories.count(category) != 0;
     }
     // The language components also support explicitly assigned numeric fonts.
     // Their identity is independent of the current label or selection history.
     void *font = invoke_object_getter(g_tmp_get_font_info, target);
     TmpComponentState saved;
-    if (font == g_tmp_font_asset && find_tmp_component_state(target, &saved)) font = saved.font;
+    if (limbus_mod_fonts::faces.owns(font,g_tmp_font_asset) && find_tmp_component_state(target, &saved)) font = saved.font;
     const auto name = read_unity_object_name(font);
     if (name.find("ExcelsiorSans") != std::string::npos || name.find("BebasKai") != std::string::npos) owned = false;
     const int32_t id = component_id(target);
     if (!id) return nullptr;
     pthread_mutex_lock(&g_font_state_lock);
-    bool retained = owned && g_language_font_targets.put(target, id, true);
+    bool retained = owned && g_language_font_targets.put(target, id, heading);
     if (!owned) { bool previous = false; g_language_font_targets.take(target, id, &previous); }
     pthread_mutex_unlock(&g_font_state_lock);
     return retained ? target : nullptr;
@@ -4897,6 +4955,15 @@ void *translate_mirror_confirm_caption(void *instance, void *source, const std::
     return source_root->get();
 }
 
+void *localized_face_for(void *target) {
+    const auto &faces=limbus_mod_fonts::faces;
+    // No additional hierarchy reads for the default or a shared face.
+    if (faces.title==faces.body) return faces.for_role(false,g_tmp_font_asset);
+    const bool title=explicit_title_role(target) || text_layout_owner(target,g_card_title_owner) ||
+            text_layout_owner(target,g_card_upper_title_owner) || text_layout_owner(target,g_ego_passive_heading_owner);
+    return faces.for_role(title,g_tmp_font_asset);
+}
+
 void *prepare_tmp_text(void *instance, void *managed_text, bool restore_untranslated = true) {
     void *replacement = managed_text;
     if (instance != nullptr && managed_text != nullptr && g_string_length != nullptr &&
@@ -4956,13 +5023,30 @@ void *prepare_tmp_text(void *instance, void *managed_text, bool restore_untransl
                 if (font_targets.empty()) font_targets.push_back(instance);
                 for (void *font_target : font_targets) {
                     void *current_font = g_tmp_get_font(font_target, g_tmp_get_font_info);
-                    if (current_font != g_tmp_font_asset) {
+                    void *desired=localized_face_for(font_target);
+                    if (current_font != desired) {
+                        if (limbus_mod_fonts::faces.owns(current_font,g_tmp_font_asset)) {
+                            restore_tmp_component_state(font_target);
+                            current_font=g_tmp_get_font(font_target,g_tmp_get_font_info);
+                            if (limbus_mod_fonts::faces.owns(current_font,g_tmp_font_asset)) continue;
+                        }
                         TmpComponentState original_style;
                         if (!capture_tmp_component_state(font_target, current_font, &original_style)) {
                             if (font_target == instance) return managed_text;
                             continue;
                         }
-                        g_tmp_set_font(font_target, g_tmp_font_asset, g_tmp_set_font_info);
+                        g_tmp_set_font(font_target, desired, g_tmp_set_font_info);
+                        if (desired != g_tmp_font_asset) {
+                            // Record the first actual assignment per face. No component text, file or identity.
+                            static bool body_seen=false, title_seen=false;
+                            const bool heading=desired==limbus_mod_fonts::faces.title;
+                            bool &seen=heading ? title_seen : body_seen;
+                            if (!seen && g_tmp_get_font(font_target,g_tmp_get_font_info)==desired) {
+                                seen=true;
+                                LT_LOGI("Mod font bound role=%s",limbus_mod_fonts::faces.title==limbus_mod_fonts::faces.body ?
+                                        "shared" : heading ? "title" : "body");
+                            }
+                        }
                         // TMP 组件可能保留旧字体的共享材质；字体图集与材质不匹配时会把
                         // 正确字形采样成碎片或白块，因此在字体切换后显式绑定中文字体材质。
                         void *font_material = translated_tmp_material(font_target, original_style.shared_material);
@@ -4975,7 +5059,7 @@ void *prepare_tmp_text(void *instance, void *managed_text, bool restore_untransl
                         if (switches == 1 || switches % 500 == 0) {
                             // 周期日志会保留到较晚导出的诊断包，便于确认主字体切换确实发生。
                             LT_LOGI("TMP Chinese primary font switches=%llu font=%p",
-                                    static_cast<unsigned long long>(switches), g_tmp_font_asset);
+                                    static_cast<unsigned long long>(switches), desired);
                         }
                     } else {
                         // Font identity does not prove that its material still
@@ -5006,10 +5090,10 @@ void replacement_tmp_set_font(void *instance, void *requested, const void *metho
     // The trampoline is also used by our own switch/restore calls, avoiding
     // recursion. A game assignment alone can rebuild the mesh without parsing.
     g_tmp_set_font(instance, requested, method);
-    if (requested != g_tmp_font_asset) prepare_tmp_line_spacing(instance);
+    if (!limbus_mod_fonts::faces.owns(requested,g_tmp_font_asset)) prepare_tmp_line_spacing(instance);
     static thread_local bool refreshing = false;
     if (refreshing || !instance || instance == g_language_font_update_target ||
-        !g_font_ready || requested == g_tmp_font_asset) return;
+        !g_font_ready || limbus_mod_fonts::faces.owns(requested,g_tmp_font_asset)) return;
     void *text = invoke_object_getter(g_tmp_get_text_info, instance);
     if (!text || !(is_language_font_target(instance) || is_translated_managed_string(text) || is_choice_text(instance, text) || is_notice_text(instance, text, true) ||
                   is_translated_tmp_fragment(instance, text))) return;
@@ -7578,7 +7662,10 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                 // numeric-font category; both still require the verified ABI.
                 bool valid = binding.target && (slot == 1 || slot == 4 ? binding.language != nullptr :
                                                 slot == 5 || binding.category != nullptr);
-                if (slot == 4) valid &= choice_field(klass, "_isTitle", "System.Boolean") != nullptr;
+                if (slot == 4) {
+                    binding.is_title=choice_field(klass, "_isTitle", "System.Boolean");
+                    valid &= binding.is_title != nullptr;
+                }
                 if (slot == 0) valid &= binding.use_category != nullptr;
                 if (binding.category && class_from_type && class_is_enum && class_get_field_from_name && field_static_get_value) {
                     void *category = class_from_type(field_get_type(binding.category));
@@ -7596,6 +7683,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                             (strncmp(name, "Title", 5) != 0 && strncmp(name, "Sub", 3) != 0)) continue;
                         int32_t number = -1; field_static_get_value(field, &number);
                         binding.categories.insert(number);
+                        if (strncmp(name,"Title",5)==0) binding.title_categories.insert(number);
                     }
                 }
                 if (!valid || (binding.category && binding.categories.empty())) continue;
@@ -7935,6 +8023,7 @@ void *replacement_il2cpp_init(const char *domain_name) {
     bool resolved = false;
     { NativeStartupTiming timing("translation_hooks"); resolved = resolver.ready() && report_il2cpp_resolver(resolver, true); }
     if (resolver.ready()) { NativeStartupTiming timing("automation_metadata"); limbus_automation::initialize(resolver); }
+    if (resolver.ready()) { NativeStartupTiming timing("mod_metadata"); limbus_mods::initialize(resolver); }
     pthread_mutex_lock(&g_lock);
     g_resolver_reported = resolved;
     write_runtime_receipt((g_index.empty() && !g_live_resources) ? "no_index"

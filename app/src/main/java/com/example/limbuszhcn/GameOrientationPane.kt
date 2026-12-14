@@ -25,7 +25,7 @@ internal fun GameOrientationPane() {
     var resolution by remember {mutableStateOf(resolutionStore.read())}
     var resolutionError by remember {mutableStateOf(false)}
     val frameStore = remember(context) { GameFrameRateStore(context.filesDir.toPath()) }
-    var frameRate by remember(frameStore) { mutableIntStateOf(frameStore.read()) }
+    var frameRate by remember(frameStore) { mutableIntStateOf(GameFrameRateStore.read(context)) }
     var frameRateError by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         DetailActionSection("游戏分辨率 · 随时调节") {

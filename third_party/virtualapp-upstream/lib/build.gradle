@@ -34,6 +34,39 @@ android {
     defaultConfig {
         minSdkVersion 23
         targetSdkVersion 35
+        if (providers.gradleProperty('bybusLocalVoiceSwap').orNull == 'true') {
+            externalNativeBuild { ndkBuild { arguments 'BYBUS_LOCAL_VOICE_SWAP=1' } }
+        }
+        if (providers.gradleProperty('bybusLocalBattleSidecar').orNull == 'true') {
+            externalNativeBuild { ndkBuild { arguments 'BYBUS_LOCAL_BATTLE_SIDECAR=1' } }
+        }
+        if (providers.gradleProperty('bybusLocalBattleBundleTrace').orNull == 'true') {
+            externalNativeBuild { ndkBuild { arguments 'BYBUS_LOCAL_BATTLE_BUNDLE_TRACE=1' } }
+        }
+        if (providers.gradleProperty('bybusLocalVoiceTrace').orNull == 'true') {
+            externalNativeBuild { ndkBuild { arguments 'BYBUS_LOCAL_VOICE_TRACE=1' } }
+        }
+        if (providers.gradleProperty('bybusLocalMusicSceneTrace').orNull == 'true') {
+            externalNativeBuild { ndkBuild { arguments 'BYBUS_LOCAL_MUSIC_SCENE_TRACE=1' } }
+        }
+        // Match the host defaults on the local 1.2 line; the menu and native
+        // implementation must be enabled together, even without CLI overrides.
+        if (providers.gradleProperty('bybusLocalTitleMusic').map { it == 'true' }.getOrElse(true)) {
+            externalNativeBuild { ndkBuild { arguments 'BYBUS_LOCAL_TITLE_MUSIC=1' } }
+        }
+        if (providers.gradleProperty('bybusLocalLobbyMusic').map { it == 'true' }.getOrElse(true)) {
+            externalNativeBuild { ndkBuild { arguments 'BYBUS_LOCAL_LOBBY_MUSIC=1' } }
+        }
+        if (providers.gradleProperty('bybusLocalBundleTrace').orNull == 'true') {
+            externalNativeBuild {
+                ndkBuild { arguments 'BYBUS_LOCAL_BUNDLE_TRACE=1' }
+            }
+        }
+        if (providers.gradleProperty('bybusLocalCacheOverlay').orNull == 'true') {
+            externalNativeBuild {
+                ndkBuild { arguments 'BYBUS_LOCAL_CACHE_OVERLAY=1' }
+            }
+        }
         ndk {
             abiFilters 'arm64-v8a'
         }

@@ -1,3 +1,4 @@
+#include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusModFonts.h"
 #include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusFontMaterials.h"
 #include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusFontProof.h"
 #include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusFontScale.h"
@@ -245,6 +246,7 @@ void prepare_skill_description_layout(void *) {}
 void prepare_card_title_soft_wrap(void *, void *) {}
 thread_local std::string g_ui_text_key;
 void *translate_mirror_confirm_caption(void *, void *source, const std::string &) { return source; }
+void *localized_face_for(void *) {return limbus_mod_fonts::faces.for_role(false,g_tmp_font_asset);}
 #include "runtime-prepare-text-under-test.inc"
 #include "runtime-font-refresh-under-test.inc"
 

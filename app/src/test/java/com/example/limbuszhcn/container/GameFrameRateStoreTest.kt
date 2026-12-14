@@ -42,4 +42,25 @@ class GameFrameRateStoreTest {
         resolution.write(GameResolution(100, 0))
         assertEquals(120, frameRate.read())
     }
+    @Test fun oldPreferenceIsKeptUntilAnExplicitSelection() {
+        val root = temporary.root.toPath()
+        val store = GameFrameRateStore(root)
+        assertEquals(90, store.read(90))
+        assertEquals(0, store.read(999))
+        store.write(0)
+        assertEquals(0, GameFrameRateStore(root).read(90))
+    }
+
+    @Test fun ratesRoundTripAndBadValuesNeverReplaceTheSelection() {
+        val root = temporary.root.toPath()
+        val store = GameFrameRateStore(root)
+        GameFrameRateStore.choices.forEach {
+            store.write(it)
+            assertEquals(it, GameFrameRateStore(root).read())
+        }
+        assertTrue(runCatching { store.write(144) }.isFailure)
+        assertEquals(120, store.read())
+        Files.write(root.resolve("game-display/frame-limit"), "90junk".toByteArray())
+        assertEquals(0, store.read(60))
+    }
 }

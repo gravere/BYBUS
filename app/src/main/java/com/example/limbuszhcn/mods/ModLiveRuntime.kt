@@ -1,0 +1,290 @@
+package com.example.limbuszhcn.mods
+
+import android.content.Context
+import android.os.SystemClock
+import com.example.limbuszhcn.container.AndroidContainerRuntimeFactory
+import org.json.JSONObject
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/** The game only follows atomic pointers to complete, verified, private generations. */
+internal data class ModLivePointer(
+    val generation: String?, val valid: Boolean = true, val revision: String = "",
+) {
+    val key: String get() = if (valid) generation ?: "off" else "invalid"
+    companion object {
+        private val id = Regex("[a-f0-9]{64}")
+        private val revisionPattern = Regex("[a-f0-9]{32}")
+        fun stamp(pointer: JSONObject): JSONObject =
+            pointer.put("revision", java.util.UUID.randomUUID().toString().replace("-", ""))
+
+        fun read(root: Path): ModLivePointer = try {
+            val path = root.resolve("active.json")
+            if (!Files.exists(path, NOFOLLOW_LINKS)) ModLivePointer(null)
+            else {
+                require(Files.isRegularFile(path, NOFOLLOW_LINKS) && Files.size(path) in 1..4096)
+                val pointer = ModStore.readObject(path)
+                require(pointer.optInt("schema") == 1 && pointer.opt("enabled") is Boolean)
+                val active = if (pointer.getBoolean("enabled")) pointer.getString("generation") else null
+                require(active == null || id.matches(active))
+                val revision = if (pointer.has("revision")) pointer.getString("revision") else ""
+                require(!pointer.has("revision") || revisionPattern.matches(revision))
+                ModLivePointer(active, revision = revision)
+            }
+        } catch (_: Exception) { ModLivePointer(null, false) }
+    }
+}
+
+/** One reader per guest. An in-flight read keeps its generation, even during a switch. */
+internal class ModLiveGeneration(
+    private val root: Path,
+    private val load: (Path) -> ModRuntime = ModRuntime::openGeneration,
+) {
+    data class Selection(val key: String, val runtime: ModRuntime?, val accepted: Boolean, val epoch: Long = 0, val revision: String = "") {
+        val portraitReceiptToken: String get() = "$key:$epoch"
+    }
+    @Volatile var selection = Selection("off", null, true)
+        private set
+    private var rejected: ModLivePointer? = null
+
+    @Synchronized fun refresh(): Selection {
+        val wanted = ModLivePointer.read(root)
+        val key = wanted.key
+        val sameContent = wanted.valid && key == selection.key && selection.accepted
+        if (sameContent && wanted.revision == selection.revision) {
+            rejected = null
+            return selection
+        }
+        if (wanted == rejected) return selection
+        val candidate = if (!wanted.valid) null else if (sameContent) selection
+        else if (wanted.generation == null)
+            Selection("off", null, true)
+        else runCatching {
+            Selection(key, load(root.resolve("generations").resolve(wanted.generation)), true)
+        }.getOrNull()
+        // Large bundles may take time to validate. Never publish an older
+        // snapshot after a newer selection was requested during validation.
+        if (ModLivePointer.read(root) != wanted) return selection
+        if (candidate != null) {
+            selection = candidate.copy(epoch = selection.epoch + 1, revision = wanted.revision)
+            rejected = null
+        } else {
+            rejected = wanted
+            selection = Selection(key, null, false, selection.epoch + 1, wanted.revision)
+        }
+        return selection
+    }
+}
+
+/** Draws from older frames cannot acknowledge a newer or re-selected generation. */
+internal class ModPortraitReceipt {
+    private data class Snapshot(val token: String, val status: String)
+    @Volatile private var last: Snapshot? = null
+
+    fun record(wire: String, currentToken: String) {
+        if (wire.length > 270) return
+        val token = wire.substringBefore('|')
+        if (token != currentToken) return
+        val status = wire.substringAfter('|', "")
+        if (status in states || status.startsWith("diag:") && status.length <= 180)
+            last = Snapshot(token, status)
+    }
+
+    fun statusFor(token: String): String = last?.takeIf { it.token == token }?.status.orEmpty()
+
+    companion object {
+        private val states = setOf("waiting", "binding", "applied", "restored", "unsupported",
+            "decode", "busy", "detail-applied", "detail-restored", "detail-waiting", "detail-unsupported")
+    }
+}
+
+/** Native reports only named stages against the exact selection it inspected. */
+internal class ModVoiceQaReceipt {
+    private data class Snapshot(val token: String, val status: String)
+    @Volatile private var last: Snapshot? = null
+
+    fun record(wire: String, currentToken: String) {
+        if (wire.length > 140 || wire.substringBefore('|') != currentToken) return
+        val status = wire.substringAfter('|', "")
+        if (status in states) last = Snapshot(currentToken, status)
+    }
+    fun statusFor(token: String): String = last?.takeIf { it.token == token }?.status.orEmpty()
+
+    companion object {
+        private val states = setOf("unselected", "binding", "bind-signature", "bind-span",
+            "bind-branch", "bind-failed", "bind-pinvoke-span", "bind-pinvoke-branch",
+            "awaiting-pinvoke", "pinvoke-observed-stock", "armed-pinvoke", "wrong-thread", "not-ready", "not-focused",
+            "core-unavailable", "sample-open", "armed", "non-one-shot", "bus-group",
+            "mixer-await-stock", "mixer-parent", "mixer-enumerate", "mixer-ambiguous",
+            "mixer-bank-list", "mixer-bank-count", "mixer-bank-entry", "mixer-bus-count", "mixer-bus-list",
+            "mixer-no-bus", "mixer-ancestor-neutral", "mixer-ancestor-nonneutral", "mixer-ancestor-controls-unproven", "mixer-lock", "mixer-ready", "mixer-unavailable", "mixer-changed",
+            "event-state", "event-volume", "play-stage", "mute-failed", "original-failed",
+            "unpause-failed", "committed", "interrupted", "restored")
+    }
+}
+
+internal fun isCurrentModReceipt(receipt: JSONObject?, pointer: ModLivePointer, now: Long): Boolean =
+    receipt?.optInt("schema") == 2 && receipt.optInt("pid") > 0 &&
+        now - receipt.optLong("elapsed") in 0L..9_000L && receipt.optString("key") == pointer.key &&
+        receipt.optString("revision") == pointer.revision
+
+internal class ModLiveGuest(private val root: Path, private val pid: Int) {
+    private val loader = ModLiveGeneration(root)
+    private val battleQa = com.example.limbuszhcn.BuildConfig.LOCAL_COMPLETE_BUNDLE_QA
+    private val startup = loader.refresh().runtime
+    private val battle = BattleBundleLaunchPin(startup, battleQa)
+    private val voice = VoiceBankLaunchPin(startup)
+    fun resolveVoiceBank(path:String):String? = voice.read(path)
+    private val scenes = SceneBundleLaunchPin(startup)
+    fun resolveCacheRead(path:String):String? {
+        val current = loader.selection.runtime
+        return scenes.read(path, current) { battle.cacheRead(path, current) }
+    }
+    val current: ModRuntime? get() = loader.selection.runtime
+    fun resolveBundle(path: String): String? = scenes.managedRead(path, current)
+    private fun allowPortraitSource(path: String, active: ModRuntime?): Boolean =
+        !scenes.protects(path.replace('\\','/'), active)
+
+    private fun portraitTargets(active: ModRuntime?): String? =
+        active?.portraitTargetShapes { allowPortraitSource(it, active) }
+
+    val portraitKey: String? get() = loader.selection.let {
+        if (!portraitTargets(it.runtime).isNullOrEmpty()) it.key else null
+    }
+    fun portraitTargets(): String? = portraitTargets(current)
+    fun portrait(name: String, width: Int, height: Int, raw: Boolean): String? {
+        val active = current
+        return active?.portrait(name, width, height, raw) { allowPortraitSource(it, active) }
+    }
+    private val portraitReceipt = ModPortraitReceipt()
+    private var sentPortraitReport = ""
+    private val voiceReceipt = ModVoiceQaReceipt()
+    private var sentVoiceReport = ""
+    private var sentSidecarReport = ""
+    private val sidecarReceipt = ModBattleSidecarReceipt()
+    fun battleSidecarSelection(): String = loader.selection.let {
+        it.portraitReceiptToken + "|" + it.runtime?.battleSidecarQa().orEmpty()
+    }
+    fun reportBattleSidecarQa(wire: String) = sidecarReceipt.record(wire, portraitReceiptToken())
+    fun voiceQaSelection(): String = loader.selection.let { state ->
+        state.portraitReceiptToken + "|" + state.runtime?.voiceSampleQa().orEmpty()
+    }
+    fun reportVoiceQa(wire: String) = voiceReceipt.record(wire, portraitReceiptToken())
+    fun detailPortrait(): String? = current?.detailPortrait()
+    fun portraitReceiptToken(): String = loader.selection.portraitReceiptToken
+    fun reportPortrait(wire: String) = portraitReceipt.record(wire, portraitReceiptToken())
+    private var reported: ModLiveGeneration.Selection? = null
+    private var lastReceipt = 0L
+
+    private fun tick() {
+        val state = loader.refresh()
+        val now = SystemClock.elapsedRealtime()
+        val report = portraitReceipt.statusFor(state.portraitReceiptToken)
+        val voiceQa = if (LocalModQaFlags.voice)
+            voiceReceipt.statusFor(state.portraitReceiptToken) else ""
+        val sidecar = if (LocalModQaFlags.battleSidecar)
+            sidecarReceipt.statusFor(state.portraitReceiptToken) else ""
+        if (reported != state || report!=sentPortraitReport || voiceQa!=sentVoiceReport ||
+            sidecar!=sentSidecarReport || now - lastReceipt >= 4_000L) {
+            ModStore.writeJson(root.resolve(RECEIPT), JSONObject().put("schema", 2)
+                .put("pid", pid).put("key", state.key).put("revision", state.revision)
+                .put("accepted", state.accepted).put("portrait",report)
+                .apply { if (LocalModQaFlags.voice) {
+                    put("voiceQaSelected", state.runtime?.voiceSampleQa() != null)
+                    put("voiceQa", voiceQa)
+                } }
+                .apply { if (LocalModQaFlags.battleSidecar) {
+                    put("sidecarSelected", state.runtime?.battleSidecarQa() != null)
+                    put("sidecarQa", sidecar)
+                } }
+                .put("battleRestartRequired", battle.needsRestart(state.runtime))
+                .put("sceneRestartRequired", scenes.needsRestart(state.runtime))
+                .put("voiceRestartRequired", voice.needsRestart(state.runtime)).put("elapsed", now))
+            sentPortraitReport=report
+            sentVoiceReport=voiceQa
+            sentSidecarReport=sidecar
+            if (reported != state)
+                android.util.Log.i("BybusMods", "runtime_generation=${state.key.take(12)} accepted=${state.accepted} pid=$pid")
+            reported = state
+            lastReceipt = now
+        }
+    }
+
+    fun start() {
+        runCatching { tick() }
+        Executors.newSingleThreadScheduledExecutor { fn ->
+            Thread(fn, "BYBUS-Mod-Reload").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+        }.scheduleWithFixedDelay({ runCatching { tick() } }, 900L, 900L, TimeUnit.MILLISECONDS)
+    }
+    companion object { const val RECEIPT = "live-receipt.json" }
+}
+
+internal data class ModLiveState(val syncing: Boolean, val message: String)
+
+/** The launcher and overlay publish through the same transactional compiler. */
+internal class ModLiveControls(context: Context) {
+    private val app = context.applicationContext
+    private val store = ModStore(app.filesDir.toPath().resolve("mods"))
+    private val runtime by lazy { AndroidContainerRuntimeFactory.create(app,app.filesDir.toPath().resolve("container-workspace")) }
+    fun list(): List<ModStore.Package> = store.list()
+    fun setEnabled(id: String, enabled: Boolean): ModActivation.Result {
+        if(store.list().any { it.id==id && it.font!=null }) {
+            store.select(id,enabled)
+            return ModActivation.Result(0,0,emptyList(),null)
+        }
+        var result: ModActivation.Result? = null
+        store.changeSelection({store.select(id,enabled)}) {
+            val version = runtime.status().importedVersionCode
+            val selected = store.list().filter { it.enabled && it.font==null }
+            val needsResources = selected.any { item -> item.assets.any { it.kind != ModStore.Kind.TEXT && it.kind != ModStore.Kind.WAVE && it.kind != ModStore.Kind.PLUGIN } }
+            if (needsResources && (version ?: 0) <= 0)
+                throw ModActivation.Blocked(ModActivation.Category.MISSING_GAME_RESOURCE, "请先导入当前游戏资源")
+            result = ModActivation(store).prepare(
+                if (needsResources) runtime.storage().resourceMigrationRoots() else emptyMap(), version.toString())
+        }
+        return checkNotNull(result)
+    }
+    fun runtimeState(): ModLiveState {
+        if (!runtime.hasRunningGame()) return ModLiveState(false,"游戏未运行，启动后会读取当前选择")
+        val pointer = ModLivePointer.read(store.root)
+        val key = pointer.key
+        val receipt = runCatching { ModStore.readObject(store.root.resolve(ModLiveGuest.RECEIPT)) }.getOrNull()
+        if (!isCurrentModReceipt(receipt, pointer, SystemClock.elapsedRealtime())) return ModLiveState(true,"等待游戏同步…")
+        if (!receipt!!.optBoolean("accepted")) return ModLiveState(false,"新资源校验失败，游戏使用原版资源")
+        val restart = listOfNotNull(
+            "战斗资源".takeIf { receipt.optBoolean("battleRestartRequired") },
+            "语音资源".takeIf { receipt.optBoolean("voiceRestartRequired") },
+            "动画或整包资源".takeIf { receipt.optBoolean("sceneRestartRequired") },
+        )
+        if (restart.isNotEmpty())
+            return ModLiveState(false,restart.joinToString("、")+"已记录；需重启游戏后检查是否生效，当前进程保留原选择")
+        if (LocalModQaFlags.voice && receipt.optBoolean("voiceQaSelected")) {
+            val voiceQa = receipt.optString("voiceQa").ifEmpty { "no-native-poll" }
+            return ModLiveState(false, "游戏已同步；语音只读诊断：$voiceQa")
+        }
+        if (LocalModQaFlags.battleSidecar && receipt.optBoolean("sidecarSelected")) {
+            val sidecar = receipt.optString("sidecarQa").ifEmpty { "no-native-poll" }
+            return ModLiveState(false, "游戏已同步；隔离包诊断：$sidecar")
+        }
+        val info=receipt.optString("portrait")
+        if(key!="off"&&info.startsWith("diag:"))return ModLiveState(false,"立绘诊断："+info.removePrefix("diag:"))
+        val description=when(info) {
+            // The receipt is a component readback, not confirmation of pixels
+            // drawn by the current view (notably the animated detail portrait).
+            "applied" -> if(key!="off") "游戏已同步；已提交立绘替换，部分详情页可能仍显示原图" else "游戏已同步关闭"
+            "restored" -> if(key=="off") "游戏已同步关闭；已提交还原" else "游戏已同步；等待新立绘"
+            "waiting" -> if(key!="off") "游戏已同步；等待对应立绘显示" else "游戏已同步关闭"
+            "unsupported","decode" -> if(key!="off") "游戏已同步；当前画面未能热刷新，后续读取仍会生效" else "游戏已同步关闭"
+            "detail-applied" -> if(key!="off") "详情页换皮已应用" else "正在恢复原图"
+            "detail-restored" -> "详情页已恢复原图"
+            "detail-waiting" -> "已选用，等待对应人格详情页"
+            "detail-unsupported" -> "当前详情页不满足热切换条件"
+            "busy" -> "游戏已同步；离开战斗后再刷新立绘"
+            else -> if(key=="off") "游戏已同步关闭；已加载内容不会强制卸载" else "游戏已同步；从下次读取资源起生效"
+        }
+        return ModLiveState(false,description)
+    }
+}

@@ -56,6 +56,7 @@ internal fun LauncherDetails(page: String, state: LauncherUiState,
                     DetailActionDivider()
                     SheetAction(Glyph.Import, "数据迁移", navigation = true, onClick = onMigration)
                 }
+                if (BuildConfig.MODS_AVAILABLE) com.example.limbuszhcn.mods.ModsEntry()
                 DetailActionSection("应用与维护") {
                     SheetAction(Glyph.Image, "桌面图标", navigation = true, onClick = onDesktopIcon)
                     DetailActionDivider()

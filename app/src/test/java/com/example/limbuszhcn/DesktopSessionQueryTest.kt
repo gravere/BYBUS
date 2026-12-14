@@ -4,6 +4,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
@@ -15,6 +16,15 @@ class DesktopSessionQueryTest {
         DesktopSessionQuery().use { query ->
             assertTrue(query.run { allowed -> allowed() }.getOrThrow())
             assertFalse(query.run { false }.getOrThrow())
+        }
+    }
+
+    @Test fun immediatelyResubmittingFromTheResultHandlerIsNotAStuckBinder() = runBlocking(Dispatchers.Unconfined) {
+        DesktopSessionQuery().use { query ->
+            repeat(128) { index ->
+                val expected = index % 2 == 0
+                assertEquals(expected, query.run { allowed -> allowed() && expected }.getOrThrow())
+            }
         }
     }
 

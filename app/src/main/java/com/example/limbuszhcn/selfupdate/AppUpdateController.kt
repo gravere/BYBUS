@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import com.example.limbuszhcn.R
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -12,6 +13,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicLong
 
+internal object AppUpdateChannel {
+    fun usesPublicReleases(versionName: String): Boolean = !versionName.trim().endsWith("-local", ignoreCase = true)
+}
+
 internal data class AppUpdateState(val installedCode: Long, val busy: Boolean = false,
     val checked: Boolean = false, val release: AppRelease? = null, val progress: Int? = null,
     val ready: Boolean = false, val message: String = "检查 BYBUS 的新版本", val error: String? = null,
@@ -19,10 +24,12 @@ internal data class AppUpdateState(val installedCode: Long, val busy: Boolean = 
     val knownVersionCode: Long = 0, val downloadPlanned: Boolean = false, val checking: Boolean = false,
     val checkFailed: Boolean = false, val automaticUpdates: Boolean = false,
     val checkedAtMillis: Long = 0, val networkChecking: Boolean = false, val networkFailed: Boolean = false,
-    val history: List<AppVersionNotes> = emptyList(), val historyFailed: Boolean = false) {
-    val updateAvailable: Boolean get() = maxOf(knownVersionCode, release?.versionCode ?: 0) > installedCode
+    val history: List<AppVersionNotes> = emptyList(), val historyFailed: Boolean = false,
+    val publicChannel: Boolean = true) {
+    val updateAvailable: Boolean get() = publicChannel && maxOf(knownVersionCode, release?.versionCode ?: 0) > installedCode
 
     fun withPublishedVersion(code: Long): AppUpdateState {
+        if (!publicChannel) return this
         if (checkFailed) return copy(error = null, checkFailed = false, retryAtElapsed = null,
             message = if (code > installedCode) "有新版本可用" else "已是最新版本").withPublishedVersion(code)
         if (release?.versionCode == code) return copy(knownVersionCode = code)
@@ -40,6 +47,7 @@ internal data class AppUpdateState(val installedCode: Long, val busy: Boolean = 
 
 /** A separate worker: app update requests never block the game preparation queue. */
 internal class AppUpdateController(private val app: Application) {
+    private val publicChannel = AppUpdateChannel.usesPublicReleases(app.getString(R.string.app_version_name))
     private val repository = AppUpdateRepository(File(app.cacheDir, "app-update"))
     private val installer = AppUpdateInstaller(app)
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "bybus-app-update") }
@@ -71,8 +79,10 @@ internal class AppUpdateController(private val app: Application) {
         private set
     private var readyFile: File? = null
     private var closed = false
-    var state by mutableStateOf(AppUpdateState(AppUpdatePackage.installedCode(app), knownVersionCode = notice.versionCode,
-        automaticUpdates = preferences.getBoolean("automaticUpdates", false)))
+    var state by mutableStateOf(AppUpdateState(AppUpdatePackage.installedCode(app),
+        knownVersionCode = if (publicChannel) notice.versionCode else 0,
+        automaticUpdates = publicChannel && preferences.getBoolean("automaticUpdates", false),
+        publicChannel = publicChannel))
         private set
     var installRequest by mutableStateOf<File?>(null)
         private set
@@ -82,16 +92,17 @@ internal class AppUpdateController(private val app: Application) {
             if (preferences.getInt("retrySchema", 0) != 3)
                 remove("retrySchema").remove("rateRecordedAt").remove("rateRetryAt")
         }.apply()
-        worker.submit { installer.observe() }
+        if (publicChannel) worker.submit { installer.observe() }
     }
 
     fun homeFrameCommitted() {
-        if (!closed) worker.submit { installer.observe(homeFrame = true) }
+        if (publicChannel && !closed) worker.submit { installer.observe(homeFrame = true) }
     }
 
     fun installerIntent(file: File): android.content.Intent = installer.intent(file)
 
     fun onAppOpened() {
+        if (!publicChannel) return
         noticeSession.opened()
         automaticNoticeVerified = false
         automaticPolicy.opened()
@@ -103,6 +114,7 @@ internal class AppUpdateController(private val app: Application) {
     }
 
     fun setAutomaticUpdates(enabled: Boolean) {
+        if (!publicChannel) return
         preferences.edit().putBoolean("automaticUpdates", enabled).apply()
         state = state.copy(automaticUpdates = enabled)
         automaticPolicy.opened()
@@ -117,6 +129,7 @@ internal class AppUpdateController(private val app: Application) {
     }
 
     fun updateAutomaticContext(eligible: Boolean) {
+        if (!publicChannel) return
         automaticEligible = eligible
         if (!eligible) deferAutomaticUpdate() else maybeAutomaticUpdate()
     }
@@ -148,11 +161,12 @@ internal class AppUpdateController(private val app: Application) {
         }
     }
 
-    fun nextNoticeDelay(): Long = maxOf(noticeSession.nextDelay(notice, System.currentTimeMillis()),
+    fun nextNoticeDelay(): Long = if (!publicChannel) 86_400_000L else maxOf(noticeSession.nextDelay(notice, System.currentTimeMillis()),
         checkPolicy.retryAtElapsed?.let { it - SystemClock.elapsedRealtime() } ?: 0,
         if (state.busy || checkingNotice || installRequest != null) 60_000L else 0)
 
     fun checkForNotice() {
+        if (!publicChannel) return
         if (closed || checkingNotice || state.busy || installRequest != null ||
             !noticeSession.shouldCheck(notice, System.currentTimeMillis())) return
         if (checkPolicy.beforeCheck(force = true) == UpdateCheckDecision.Wait) return
@@ -200,6 +214,7 @@ internal class AppUpdateController(private val app: Application) {
     fun check(force: Boolean = false) = startCheck(force, automatic = false)
 
     private fun startCheck(force: Boolean, automatic: Boolean) {
+        if (!publicChannel) return
         if (closed || state.busy) return
         when (checkPolicy.beforeCheck(force)) {
             UpdateCheckDecision.Cached -> if (state.release != null) return
@@ -248,6 +263,7 @@ internal class AppUpdateController(private val app: Application) {
     fun download() = startDownload(automatic = false)
 
     private fun startDownload(automatic: Boolean) {
+        if (!publicChannel) return
         val release = state.release ?: return
         if (closed || state.busy || !release.newerThan(state.installedCode)) return
         if (checkPolicy.beforeCheck(force = true) == UpdateCheckDecision.Wait) { showServerWait(); return }
@@ -285,6 +301,7 @@ internal class AppUpdateController(private val app: Application) {
     }
 
     fun install() {
+        if (!publicChannel) return
         val file = readyFile ?: return
         val release = state.release ?: return
         if (closed || state.busy) return
@@ -304,6 +321,7 @@ internal class AppUpdateController(private val app: Application) {
 
     fun installationOpened() { installRequest = null }
     fun resumeInstallation() {
+        if (!publicChannel) return
         val installed = installer.onHostResumed() ?: return
         val target = state.release?.versionCode
         if (target != null && installed >= target) {

@@ -133,3 +133,19 @@ reported instead of claiming full format equivalence.
 - Bundled theme and E.G.O gift catalogues retain source URLs in their metadata.
 - Community formations and artwork are loaded on demand. Game names and artwork
   remain the property of their original rights holders.
+
+## Local Mod resource adapters (1.2 development)
+
+- Unity serialization format reference: [K0lb3/UnityPy](https://github.com/K0lb3/UnityPy),
+  revision `21a3b6e90986db3ffa5e9c3a5f41f0669b9dc75f`; MIT notice:
+  [UnityPy-MIT.txt](docs/licenses/UnityPy-MIT.txt).
+- Resource-conversion and type-tree traversal reference:
+  [Vastrilliant/ZSingularity](https://github.com/Vastrilliant/ZSingularity),
+  revision `810ead01bdbdf20ecfa2c0181dba7f9e75651ef6`, GPL-3.0.
+  BYBUS implements the Android path; it does not embed the iOS application or Metal shaders.
+- Crunch decoder: Richard Geldreich, Jr. and Binomial LLC, Copyright 2010–2016.
+  The three source headers under `Foundation/crunch` are taken unchanged from the
+  ZSingularity revision above. The Zlib license is retained in their source headers.
+- `.carra` / `.carra2` interface reference: [LEAGUE-OF-NINE/LimbusModLoader](https://github.com/LEAGUE-OF-NINE/LimbusModLoader),
+  revision `eaae28f8065a8e8e7329bb5792f44ff4933ea40f`, GPL-3.0.
+  No third-party character artwork or game resource bundles are redistributed.

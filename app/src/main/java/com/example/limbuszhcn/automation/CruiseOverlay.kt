@@ -31,7 +31,7 @@ internal class CruiseOverlay(private val context:Context) {
         val expected=if(active)task?.optString("id")else null
         runCatching{CruiseService.switchSmart(context,expected,smartMode()==null)}
             .onSuccess{
-                details=false;resolutionMenu=false;tasksMenu=false
+                details=false;resolutionMenu=false;tasksMenu=false;modsMenu=false
                 (CruiseService.snapshot(context)?:task)?.let{update(it)}
             }
             .onFailure{Toast.makeText(context,it.message?:"战斗状态已改变",Toast.LENGTH_SHORT).show()}
@@ -44,6 +44,7 @@ internal class CruiseOverlay(private val context:Context) {
     private var details=false
     private var resolutionMenu=false
     private var tasksMenu=false
+    private var modsMenu=false
     private var tasksView:CruiseOverlayTasks?=null
     private var detailList:LinearLayout?=null
     private var detailKey=""
@@ -62,7 +63,7 @@ internal class CruiseOverlay(private val context:Context) {
         val edge=prefs.getString("overlay_dock","auto")?:"auto"
         val horizontal=CruiseOverlayPlacement.horizontal(edge,screenW,screenH)
         val active=CruiseRecovery.unfinished(state)
-        val key="$screenW/$screenH/$collapsed/$edge/$details/$active/$resolutionMenu/$tasksMenu/${smartMode()}"
+        val key="$screenW/$screenH/$collapsed/$edge/$details/$active/$resolutionMenu/$tasksMenu/$modsMenu/${smartMode()}"
         if(root==null||layoutKey!=key) {layoutKey=key;create(collapsed,horizontal)}
         setVisible(true)
         val headline=if(collapsed) "巡航" else if(!active)"巡航待命" else if(state.optString("status")=="paused")"巡航已暂停"
@@ -129,7 +130,7 @@ internal class CruiseOverlay(private val context:Context) {
         info.setOnClickListener {
             savePosition()
             details=if(collapsed)!CruiseRecovery.unfinished(task) else !details
-            if(!details){resolutionMenu=false;tasksMenu=false}
+            if(!details){resolutionMenu=false;tasksMenu=false;modsMenu=false}
             prefs.edit().putBoolean("overlay_collapsed",false).apply()
             task?.let{update(it)}
         }
@@ -172,11 +173,14 @@ internal class CruiseOverlay(private val context:Context) {
                     toggleHelm()
                 }
             },LinearLayout.LayoutParams(dp(48),dp(40)))
-            actions.addView(button(CruiseOverlayPlacement.arrow(prefs.getString("overlay_dock","auto")?:"auto",false),"收起巡航状态条"){savePosition();details=false;resolutionMenu=false;tasksMenu=false;prefs.edit().putBoolean("overlay_collapsed",true).apply();task?.let{update(it)}})
+            actions.addView(button(CruiseOverlayPlacement.arrow(prefs.getString("overlay_dock","auto")?:"auto",false),"收起巡航状态条"){savePosition();details=false;resolutionMenu=false;tasksMenu=false;modsMenu=false;prefs.edit().putBoolean("overlay_collapsed",true).apply();task?.let{update(it)}})
             bar.addView(actions)
         }
         detailList=null;detailKey="";tasksView=null
-        if(details&&!collapsed) {
+        if(details&&!collapsed&&modsMenu) {
+            box.addView(CruiseOverlayMods(context,{modsMenu=false;task?.let{update(it)}}),
+                LinearLayout.LayoutParams(-1,minOf(dp(500),(screenH-dp(110)).coerceAtLeast(dp(100)))))
+        } else if(details&&!collapsed) {
             val list=LinearLayout(context).apply {orientation=LinearLayout.VERTICAL;setPadding(dp(4),dp(8),dp(4),dp(4))}
             val content=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;addView(list)}
             val scroll=ScrollView(context).apply {isFillViewport=false;addView(content);isVerticalScrollBarEnabled=false}
@@ -207,7 +211,7 @@ internal class CruiseOverlay(private val context:Context) {
                     }
                 }
                 val rateStore=com.example.limbuszhcn.container.GameFrameRateStore(context.filesDir.toPath())
-                val rate=rateStore.read()
+                val rate=com.example.limbuszhcn.container.GameFrameRateStore.read(context)
                 com.example.limbuszhcn.container.GameFrameRateStore.choices.forEach { fps ->
                     menu("${if(rate==fps)"✓  " else ""}${if(fps==0)"帧率 · 跟随游戏" else "帧率 · $fps FPS"}") {
                         runCatching{rateStore.write(fps)}.onSuccess{layoutKey="";task?.let{update(it)}}
@@ -218,9 +222,10 @@ internal class CruiseOverlay(private val context:Context) {
             } else {
                 menu(if(smartMode()!=null)"关闭战斗领航" else "开启战斗领航") {toggleHelm()}
                 menu("任务设置") {tasksMenu=true;task?.let{update(it)}}
+                menu("游戏 Mod") {modsMenu=true;task?.let{update(it)}}
                 menu("游戏画面") {resolutionMenu=true;task?.let{update(it)}}
                 menu("关闭悬浮窗") {
-                    savePosition();details=false;tasksMenu=false;resolutionMenu=false
+                    savePosition();details=false;tasksMenu=false;resolutionMenu=false;modsMenu=false
                     prefs.edit().putBoolean("overlay_enabled",false).apply();close()
                     (context as? CruiseService)?.onOverlayHiddenByUser()
                 }

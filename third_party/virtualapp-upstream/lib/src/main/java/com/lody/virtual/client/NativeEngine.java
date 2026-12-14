@@ -307,16 +307,24 @@ public class NativeEngine {
             if (limbusAutomationEnabled) com.lody.virtual.client.automation.LimbusAutomationGuest.configure(automationPath);
             refreshLimbusFrameLimit();
             nativeConfigureLimbusTranslationRuntime(activeIndexPointer, VirtualCore.getConfig().prepareLimbusTranslationResources());
+            nativeConfigureLimbusMods(VirtualCore.getConfig().hasLimbusModResources());
         } catch (Throwable e) {
             VLog.e(TAG, VLog.getStackTraceString(e));
         }
     }
 
-    /** Queue only; the Unity player loop owns the actual target. */
+    /** Queue a request only; Unity's player-loop owns the actual setting. */
     public static void refreshLimbusFrameLimit() {
         if (!"com.ProjectMoon.LimbusCompany".equals(VClient.get().getCurrentPackage())) return;
         try { nativeRequestLimbusFrameLimit(VirtualCore.getConfig().getLimbusGameFrameLimit()); }
         catch (Throwable e) { VLog.e(TAG, "Frame limit unavailable: " + e.getClass().getSimpleName()); }
+    }
+
+    @Keep
+    public static String resolveLimbusModResource(String path, String kind) {
+        if (!"com.ProjectMoon.LimbusCompany".equals(VClient.get().getCurrentPackage())) return null;
+        try { return VirtualCore.getConfig().resolveLimbusModResource(path, kind); }
+        catch (Throwable error) { VLog.e(TAG, "Mod resource rejected: " + error.getClass().getSimpleName()); return null; }
     }
 
     @Keep
@@ -331,6 +339,10 @@ public class NativeEngine {
 
     public static boolean isFreshLimbusSkillMerge(String scope, String merged, String released, String field) {
         return VirtualCore.getConfig().isFreshLimbusSkillMerge(scope, merged, released, field);
+    }
+
+    public static boolean isFreshLimbusSkillMerge(String scope, String merged, String released) {
+        return VirtualCore.getConfig().isFreshLimbusSkillMerge(scope, merged, released);
     }
 
     @Keep
@@ -647,7 +659,9 @@ public class NativeEngine {
     private static native void nativeConfigureLimbusTranslationRuntime(String activeIndexPointer, boolean liveResources);
 
     private static native void nativeConfigureLimbusAutomation(boolean enabled);
+    private static native void nativeConfigureLimbusMods(boolean resources);
     private static native void nativeRequestLimbusFrameLimit(int limit);
+    public static native byte[] unpackLimbusCrunch(byte[] data, int width, int height, int levels, boolean dxt5);
 
     @Keep
     public static native String nativeReadLimbusAutomation(int leaseMillis, int targetId);

@@ -39,9 +39,16 @@ internal fun AppUpdatesPane(state: AppUpdateState, onCheck: () -> Unit, onOpenPa
                 Text("当前 ${androidx.compose.ui.res.stringResource(R.string.app_version_name)}",
                     color = C.Muted, style = MaterialTheme.typography.bodySmall)
             }
-            ActionIconButton(Glyph.Refresh, "检查应用更新", onCheck,
-                enabled = !state.busy && retryRemaining == 0L, busy = state.busy && state.checking)
-            ActionIconButton(Glyph.External, "GitHub 发行页面", onOpenPage)
+            if (state.publicChannel) {
+                ActionIconButton(Glyph.Refresh, "检查应用更新", onCheck,
+                    enabled = !state.busy && retryRemaining == 0L, busy = state.busy && state.checking)
+                ActionIconButton(Glyph.External, "GitHub 发行页面", onOpenPage)
+            }
+        }
+        if (!state.publicChannel) {
+            Text("本地开发版不接收公开稳定版更新。", color = C.Muted,
+                style = MaterialTheme.typography.bodyMedium)
+            return@Column
         }
         NetworkCheckStatus(state.networkChecking, state.networkFailed, state.checkedAtMillis, state.release != null)
         Surface(color = C.AccentSoft.copy(alpha = .45f), shape = RoundedCornerShape(20.dp)) {

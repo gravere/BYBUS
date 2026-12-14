@@ -148,6 +148,18 @@ class VirtualAppContainerRuntime(
         measureStartup("font_validation") { com.lody.virtual.helper.compat.LimbusTranslationAssets.prepare(context) }
         // A cold launch can reuse the APK import while its extracted libraries are missing or stale.
         bridge.stopExistingGameProcess(LocalContainerRuntime.GAME_PACKAGE)
+        if (com.example.limbuszhcn.BuildConfig.MODS_AVAILABLE) measureStartup("mod_activation") {
+            val store=com.example.limbuszhcn.mods.ModStore(context.filesDir.toPath().resolve("mods"))
+            val fontDir=context.filesDir.toPath().resolve("translation-cache/runtime-font")
+            if(!runCatching { com.example.limbuszhcn.mods.GameFonts.prepare(store,fontDir) }.getOrDefault(false))
+                Log.w(TAG,"Could not stage all selected fonts. Missing roles use the bundled font.")
+            val mods=com.example.limbuszhcn.mods.ModActivation(store)
+            if (mods.prepareForLaunch(bridge.resourceMigrationRoots(LocalContainerRuntime.GAME_PACKAGE), imported.importedVersionCode.toString())) {
+                mods.pruneStoppedGenerations()
+            } else {
+                Log.w(TAG, "Mod validation failed; launching with original game resources")
+            }
+        }
         measureStartup("game_launch_libraries") {
             val apks = installed?.apks?.map { it.path } ?: fallback.importedSplitApkPaths()
             bridge.ensureGameLaunchLibraries(apks)
@@ -159,6 +171,12 @@ class VirtualAppContainerRuntime(
         // Optional team preparation must never prevent ordinary game startup.
         runCatching { com.example.limbuszhcn.automation.CruiseService.prepareTeamsOnLaunch(context) }
             .onFailure { android.util.Log.w("BybusCruise", "Team preparation unavailable: ${it.javaClass.simpleName}") }
+        if (com.example.limbuszhcn.BuildConfig.LOCAL_BUNDLE_WATCH) {
+            runCatching {
+                com.example.limbuszhcn.mods.BundleFileObservation.start(
+                    bridge.resourceMigrationRoots(LocalContainerRuntime.GAME_PACKAGE), context.cacheDir.toPath())
+            }.onFailure { Log.w("BybusBundleWatch", "probe unavailable: ${it.javaClass.simpleName}") }
+        }
         try { measureStartup("activity_handoff") { bridge.launch(LocalContainerRuntime.GAME_PACKAGE) } }
         catch (error: Exception) {
             context.stopService(Intent(context, com.lody.virtual.client.stub.KeepAliveService::class.java))

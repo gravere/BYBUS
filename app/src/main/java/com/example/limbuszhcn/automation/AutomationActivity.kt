@@ -368,7 +368,8 @@ class AutomationActivity : ComponentActivity() {
                         if(on&&!settings.acknowledged)risk=true
                         else {settings.enabled=on;if(!on)CruiseService.end(this@AutomationActivity)}
                     })}
-                    CruiseTabs(if(pager.currentPage==3)2 else minOf(pager.currentPage,1)){scope.launch {pager.animateScrollToPage(if(it==2)3 else it)}}
+                    CruiseTabs(listOf("任务" to CruiseIcon.Plans,"队伍" to CruiseIcon.Crew,"状态" to CruiseIcon.Signal),
+                        if(pager.currentPage==3)2 else minOf(pager.currentPage,1)){scope.launch {pager.animateScrollToPage(if(it==2)3 else it)}}
                     if(task?.has("teamDuplicate")==true&&dismissedDuplicate!=null)FilledTonalButton({dismissedDuplicate=null},Modifier.fillMaxWidth()){Text("处理重复编队")}
                     if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp))
                     error?.let {Text(it,color=C.Error,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(vertical=10.dp))}
@@ -612,7 +613,7 @@ class AutomationActivity : ComponentActivity() {
                     }.onSuccess{preparedExport=it;exportProfile=null;if(it.warnings.isEmpty())exportPicker.launch(it.name)else exportWarnings=true}
                         .onFailure{error=it.message;exportProfile=null}
                 }}
-            }},confirmButton={TextButton({exportProfile=null}){Text("取消")}})}
+            }},confirmButton={TextButton({exportProfile=null},Modifier.bybusTrailingAction()){Text("取消")}})}
         if(exportWarnings)BybusDialog(onDismissRequest={exportWarnings=false;preparedExport=null;exportDraft.clear()},title={Text("导出前请留意")},
             text={Column(verticalArrangement=Arrangement.spacedBy(10.dp)){preparedExport?.warnings?.forEach{Text(it,style=MaterialTheme.typography.bodyMedium)}}},
             confirmButton={TextButton({exportWarnings=false;preparedExport?.let{exportPicker.launch(it.name)}}){Text("继续导出")}},
@@ -718,23 +719,6 @@ class AutomationActivity : ComponentActivity() {
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
             Text(title,style=MaterialTheme.typography.titleMedium)
             subtitle?.let {Text(it,style=MaterialTheme.typography.bodySmall,color=C.Muted)}
-        }
-    }
-}
-@Composable private fun CruiseTabs(selected:Int,onSelect:(Int)->Unit) {
-    val largeText=LocalDensity.current.fontScale>1.5f
-    Surface(color=C.Panel,shape=RoundedCornerShape(20.dp)) {
-        Row(Modifier.fillMaxWidth().padding(5.dp)) {
-            listOf("任务" to CruiseIcon.Plans,"队伍" to CruiseIcon.Crew,"状态" to CruiseIcon.Signal).forEachIndexed {i,(title,icon)->
-                val tint by animateColorAsState(if(i==selected)C.AccentSoft else C.Panel,tween(200),label="巡航分页")
-                Row(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(tint).clickable{onSelect(i)}
-                    .heightIn(min=48.dp).padding(horizontal=6.dp,vertical=10.dp),
-                    horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
-                    if(!largeText){CruiseGlyph(icon,if(i==selected)C.Accent else C.Muted,Modifier.size(19.dp));Spacer(Modifier.width(8.dp))}
-                    Text(title,style=MaterialTheme.typography.labelLarge,
-                        color=if(i==selected)C.Ink else C.Muted,maxLines=1)
-                }
-            }
         }
     }
 }
