@@ -1227,6 +1227,7 @@ void render(Method method) {
     const int64_t now=millis();
     apply_frame_limit(now,mute);
     if(limbus_mods::active()) {
+        hot_portrait::releaseReusedCards(now);
         if(now>=input_until.load())hot_portrait::draw(now);
         skin_visual::poll(now);
 #if defined(BYBUS_LOCAL_MUSIC_SCENE_TRACE)

@@ -4,7 +4,7 @@ namespace hot_portrait {
 struct Rect {float x,y,w,h;};
 struct V2 {float x,y;};
 using Ref=limbus_managed::Ref;
-struct Item {Ref image,original,sprite,texture; bool rawImage,directSprite;Ref owner,overlay;};
+struct Item {Ref image,original,sprite,texture; bool rawImage,directSprite;Ref owner,overlay;bool retired;};
 std::vector<Item> owned;
 std::string generation;
 int64_t next=0;
@@ -115,6 +115,27 @@ void syncIllustration(Item &item,bool release) {
         __android_log_print(ANDROID_LOG_INFO,"BybusMods","portrait animated overlay suspended");
     }
 }
+// Image.overrideSprite survives a change of Image.sprite. In a recycled grid
+// that can paint the previous sinner over the new source until the next scan.
+// Only inspect our existing overrides (at most eight). Never enumerate UI or
+// load images here, even during an input lease. The normal pass owns disposal.
+Method cardSource=nullptr,cardOverride=nullptr,clearOverride=nullptr;
+void releaseReusedCards(int64_t now) {
+    static int64_t check=0;
+    if(owned.empty()||now<check||!cardSource||!cardOverride||!clearOverride)return;
+    check=now+32;
+    for(auto &item:owned) {
+        if(item.rawImage||item.directSprite||item.retired)continue;
+        auto image=item.image->get();
+        if(!image||api.call(cardSource,image)==item.original->get())continue;
+        auto ours=item.sprite->get();
+        if(ours&&api.call(cardOverride,image)==ours) {
+            void *args[]={nullptr};
+            if(!api.perform(clearOverride,image,args)||api.call(cardOverride,image)==ours)continue;
+        }
+        item.retired=true;
+    }
+}
 void draw(int64_t now) {
     if(now<next||!limbus_mods::active())return;
     next=now+1100;
@@ -141,6 +162,9 @@ void draw(int64_t now) {
     const char *raw_type="UnityEngine.UI.RawImage";
     auto raw_get=find(raw_type,"get_texture","","UnityEngine.Texture");
     auto raw_set=find(raw_type,"set_texture","UnityEngine.Texture","System.Void");
+    cardSource=source;
+    cardOverride=over;
+    clearOverride=set;
     const bool direct=!over||!set;
     if(direct){over=source;set=find(image_type,"set_sprite",sprite_type,"System.Void");}
     const auto source_set=find(image_type,"set_sprite",sprite_type,"System.Void");
