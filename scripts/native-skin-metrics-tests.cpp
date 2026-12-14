@@ -6,6 +6,14 @@ static bool near(float a,float b) { return std::abs(a-b)<0.0001f; }
 
 int main() {
     using namespace limbus_skin;
+    assert(directMotion("10203","10203","",true));
+    assert(directMotion("10203","10203","10203",true));
+    assert(!directMotion("10203","10203","11111",true));
+    assert(!directMotion("10203","10203","",false));
+    assert(!directMotion("10203","","",true));
+    assert(!directMotion("10203","10204","",true));
+    assert(!directMotion("","","",true));
+    assert(!directMotion("1234_","1234_","",true));
     Metrics original{}, reduced{};
     for (const float zoom : {.837f, 1.f, 1.229f}) {
         for (const int h : {768, 1536}) {

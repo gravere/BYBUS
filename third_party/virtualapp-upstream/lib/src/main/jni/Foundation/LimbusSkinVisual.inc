@@ -549,11 +549,18 @@ struct View {
     std::vector<std::string> ids;
     int64_t scan=0,check=0;
     std::vector<Lease> leases;
-    std::vector<std::pair<Ref,std::string>> actors;
+    struct Actor {
+        Ref sprite;
+        std::string id;
+        Ref appearance;
+        Actor(Ref component,std::string key,Ref bound={}):
+            sprite(std::move(component)),id(std::move(key)),appearance(std::move(bound)){}
+    };
+    std::vector<Actor> actors;
     std::map<std::string,std::string> frames;
     std::map<std::string,int64_t> retry;
     int64_t noBattleSince=0;
-    std::vector<std::pair<Ref,std::string>> last;
+    std::vector<Actor> last;
     bool reported=false;
     int diagnostic=0;
     std::string owner(const std::string &tag,const std::string &atlas) const {
@@ -567,6 +574,38 @@ struct View {
             result=id;
         }
         return result;
+    }
+    std::string appearanceId(const Ref &appearance) const {
+        auto id=owner(quote(nameOf(appearance)),"");
+        return !id.empty()?id:owner(path(appearance->get()),"");
+    }
+    // Some motion sprites are loose textures. Discover these via the owning
+    // CharacterAppearance, never by matching a generic "idle" sprite or FX node.
+    void collectMotions() {
+        auto klass=api.klass("SD.CharacterAppearance");
+        auto list=klass?objects(klass):ObjectListPtr{};
+        int count=length(list);
+        if(count<=0||count>96)return;
+        int logged=0;
+        for(int i=0;i<count&&actors.size()<48;++i){
+            auto appearance=keep(element(list,i));
+            if(!appearance||!live(appearance->get()))continue;
+            auto body=keep(ref_field(appearance->get(),"sprenderer_charactermotion",renderer));
+            if(body&&std::any_of(actors.begin(),actors.end(),[&](const Actor &a){
+                return a.sprite->get()==body->get();
+            }))continue;
+            auto id=appearanceId(appearance);
+            if(id.empty())continue;
+            bool activeBody=body&&live(body->get());
+            auto src=activeBody?keep(api.call(a.sprite,body->get())):Ref{};
+            if(diagnostic<3&&logged++<12){
+                __android_log_print(ANDROID_LOG_INFO,"BybusMods",
+                    "skin-motion role=%d renderer=%d active=%d sprite=%d spine=%d",i,!!body,activeBody,!!src,
+                    !!ref_field(appearance->get(),"_currentSpineSkin","CharacterSpineSkin"));
+            }
+            if(!src)continue;
+            actors.emplace_back(body,id,appearance);
+        }
     }
     void tick(int64_t now) {
         if(now>=check) {
@@ -598,8 +637,8 @@ struct View {
                 if(!noBattleSince)noBattleSince=now;
                 // Selection UI is not a battle lifetime signal. Keep tracking only
                 // previously matched, active battle owners during long animations.
-                if(actors.empty()||(now-noBattleSince>1800&&std::none_of(actors.begin(),actors.end(),[](const std::pair<Ref,std::string> &p){
-                    return p.first&&p.first->get()&&live(p.first->get());
+                if(actors.empty()||(now-noBattleSince>1800&&std::none_of(actors.begin(),actors.end(),[](const Actor &p){
+                    return p.sprite&&p.sprite->get()&&live(p.sprite->get());
                 }))){
                     a.release(leases,true);actors.clear();last.clear();retry.clear();return;
                 }
@@ -613,7 +652,7 @@ struct View {
             for(int i=0;i<n&&i<640&&actors.size()<48;++i) {
                 auto actor=keep(element(list,i));if(!actor||!live(actor->get()))continue;
                 auto src=keep(api.call(a.sprite,actor->get()));if(!src)continue;
-                const auto prior=std::find_if(last.begin(),last.end(),[&](const std::pair<Ref,std::string> &pair){return pair.first->get()==actor->get();});
+                const auto prior=std::find_if(last.begin(),last.end(),[&](const Actor &priorActor){return priorActor.sprite->get()==actor->get();});
                 if(prior!=last.end()&&std::any_of(leases.begin(),leases.end(),[&](const Lease &l){
                     return l.read==a.sprite&&l.component->get()==actor->get()&&l.replacement->get()==src->get();
                 })){actors.push_back(*prior);continue;}
@@ -631,6 +670,7 @@ struct View {
                 if(!applied&&leases.size()<12)a.effect(leases,actor,id);
                 if(body)actors.emplace_back(actor,id);
             }
+            collectMotions();
             if(diagnostic<6){
                 __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-scan renderers=%d body=%d matched=%d actors=%d leases=%d",
                     n,sd,matched,int(actors.size()),int(leases.size()));
@@ -638,18 +678,24 @@ struct View {
             }
         }
         for(auto &actor:actors){
-            if(!live(actor.first->get())||leases.size()>=24)continue;
+            if(!live(actor.sprite->get())||leases.size()>=24)continue;
             if(std::any_of(leases.begin(),leases.end(),[&](const Lease &l){
-                return l.read==a.sprite&&l.component->get()==actor.first->get();
+                return l.read==a.sprite&&l.component->get()==actor.sprite->get();
             }))continue;
-            auto src=keep(api.call(a.sprite,actor.first->get()));if(!src)continue;
+            auto src=keep(api.call(a.sprite,actor.sprite->get()));if(!src)continue;
             auto name=nameOf(src);if(name.empty())continue;
             auto tex=keep(api.call(a.texture,src->get()));
             const auto atlas=nameOf(tex);
-            if(atlas.find("_SDAtlas-")==std::string::npos)continue;
             const auto scoped=owner("",atlas);
-            if(scoped!=actor.second&&(!scoped.empty()||owner(path(actor.first->get()),atlas)!=actor.second))continue;
-            auto key=actor.second+"/"+name;
+            if(actor.appearance){
+                if(!actor.appearance->get()||!live(actor.appearance->get())||
+                   !limbus_skin::directMotion(actor.id,appearanceId(actor.appearance),scoped,
+                        ref_field(actor.appearance->get(),"sprenderer_charactermotion",renderer)==actor.sprite->get()))continue;
+            }else{
+                if(atlas.find("_SDAtlas-")==std::string::npos)continue;
+                if(scoped!=actor.id&&(!scoped.empty()||owner(path(actor.sprite->get()),atlas)!=actor.id))continue;
+            }
+            auto key=actor.id+"/"+name;
             auto wait=retry.find(key);
             if(wait!=retry.end()){
                 if(now<wait->second)continue;
@@ -668,7 +714,7 @@ struct View {
                 frames.emplace(key,value);
             }
             auto it=frames.find(key);
-            if(it!=frames.end()&&!it->second.empty()&&a.frame(leases,actor.first,src,it->second,now)){
+            if(it!=frames.end()&&!it->second.empty()&&a.frame(leases,actor.sprite,src,it->second,now)){
                 a.pose(name,leases.back().mesh?"spine":leases.back().localY!=0||leases.back().localX!=0?"offset":leases.back().child?"child":"direct");
                 if(!reported){
                     auto &bound=leases.back();

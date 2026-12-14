@@ -5,6 +5,13 @@
 #include <string>
 
 namespace limbus_skin {
+// An atlas is a packing detail. A non-atlas motion is eligible only when
+// CharacterAppearance still points to this exact renderer and its ID is unique.
+inline bool directMotion(const std::string& target,const std::string& appearance,
+                         const std::string& atlasOwner,bool sameRenderer) {
+    return sameRenderer && target.size()==5 && target.find_first_not_of("0123456789")==std::string::npos &&
+           target==appearance && (atlasOwner.empty()||atlasOwner==target);
+}
 struct Metrics {
     float x, y, ppu, localX, localY;
 };
