@@ -68,12 +68,12 @@ internal fun changeExtension(context:android.content.Context, gate:ExtensionGate
     Switch(checked=extensionOn(gate),enabled=!busy,onCheckedChange={
         if(it)confirm=true else change(false)
     },modifier=Modifier.padding(end=16.dp).semantics { contentDescription=gate.label+"开关" })
-    if(confirm) BybusDialog(onDismissRequest={confirm=false},title={Text("启用"+gate.label)},
-        text={Text(if(gate==ExtensionGate.MODS)
+    if(confirm) EnableRiskDialog(
+        title="启用"+gate.label,
+        message=if(gate==ExtensionGate.MODS)
             "Mod 会替换游戏资源，可能导致闪退、显示异常或账号受限。请只导入可信来源的文件。"
-            else "自定义音乐会替换登录页或大厅的原声，可能出现无声、播放异常或账号受限。请使用有权使用的音频。")},
-        confirmButton={TextButton({confirm=false;change(true)}){Text("知晓风险并启用")}},
-        dismissButton={TextButton({confirm=false}){Text("取消")}})
+            else "自定义音乐会替换登录页或大厅的原声，可能出现无声、播放异常或账号受限。请使用有权使用的音频。",
+        onDismiss={confirm=false}, onEnable={confirm=false;change(true)})
 }
 
 @Composable internal fun ModsEntry() {
@@ -85,7 +85,7 @@ internal fun changeExtension(context:android.content.Context, gate:ExtensionGate
                     context.startActivity(Intent(context,ModsActivity::class.java).putExtra("music",gate==ExtensionGate.MUSIC))
                 }.padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically,
                     horizontalArrangement=Arrangement.spacedBy(14.dp)) {
-                    IconTile(if(gate==ExtensionGate.MODS)Glyph.Apps else Glyph.Play)
+                    IconTile(if(gate==ExtensionGate.MODS)Glyph.Apps else Glyph.Music)
                     Text(gate.label,style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
                     LauncherGlyph(Glyph.Chevron,C.Muted,Modifier.size(17.dp))
                 }

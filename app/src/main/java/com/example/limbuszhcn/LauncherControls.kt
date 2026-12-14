@@ -80,7 +80,7 @@ internal fun <T> SourceTabs(options: List<T>, selected: T, label: (T) -> String,
 }
 
 internal enum class Glyph {
-    Mark, Bus, Settings, Battery, Account, Arrow, Chevron, Refresh, File, Stop, Globe, Play, External, Check, Close, Info,
+    Mark, Bus, Settings, Battery, Account, Arrow, Chevron, Refresh, File, Stop, Globe, Play, Music, External, Check, Close, Info,
     Upgrade, Gamepad, Sync, Apps, Translation, ReleaseTag, Folder, Store, Progress, BookOpen, Import,
     Search, Enter, Shield, Repair, Delete, Ai, Image, Edit, Export, More, Pin, Cruise, Team, Pause, Rotate
 }
@@ -161,6 +161,24 @@ internal fun LauncherGlyph(glyph: Glyph, color: Color, modifier: Modifier = Modi
                 Glyph.ReleaseTag, Glyph.Folder, Glyph.Store, Glyph.Progress, Glyph.BookOpen, Glyph.Repair, Glyph.Delete, Glyph.Ai, Glyph.Rotate -> Unit // Vectors above.
                 Glyph.Arrow -> { line(4f, 12f, 20f, 12f); path(14f, 6f, 20f, 12f, 14f, 18f) }
                 Glyph.Chevron -> path(9f, 6f, 15f, 12f, 9f, 18f)
+                Glyph.Music -> {
+                    // Joined eighth notes with a rounded sloping beam.
+                    drawPath(Path().apply {
+                        moveTo(7.75f, 17.75f)
+                        lineTo(7.75f, 6.5f)
+                        cubicTo(7.75f, 5.6f, 8.2f, 5.1f, 9.1f, 4.9f)
+                        lineTo(19.25f, 2.8f)
+                        cubicTo(20.25f, 2.6f, 21f, 3.1f, 21f, 4.15f)
+                        lineTo(21f, 15.25f)
+                        lineTo(19f, 15.25f)
+                        lineTo(19f, 7.1f)
+                        lineTo(9.75f, 9.0f)
+                        lineTo(9.75f, 17.75f)
+                        close()
+                    }, color)
+                    drawOval(color, Offset(2.5f, 14.9f), Size(7.25f, 6.15f))
+                    drawOval(color, Offset(13.75f, 12.4f), Size(7.25f, 6.15f))
+                }
                 Glyph.Play -> drawPath(Path().apply { moveTo(8f, 5f); lineTo(19f, 12f); lineTo(8f, 19f); close() }, color)
                 Glyph.Import -> { line(12f, 3f, 12f, 14f); path(8f, 10f, 12f, 14f, 16f, 10f); path(4f, 14f, 4f, 20f, 20f, 20f, 20f, 14f) }
                 Glyph.Check -> path(5f, 12f, 10f, 17f, 19f, 7f)

@@ -51,10 +51,9 @@ internal class CruiseSettings(private val context: Context) {
 }
 
 @Composable internal fun CruiseRiskDialog(onDismiss: () -> Unit, onEnable: () -> Unit) {
-    BybusDialog(onDismissRequest = onDismiss, title = { Text("启用巡航") },
-        text = { Text("自动操作可能违反游戏规则，并带来账号限制或封禁风险。请自行判断，相关账号风险由你承担。启用后仍需手动开始任务。") },
-        confirmButton = { TextButton(onClick = onEnable) { Text("知晓风险并启用") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
+    EnableRiskDialog("启用巡航",
+        "自动操作可能违反游戏规则，并带来账号限制或封禁风险。请自行判断，相关账号风险由你承担。启用后仍需手动开始任务。",
+        onDismiss, onEnable)
 }
 
 @Composable internal fun CruiseEntry() {

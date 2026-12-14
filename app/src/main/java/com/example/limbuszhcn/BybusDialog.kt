@@ -12,6 +12,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -58,6 +60,56 @@ internal fun BybusDialog(onDismissRequest: () -> Unit, confirmButton: @Composabl
             }
         }
     }
+}
+
+/** Risk acknowledgements need more space than the adjacent two-character
+ * cancel action. Measure the real label at the current system font scale. */
+@Composable
+internal fun EnableRiskDialog(title: String, message: String, onDismiss: () -> Unit, onEnable: () -> Unit) {
+    BybusDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = { Text(message) },
+        confirmButton = {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val measurer = rememberTextMeasurer()
+                val density = LocalDensity.current
+                val style = MaterialTheme.typography.labelLarge
+                fun widthOf(label: String) = with(density) {
+                    measurer.measure(label, style, softWrap = false, maxLines = 1).size.width.toDp() + 28.dp
+                }
+                val full = "知晓风险并启用"
+                val label = when {
+                    widthOf(full) <= maxWidth -> full
+                    widthOf("确认启用") <= maxWidth -> "确认启用"
+                    else -> "启用"
+                }
+                val cancelWidth = maxOf(80.dp, widthOf("取消"))
+                val stack = widthOf(label) + cancelWidth + 10.dp > maxWidth
+                val confirm: @Composable (Modifier) -> Unit  =  { modifier ->
+                    Button(onClick = onEnable, modifier = modifier.heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        shape = RoundedCornerShape(16.dp)) {
+                        Text(label, style = style, maxLines = 1, softWrap = false)
+                    }
+                }
+                val cancel: @Composable (Modifier) -> Unit  =  { modifier ->
+                    TextButton(onClick = onDismiss, modifier = modifier.heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+                        Text("取消", style = style, maxLines = 1, softWrap = false)
+                    }
+                }
+                if (stack) {
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                        confirm(Modifier.fillMaxWidth())
+                        cancel(Modifier.width(cancelWidth))
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        confirm(Modifier.weight(1f))
+                        cancel(Modifier.width(cancelWidth))
+                    }
+                }
+            }
+        })
 }
 
 /** For dialogs whose primary choices are in the content, keep the footer action at the trailing edge. */
