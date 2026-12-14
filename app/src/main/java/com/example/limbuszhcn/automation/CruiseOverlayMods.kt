@@ -1,5 +1,8 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.mods.ExtensionGate
+import com.example.limbuszhcn.mods.changeExtension
+
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -25,7 +28,7 @@ internal class CruiseOverlayMods(
     context: Context,
     private val back: () -> Unit,
 ) : LinearLayout(context) {
-    private val controls = ModLiveControls(context.applicationContext)
+    private val controls by lazy { ModLiveControls(context.applicationContext) }
     private val main = Handler(Looper.getMainLooper())
     private val ink = Color.rgb(30, 73, 60)
     private val muted = Color.rgb(82, 103, 94)
@@ -38,6 +41,7 @@ internal class CruiseOverlayMods(
     private var lastRows: List<Row>? = null
     private var lastReadAt = 0L
     private val poll = Runnable(::refresh)
+    private val buttons = mutableMapOf<ExtensionGate,TextView>()
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
     private fun label(value: String, size: Float, color: Int = ink) = TextView(context).apply {
         text = value
@@ -80,11 +84,28 @@ internal class CruiseOverlayMods(
             setPadding(dp(2), 0, dp(6), 0)
         }
         toolbar.addView(CruiseOverlayButton(context, "left", "返回巡航菜单", back), LayoutParams(dp(48), dp(48)))
-        toolbar.addView(label("游戏 Mod", 15f).apply {
+        toolbar.addView(label("Mod 与背景音乐", 15f).apply {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }, LayoutParams(0, -2, 1f))
         addView(toolbar, LayoutParams(-1, -2))
-        val note = label("开关用于后续资源加载。已经加载或正在使用的资源不会被强制替换。", 12f, muted).apply {
+        val actions=LinearLayout(context).apply { orientation=HORIZONTAL }
+        for(gate in ExtensionGate.entries) {
+            val button=label("",13f).apply {
+                gravity=Gravity.CENTER
+                setOnClickListener {
+                    if(!busy && gate.enabled(context.filesDir.toPath())) {
+                        val ok=changeExtension(context,gate,false)
+                        lastError=if(ok)null else "关闭失败，请重试"
+                        if(ok && gate==ExtensionGate.MODS) { rows.removeAllViews(); lastRows=null }
+                        refresh()
+                    }
+                }
+            }
+            buttons[gate]=button
+            actions.addView(button,LayoutParams(0,dp(46),1f).apply{setMargins(dp(4),0,dp(4),dp(6))})
+        }
+        addView(actions,LayoutParams(-1,-2))
+        val note = label("文件和选择会保留。已加载的资源重启游戏后完全还原。", 12f, muted).apply {
             setPadding(dp(8), 0, dp(8), dp(8))
         }
         addView(note, LayoutParams(-1, -2))
@@ -117,6 +138,21 @@ internal class CruiseOverlayMods(
             main.postDelayed(poll, 1300L)
             return
         }
+        for ((gate,button) in buttons) {
+            val enabled=gate.enabled(context.filesDir.toPath())
+            if(button.tag!=enabled) {
+                button.tag=enabled
+                button.isEnabled=enabled
+                button.text=if(enabled)"关闭 "+gate.label else gate.label+"已关闭"
+                button.setTextColor(if(enabled)ink else muted)
+                button.background=surface(if(enabled)0xFFDCEFE5.toInt() else 0xFFECEEEB.toInt())
+            }
+        }
+        if(!ExtensionGate.MODS.enabled(context.filesDir.toPath())) {
+            if(lastRows!=null){ rows.removeAllViews();lastRows=null }
+            showStatus(lastError?:"如需重新启用，请打开 BYBUS 设置。",lastError!=null)
+            return
+        }
         refreshing = true
         // Reconcile the runtime regularly without opening every package manifest on each tick.
         val at = SystemClock.elapsedRealtime()
@@ -126,6 +162,7 @@ internal class CruiseOverlayMods(
             main.post {
                 refreshing = false
                 if (isAttachedToWindow && !busy) {
+                    if(!ExtensionGate.MODS.enabled(context.filesDir.toPath())) { refresh(); return@post }
                     result.onSuccess { (items, state) ->
                         if (cached == null) lastReadAt = at
                         render(items)

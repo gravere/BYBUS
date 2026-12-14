@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include "LimbusRailwayText.h"
 
 namespace limbus_ui_labels {
 
@@ -112,6 +113,9 @@ inline std::string translate_status(const std::string &source) {
             }
         }
     }
-    return stat_lines(source);
+    auto railway=limbus_railway::formatted(source);
+    if(railway.empty())return stat_lines(source);
+    const auto stats=stat_lines(railway);
+    return stats.empty()?railway:stats;
 }
 }

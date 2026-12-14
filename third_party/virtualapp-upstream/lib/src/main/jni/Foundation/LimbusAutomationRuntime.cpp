@@ -1225,28 +1225,30 @@ void render(Method method) {
     const bool mute=background_muted.load();
     const int64_t now=millis();
     apply_frame_limit(now,mute);
-    if(now>=input_until.load())hot_portrait::draw(now);
-    skin_visual::poll(now);
+    if(limbus_mods::active()) {
+        if(now>=input_until.load())hot_portrait::draw(now);
+        skin_visual::poll(now);
 #if defined(BYBUS_LOCAL_MUSIC_SCENE_TRACE)
-    if(now>=input_until.load())music_scene_trace::poll(now);
+        if(now>=input_until.load())music_scene_trace::poll(now);
 #endif
 #if defined(BYBUS_LOCAL_TITLE_MUSIC) || defined(BYBUS_LOCAL_LOBBY_MUSIC)
-    title_music::poll(now,mute);
-    skin_voice::poll(now,mute);
+        title_music::poll(now,mute);
+        skin_voice::poll(now,mute);
 #endif
 #if defined(BYBUS_LOCAL_BATTLE_SIDECAR)
-    if(now>=input_until.load()) battle_sidecar_qa::poll(now);
+        if(now>=input_until.load()) battle_sidecar_qa::poll(now);
 #endif
 #if defined(BYBUS_LOCAL_VOICE_TRACE)
-    voice_read_trace::poll(now);
+        voice_read_trace::poll(now);
 #endif
 #if defined(BYBUS_LOCAL_VOICE_SWAP)
-    voice_swap_qa::poll(now);
+        voice_swap_qa::poll(now);
 #endif
 #if defined(BYBUS_LOCAL_BATTLE_BUNDLE_TRACE)
-    if(now>=input_until.load())
-        battle_bundle_trace::poll(now,limbus_mods::observedBattleOpens(),limbus_mods::observedBattleSidecars());
+        if(now>=input_until.load())
+            battle_bundle_trace::poll(now,limbus_mods::observedBattleOpens(),limbus_mods::observedBattleSidecars());
 #endif
+    }
     if(mute!=last_mute_request||((mute||fmod_mixer.owned||unity_mixer.owned)&&now-audio_checked>=500)) {
         audio_checked=now;
         last_mute_request=mute;

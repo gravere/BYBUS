@@ -128,6 +128,8 @@ internal enum class ModCategory(val caption:String,val ink:Color,val light:Color
     }
 }
 
+internal fun releaseModThumbnails() = modThumbnails.evictAll()
+
 private val modThumbnails = object : android.util.LruCache<String, ImageBitmap>(4 * 1024 * 1024) {
     override fun sizeOf(key:String,value:ImageBitmap) = value.asAndroidBitmap().allocationByteCount
 }
@@ -255,6 +257,9 @@ private val modThumbnails = object : android.util.LruCache<String, ImageBitmap>(
                     .clickable(role=Role.Button,onClick=onExpand).padding(horizontal=8.dp),contentAlignment=Alignment.Center) {
                     Text(if(expanded)"收起" else "查看与管理",style=MaterialTheme.typography.labelLarge,color=C.Accent)
                 }
+            }
+            if(expanded || p.enabled) p.portraitHint?.let { hint ->
+                Text(hint, style=MaterialTheme.typography.bodyMedium, color=C.Muted)
             }
             if(expanded) {
                 Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {

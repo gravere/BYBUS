@@ -1,12 +1,8 @@
 package com.example.limbuszhcn.mods
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.BitmapShader
 import android.graphics.Canvas
-import android.graphics.Paint
 import android.graphics.RectF
-import android.graphics.Shader
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.file.Files
@@ -28,6 +24,31 @@ internal object SkinIdle {
         val frame=frames.singleOrNull { it=="idle.png" || it=="Default.png" }
         return if(selected==null || frame==null)null else selected to frame
     }
+    data class Layer(val frame:String, val skin:String?=null, val bodyPage:String?=null)
+    private val bodyFrame=Regex("idle_f1_l[1-9]_b[.]png")
+    private val accessory=Regex("idle_f1_l[1-9]_p[2-9][.]png")
+
+    // Do not guess at alternate forms or consume an illustration skeleton.
+    fun layers(name:String, declared:String?, frames:List<String>, style:JSONObject, doc:JSONObject):List<Layer> {
+        if(declared!=null && declared!="sd")return emptyList()
+        val skins=doc.optJSONArray("skins")
+        if("idle.png" in frames && "idle_b.png" in frames && "Default.png" !in frames && skins!=null) {
+            val ids=(0 until skins.length()).mapNotNull { i ->
+                val row=skins.optJSONObject(i)?:return@mapNotNull null
+                if((row.optJSONObject("attachments")?.length()?:0)>0)row.optString("name") else null
+            }
+            if(ids.sorted()==listOf("1","2"))return listOf(Layer("idle.png","1"),Layer("idle_b.png","2"))
+        }
+        if(declared==null && !name.endsWith("_idle"))return emptyList()
+        val simple=frames.filter { it=="idle.png" || it=="Default.png" }
+        if(simple.isNotEmpty())return target(listOf(name),declared?.let { JSONObject().put(name,it) },frames)
+            ?.let { listOf(Layer(it.second)) }.orEmpty()
+        // A separate accessory layer stays on its own sprite. Only animate the declared body.
+        val body=frames.singleOrNull(bodyFrame::matches)?:return emptyList()
+        if(declared!="sd" || frames.none(accessory::matches) ||
+            style.optJSONObject("frame")?.has(body.removeSuffix(".png"))!=true)return emptyList()
+        return listOf(Layer(body,bodyPage="$name.png"))
+    }
     fun compile(dir:Path,rows:JSONArray) {
         val byId=(0 until rows.length()).map(rows::getJSONObject).filter {
             it.getString("kind") in setOf("FRAME","SPINE","STYLE")
@@ -40,24 +61,34 @@ internal object SkinIdle {
             fun file(row:JSONObject)=dir.resolve(row.getString("file"))
             val frames=paths.keys.filter { it.startsWith("FRAME/") }.map { it.removePrefix("FRAME/") }
             val stems=paths.keys.filter { it.startsWith("SPINE/")&&it.endsWith(".json") }.map { it.substringAfter('/').removeSuffix(".json") }
-            val (name,idle)=target(stems,ModStore.readObject(file(style)).optJSONObject("spine"),frames)?:continue
-            val frame=paths.getValue("FRAME/$idle")
-            val image=paths["SPINE/$name.png"]?:continue
+            val spec=ModStore.readObject(file(style))
+            val declared=spec.optJSONObject("spine")?.takeIf { it.length()>0 }
+            val name=if(declared==null)stems.singleOrNull() else stems.singleOrNull { declared.optString(it)=="sd" }
+            if(name==null)continue
             val data=paths["SPINE/$name.json"]?:continue
             val atlas=paths["SPINE/$name.atlas"]?:continue
-            val output=dir.resolve("idle-$prepared.png")
-            try {
-                val size=SkinPixels.size(file(frame),false)
-                val pose=SpinePose(ModStore.readObject(file(data)),String(Files.readAllBytes(file(atlas)),Charsets.UTF_8))
-                val cycle=(pose.duration*1000).roundToInt()
-                require(cycle in 200..60000)
-                draw(file(image),pose,size,output)
-                val hash=ModStore.digest(output)
-                frame.put("sheet",output.fileName.toString()).put("cycle",cycle).put("sheetSha",hash)
-                prepared++
-            } catch (_:Exception) {
-                // A non-renderable clip must not take the ordinary frame out of service.
-                Files.deleteIfExists(output)
+            val doc=ModStore.readObject(file(data))
+            val targets=layers(name,declared?.optString(name),frames,spec,doc)
+            if(targets.isEmpty() || prepared+targets.size>8)continue
+            val layout=String(Files.readAllBytes(file(atlas)),Charsets.UTF_8)
+            for(layer in targets) {
+                val frame=paths.getValue("FRAME/"+layer.frame)
+                val output=dir.resolve("idle-$prepared.png")
+                try {
+                    val size=SkinPixels.size(file(frame),false)
+                    val pose=SpinePose(doc,layout,layer.skin,layer.bodyPage)
+                    val cycle=(pose.duration*1000).roundToInt()
+                    require(cycle in 200..60000)
+                    SpineTextures(pose) { page ->
+                        file(paths.getValue("SPINE/"+page.ifEmpty { "$name.png" }))
+                    }.use { draw(it,pose,size,output) }
+                    val hash=ModStore.digest(output)
+                    frame.put("sheet",output.fileName.toString()).put("cycle",cycle).put("sheetSha",hash)
+                    prepared++
+                } catch (_:Exception) {
+                    // Fall back to the original frame if this clip cannot be rendered.
+                    Files.deleteIfExists(output)
+                }
             }
         }
         if(prepared>0)android.util.Log.i("BybusMods","idle-sheets=$prepared")
@@ -65,14 +96,14 @@ internal object SkinIdle {
     fun verify(dir:Path,row:JSONObject) {
         val name=row.getString("sheet")
         require(row.getString("kind")=="FRAME" && name.matches(Regex("idle-[0-7]\\.png")) &&
-            row.getString("target").substringAfter('/') in setOf("idle.png","Default.png") &&
+            row.getString("target").substringAfter('/').let { it in setOf("idle.png","Default.png","idle_b.png") || bodyFrame.matches(it) } &&
             row.getInt("cycle") in 200..60000)
         val file=dir.resolve(name)
         require(Files.isRegularFile(file,NOFOLLOW_LINKS)&&ModStore.digest(file)==row.getString("sheetSha"))
         val (w,h)=SkinPixels.size(file,false)
         require(w%SIDE==0&&h%SIDE==0&&maxOf(w,h)<=SIDE*LIMIT)
     }
-    private fun draw(texture:Path,pose:SpinePose,size:Pair<Int,Int>,output:Path) {
+    private fun draw(textures:SpineTextures,pose:SpinePose,size:Pair<Int,Int>,output:Path) {
         val scale=LIMIT.toFloat()/maxOf(size.first,size.second)
         val w=(size.first*scale).roundToInt()
         val h=(size.second*scale).roundToInt()
@@ -84,35 +115,29 @@ internal object SkinIdle {
         }
         require(area.width().isFinite()&&area.height().isFinite()&&area.width()>1&&area.height()>1)
         val ratio=minOf((w-4)/area.width(),(h-4)/area.height())
-        val source=requireNotNull(BitmapFactory.decodeFile(texture.toString()))
+        val sheet=Bitmap.createBitmap(w*SIDE,h*SIDE,Bitmap.Config.ARGB_8888)
         try {
-            val sheet=Bitmap.createBitmap(w*SIDE,h*SIDE,Bitmap.Config.ARGB_8888)
-            try {
-                val canvas=Canvas(sheet)
-                val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                    shader=BitmapShader(source,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP)
-                }
-                val samples=IntArray(w*h)
-                var initial=0
-                var moved=false
-                repeat(COUNT) { i->
-                    pose.seek(i*pose.duration/COUNT)
-                    val x=i%SIDE*w
-                    val y=i/SIDE*h
-                    val saved=canvas.save()
-                    canvas.clipRect(x,y,x+w,y+h)
-                    canvas.translate(x+w*.5f,y+h*.5f)
-                    canvas.scale(ratio,ratio)
-                    canvas.translate(-area.centerX(),-area.centerY())
-                    pose.draw(canvas,paint)
-                    canvas.restoreToCount(saved)
-                    sheet.getPixels(samples,0,w,x,y,w,h)
-                    require(samples.any { (it ushr 24)>24 })
-                    if(i==0)initial=samples.contentHashCode() else if(samples.contentHashCode()!=initial)moved=true
-                }
-                require(moved)
-                Files.newOutputStream(output).buffered().use { require(sheet.compress(Bitmap.CompressFormat.PNG,100,it)) }
-            } finally { sheet.recycle() }
-        } finally {source.recycle()}
+            val canvas=Canvas(sheet)
+            val samples=IntArray(w*h)
+            var initial=0
+            var moved=false
+            repeat(COUNT) { i->
+                pose.seek(i*pose.duration/COUNT)
+                val x=i%SIDE*w
+                val y=i/SIDE*h
+                val saved=canvas.save()
+                canvas.clipRect(x,y,x+w,y+h)
+                canvas.translate(x+w*.5f,y+h*.5f)
+                canvas.scale(ratio,ratio)
+                canvas.translate(-area.centerX(),-area.centerY())
+                textures.draw(pose,canvas)
+                canvas.restoreToCount(saved)
+                sheet.getPixels(samples,0,w,x,y,w,h)
+                require(samples.any { (it ushr 24)>24 })
+                if(i==0)initial=samples.contentHashCode() else if(samples.contentHashCode()!=initial)moved=true
+            }
+            require(moved)
+            Files.newOutputStream(output).buffered().use { require(sheet.compress(Bitmap.CompressFormat.PNG,100,it)) }
+        } finally { sheet.recycle() }
     }
 }

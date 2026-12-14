@@ -4,9 +4,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.*
 
-/** Bounded reader for single-page, weighted Spine 4 skins. No script, event or gameplay tracks. */
-internal class SpinePose(doc:JSONObject,atlas:String) {
-    data class Draw(val uv:FloatArray,val triangles:ShortArray,val xy:FloatArray)
+/** Bounded reader for multi-page, weighted Spine 4 skins. No script, event or gameplay tracks. */
+internal class SpinePose(doc:JSONObject,atlas:String,skinName:String?,bodyPage:String?) {
+    constructor(doc:JSONObject,atlas:String):this(doc,atlas,null,null)
+    data class Draw(val uv:FloatArray,val triangles:ShortArray,val xy:FloatArray,val page:String)
     private data class Frame(val time:Float,val x:Float,val y:Float)
     private fun JSONObject.n(k:String,default:Double=0.0)=optDouble(k,default).toFloat().also{require(it.isFinite()&&abs(it)<1e6f)}
     private var end=0f
@@ -60,15 +61,22 @@ internal class SpinePose(doc:JSONObject,atlas:String) {
         }
     }
     private data class Vertex(val bone:Int,val x:Float,val y:Float,val weight:Float)
-    private val bounds=buildMap<String,List<Float>> {
+    private data class Region(val page:String, val rect:List<Float>)
+    private val bounds=buildMap<String,Region> {
+        var page=""
         var region=""
         for(raw in atlas.lineSequence()){
             val line=raw.trim()
-            if(line.isNotEmpty() && ':' !in line)region=line
+            if(line.endsWith(".png",true) && ':' !in line) {
+                // Resolve only by declared name within this identity, never as a filesystem path.
+                require(line.length<=160 && '/' !in line && '\\' !in line)
+                page=line
+                region=""
+            } else if(line.isNotEmpty() && ':' !in line)region=line
             if(line.startsWith("bounds:")){
                 val values=line.substringAfter(':').split(',').map{it.trim().toFloat()}
                 require(values.size==4&&values.all {it.isFinite()&&it in 0f..8192f})
-                put(region,values)
+                require(region.isNotEmpty() && put(region,Region(page,values))==null)
             }
         }
     }
@@ -77,7 +85,8 @@ internal class SpinePose(doc:JSONObject,atlas:String) {
         val command:Draw
         val weights:List<List<Vertex>>
         init{
-            val rect=bounds.getValue(v.optString("path",v.optString("name",key)))
+            val region=bounds.getValue(v.optString("path",v.optString("name",key)))
+            val rect=region.rect
             val source=v.optJSONArray("uvs")
             val n=if(source!=null)source.length()/2 else 4
             total+=n;require(n in 3..25000&&total<=30000)
@@ -90,7 +99,7 @@ internal class SpinePose(doc:JSONObject,atlas:String) {
                 val tri=v.getJSONArray("triangles");require(tri.length() in 3..150000&&tri.length()%3==0)
                 ShortArray(tri.length()){i->tri.getInt(i).also {require(it in 0 until n)}.toShort()}
             }else shortArrayOf(0,1,2,2,3,0)
-            command=Draw(uv,indices,FloatArray(uv.size))
+            command=Draw(uv,indices,FloatArray(uv.size),region.page)
             val verts=v.optJSONArray("vertices")
             var at=0
             fun value()=verts!!.getDouble(at++).toFloat().also {require(it.isFinite()&&abs(it)<100000f)}
@@ -116,7 +125,9 @@ internal class SpinePose(doc:JSONObject,atlas:String) {
     }
     private val meshes=buildList {
         val skins=doc.getJSONArray("skins")
-        val skin=(0 until skins.length()).map{skins.getJSONObject(it).getJSONObject("attachments")}.first{it.length()>0}
+        val available=(0 until skins.length()).map(skins::getJSONObject)
+        val skin=if(skinName==null) available.firstNotNullOf { it.optJSONObject("attachments")?.takeIf { a->a.length()>0 } }
+            else available.single { it.optString("name")==skinName }.getJSONObject("attachments")
         val slots=doc.getJSONArray("slots")
         require(slots.length()<=256)
         for(i in 0 until slots.length()){
@@ -125,11 +136,13 @@ internal class SpinePose(doc:JSONObject,atlas:String) {
             val key=s.optString("attachment").takeIf { group.has(it) }?:continue
             val data=group.getJSONObject(key)
             if(data.optString("type","region") !in setOf("mesh","region"))continue
-            add(Attachment(data,key,names.getValue(s.getString("bone"))))
+            val attachment=Attachment(data,key,names.getValue(s.getString("bone")))
+            if(bodyPage==null || attachment.command.page==bodyPage)add(attachment)
         }
         require(isNotEmpty())
     }
     val draws=meshes.map { it.command }
+    val pages=draws.map { it.page }.distinct().also { require(it.size in 1..4) }
     val duration=end.coerceIn(.2f,60f)
     fun seek(seconds:Float) {
         for(b in bones)b.update(seconds%duration,bones.getOrNull(b.parent))

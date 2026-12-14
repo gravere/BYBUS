@@ -36,18 +36,31 @@ internal class LiveTranslationStore(private val cache: Path) {
         }
         require(entries.isNotEmpty() && entries.size <= 5000 && entries.map { it.key }.toSet().size == entries.size)
         require(entries.all { validKey(it.key) && SHA.matches(it.hash) && it.size in 1..MAX_JSON_BYTES })
-        read()?.takeIf { !forceRebuild && it.catalogueRevision == SCHEMA &&
-            it.version == manifest.requestedVersion && it.archive == manifest.archiveSha256 &&
-            it.entries == entries && it.fontHash == fonts.sha256() }?.let { return it }
+        if (!forceRebuild) read()?.takeIf { previous ->
+            previous.catalogueRevision == SCHEMA && previous.entries.size == entries.size &&
+                previous.entries.indices.all { i ->
+                    val old = previous.entries[i]
+                    val next = entries[i]
+                    old.key == next.key && old.size == next.size && old.hash == next.hash
+                } && previous.fontHash == fonts.sha256()
+        }?.let { previous ->
+            // Repackaging a release may change its path or tag but not a single table.
+            if (previous.entries == entries && previous.version == manifest.requestedVersion &&
+                previous.archive == manifest.archiveSha256) return previous
+            entries.forEach { require(cache.resolve(it.path).sha256()==it.hash) { "汉化资源校验失败" } }
+            return saveSnapshot(previous.copy(version=manifest.requestedVersion, archive=manifest.archiveSha256, entries=entries))
+        }
 
         val labels = sortedSetOf<String>()
         val models = ReleasedModelFields()
         entries.forEachIndexed { index, entry ->
             if (index % 16 == 0) progress(index, entries.size)
             val file = cache.resolve(entry.path)
-            require(file.sha256() == entry.hash) { "汉化资源校验失败" }
+            val bytes = Files.readAllBytes(file)
+            require(bytes.size.toLong() == entry.size &&
+                MessageDigest.getInstance("SHA-256").digest(bytes).toLowerHex() == entry.hash) { "汉化资源校验失败" }
             if (NoticeTexts.isResource(entry.key)) return@forEachIndexed
-            val json = file.readText(Charsets.UTF_8)
+            val json = TranslationJsonPairer.decodeRelease(bytes.toString(Charsets.UTF_8))
             // Font provenance uses released display fields; pairing ambiguity
             // must not discard their font coverage. Runtime merging stays strict.
             TranslationJsonPairer.releasedTexts(json).forEach { text ->
@@ -61,7 +74,7 @@ internal class LiveTranslationStore(private val cache: Path) {
         require((labels.isNotEmpty() || entries.any { NoticeTexts.isResource(it.key) }) && labels.size <= 1_000_000) { "汉化包没有有效中文显示文本" }
         Files.createDirectories(root)
         val pendingFonts = root.resolve(".live-fonts.tmp")
-        DataOutputStream(BufferedOutputStream(Files.newOutputStream(pendingFonts))).use { out ->
+        DataOutputStream(BufferedOutputStream(Files.newOutputStream(pendingFonts),128*1024)).use { out ->
             out.write(byteArrayOf(76, 90, 70, 67, 50, 0)) // LZFC2: font catalogue + scoped model fields
             out.writeInt(labels.size)
             labels.forEach { text -> val bytes = text.toByteArray(Charsets.UTF_8); out.writeInt(bytes.size); out.write(bytes) }
@@ -75,8 +88,13 @@ internal class LiveTranslationStore(private val cache: Path) {
         }
         AtomicFiles.move(pendingFonts, fonts, true)
         val snapshot = Snapshot(manifest.requestedVersion, manifest.archiveSha256, entries, fonts.sha256(), labels.size, SCHEMA)
+        return saveSnapshot(snapshot)
+    }
+
+    private fun saveSnapshot(snapshot:Snapshot):Snapshot {
+        val entries=snapshot.entries
         val json = JSONObject().put("schema", SCHEMA).put("version", snapshot.version).put("archive", snapshot.archive)
-            .put("fontHash", snapshot.fontHash).put("labels", labels.size).put("entries", JSONArray().apply {
+            .put("fontHash", snapshot.fontHash).put("labels", snapshot.labels).put("entries", JSONArray().apply {
                 entries.forEach { put(JSONObject().put("key", it.key).put("path", it.path).put("size", it.size).put("hash", it.hash)) }
             })
         val pending = root.resolve(".live-resources.tmp")
@@ -142,7 +160,7 @@ internal class LiveTranslationStore(private val cache: Path) {
     companion object {
         // Covers typed model proof semantics as well as the wire shape. Existing
         // release files otherwise legitimately reuse a catalogue with old proofs.
-        private const val SCHEMA = 27
+        private const val SCHEMA = 28
         private const val OLDEST_COMPATIBLE_SCHEMA = 10
         const val MAX_JSON_BYTES = 16L * 1024 * 1024
         private val SHA = Regex("[0-9a-f]{64}")
@@ -166,7 +184,9 @@ internal class ReleasedModelFields {
     private val witnesses = mutableMapOf<String, String>()
     private val blockedWitnesses = mutableSetOf<String>()
 
-    fun add(path: String, json: String) {
+    fun add(path: String, json: String) = add(path, TranslationJsonPairer.decodeRelease(json))
+
+    fun add(path: String, json: TranslationSnapshot.Decoded) {
         val file = sourceTableName(path)
         TranslationJsonPairer.releasedModelRecords(path, json).forEach { row ->
             val rawId = row.stableId ?: return@forEach

@@ -23,6 +23,17 @@ internal class ModStore(val root: Path) {
         val font get() = assets.singleOrNull()?.takeIf { it.kind == Kind.FONT }
         val kinds = assets.mapTo(linkedSetOf()) { it.kind }
         val cover = assets.firstOrNull { it.kind == Kind.PORTRAIT && it.target.endsWith("_profile") }
+        val portraitHint by lazy {
+            val names=assets.filter { it.kind==Kind.PORTRAIT }.map { it.target }
+            when {
+                names.isEmpty() -> null
+                names.all { it.substringAfter('_').substringBefore('_')=="normal" } ->
+                    "仅替换一破静态立绘，请在游戏的人格外观中切回一破查看。"
+                names.all { it.substringAfter('_').substringBefore('_')=="gacksung" } ->
+                    "仅替换三破立绘，请在游戏的人格外观中切换到三破查看。"
+                else -> null
+            }
+        }
         val summary by lazy { assets.groupingBy { it.kind }.eachCount().entries.joinToString(" · ") { "${it.key.label} ${it.value}" } }
     }
     data class Imported(val item: Package, val duplicate: Boolean, val convertedArchives: Int = 0, val convertedAudio: Int = 0)
@@ -216,6 +227,9 @@ internal class ModStore(val root: Path) {
                     "请使用 TTF、OTF 或 TTC 格式的独立字体。"
                 else if (entries.any(AudioModImport::isAudioFile))
                     "无法从音乐文件名判断要替换的游戏事件。请使用 Sound/事件路径/音频或在 Mod 清单中指定目标。"
+                else if (entries.any { it.substringAfterLast('/').equals("addon_info.json",true) } &&
+                    entries.any { it.endsWith(".py",true) || it.endsWith(".pyc",true) })
+                    "这是电脑端 Python 插件，安卓版无法运行其脚本。插件功能未启用。"
                 else "没有找到可识别的 Mod 文件。请导入原始 Mod 包或带 bybus-mod.json 的资源包"
             }
             require(assets.map { it.kind to it.target }.distinct().size == assets.size) { "同一个包重复修改了相同资源" }

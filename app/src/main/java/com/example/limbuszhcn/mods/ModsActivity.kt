@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.pager.*
@@ -17,6 +18,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -36,11 +39,60 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+// The overlay service and the activity share a host process. Guest reads use
+// the atomic gate instead, never this UI invalidation counter.
+private var extensionRevision by mutableIntStateOf(0)
+
+internal fun changeExtension(context:android.content.Context, gate:ExtensionGate, on:Boolean):Boolean {
+    return runCatching {
+        gate.set(context.filesDir.toPath(),on)
+        extensionRevision++
+        true
+    }.getOrDefault(false)
+}
+
+@Composable private fun extensionOn(gate:ExtensionGate):Boolean {
+    val context=LocalContext.current
+    return remember(gate,extensionRevision) { gate.enabled(context.filesDir.toPath()) }
+}
+
+@Composable private fun ExtensionSwitch(gate:ExtensionGate, busy:Boolean=false) {
+    val context=LocalContext.current
+    var confirm by remember(gate){mutableStateOf(false)}
+    fun change(on:Boolean) {
+        val text = if (!changeExtension(context,gate,on)) "未能保存开关，请重试"
+        else if(on) "已启用${gate.label}，启动游戏时加载已选内容"
+        else "已关闭${gate.label}，已载入的资源可重启游戏完全还原"
+        android.widget.Toast.makeText(context,text,android.widget.Toast.LENGTH_SHORT).show()
+    }
+    Switch(checked=extensionOn(gate),enabled=!busy,onCheckedChange={
+        if(it)confirm=true else change(false)
+    },modifier=Modifier.padding(end=16.dp).semantics { contentDescription=gate.label+"开关" })
+    if(confirm) BybusDialog(onDismissRequest={confirm=false},title={Text("启用"+gate.label)},
+        text={Text(if(gate==ExtensionGate.MODS)
+            "Mod 会替换游戏资源，可能导致闪退、显示异常或账号受限。请只导入可信来源的文件。"
+            else "自定义音乐会替换登录页或大厅的原声，可能出现无声、播放异常或账号受限。请使用有权使用的音频。")},
+        confirmButton={TextButton({confirm=false;change(true)}){Text("知晓风险并启用")}},
+        dismissButton={TextButton({confirm=false}){Text("取消")}})
+}
+
 @Composable internal fun ModsEntry() {
     val context = LocalContext.current
-    DetailActionSection("扩展") { SheetAction(Glyph.Apps,"Mod 与背景音乐",navigation=true) {
-        context.startActivity(Intent(context,ModsActivity::class.java))
-    } }
+    DetailActionSection("扩展") {
+        ExtensionGate.entries.forEach { gate ->
+            Row(Modifier.fillMaxWidth().heightIn(min=64.dp),verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).clickable {
+                    context.startActivity(Intent(context,ModsActivity::class.java).putExtra("music",gate==ExtensionGate.MUSIC))
+                }.padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+                    IconTile(if(gate==ExtensionGate.MODS)Glyph.Apps else Glyph.Play)
+                    Text(gate.label,style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
+                    LauncherGlyph(Glyph.Chevron,C.Muted,Modifier.size(17.dp))
+                }
+                ExtensionSwitch(gate)
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -66,9 +118,16 @@ class ModsActivity : ComponentActivity() {
             var expanded by remember { mutableStateOf<String?>(null) }
             var exporting by remember { mutableStateOf<String?>(null) }
             var confirmAi by remember { mutableStateOf(false) }
-            val pager = rememberPagerState { 2 }
+            val pager = rememberPagerState(initialPage=if(intent.getBooleanExtra("music",false))1 else 0) { 2 }
+            val modsOn=extensionOn(ExtensionGate.MODS)
+            val musicOn=extensionOn(ExtensionGate.MUSIC)
             val scope = rememberCoroutineScope()
             val room=listenRoom(pager.currentPage)
+            LaunchedEffect(modsOn,musicOn) {
+                room.stop()
+                if (modsOn && !busy) refresh()
+                if (!modsOn) { packages=emptyList();conflicts=emptyList();expanded=null;diagnosis=null }
+            }
             var category by remember { mutableStateOf(ModCategory.All) }
             // Keep the category animation above the grid. Recycling the header while
             // scrolling back to the top must not start a second animation.
@@ -131,7 +190,7 @@ class ModsActivity : ComponentActivity() {
                     val importFile={picker.launch(arrayOf("*/*"))}
                     Column(Modifier.widthIn(max=1120.dp).fillMaxSize().padding(horizontal=gutter)) {
                         CruiseHeader("Mod 与背景音乐",::finish) {
-                            if (!showMusic) FilledTonalButton(onClick=importFile,enabled=!busy) {
+                            if (!showMusic && modsOn) FilledTonalButton(onClick=importFile,enabled=!busy) {
                                 LauncherGlyph(Glyph.Import,C.Accent,Modifier.size(18.dp))
                                 Spacer(Modifier.width(7.dp));Text("导入")
                             }
@@ -139,12 +198,24 @@ class ModsActivity : ComponentActivity() {
                         CruiseTabs(listOf("Mod" to CruiseIcon.Library, "背景音乐" to CruiseIcon.Music), pager.currentPage) { tab ->
                             scope.launch { pager.animateScrollToPage(tab) }
                         }
+                        val gate=if(showMusic)ExtensionGate.MUSIC else ExtensionGate.MODS
+                        val enabled=if(showMusic)musicOn else modsOn
+                        Row(Modifier.fillMaxWidth().padding(top=12.dp),
+                            verticalAlignment=Alignment.CenterVertically) {
+                            Text(gate.label+if(enabled)"已启用" else "已关闭",Modifier.weight(1f),
+                                style=MaterialTheme.typography.titleMedium,color=C.Ink)
+                            ExtensionSwitch(gate,busy)
+                        }
                         HorizontalPager(
                             state = pager, modifier = Modifier.weight(1f).fillMaxWidth(),
                             verticalAlignment = Alignment.Top, beyondBoundsPageCount = 0,
                             flingBehavior = PagerDefaults.flingBehavior(state = pager, snapPositionalThreshold = .25f)
                         ) { page ->
-                            if (page == 1) {
+                            val enabled=if(page==1)musicOn else modsOn
+                            if (!enabled) {
+                                Text("已保存的文件和选择会保留。启用后可管理与使用。",
+                                    Modifier.padding(top=12.dp),style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                            } else if (page == 1) {
                                 LazyVerticalGrid(
                                     columns = GridCells.Fixed(if (wide) 2 else 1),
                                     state = musicGridState,
@@ -218,7 +289,9 @@ class ModsActivity : ComponentActivity() {
                                             ModPanel {
                                                 Text("${conflicts.size} 处资源覆盖冲突",style=MaterialTheme.typography.titleSmall,color=C.Accent)
                                                 Text("同一资源由多个已启用 Mod 提供时，列表里靠后的优先。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
-                                                conflicts.take(4).forEach { Text(it.packages.joinToString(" → "),style=MaterialTheme.typography.bodySmall) }
+                                                conflicts.map { it.packages }.distinct().take(4).forEach { pair ->
+                                                    Text(pair.joinToString(" → "),style=MaterialTheme.typography.bodyMedium)
+                                                }
                                             }
                                         }
                                         packageCards(visible, wide) { (index,p) ->
@@ -242,7 +315,8 @@ class ModsActivity : ComponentActivity() {
                                                         if(on)withContext(Dispatchers.Main){diagnosis=Compatibility(p.id,e.category,e.message.orEmpty())}
                                                         throw e
                                                     }
-                                                    if(on)"已选用「${p.name}」，运行中会自动同步" else "已停用「${p.name}」，运行中会自动同步"
+                                                    if(on) p.portraitHint ?: "已选用「${p.name}」，运行中会自动同步"
+                                                    else "已停用「${p.name}」，运行中会自动同步"
                                                 }},
                                                 onMove={reorder(p.id,it)},
                                                 onExport={exporting=p.id;exportPicker.launch("${p.name}.bybus-mod.zip")},
@@ -276,6 +350,10 @@ class ModsActivity : ComponentActivity() {
                 dismissButton={TextButton(onClick={remove=null}){Text("取消")}}) }
         } }
     }
+    override fun onStop() {
+        super.onStop()
+        if(!isChangingConfigurations) releaseModThumbnails()
+    }
     override fun onResume() {
         super.onResume()
         if(!busy) {
@@ -302,11 +380,14 @@ class ModsActivity : ComponentActivity() {
         withContext(Dispatchers.Main) { diagnosis=null }
         return "「${p.name}」的 ${result.files} 项资源已通过本机准备，尚未启用。"
     }
-    private fun apply() { val status=runtime.status(); ModActivation(store).prepare(runtime.storage().resourceMigrationRoots(),status.importedVersionCode.toString()) }
+    private fun apply() {
+        check(ExtensionGate.MODS.enabled(filesDir.toPath())) { "请先启用 Mod" }
+        val status=runtime.status(); ModActivation(store).prepare(runtime.storage().resourceMigrationRoots(),status.importedVersionCode.toString()) }
     private fun reorder(id:String,delta:Int) = work("正在调整优先级") {store.changeSelection({store.move(id,delta)},::apply);"优先级已更新，运行中会自动同步"}
     private var refreshId=0
     private fun refresh() {
         val id=++refreshId
+        if (!ExtensionGate.MODS.enabled(filesDir.toPath()))return
         lifecycleScope.launch {
             val state=withContext(Dispatchers.IO) {
                 val activation=ModActivation(store)

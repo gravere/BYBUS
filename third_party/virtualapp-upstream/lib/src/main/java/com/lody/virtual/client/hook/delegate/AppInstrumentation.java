@@ -635,7 +635,8 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
 
     @Override
     public void callActivityOnUserLeaving(Activity activity) {
-        com.lody.virtual.client.automation.LimbusAutomationGuest.leaving(activity);
+        if (NativeEngine.isLimbusAutomationEnabled())
+            com.lody.virtual.client.automation.LimbusAutomationGuest.leaving(activity);
         super.callActivityOnUserLeaving(activity);
     }
 

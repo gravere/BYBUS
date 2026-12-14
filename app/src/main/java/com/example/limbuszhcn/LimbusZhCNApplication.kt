@@ -5,6 +5,9 @@ import com.example.limbuszhcn.mods.LocalModQaFlags
 import com.example.limbuszhcn.container.ContainerEngineHealth
 import android.app.Notification
 import android.app.Application
+import com.example.limbuszhcn.mods.ModLaunchGate
+import com.example.limbuszhcn.mods.ExtensionGate
+import com.example.limbuszhcn.mods.GameMusicSlot
 import android.content.Context
 import android.os.Build
 import android.os.Process
@@ -91,7 +94,7 @@ class LimbusZhCNApplication : Application() {
     ) : SettingConfig() {
         private var notices: com.example.limbuszhcn.translation.NoticeRuntime? = null
         private var liveTranslation: com.example.limbuszhcn.container.LiveResourceTranslator? = null
-        private var mods: com.example.limbuszhcn.mods.ModLiveGuest? = null
+        @Volatile private var mods: com.example.limbuszhcn.mods.ModLiveGuest? = null
         private val titleMusic by lazy {
             com.example.limbuszhcn.mods.LobbyMusicStore(
                 VirtualCore.get().context.filesDir.toPath().resolve(com.example.limbuszhcn.mods.GameMusicSlot.TITLE.directory))
@@ -101,19 +104,21 @@ class LimbusZhCNApplication : Application() {
                 VirtualCore.get().context.filesDir.toPath().resolve(com.example.limbuszhcn.mods.GameMusicSlot.LOBBY.directory))
         }
 
-        // Install the existing resource readers even when starting with every Mod off.
-        override fun hasLimbusModResources(): Boolean = mods != null
+        private var titleEnabled = false
+        private var lobbyEnabled = false
+        private fun musicOn() = ExtensionGate.MUSIC.enabled(VirtualCore.get().context.filesDir.toPath())
+        override fun hasLimbusModResources(): Boolean = mods != null || titleEnabled || lobbyEnabled
         override fun resolveLimbusModResource(path: String, kind: String): String? =
             when(kind) {
                 "cache-read" -> if (BuildConfig.LOCAL_CACHE_OVERLAY) mods?.resolveCacheRead(path) else null
                 "bank" -> mods?.resolveVoiceBank(path)
                 "voice-qa-selection-v2" -> if (LocalModQaFlags.voice) mods?.voiceQaSelection() else null
                 "voice-qa-report-v2" -> null.also { if (LocalModQaFlags.voice) mods?.reportVoiceQa(path) }
-                "title-music-next" -> if(BuildConfig.LOCAL_TITLE_MUSIC_QA && mods!=null)titleMusic.nextAfter(path)?.toString() else null
-                "lobby-music-next" -> if(BuildConfig.LOCAL_LOBBY_MUSIC_QA && mods!=null)lobbyMusic.nextAfter(path)?.toString() else null
-                "title-music-qa-path" -> if (BuildConfig.LOCAL_TITLE_MUSIC_QA && mods != null)
+                "title-music-next" -> if(titleEnabled && musicOn())titleMusic.nextAfter(path)?.toString() else null
+                "lobby-music-next" -> if(lobbyEnabled && musicOn())lobbyMusic.nextAfter(path)?.toString() else null
+                "title-music-qa-path" -> if (titleEnabled && musicOn())
                     titleMusic.activeFile()?.toString() else null
-                "lobby-music-qa-path" -> if (BuildConfig.LOCAL_LOBBY_MUSIC_QA && mods != null)
+                "lobby-music-qa-path" -> if (lobbyEnabled && musicOn())
                     lobbyMusic.activeFile()?.toString() else null
                 "battle-sidecar-selection-v2" -> if (LocalModQaFlags.battleSidecar) mods?.battleSidecarSelection() else null
                 "battle-sidecar-report-v2" -> null.also { if (LocalModQaFlags.battleSidecar) mods?.reportBattleSidecarQa(path) }
@@ -174,11 +179,19 @@ class LimbusZhCNApplication : Application() {
                 }
             liveTranslation = session.translator
             if (BuildConfig.MODS_AVAILABLE && mods == null) {
-                mods = com.example.limbuszhcn.mods.ModLiveGuest(
-                    VirtualCore.get().context.filesDir.toPath().resolve("mods"), Process.myPid()).also { it.start() }
+                val files = VirtualCore.get().context.filesDir.toPath()
+                val root = files.resolve("mods")
+                val music = ExtensionGate.MUSIC.enabled(files)
+                titleEnabled = music && BuildConfig.LOCAL_TITLE_MUSIC_QA && ModLaunchGate.hasMusic(files,GameMusicSlot.TITLE) && titleMusic.enabled()
+                lobbyEnabled = music && BuildConfig.LOCAL_LOBBY_MUSIC_QA && ModLaunchGate.hasMusic(files,GameMusicSlot.LOBBY) && lobbyMusic.enabled()
+                if (ExtensionGate.MODS.enabled(files) && ModLaunchGate.hasPackages(root)) {
+                    val guest = com.example.limbuszhcn.mods.ModLiveGuest(root, Process.myPid())
+                    mods = guest
+                    guest.start { if (mods === guest) mods = null }
+                }
             }
             notices = com.example.limbuszhcn.translation.NoticeRuntime(cache, session.notices)
-            return liveTranslation != null || mods != null
+            return liveTranslation != null || hasLimbusModResources()
         }
 
         override fun translateLimbusResource(resource: String, original: String): String? {

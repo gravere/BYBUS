@@ -13,6 +13,18 @@ import kotlin.io.path.writeText
 import kotlin.io.path.readText
 
 class LiveTranslationTest {
+    @Test fun railwayChargeUsesTheActualCountParameter() {
+        val table="en/EN_BuffAbilities.json"
+        val source="""{"dataList":[{"id":"GiveBuffOnRoundStartToAllAlly","variation2":"Turn Start: Apply +{1} {0} Count to all allies"}]}"""
+        val translated="""{"dataList":[{"id":"GiveBuffOnRoundStartToAllAlly","variation2":"全体友方获得{2}层{0}"}]}"""
+        val pair=TranslationJsonPairer.pair(table,source,translated)
+        assertEquals("全体友方获得{1}层{0}", pair.records.single().translation)
+        assertTrue(TranslationJsonPairer.merge(table,source,translated)!!.contains("全体友方获得{1}层{0}"))
+        val release=ReleasedModelFields().apply{add("JP_BuffAbilities.json",translated)}
+        assertEquals("全体友方获得{1}层{0}",release.fields()["@buff-ability:GiveBuffOnRoundStartToAllAlly\u001fvariation2"])
+        assertEquals("全体友方获得{2}层{0}",TranslationJsonPairer.pair("en/EN_Other.json", source, translated).records.single().translation)
+    }
+
     @Test fun buffTemplatesKeepTypedIdentityBeforeNumbersAndKeywordsAreFormatted() {
         // Released BuffAbilities templates, not a sentence patched after formatting.
         val translated = """{"dataList":[
@@ -221,7 +233,7 @@ class LiveTranslationTest {
         assertEquals(10,store.read()?.catalogueRevision)
         assertNotNull(store.open())
         val rebuilt = prepare(names,skill)
-        assertEquals(27,rebuilt.read()?.catalogueRevision)
+        assertEquals(28,rebuilt.read()?.catalogueRevision)
         assertTrue(Files.readAllBytes(fonts).toString(Charsets.UTF_8)
             .contains("@legacy-skill-proof:@skill:2050111/level:3\u001fdesc"))
     }

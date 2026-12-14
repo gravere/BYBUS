@@ -15,8 +15,14 @@ internal object TranslationJsonPairer {
     }
 
     fun pair(path: String, originalJson: String, translationJson: String): Result {
+        return pairDecoded(path, originalJson, decodeRelease(translationJson))
+    }
+
+    internal fun decodeRelease(json: String) = TranslationSnapshot.decode(parse(json))
+
+    // Pairing never applies merge edits. Reuse the decoded release for the three originals.
+    internal fun pairDecoded(path: String, originalJson: String, decoded: TranslationSnapshot.Decoded): Result {
         val original = parse(originalJson)
-        val decoded = TranslationSnapshot.decode(parse(translationJson))
         val translation = decoded.document
         val records = mutableListOf<TranslationIndexRecord>()
         val sourceFields = countFields(original)
@@ -73,8 +79,10 @@ internal object TranslationJsonPairer {
         return CoveredMerge(original, matched)
     }
 
-    fun releasedModelRecords(path: String, json: String): List<TranslationIndexRecord> {
-        val root = TranslationSnapshot.decode(parse(json)).document
+    fun releasedModelRecords(path: String, json: String) = releasedModelRecords(path,decodeRelease(json))
+
+    fun releasedModelRecords(path: String, decoded: TranslationSnapshot.Decoded): List<TranslationIndexRecord> {
+        val root = decoded.document
         val records = mutableListOf<TranslationIndexRecord>()
         // A release also contains manifests with no display fields. Those have
         // no model entries; the stricter source-pairing readiness rule stays in pair().
@@ -82,7 +90,9 @@ internal object TranslationJsonPairer {
         return records
     }
 
-    fun releasedTexts(json: String): List<String> {
+    fun releasedTexts(json: String) = releasedTexts(decodeRelease(json))
+
+    fun releasedTexts(decoded: TranslationSnapshot.Decoded): List<String> {
         // This catalogue proves font ownership, not a source-to-target mapping.
         // A duplicate identity cannot invalidate a complete released Chinese label.
         val texts = mutableListOf<String>()
@@ -104,7 +114,7 @@ internal object TranslationJsonPairer {
                     TranslationTextPolicy.isUsableDisplayText(value)) texts += value
             }
         }
-        collectReleased(TranslationSnapshot.decode(parse(json)).document, 0)
+        collectReleased(decoded.document, 0)
         return texts
     }
 
@@ -198,12 +208,18 @@ internal object TranslationJsonPairer {
                     if (source is String && target is String && source.isNotBlank() && target.isNotBlank() &&
                         TranslationTextPolicy.isDisplayField(field) &&
                         TranslationTextPolicy.isUsableDisplayText(source) && TranslationTextPolicy.isUsableDisplayText(target)) {
-                        val record = TranslationIndexRecord(path, objectContext, field, source, target, stableId, singleCoinDescription)
+                        // The count-only rail buff has two arguments in all three locales.
+                        // Some releases reuse {2} from the three-argument combined form.
+                        val display = if (field=="variation2" && stableId=="@buff-ability:GiveBuffOnRoundStartToAllAlly" &&
+                            "{0}" in target && "{2}" in target && "{1}" !in target &&
+                            (original===translated || ("{1}" in source && "{2}" !in source)))
+                            target.replace("{2}", "{1}") else target
+                        val record = TranslationIndexRecord(path, objectContext, field, source, display, stableId, singleCoinDescription)
                         records += record
                         edits?.add { keywords, onEnrichedSkill ->
-                            val output = keywords?.restoreLive(record) ?: target
+                            val output = keywords?.restoreLive(record) ?: display
                             original.put(field, output)
-                            if (output != target) onEnrichedSkill?.invoke(record, output)
+                            if (output != display) onEnrichedSkill?.invoke(record, output)
                         }
                         onMatched?.invoke(original, field)
                     } else if (source is JSONObject || source is JSONArray) {

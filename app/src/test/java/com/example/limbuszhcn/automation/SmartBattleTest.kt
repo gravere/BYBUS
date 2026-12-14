@@ -26,6 +26,33 @@ class SmartBattleTest {
             402 to "battle_defense_target",500 to "battle_start",501 to "battle_winrate")
             .map{(i,role)->CruiseControl(i,"Battle/$i",emptyList(),100.0,200.0,role=role)},
         "battle",JSONObject().put("battle",b))
+    @Test fun spiderEvadeStartsAtZeroOnlyWithADeployedSpiderAlly() {
+        val ryoshu=row(10415)
+        val ally=row(10716,2)
+        fun steps(b:JSONObject,p:SmartPolicy=auto)=SmartPlanner.plan(b,p).filter{it.source==SmartFamily.Spider.title&&it.guard}
+        assertEquals(1,steps(board(ryoshu,ally)).size)
+        assertEquals(1,steps(board(ryoshu,row(10314,2))).size)
+        assertTrue(steps(board(ryoshu,row(10101,2))).isEmpty())
+        assertTrue(steps(board(ryoshu,ally.put("hp",0))).isEmpty())
+        assertTrue(steps(board(ryoshu)).isEmpty())
+        val threshold=auto.copy(rules=auto.rules.map{if(it.family==SmartFamily.Spider)it.copy(threshold=1) else it})
+        val saved=SmartPolicy.parse(threshold.json())
+        assertTrue(steps(board(ryoshu,row(10814,2)),saved).isEmpty())
+        ryoshu.put("effects",JSONArray().put(JSONObject().put("key","SojiRyoshuEntangle").put("stack",1)))
+        assertEquals(1,steps(board(ryoshu,row(10814,2)),saved).size)
+    }
+    @Test fun spiderEvadeRespectsLimitsAndRetainsEchoshear() {
+        val a=row(10415)
+        val b=row(10415,2,1)
+        val c=row(10415,3,1)
+        fun steps(vararg rows:JSONObject)=SmartPlanner.plan(board(*rows),auto).filter{it.source==SmartFamily.Spider.title&&it.guard}
+        assertEquals(1,steps(a,b,c,row(10115,4)).size)
+        assertEquals(2,steps(a,b,c,row(10115,4),row(10314,5),row(10814,6)).size)
+        a.put("selectedDefense",true)
+        assertTrue(steps(a,b,c,row(10115,4)).isEmpty())
+        b.getJSONArray("hand").getJSONObject(1).put("skill",1041507).put("tier",3)
+        assertEquals(3,steps(a,b,c,row(10115,4),row(10314,5)).single().action)
+    }
     @Test fun resonanceAndSpeed() {
         assertEquals(6,SmartPlanner.resonant(listOf(true,true,true,false,true,true,true)).size)
         assertTrue(SmartPlanner.resonant(listOf(true,true,false,true,true,false,true,true)).isEmpty())

@@ -7,7 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import com.example.limbuszhcn.BybusDialog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -19,19 +19,54 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Edits one saved team. Runtime always takes its own deep copy at Start. */
+// Retain one draft across Activity recreation. Never serialize a team or a plan into
+// savedInstanceState: an imported strategy can exceed Android's transaction limit.
+internal class CruiseTeamEdits : androidx.lifecycle.ViewModel() {
+    var current by mutableStateOf<CruiseTeamDraft?>(null)
+        private set
+    fun open(profile:AutomationProfile, plan:CruisePlanSettings) {
+        if (current == null) current = CruiseTeamDraft(profile,plan)
+    }
+    fun close(draft:CruiseTeamDraft) {
+        if(current === draft) current = null
+    }
+}
+
+internal class CruiseTeamDraft(val profile:AutomationProfile, private val initial:CruisePlanSettings) {
+    private val original = CruiseTeams.resolve(profile)
+    private val originalParts = FormationNameCatalog.parts(profile.configuration.optJSONArray("_pendingGameNameParts")
+        ?:profile.configuration.optJSONArray("_gameNameParts"))
+    private val originalOrder: List<Int> = CruiseSinners.order(original).orEmpty()
+    val remark = mutableStateOf(profile.remark)
+    val team = mutableStateOf(original)
+    val nameParts = mutableStateOf(originalParts)
+    val plan = mutableStateOf(initial)
+    val order = mutableStateOf(originalOrder)
+    val picked = mutableIntStateOf(-1)
+    val error = mutableStateOf<String?>(null)
+    val themePicker = mutableStateOf(false)
+    fun changed() = remark.value != profile.remark || nameParts.value != originalParts ||
+        order.value != originalOrder || plan.value != initial ||
+        (team.value !== original && team.value.toString() != original.toString())
+}
+
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun CruiseTeamEditor(profile:AutomationProfile,initial:CruisePlanSettings,
+@Composable internal fun CruiseTeamEditor(draft:CruiseTeamDraft,busy:Boolean,
     onDismiss:()->Unit,catalog:FormationNameCatalog?=null,onSave:(String,JSONObject,CruisePlanSettings)->Unit) {
+    val profile=draft.profile
     val name=profile.name
-    var remark by rememberSaveable(profile.id){mutableStateOf(profile.remark)}
-    var team by remember(profile.id){mutableStateOf(CruiseTeams.resolve(profile))}
-    var nameParts by remember(profile.id){mutableStateOf(FormationNameCatalog.parts(profile.configuration.optJSONArray("_pendingGameNameParts")?:profile.configuration.optJSONArray("_gameNameParts")))}
-    var plan by remember(profile.id){mutableStateOf(initial)}
-    var order by remember(profile.id){mutableStateOf(CruiseSinners.order(team).orEmpty())}
-    var picked by remember {mutableIntStateOf(-1)}
-    var error by remember {mutableStateOf<String?>(null)}
-    var themePicker by remember {mutableStateOf(false)}
+    var remark by draft.remark
+    var team by draft.team
+    var nameParts by draft.nameParts
+    var plan by draft.plan
+    var order by draft.order
+    var picked by draft.picked
+    var error by draft.error
+    var themePicker by draft.themePicker
+    var discarding by remember(draft){mutableStateOf(false)}
+    fun back() {
+        if(!busy) { if(draft.changed()) discarding=true else onDismiss() }
+    }
     val identities=remember(profile.id){
         (FormationCode.read(CruiseTeams.displayCode(team)) as? FormationRead.Known)?.formation?.members
             ?.map{it.identity}?.associateBy{CruiseSinners.index(it)}.orEmpty()
@@ -51,13 +86,13 @@ import org.json.JSONObject
             onSave(name,final,plan)
         }.onFailure{error=it.message?:"无法保存配置"}
     }
-    CruiseFullScreenDialog(onDismiss) {
+    CruiseFullScreenDialog(::back) {
         Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
                 val columns=if(maxWidth>=840.dp)6 else if(maxWidth>=520.dp)4 else 3
                 Column(Modifier.fillMaxHeight().widthIn(max=1040.dp).fillMaxWidth()) {
-                    Box(Modifier.padding(horizontal=20.dp)){CruiseHeader("队伍配置",onDismiss){
-                        FilledTonalButton(::save){Text("保存")}
+                    Box(Modifier.padding(horizontal=20.dp)){CruiseHeader("队伍配置",::back){
+                        FilledTonalButton(::save,enabled=!busy){Text("保存")}
                     }}
                     error?.let{Text(it,Modifier.padding(horizontal=24.dp),color=C.Error,style=MaterialTheme.typography.bodyMedium)}
                     LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(20.dp,12.dp,20.dp,28.dp),
@@ -139,6 +174,10 @@ import org.json.JSONObject
             }
         }
     }
+    if(discarding) BybusDialog(onDismissRequest={discarding=false},
+        title={Text("放弃本次修改？")},
+        confirmButton={TextButton(onDismiss,enabled=!busy){Text("放弃修改",color=C.Error)}},
+        dismissButton={TextButton({discarding=false}){Text("继续编辑")}})
     if(themePicker)CruiseThemePicker(plan.strategy,{themePicker=false}){plan=plan.copy(strategy=it)}
 }
 

@@ -213,11 +213,20 @@ internal class ModLiveGuest(private val root: Path, private val pid: Int) {
         }
     }
 
-    fun start() {
-        runCatching { tick() }
-        Executors.newSingleThreadScheduledExecutor { fn ->
+    fun start(onClosed:()->Unit) {
+        val worker=Executors.newSingleThreadScheduledExecutor { fn ->
             Thread(fn, "BYBUS-Mod-Reload").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
-        }.scheduleWithFixedDelay({ runCatching { tick() } }, 900L, 900L, TimeUnit.MILLISECONDS)
+        }
+        fun checkGate() {
+            if(!ExtensionGate.MODS.enabled(root.parent)) {
+                onClosed()
+                worker.shutdown()
+                return
+            }
+            runCatching { tick() }
+        }
+        checkGate()
+        if (!worker.isShutdown) worker.scheduleWithFixedDelay(::checkGate, 900L, 900L, TimeUnit.MILLISECONDS)
     }
     companion object { const val RECEIPT = "live-receipt.json" }
 }
@@ -231,6 +240,7 @@ internal class ModLiveControls(context: Context) {
     private val runtime by lazy { AndroidContainerRuntimeFactory.create(app,app.filesDir.toPath().resolve("container-workspace")) }
     fun list(): List<ModStore.Package> = store.list()
     fun setEnabled(id: String, enabled: Boolean): ModActivation.Result {
+        check(ExtensionGate.MODS.enabled(store.root.parent)) { "Mod 已关闭" }
         if(store.list().any { it.id==id && it.font!=null }) {
             store.select(id,enabled)
             return ModActivation.Result(0,0,emptyList(),null)
@@ -252,7 +262,10 @@ internal class ModLiveControls(context: Context) {
         val pointer = ModLivePointer.read(store.root)
         val key = pointer.key
         val receipt = runCatching { ModStore.readObject(store.root.resolve(ModLiveGuest.RECEIPT)) }.getOrNull()
-        if (!isCurrentModReceipt(receipt, pointer, SystemClock.elapsedRealtime())) return ModLiveState(true,"等待游戏同步…")
+        val now = SystemClock.elapsedRealtime()
+        if (receipt == null || receipt.optInt("pid") <= 0 || now - receipt.optLong("elapsed") !in 0L..9_000L)
+            return ModLiveState(false, if(pointer.generation == null) "当前未加载 Mod" else "已保存，重启游戏后加载 Mod")
+        if (!isCurrentModReceipt(receipt, pointer, now)) return ModLiveState(true,"等待游戏同步…")
         if (!receipt!!.optBoolean("accepted")) return ModLiveState(false,"新资源校验失败，游戏使用原版资源")
         val restart = listOfNotNull(
             "战斗资源".takeIf { receipt.optBoolean("battleRestartRequired") },

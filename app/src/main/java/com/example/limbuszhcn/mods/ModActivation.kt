@@ -109,7 +109,7 @@ internal class ModActivation(
             val saved=runCatching { ModStore.readObject(ready.resolve("generation.json")) }.getOrNull()
             val ids=saved?.optJSONArray("packages")?.let{a->(0 until a.length()).map{a.getString(it)}}
             val resources=saved?.optJSONArray("resources")
-            if (saved?.optInt("portraitCompiler")==7 && saved.optBoolean("detailHotQa") == com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD && saved.optString("gameVersion") == gameVersion && ids == selectedIds && (saved.optJSONArray("shared") ?: JSONArray()).toString()==sharedIds.toString() && resources != null &&
+            if (saved?.optInt("portraitCompiler")==7 && (skins.isEmpty() || saved.optInt("skinCompiler")==3) && saved.optBoolean("detailHotQa") == com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD && saved.optString("gameVersion") == gameVersion && ids == selectedIds && (saved.optJSONArray("shared") ?: JSONArray()).toString()==sharedIds.toString() && resources != null &&
                 saved.optJSONArray("sourceRoots")?.toString() == sourceRoots.toString() &&
                 saved.has("voiceSampleQa") == voices.isNotEmpty() &&
                 saved.has("battleSidecarQa") == sidecarPackages.isNotEmpty()) {
@@ -162,7 +162,7 @@ internal class ModActivation(
         val bindings = sourceFiles.mapValues { (_, path) -> SourceBinding.capture(path) }
         val sourceIdentity = JSONArray(bindings.entries.sortedBy { it.key }
             .map { (key, binding) -> binding.json().put("target", key) })
-        val signature = ModStore.sha256(JSONObject().put("shared",sharedIds).put("skinCompiler",2).put("gameVersion", gameVersion).put("packages", JSONArray(selectedIds))
+        val signature = ModStore.sha256(JSONObject().put("shared",sharedIds).put("skinCompiler",3).put("gameVersion", gameVersion).put("packages", JSONArray(selectedIds))
             .put("sourceRoots", sourceRoots).put("sources", sourceIdentity).put("portraitCompiler",7).put("detailHotQa",com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD).apply {
                 if (completeQaActive) put("completeBundleQa", true)
                 if (voices.isNotEmpty()) put("voiceSampleQa", VoiceSampleQaProfile.SHA)
@@ -315,7 +315,7 @@ internal class ModActivation(
                 // A resource changing while we compile never enters an active generation.
                 require(bindings.values.all(SourceBinding::stillMatches)) { "游戏资源正在更新，请更新完成后重试" }
                 ModStore.writeJson(stage.resolve("generation.json"), JSONObject().put("schema",1).put("gameVersion",gameVersion)
-                    .put("resources",resources).put("texts",texts).put("portraits",portraits).put("portraitCompiler",7)
+                    .put("resources",resources).put("texts",texts).put("portraits",portraits).put("portraitCompiler",7).put("skinCompiler",3)
                     .put("detailHotQa",com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD).put("detailPortrait",detailPortrait)
                     .put("packages",JSONArray(selectedIds)).put("shared",sharedIds).put("skins",skinIndex).put("sourceRoots",sourceRoots).put("voiceSampleQa",voiceSample)
                     .put("battleSidecarQa", sidecar))

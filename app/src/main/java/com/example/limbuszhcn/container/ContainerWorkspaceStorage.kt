@@ -88,7 +88,11 @@ class ContainerWorkspaceStorage @JvmOverloads constructor(
     // Construct candidates only when both roots contain this locale, stopping at the
     // first readable source. Pin the selected roots before any game text is translated.
     internal fun indexSourceReaderForLocale(paths: (String) -> Sequence<String>): (String, Int) -> ByteArray? {
-        val fallback = indexFallbackRoot ?: return ::readAtMost
+        // Resolve each owner once per verification pass. Every individual target still
+        // goes through toRealPath and the containment check, including nested links.
+        val primary = runCatching { localizeRoot.toRealPath() }.getOrNull()
+        fun primaryRead(path:String,limit:Int) = readWithin(localizeRoot,resolveAbsolute(path),limit,primary)
+        val fallback = indexFallbackRoot ?: return ::primaryRead
         fun hasLocale(root: Path, locale: String) = Files.isDirectory(
             root.resolve(locale), java.nio.file.LinkOption.NOFOLLOW_LINKS)
         val absoluteRoot = rootPath()
@@ -102,24 +106,28 @@ class ContainerWorkspaceStorage @JvmOverloads constructor(
                 path.startsWith(prefix) && readAtMost(path, LiveTranslationStore.MAX_JSON_BYTES.toInt()) != null
             }
         }
+        if(alternate.isEmpty()) return ::primaryRead
+        val owners=alternate.associateWith { runCatching { fallback.resolve(it).toRealPath() }.getOrNull() }
         return read@{ path, limit ->
             val relative = localizeRoot.toAbsolutePath().normalize()
                 .relativize(resolveAbsolute(path).toAbsolutePath().normalize())
             val locale = relative.getName(0).toString()
-            if (locale !in alternate) return@read readAtMost(path, limit)
+            if (locale !in alternate) return@read primaryRead(path, limit)
             val name = relative.fileName.toString()
             if (relative.nameCount < 2 || !name.startsWith(locale.uppercase(java.util.Locale.ROOT) + "_") ||
                 !name.endsWith(".json")) return@read null
-            readWithin(fallback.resolve(locale), fallback.resolve(relative), limit)
+            readWithin(fallback.resolve(locale), fallback.resolve(relative), limit,owners[locale])
         }
     }
 
-    private fun readWithin(root: Path, target: Path, limit: Int): ByteArray? {
-        if (!Files.isRegularFile(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return null
+    private fun readWithin(root: Path, target: Path, limit: Int, owner:Path?=null): ByteArray? {
         return try {
+            val attrs=Files.readAttributes(target, java.nio.file.attribute.BasicFileAttributes::class.java,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            if (!attrs.isRegularFile) return null
             val file = target.toRealPath()
-            if (!file.startsWith(root.toRealPath())) return null
-            val size = Files.size(file)
+            if (!file.startsWith(owner ?: root.toRealPath())) return null
+            val size = attrs.size()
             if (size !in 1L..limit.toLong()) return null
             java.io.DataInputStream(Files.newInputStream(file)).use { stream ->
                 val bytes = ByteArray(size.toInt())

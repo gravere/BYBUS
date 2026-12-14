@@ -135,10 +135,15 @@ class ContainerPatchInstaller(
             }
         }
         onProgress("加载汉化资源")
-        LiveTranslationStore(cacheRoot).prepare(patchDirectory, manifest, forceRebuild,
-            progress = { done, total -> onCount("读取汉化包", done, total) }) { target ->
+        val originalPaths = HashMap<String,String>()
+        fun sourceFor(target:String) = originalPaths.getOrPut(target) {
             japaneseSourceFor(storage.resolvePatchTarget(target))
-                .removePrefix(storage.rootPath().replace('\\', '/').trimEnd('/') + "/")
+        }
+        measureStartup("translation_catalogue") {
+            LiveTranslationStore(cacheRoot).prepare(patchDirectory, manifest, forceRebuild,
+                progress = { done, total -> onCount("读取汉化包", done, total) }) { target ->
+                sourceFor(target).removePrefix(storage.rootPath().replace('\\', '/').trimEnd('/') + "/")
+            }
         }
         val store = TranslationIndexStore(indexRoot())
         val active = measureStartup("active_index_validation") { store.activeManifest() }
@@ -147,7 +152,7 @@ class ContainerPatchInstaller(
         val inputs = manifest.entries.filterNot { com.example.limbuszhcn.translation.NoticeTexts.isResource(it.targetPath) }.mapNotNull { entry ->
             val source = patchDirectory.resolve(entry.cachePath).toAbsolutePath().normalize()
             if (!source.isRegularFile() || !source.name.endsWith(".json", ignoreCase = true)) null
-            else TranslationBuildCache.Input(source, japaneseSourceFor(storage.resolvePatchTarget(entry.targetPath)))
+            else TranslationBuildCache.Input(source, sourceFor(entry.targetPath))
         }
         val bundledHints = measureStartup("bundled_hints") { BundledBattleHints.read(installedApkPaths()) }
         fun localizedSource(japanesePath: String, locale: String): String {
@@ -206,51 +211,56 @@ class ContainerPatchInstaller(
                 "translation_pair_progress phase=$phase processed=$processed/$candidateFiles " +
                     "readable=$readableFiles paired=$pairedFiles available=$availableByLocale")
         }
-        inputs.forEachIndexed { inputNumber, input ->
-            if (inputNumber % 128 == 0) reportPairProgress(inputNumber, "pairing")
-            if (inputNumber % 8 == 0) onCount("构建汉化", inputNumber, inputs.size)
-            val source = input.translation
-            val japaneseSource = input.originalPath
-            val translation by lazy(LazyThreadSafetyMode.NONE) { source.readText(Charsets.UTF_8) }
-            // Only uniquely named manifest resources can be matched to a bundled name.
-            val bundledName = japaneseSource.substringAfterLast('/')
-            val isStartupTable = sourceNameCounts[bundledName] == 1 &&
-                BundledBattleHints.isStartupTable(bundledName) &&
-                japaneseSource == "$localizeRoot/jp/$bundledName"
-            fun addRecords(records: List<TranslationIndexRecord>) {
-                records.forEach(indexCompiler::add)
-                if (isStartupTable) records.forEach(startupCompiler::add)
-            }
-            var hasRecords = false
-            for (locale in SOURCE_TEXT_LOCALES) {
-                val sourcePath = localizedSource(japaneseSource, locale)
-                val bundled = bundledHints[sourcePath.substringAfterLast('/')].takeIf { isStartupTable }
-                if (bundled != null) {
-                    runCatching { TranslationJsonPairer.pair(sourcePath, bundled, translation) }
-                        .getOrNull()?.records?.let(::addRecords)
+        pairCache.use {
+            inputs.forEachIndexed { inputNumber, input ->
+                if (inputNumber % 128 == 0) reportPairProgress(inputNumber, "pairing")
+                if (inputNumber % 8 == 0) onCount("构建汉化", inputNumber, inputs.size)
+                val source = input.translation
+                val japaneseSource = input.originalPath
+                val release by lazy(LazyThreadSafetyMode.NONE) { Files.readAllBytes(source) }
+                val decoded by lazy(LazyThreadSafetyMode.NONE) {
+                    TranslationJsonPairer.decodeRelease(release.toString(Charsets.UTF_8))
                 }
-                val original = readOriginal(sourcePath, LiveTranslationStore.MAX_JSON_BYTES.toInt()) ?: continue
-                readableFiles += 1
-                val text = original.toString(Charsets.UTF_8)
-                var sufficientlyPaired = false
-                val records = runCatching { pairCache.records(sourcePath, text, translation) {
-                    val pair = TranslationJsonPairer.pair(sourcePath, text, translation)
-                    val all = pair.records.toMutableList()
-                    if (pair.matchedFields < pair.sourceFields) {
-                        val matched = pair.records.mapTo(hashSetOf()) { it.id to it.field }
-                        TranslationJsonPairer.pair(sourcePath, text, text).records.filter { (it.id to it.field) !in matched }.let(all::addAll)
+                // Only uniquely named manifest resources can be matched to a bundled name.
+                val bundledName = japaneseSource.substringAfterLast('/')
+                val isStartupTable = sourceNameCounts[bundledName] == 1 &&
+                    BundledBattleHints.isStartupTable(bundledName) &&
+                    japaneseSource == "$localizeRoot/jp/$bundledName"
+                fun addRecords(records: List<TranslationIndexRecord>) {
+                    records.forEach(indexCompiler::add)
+                    if (isStartupTable) records.forEach(startupCompiler::add)
+                }
+                var hasRecords = false
+                for (locale in SOURCE_TEXT_LOCALES) {
+                    val sourcePath = localizedSource(japaneseSource, locale)
+                    val bundled = bundledHints[sourcePath.substringAfterLast('/')].takeIf { isStartupTable }
+                    if (bundled != null) {
+                        runCatching { TranslationJsonPairer.pairDecoded(sourcePath, bundled, decoded) }
+                            .getOrNull()?.records?.let(::addRecords)
                     }
-                    // A marker records pairing coverage without leaking into the runtime index.
-                    all + TranslationIndexRecord("", "", "__pair_quality", if (pair.records.isNotEmpty()) "1" else "0", if (pair.sufficientlyPaired) "1" else "0")
-                } }.getOrNull() ?: continue
-                pairedFiles += 1
-                sufficientlyPaired = records.lastOrNull()?.takeIf { it.field == "__pair_quality" }?.translation == "1"
-                if (sufficientlyPaired) availableByLocale[locale] = availableByLocale.getValue(locale) + 1
-                val actual = records.filterNot { it.field == "__pair_quality" }
-                addRecords(actual)
-                hasRecords = hasRecords || records.lastOrNull()?.source == "1"
+                    val original = readOriginal(sourcePath, LiveTranslationStore.MAX_JSON_BYTES.toInt()) ?: continue
+                    readableFiles += 1
+                    var sufficientlyPaired = false
+                    val records = runCatching { pairCache.records(sourcePath, original, release) {
+                        val text = original.toString(Charsets.UTF_8)
+                        val pair = TranslationJsonPairer.pairDecoded(sourcePath, text, decoded)
+                        val all = pair.records.toMutableList()
+                        if (pair.matchedFields < pair.sourceFields) {
+                            val matched = pair.records.mapTo(hashSetOf()) { it.id to it.field }
+                            TranslationJsonPairer.pair(sourcePath, text, text).records.filter { (it.id to it.field) !in matched }.let(all::addAll)
+                        }
+                        // A marker records pairing coverage without leaking into the runtime index.
+                        all + TranslationIndexRecord("", "", "__pair_quality", if (pair.records.isNotEmpty()) "1" else "0", if (pair.sufficientlyPaired) "1" else "0")
+                    } }.getOrNull() ?: continue
+                    pairedFiles += 1
+                    sufficientlyPaired = records.lastOrNull()?.takeIf { it.field == "__pair_quality" }?.translation == "1"
+                    if (sufficientlyPaired) availableByLocale[locale] = availableByLocale.getValue(locale) + 1
+                    val actual = records.filterNot { it.field == "__pair_quality" }
+                    addRecords(actual)
+                    hasRecords = hasRecords || records.lastOrNull()?.source == "1"
+                }
+                if (hasRecords) activeFiles += 1
             }
-            if (hasRecords) activeFiles += 1
         }
         onCount("构建汉化", inputs.size, inputs.size)
         onProgress("整理汉化索引")
@@ -304,7 +314,7 @@ class ContainerPatchInstaller(
             patchDirectory.resolve(ACTIVE_MARKER_FILE).writeText("runtime-index-jp-ui\n", Charsets.UTF_8)
             store.activeManifest()?.let { buildCache.save(fingerprint, it) }
             store.clearBootstrap()
-            pairCache.prune()
+            measureStartup("translation_pair_prune") { pairCache.use { it.prune() } }
         } else if (!resourcesReady) {
             runCatching { android.util.Log.w(
                 TAG,

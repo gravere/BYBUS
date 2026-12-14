@@ -306,9 +306,10 @@ class MainActivity : ComponentActivity() {
                         inspectAiEntries = model::inspectAiEntries, aiEntries = model::aiEntries, downloadAiOriginals = model::downloadAiOriginals,
                         generateEntries = model::generateAiEntries, deleteEntries = model::deleteAiEntries, loadPrice = model::loadAiPrice, savePrice = model::saveAiPrice, inspectBaseUpdate = model::inspectAiBaseUpdate, applyBaseUpdate = model::applyAiBaseUpdate, baseChanges = model::aiBaseChanges)
                 )
-                val teamChangeVisible = BuildConfig.CRUISE_AVAILABLE && com.example.limbuszhcn.automation.CruiseTeamChangeReminder(
+                val cruiseEnabled = BuildConfig.CRUISE_AVAILABLE && com.example.limbuszhcn.automation.rememberCruiseEnabled()
+                val teamChangeVisible = cruiseEnabled && com.example.limbuszhcn.automation.CruiseTeamChangeReminder(
                     resumed.value && !state.busy && !pendingLauncherRoute,cruiseOpening)
-                if (BuildConfig.CRUISE_AVAILABLE) com.example.limbuszhcn.automation.CruiseHomeReminder(
+                if (cruiseEnabled) com.example.limbuszhcn.automation.CruiseHomeReminder(
                     cruiseTask, cruiseOpening,
                     intent?.takeIf { it.action == com.example.limbuszhcn.automation.CruiseLaunch.ACTION }
                         ?.getStringExtra(com.example.limbuszhcn.automation.CruiseLaunch.TASK),
@@ -369,7 +370,7 @@ class MainActivity : ComponentActivity() {
     /** Returning from the guest refreshes its last launch receipt. */
     override fun onResume() {
         super.onResume()
-        if(BuildConfig.CRUISE_AVAILABLE)lifecycleScope.launch(Dispatchers.IO) {
+        if(cruiseEnabledOnDevice())lifecycleScope.launch(Dispatchers.IO) {
             runCatching{com.example.limbuszhcn.automation.RetiredCruiseData.clear(filesDir)}
             runCatching{com.example.limbuszhcn.automation.CruiseInventory.syncLocal(this@MainActivity)}
         }
@@ -397,8 +398,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun cruiseEnabledOnDevice() = BuildConfig.CRUISE_AVAILABLE &&
+        com.example.limbuszhcn.automation.CruiseSettings(this).enabled
+
     private fun recoverCruiseOnHome() {
-        if (!BuildConfig.CRUISE_AVAILABLE || !entryVisible || isFinishing) return
+        if (!entryVisible || isFinishing || !cruiseEnabledOnDevice()) return
         cruiseRecovery?.cancel()
         cruiseRecovery = lifecycleScope.launch {
             cruiseTask = com.example.limbuszhcn.automation.CruiseForeground.restore(this@MainActivity)
@@ -445,7 +449,7 @@ class MainActivity : ComponentActivity() {
         entryRoute = lifecycleScope.launch {
             // Recover the task notification even when a desktop entry returns directly to
             // an already-running game instead of creating the launcher home.
-            if (BuildConfig.CRUISE_AVAILABLE)
+            if (cruiseEnabledOnDevice())
                 com.example.limbuszhcn.automation.CruiseForeground.restore(this@MainActivity)
             val started = android.os.SystemClock.elapsedRealtime()
             PersistentDiagnosticLog.info(TAG, "Launcher session lookup started generation=$generation")

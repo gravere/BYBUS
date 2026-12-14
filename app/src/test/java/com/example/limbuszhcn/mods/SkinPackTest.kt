@@ -29,6 +29,60 @@ class SkinPackTest {
         }
         return buf.toByteArray()
     }
+    @Test fun staticArtworkIsNotReportedAsAnAwakenedReplacement() {
+        val store=ModStore(tmp.newFolder().toPath())
+        val p=store.import(skin().inputStream(),"test.zip").item
+        assertTrue(p.portraitHint!!.contains("一破"))
+        val other=p.assets.first { it.kind==ModStore.Kind.PORTRAIT }.copy(target="10110_gacksung")
+        assertNull(p.copy(assets=p.assets+other).portraitHint)
+        assertTrue(p.copy(assets=listOf(other)).portraitHint!!.contains("三破"))
+        assertNull(p.copy(assets=p.assets.filterNot { it.kind==ModStore.Kind.PORTRAIT }).portraitHint)
+    }
+
+    @Test fun desktopAddonIsNotPresentedAsAnActiveMod() {
+        val store=ModStore(tmp.newFolder().toPath())
+        val data=ByteArrayOutputStream()
+        ZipOutputStream(data).use { zip ->
+            for(name in listOf("addon_info.json","scr.py","__pycache__/scr.pyc")) {
+                zip.putNextEntry(ZipEntry("rule/$name"))
+                zip.write("{}".toByteArray())
+                zip.closeEntry()
+            }
+        }
+        val failure=runCatching {store.import(data.toByteArray().inputStream(),"rules.zip")}.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("Python"))
+        assertTrue(store.list().isEmpty())
+    }
+
+    @Test fun eachAttachmentUsesItsOwnAtlasPage() {
+        val skeleton=JSONObject("""{"bones":[{"name":"root"}],"animations":{"idle":{}},
+            "slots":[{"name":"a","bone":"root","attachment":"left"},{"name":"b","bone":"root","attachment":"right"}],
+            "skins":[{"attachments":{"a":{"left":{"width":2,"height":2}},"b":{"right":{"width":2,"height":2}}}}]}""")
+        val atlas="body.png\nsize:64,64\nleft\nbounds:1,2,4,4\n\nbody_2.png\nsize:64,64\nright\nbounds:3,5,8,8"
+        val pose=SpinePose(skeleton,atlas)
+        assertEquals(listOf("body.png","body_2.png"),pose.draws.map { it.page })
+        assertEquals(3f,pose.draws.last().uv[0],0f)
+        assertTrue(runCatching { SpinePose(skeleton,atlas.replace("body_2.png","../other.png")) }.isFailure)
+        assertTrue(runCatching { SpinePose(skeleton,atlas.replace("right","left")) }.isFailure)
+    }
+
+    @Test fun alternatingFormsAndLayeredBodiesHaveDistinctIdleTargets() {
+        val forms=JSONObject("""{"skins":[{"name":"1","attachments":{"a":{}}},{"name":"2","attachments":{"b":{}}}]}""")
+        val frames=listOf("idle.png","idle_b.png")
+        val targets=SkinIdle.layers("unit",null,frames,JSONObject(),forms)
+        assertEquals(listOf("1","2"),targets.map { it.skin })
+        assertEquals(frames,targets.map { it.frame })
+        assertTrue(SkinIdle.layers("unit","illust",frames,JSONObject(),forms).isEmpty())
+        assertTrue(SkinIdle.layers("unit",null,frames,JSONObject(),JSONObject()).isEmpty())
+        val parts=listOf("idle_f1_l1_p2.png","idle_f1_l2_b.png")
+        val style=JSONObject("""{"frame":{"idle_f1_l2_b":{}}}""")
+        val body=SkinIdle.layers("sample_idle","sd",parts,style,JSONObject()).single()
+        assertEquals("idle_f1_l2_b.png",body.frame)
+        assertEquals("sample_idle.png",body.bodyPage)
+        assertTrue(SkinIdle.layers("sample_idle","sd",parts,JSONObject(),JSONObject()).isEmpty())
+        assertTrue(SkinIdle.layers("sample_idle","sd",parts+"idle_f1_l3_b.png",style,JSONObject()).isEmpty())
+    }
+
     @Test fun onlyBindsOneIdleLayerAndKeepsFrameOnFailure() {
         assertEquals("test_idle" to "idle.png",SkinIdle.target(listOf("test_idle"),null,listOf("hit.png","idle.png")))
         assertEquals("base" to "Default.png",SkinIdle.target(listOf("base"),JSONObject().put("base","sd"),listOf("Default.png")))

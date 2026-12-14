@@ -6,7 +6,7 @@ import org.json.JSONObject
 /** Plans on the game's ordered hand, never on preset portrait order. Unavailable cards
  * have no score. Original assignments are the fallback, including forced actions. */
 internal object SmartPlanner {
-    private val spiderAllies=setOf(10115,10215,10314,10614,10814,10916,11015,11115)
+    private val spiderAllies=setOf(10115,10215,10314,10614,10716,10814,10916,11015,11115)
     val middle=setOf(10306,10507,10715,10814,11012,11115)
     data class Pick(val action:Int,val identity:Int,val skill:Int=0,val guard:Boolean=false,
         val target:Int=0,val source:String="",val slot:Int=0,val control:Int=0,val cover:Boolean=false)
@@ -93,6 +93,21 @@ internal object SmartPlanner {
         val middleRule=rules.firstOrNull{it.value.family==SmartFamily.Middle}?.value
         // The visual order of equally fast slots is stable. Never sort by saved sinner order.
         val order=if(visibleOrder==null&&all.all{it.has("speed")})all.sortedByDescending{it.optInt("speed")} else all
+        // Phantom Step (1041504) targets a deployed House ally even at zero
+        // Entanglement. Stacks can add a second target, not unlock the first.
+        val spiderRule=rules.firstOrNull{it.value.family==SmartFamily.Spider}?.value
+        val spiderSteps by lazy(LazyThreadSafetyMode.NONE) {
+            val rule=spiderRule ?: return@lazy emptySet<Int>()
+            val allies=order.filter{it.optInt("identity") in spiderAllies && it.optInt("unit")!=0 &&
+                it.optInt("hp",1)>0}.distinctBy{it.optInt("unit")}.size
+            val slots=order.filter{it.optInt("identity")==10415}
+            val used=slots.count{it.optBoolean("selectedDefense")}
+            val remaining=(minOf(2,rule.limit,allies)-used).coerceAtLeast(0)
+            slots.filterIndexed{i,s->editable(s)&&matches(rule,s,b,i+1,one,all)&&
+                stacks(s,"SojiRyoshuEntangle")>=rule.threshold&&cards(s).none{it.optInt("skill")==1041507}}
+                .sortedBy{s->cards(s).maxOfOrNull{it.optInt("tier")}?:4}
+                .take(remaining).mapTo(mutableSetOf()){it.optInt("action")}
+        }
         val canCounter=mutableSetOf<Int>()
         order.groupBy{it.optInt("unit")}.values.forEach{group->
             group.take(middleRule?.limit?:0).filter{it.optInt("identity") in middle&&editable(it)}.forEach{canCounter+=it.optInt("action")}
@@ -173,6 +188,11 @@ internal object SmartPlanner {
                     }
                     SmartFamily.Middle->{
                         if(!middleReady||action !in envy||attacks<=0&&threats.isEmpty())continue
+                        // Some House members also belong to the Middle. Do not spend
+                        // Ryoshu's designated evade/finisher as a generic resonance filler.
+                        if(id==10415 && spiderRule!=null && (action in spiderSteps ||
+                            hand.any{it.optInt("skill")==1041507} && matches(spiderRule,row,b,ordinal,one,all)
+                                && all.any{it.optInt("identity") in spiderAllies&&it.optInt("hp",1)>0}))continue
                         val third=hand.firstOrNull{it.optInt("tier")==3&&it.optInt("color")==7}
                         val noCounter=action !in canCounter
                         val preferAttack=noCounter||id==10507||row.optInt("incoming")==0||
@@ -196,10 +216,10 @@ internal object SmartPlanner {
                         }
                     }
                     SmartFamily.Spider->{
-                        if(one||all.none{it.optInt("identity") in spiderAllies&&it.optInt("identity")!=id})continue
+                        if(one||id!=10415||all.none{it.optInt("identity") in spiderAllies&&it.optInt("hp",1)>0})continue
                         choice=hand.firstOrNull{it.optInt("skill")==1041507}
                         if(choice!=null)preferred=echo
-                        else if(stacks(row,"SojiRyoshuEntangle")>=r.threshold&&ordinal<=r.limit&&hand.none{it.optInt("tier")==3})guard=true
+                        else if(action in spiderSteps)guard=true
                         else continue
                     }
                     SmartFamily.Rescue->{

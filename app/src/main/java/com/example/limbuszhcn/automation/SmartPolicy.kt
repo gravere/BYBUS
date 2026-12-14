@@ -30,7 +30,7 @@ internal enum class SmartFamily(val title:String,val tip:String) {
     Shield("奥提斯 · 护盾","血量较低时用低阶槽反击"),
     Middle("中指 · 嫉妒共鸣","有真实来袭时计算连续三格以上的嫉妒，保留嫉妒三技能"),
     Solo("小指良 · 单通","闪避开局和高风险来袭，保留空间斩·残"),
-    Spider("蜘蛛巢 · 断缘","有蜘蛛巢同伴时用断缘触发残像步"),
+    Spider("蜘蛛巢 · 天杀","小指良使用残像步，天杀会攻击场上的蜘蛛巢队友"),
     Index("食指 · 指令","优先使用带指令的牌，兼顾接招"),
     Hunt("荒猎 · 乘骑","未乘骑时上马，乘骑后按理智和三技能决定反击"),
     Reload("拇指 · 装填","默尔索没有强化弹药和三技能时装填"),
@@ -117,7 +117,7 @@ internal val standardRules:List<SmartRule> by lazy {
             SmartFamily.Shield->r.copy(identity=11115,hpAtMost=70)
             SmartFamily.Middle->r.copy(threshold=6,limit=2)
             SmartFamily.Solo->r.copy(identity=10415,solo=true,threshold=1)
-            SmartFamily.Spider->r.copy(identity=10415,threshold=1,limit=2)
+            SmartFamily.Spider->r.copy(identity=10415,threshold=0,limit=2)
             SmartFamily.Index->r.copy(threshold=55)
             SmartFamily.Hunt->r.copy(identity=10710,slot=1,threshold=15)
             SmartFamily.Reload->r.copy(identity=10512,slot=1,to=1,missing=3)

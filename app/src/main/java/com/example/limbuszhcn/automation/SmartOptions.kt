@@ -171,8 +171,8 @@ private fun ruleSummary(r:SmartRule)=buildList {
                     CountOption("拼点胜率门槛 %",r.threshold,0..100,true){update(r.copy(threshold=it))}
                 }
                 SmartFamily.Spider->{
-                    CountOption("断缘至少",r.threshold,1..99,true){update(r.copy(threshold=it))}
-                    CountOption("每人最多反击槽位",r.limit,1..12,true){update(r.copy(limit=it))}
+                    CountOption("断缘至少（0 层可开局使用）",r.threshold,0..maxOf(4,r.threshold),true){update(r.copy(threshold=it))}
+                    CountOption("每回合残像步上限",r.limit.coerceAtMost(2),1..2,true){update(r.copy(limit=it))}
                 }
                 SmartFamily.Solo->{
                     if(fixedGuard)Text("开局由固定防御统一安排。",color=C.Accent)

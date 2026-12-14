@@ -20,7 +20,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.outputStream
 import kotlin.io.path.writeText
 
-internal const val TRANSLATION_COMPILER_REVISION = "full-locales-43"
+internal const val TRANSLATION_COMPILER_REVISION = "full-locales-44"
 internal val SOURCE_TEXT_LOCALES = listOf("jp", "en", "kr")
 
 /**
@@ -167,30 +167,39 @@ internal class TranslationIndexCompiler {
         var conflicts = 0
         var dominantEntries = 0
         eachSource { source, occurrences ->
-            val translations = occurrences.groupingBy(TranslationIndexRecord::translation).eachCount()
+            // The records are sorted by source then target. Most groups have a single
+            // target, so count votes only for genuinely ambiguous sources.
+            val only = occurrences.first().translation
+            val ambiguous = only != occurrences.last().translation
             val numeric = isNumericLiteral(source)
-            val resolved = if (source in unchangedSources) source else resolveTranslation(translations)
+            val resolved = when {
+                source in unchangedSources -> source
+                !ambiguous -> only
+                else -> resolveTranslation(occurrences.groupingBy(TranslationIndexRecord::translation).eachCount())
+            }
             // Identity guards for conflicting spellings are also needed at TMP's
             // unscoped boundary. Plain Latin/kana-only identity records need no rule.
-            val identityRule = translations.size > 1 || source.isApprovedHanLabel()
+            val identityRule = ambiguous || source.isApprovedHanLabel()
             if (resolved != null && !numeric && (resolved != source || identityRule)) {
                 unique[source] = resolved
-                if (translations.size > 1 && source !in unchangedSources) dominantEntries += 1
+                if (ambiguous && source !in unchangedSources) dominantEntries += 1
             } else if (resolved == null) {
                 conflicts += 1
             }
         }
         val termCandidates = mutableListOf<TermCandidate>()
+        val namedFields = setOf("name", "shortName", "abName", "title")
+        val priorities = HashMap<String,Int>()
         globalRecords.forEach { record ->
             if (record.source == record.translation) return@forEach
-            val priority = termSourcePriority(record.path)
+            val priority = priorities.getOrPut(record.path) { termSourcePriority(record.path) }
             // A short UI value is not a glossary entry. For example, a mode's
             // rating "最高" must not rewrite "体力最高" inside another sentence.
             // Named entities and explicit keyword tables can supply embedded
             // terms; other UI labels remain complete, identified translations.
-            val namedEntity = record.field in setOf("name", "shortName", "abName", "title")
+            val namedEntity = record.field in namedFields
             if (TranslationTextPolicy.isTermField(record.field) && (namedEntity || priority >= 2)) {
-                val phrases = record.field in setOf("name", "shortName", "abName", "title") || priority >= 2
+                val phrases = namedEntity || priority >= 2
                 normalizedTerms(record.source, record.translation, phrases).forEach { (source, translation) ->
                     termCandidates += TermCandidate(source, translation, priority)
                 }
@@ -230,7 +239,7 @@ internal class TranslationIndexCompiler {
         // Keep each identified record's full-text spelling after that resolution.
         eachSource { source, occurrences ->
             val global = unique[source]
-            if (occurrences.map { it.translation }.distinct().size > 1 ||
+            if (occurrences.first().translation != occurrences.last().translation ||
                 isNumericLiteral(source) || source in translatedOutputs ||
                 (global != null && occurrences.any { global != it.translation })) {
                 occurrences.flatMap { record ->
@@ -295,19 +304,24 @@ internal class TranslationIndexCompiler {
                 }) contextual[LegacySkillKeywordProof.CACHED_PROOF_PREFIX + key] = paired
             }
         val digest = MessageDigest.getInstance("SHA-256")
+        // Same length-prefixed SHA-256 stream, without millions of single-byte
+        // calls into the Android crypto provider.
+        val sink = java.io.DataOutputStream(java.io.BufferedOutputStream(object: java.io.OutputStream() {
+            override fun write(b:Int) = digest.update(b.toByte())
+            override fun write(b:ByteArray, off:Int, len:Int) = digest.update(b,off,len)
+        }, 32*1024))
         fun updateDigest(value: String) {
             val bytes = value.toByteArray(Charsets.UTF_8)
-            digest.update((bytes.size ushr 24).toByte())
-            digest.update((bytes.size ushr 16).toByte())
-            digest.update((bytes.size ushr 8).toByte())
-            digest.update(bytes.size.toByte())
-            digest.update(bytes)
+            sink.writeInt(bytes.size)
+            sink.write(bytes)
         }
         updateDigest(TRANSLATION_COMPILER_REVISION)
         sorted.forEach { record ->
-            listOf(record.path, record.id, record.field, record.source, record.translation, record.stableId.orEmpty(), record.singleCoinDescription.toString())
-                .forEach(::updateDigest)
+            updateDigest(record.path); updateDigest(record.id); updateDigest(record.field)
+            updateDigest(record.source); updateDigest(record.translation)
+            updateDigest(record.stableId.orEmpty()); updateDigest(record.singleCoinDescription.toString())
         }
+        sink.flush()
         return CompiledTranslationIndex(
             version = version,
             archiveSha256 = archiveSha256,
@@ -604,7 +618,7 @@ internal class TranslationIndexStore(private val root: Path) {
         terms: Map<String, String>,
         contextual: Map<String, String>
     ) {
-        DataOutputStream(BufferedOutputStream(path.outputStream())).use { output ->
+        DataOutputStream(BufferedOutputStream(path.outputStream(),128*1024)).use { output ->
             output.write(INDEX_MAGIC)
             output.writeInt(INDEX_SCHEMA)
             output.writeInt(entries.size)

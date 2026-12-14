@@ -117,6 +117,9 @@ internal object GameFonts {
     }
 
     // Called only after stopping the previous guest. A failed role goes back to Sarasa.
+    fun clearOverride(directory:Path) {
+        if(Files.isRegularFile(directory.resolve(POINTER),NOFOLLOW_LINKS)) Files.deleteIfExists(directory.resolve(POINTER))
+    }
     fun prepare(store:ModStore,directory:Path):Boolean {
         val pointer=directory.resolve(POINTER)
         Files.deleteIfExists(pointer)

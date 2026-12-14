@@ -7,6 +7,23 @@
 
 int main() {
     using limbus_ui_labels::translate_status;
+    assert(translate_status("+20% to damage dealt with Wrath Affinity")=="暴怒技能造成的伤害+20%");
+    assert(translate_status("• <color=#fff>+10</color>% to damage dealt")=="• 造成的伤害<color=#fff>+10</color>%");
+    assert(translate_status("Turn Start: Apply 1 Burn to all enemies and apply +2 more Burn Count to all enemies with Burn")
+        =="回合开始时使全体敌方单位增加1级烧伤强度，额外对带有烧伤状态的敌方单位施加2层烧伤");
+    assert(translate_status("Turn Start: Apply +2 Charge Count to all allies")=="回合开始时使全体友方单位获得2层充能");
+    assert(translate_status("Turn Start: Apply 1 Burn to all enemies and apply +1 more Poise Count to all enemies with Burn").empty());
+    assert(translate_status("Charge Boost")=="充能强化");
+    assert(translate_status("All Identities heal 20% HP")=="全体人格恢复20%体力");
+    assert(translate_status("Offense Level +3 if user took no HP damage for a turn\n(Shield damage ≠ HP damage)")
+        =="若一回合内未受到伤害，则下回合攻击等级+3\n(护盾受到的伤害不计入)");
+    assert(translate_status("HP Healed from Skill and Coin Effects +30%<br>Heal 8% of Damage dealt")
+        =="通过技能效果获得的体力恢复量 +30%<br>恢复造成伤害8%的体力");
+    assert(translate_status("+10% to damage dealt\nOffense Level +1, Defense Level +1")
+        =="造成的伤害+10%\n攻击等级 +1, 防御等级 +1");
+    assert(translate_status("All Identities heal 2% HP next turn").empty());
+    assert(translate_status("I want a Charge Boost").empty());
+    assert(translate_status("+20% to damage dealt with unknown Affinity").empty());
     assert(translate_status("* Max HP +5%")=="* 体力上限 +5%");
     assert(translate_status("Max HP +15%\nSlot Weight +1")=="体力上限 +15%\n行动槽容量 +1");
     assert(translate_status("造成的伤害+10%\nOffense Level +1, Defense Level +1")=="造成的伤害+10%\n攻击等级 +1, 防御等级 +1");

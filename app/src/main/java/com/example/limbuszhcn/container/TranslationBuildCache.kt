@@ -22,11 +22,31 @@ internal class TranslationBuildCache(private val receipt: Path) {
         // Bump when JSON pairing/text policy changes, independently of the native file format.
         field(TRANSLATION_COMPILER_REVISION); field(identity)
         val translationHashes = mutableMapOf<Path, String>()
-        inputs.sortedBy { it.originalPath }.forEach { input ->
-            field(input.originalPath)
-            field(translationHashes.getOrPut(input.translation) { fileDigest(input.translation) })
+        fun originalHash(input:Input):String {
             val original = readOriginal(input.originalPath, LiveTranslationStore.MAX_JSON_BYTES.toInt())
-            field(if (original == null) "missing" else MessageDigest.getInstance("SHA-256").digest(original).toLowerHex())
+            return if (original == null) "missing" else MessageDigest.getInstance("SHA-256").digest(original).toLowerHex()
+        }
+        // Only the private filesystem reader is safe for parallel use. Feed the
+        // digest in the same order, and keep at most two original tables in flight.
+        val sorted = inputs.sortedBy { it.originalPath }
+        val worker = if (storage is ContainerWorkspaceStorage && sorted.size>=128 &&
+            Runtime.getRuntime().availableProcessors()>=4) java.util.concurrent.Executors.newSingleThreadExecutor() else null
+        try {
+            fun append(input:Input, hash:String) {
+                field(input.originalPath)
+                field(translationHashes.getOrPut(input.translation) { fileDigest(input.translation) })
+                field(hash)
+            }
+            if(worker==null) sorted.forEach { append(it,originalHash(it)) }
+            else for (start in sorted.indices step 32) {
+                val mid=minOf(start+16,sorted.size)
+                val end=minOf(start+32,sorted.size)
+                val pending=worker.submit<List<String>>{sorted.subList(mid,end).map(::originalHash)}
+                for (i in start until mid)append(sorted[i],originalHash(sorted[i]))
+                pending.get().forEachIndexed { i,hash->append(sorted[mid+i],hash) }
+            }
+        } finally {
+            worker?.shutdownNow()
         }
         return digest.digest().toLowerHex()
     }

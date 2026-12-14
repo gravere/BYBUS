@@ -149,8 +149,15 @@ class VirtualAppContainerRuntime(
         // A cold launch can reuse the APK import while its extracted libraries are missing or stale.
         bridge.stopExistingGameProcess(LocalContainerRuntime.GAME_PACKAGE)
         if (com.example.limbuszhcn.BuildConfig.MODS_AVAILABLE) measureStartup("mod_activation") {
-            val store=com.example.limbuszhcn.mods.ModStore(context.filesDir.toPath().resolve("mods"))
+            val root = context.filesDir.toPath().resolve("mods")
             val fontDir=context.filesDir.toPath().resolve("translation-cache/runtime-font")
+            if (!com.example.limbuszhcn.mods.ExtensionGate.MODS.enabled(context.filesDir.toPath())) {
+                // Native fonts are resolved before the managed resource reader.
+                com.example.limbuszhcn.mods.GameFonts.clearOverride(fontDir)
+                return@measureStartup
+            }
+            if (!com.example.limbuszhcn.mods.ModLaunchGate.prepareRequired(root,fontDir)) return@measureStartup
+            val store=com.example.limbuszhcn.mods.ModStore(root)
             if(!runCatching { com.example.limbuszhcn.mods.GameFonts.prepare(store,fontDir) }.getOrDefault(false))
                 Log.w(TAG,"Could not stage all selected fonts. Missing roles use the bundled font.")
             val mods=com.example.limbuszhcn.mods.ModActivation(store)
@@ -169,7 +176,11 @@ class VirtualAppContainerRuntime(
         // foreground service without touching the separate AI task service or its notification.
         context.stopService(Intent(context, com.lody.virtual.client.stub.KeepAliveService::class.java))
         // Optional team preparation must never prevent ordinary game startup.
-        runCatching { com.example.limbuszhcn.automation.CruiseService.prepareTeamsOnLaunch(context) }
+        runCatching {
+            if (com.example.limbuszhcn.BuildConfig.CRUISE_AVAILABLE &&
+                com.example.limbuszhcn.automation.CruiseSettings(context).enabled)
+                com.example.limbuszhcn.automation.CruiseService.prepareTeamsOnLaunch(context)
+        }
             .onFailure { android.util.Log.w("BybusCruise", "Team preparation unavailable: ${it.javaClass.simpleName}") }
         if (com.example.limbuszhcn.BuildConfig.LOCAL_BUNDLE_WATCH) {
             runCatching {

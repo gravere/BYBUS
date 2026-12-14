@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
@@ -50,6 +51,11 @@ class AutomationActivity : ComponentActivity() {
     private var requestedTab by mutableIntStateOf(0)
     private var tabRequestSerial by mutableIntStateOf(0)
     private var showPresets by mutableStateOf(false)
+    private val teamEdits by viewModels<CruiseTeamEdits>()
+    override fun onStop() {
+        super.onStop()
+        if(!isChangingConfigurations) TeamArtwork.releaseMemory()
+    }
     private var requestedEditProfile by mutableStateOf<String?>(null)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -168,7 +174,10 @@ class AutomationActivity : ComponentActivity() {
         val snackbar=remember {SnackbarHostState()}
         var nameCatalog by remember {mutableStateOf<FormationNameCatalog?>(null)}
         var pendingDelete by remember {mutableStateOf<AutomationProfile?>(null)}
-        var editProfile by remember {mutableStateOf<AutomationProfile?>(null)}
+        val editor=teamEdits.current
+        fun editTeam(profile:AutomationProfile) {
+            teamEdits.open(profile,CruiseTeams.editorPlan(profile,selected,nextPlan))
+        }
         var remarkProfile by remember {mutableStateOf<AutomationProfile?>(null)}
         var pendingEnd by remember {mutableStateOf(false)}
         var codeDialog by remember {mutableStateOf(false)}
@@ -278,7 +287,7 @@ class AutomationActivity : ComponentActivity() {
         suspend fun syncSavedTeams():Int=withContext(Dispatchers.IO) {
             store.syncGameTeams(requireNotNull(runtime.savedGameTeams()) {"还没有保存的游戏编队"})
         }
-        CruiseTeamChangeReminder(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),resumed) {
+        CruiseTeamChangeReminder(editor==null && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),resumed) {
             scope.launch {refresh()}
         }
         LaunchedEffect(notice) {notice?.let{snackbar.showSnackbar(it,duration=SnackbarDuration.Short);notice=null}}
@@ -312,16 +321,18 @@ class AutomationActivity : ComponentActivity() {
             val profileId=requestedEditProfile?:return@LaunchedEffect
             if(!profilesLoaded||pager.currentPage!=1)return@LaunchedEffect
             requestedEditProfile=null
+            intent.removeExtra("edit_profile")
+            if(teamEdits.current!=null)return@LaunchedEffect
             val unfinished=withContext(Dispatchers.IO){CruiseRecovery.unfinished(CruiseService.snapshot(this@AutomationActivity))}
             val profile=profiles.firstOrNull{it.id==profileId&&CruiseTeamBinding.real(it)}
             when {
                 unfinished -> error="当前巡航未结束，可以先查看队伍库"
                 profile==null -> error="找不到要编辑的队伍"
-                else -> editProfile=profile
+                else -> editTeam(profile)
             }
         }
         LaunchedEffect(pager.currentPage) {while(true) {
-            if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !pager.isScrollInProgress) {
+            if(teamEdits.current==null && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !pager.isScrollInProgress) {
                 val previous=inventory
                 val update=withContext(Dispatchers.IO) {
                     val latest=CruiseInventory.load(this@AutomationActivity)
@@ -399,7 +410,7 @@ class AutomationActivity : ComponentActivity() {
                                     }
                                 } else selectProfile(profile)
                             } ,onDelete={pendingDelete=it},onImport={result->preview=result},onFile={picker.launch(arrayOf("*/*"))},onCode={weights=it;code="";codeError=null;codeDialog=true},
-                            onExport={exportProfile=it},onEdit={editProfile=it},onRemark={remarkProfile=it},onGameSync={scope.launch {
+                            onExport={exportProfile=it},onEdit=::editTeam,onRemark={remarkProfile=it},onGameSync={scope.launch {
                                     busy=true
                                     runCatching{syncSavedTeams()}.onSuccess{count->notice="已载入 $count 支保存的编队";refresh()}
                                         .onFailure{if(enabled)requestTeamRefresh=true else error="还没有保存的编队，请启用巡航后读取"}
@@ -452,7 +463,7 @@ class AutomationActivity : ComponentActivity() {
                                         if(chosen!=null) {
                                             TeamArtStrip(chosen)
                                             CruiseTeamHeading(chosen)
-                                            CruiseTeamActions(chosen,!active&&!busy,edit={editProfile=chosen},
+                                            CruiseTeamActions(chosen,!active&&!busy,edit={editTeam(chosen)},
                                                 manage={scope.launch{pager.animateScrollToPage(1)}},save={chooseTaskTeam=true},
                                                 load={
                                                     importPrompt=false;reuseTeam=false
@@ -523,13 +534,23 @@ class AutomationActivity : ComponentActivity() {
             }.onFailure{error=it.message?:"无法保存备注"}
             busy=false
         }}}
-        editProfile?.let {profile->CruiseTeamEditor(profile,CruiseTeams.editorPlan(profile,selected,nextPlan),{editProfile=null},nameCatalog){name,team,plan->scope.launch {
-            busy=true
-            runCatching {withContext(Dispatchers.IO){store.update(profile.id,name,team,plan,nameCatalog)}}.onSuccess {
-                if(draft.profile==profile.id)saveDraft(draft.copy(plan=plan))
-                editProfile=null;refresh();notice=if(it.configuration.has("_pendingGameNameParts"))"已保存，下次启动游戏时同步名称" else "队伍配置已保存"
-            }.onFailure{error=it.message};busy=false
-        }}}
+        editor?.let {editing->
+            CruiseTeamEditor(editing,busy,{teamEdits.close(editing)},nameCatalog){name,team,plan->
+                if(!busy && teamEdits.current===editing) {
+                    busy=true
+                    scope.launch {
+                        val id=editing.profile.id
+                        runCatching {withContext(Dispatchers.IO){store.update(id,name,team,plan,nameCatalog)}}.onSuccess {
+                            if(draft.profile==id)saveDraft(draft.copy(plan=plan))
+                            teamEdits.close(editing)
+                            refresh()
+                            notice=if(it.configuration.has("_pendingGameNameParts"))"已保存，下次启动游戏时同步名称" else "队伍配置已保存"
+                        }.onFailure{editing.error.value=it.message?:"无法保存配置"}
+                        busy=false
+                    }
+                }
+            }
+        }
         if(quickSetup)CruiseQuickSetup(onDismiss={quickSetup=false;clearQuickDraft()},initial=quickDraft?:nextPlan,catalog=dailyCatalog,
             restored=quickDraft!=null,onReadCatalog=::keepQuickDraft,onApply={plan->
             saveDraft(draft.copy(plan=plan));quickSetup=false;clearQuickDraft();error=null;notice=null

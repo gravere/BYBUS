@@ -39,6 +39,8 @@ internal object TeamArtwork {
     private val thumbnails = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
         override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount
     }
+    // Drop the cache references only. Composables may still own a displayed bitmap.
+    fun releaseMemory() { memory.evictAll(); thumbnails.evictAll() }
     fun thumbnail(id:Int):Bitmap? = thumbnails.get("identity-$id")
     fun loadThumbnail(context:Context,id:Int,localOnly:Boolean=false):Bitmap? {
         if(id !in 10101..11299)return null

@@ -222,7 +222,7 @@ internal class CruiseOverlay(private val context:Context) {
             } else {
                 menu(if(smartMode()!=null)"关闭战斗领航" else "开启战斗领航") {toggleHelm()}
                 menu("任务设置") {tasksMenu=true;task?.let{update(it)}}
-                menu("游戏 Mod") {modsMenu=true;task?.let{update(it)}}
+                menu("Mod 与背景音乐") {modsMenu=true;task?.let{update(it)}}
                 menu("游戏画面") {resolutionMenu=true;task?.let{update(it)}}
                 menu("关闭悬浮窗") {
                     savePosition();details=false;tasksMenu=false;resolutionMenu=false;modsMenu=false
