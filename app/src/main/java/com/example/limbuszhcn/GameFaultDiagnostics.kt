@@ -108,6 +108,31 @@ internal fun nativeTerminationTrace(file: File): String {
     return record.findAll(content).take(128).joinToString("\n", postfix = "\n") { it.value }
 }
 
+/** Correlate a SIGKILL exit with this process and this second only. An
+ * intercepted request does not establish who delivered the final signal. */
+internal fun terminationObservation(trace:String, pid:Int, exitMillis:Long):String {
+    if(pid<=0 || exitMillis<=0)return "unknown"
+    var blocked=false
+    var forwarded=false
+    for(line in trace.lineSequence().take(128)) {
+        val fields=line.split(' ').associate{it.substringBefore('=') to it.substringAfter('=')}
+        val time=fields["unixMs"]?.toLongOrNull()?:continue
+        if(time !in (exitMillis-1000)..exitMillis || fields["pid"]?.toIntOrNull()!=pid ||
+            fields["target"]?.toIntOrNull()!=pid || fields["value"]!="9" ||
+            fields["event"] !in setOf("1","7"))continue
+        when(fields["disposition"]) {
+            "1" -> blocked=true
+            "0" -> forwarded=true
+        }
+    }
+    return when {
+        blocked && forwarded -> "blocked_and_forwarded"
+        blocked -> "blocked"
+        forwarded -> "forwarded"
+        else -> "unknown"
+    }
+}
+
 internal fun requestGameFaultSnapshot(sinceMillis: Long): Bundle? =
     ProviderCall.call(VirtualCore.getConfig().binderProviderAuthority,
         VirtualCore.get().context, BinderProvider.GAME_FAULT_MARKERS, null,

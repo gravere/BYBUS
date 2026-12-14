@@ -484,7 +484,8 @@ public final class LimbusAutomationGuest {
                     liveBattle==null||!liveBattle.optBoolean("outroTouch")||liveBattle.optInt("outro")==0||liveBattle.optInt("outro")!=target.optInt("id")||
                     liveBattle.optBoolean("active")||liveBattle.optInt("egoAnimation")!=0||holdMillis!=0||drag!=0||dragX!=0))return;
                 final JSONObject liveEgo=liveBattle==null?null:liveBattle.optJSONObject("ego");
-                final boolean quickCard=holdMillis==0&&drag==0&&dragX==0&&(
+                final boolean guardTap=LimbusGestureFrames.guardTap(purpose,target.optString("role"),holdMillis,dragX,drag);
+                final boolean quickCard=guardTap || holdMillis==0&&drag==0&&dragX==0&&(
                     purpose.equals("battle_smart")&&request.getJSONObject("smartInput").optBoolean("quick")||
                     purpose.equals("battle_ego_slot")&&liveEgo!=null&&liveEgo.optBoolean("encounterKnown")&&
                         !liveEgo.optBoolean("focused",true)&&"battle_ego_slot".equals(target.optString("role"))&&
@@ -625,6 +626,8 @@ public final class LimbusAutomationGuest {
                             inputPowerReady(activity);
                         gameFrame=NativeEngine.nativeLimbusAutomationInputFrame(-1);
                         if(egoSpeed&&NativeEngine.nativeLimbusAutomationInputFrame(-2)!=egoAnimationTarget)valid=false;
+                        // A blocked main thread must not turn a delayed guard into a deliberate hold.
+                        if (guardTap && SystemClock.uptimeMillis() - downAt >= 180) valid = false;
                         int action=valid&&downAccepted?
                             (quickCard&&gameFrame>=firstFrame?LimbusGestureFrames.UP:pacing.next(SystemClock.uptimeMillis(),gameFrame)):
                             LimbusGestureFrames.CANCEL;

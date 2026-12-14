@@ -33,6 +33,13 @@ public final class LimbusGestureFrames {
         this.settleScroll=settleScroll;
     }
 
+    // The portrait is shared by tap-to-guard and hold-to-open-E.G.O.
+    // A throttled renderer can take hundreds of ms to deliver two frames.
+    public static boolean guardTap(String purpose, String role, int holdMillis, double dx, double dy) {
+        return holdMillis == 0 && dx == 0 && dy == 0 && "battle_defense_portrait".equals(role)
+                && ("battle_defense".equals(purpose) || "battle_smart".equals(purpose));
+    }
+
     /** The request deadline admits DOWN; a started gesture has its own bounded clock. */
     public static boolean canBegin(long created, long expires, long now) {
         return now >= created && expires >= created && expires - created <= START_WINDOW_MS && now <= expires;

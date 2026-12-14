@@ -1,6 +1,8 @@
 package com.example.limbuszhcn.automation
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -116,6 +118,55 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             CruiseActionPair("保存到队伍", "载入任务", save, load, editable && task != null, editable, inlineActions = true)
         }
     }
+}
+
+@Composable internal fun ImportTeamStrategyDialog(template:AalcTeamTemplate,teams:List<AutomationProfile>,
+    busy:Boolean, active:Boolean, dismiss:()->Unit, sync:()->Unit, withCode:(AalcImportResult)->Unit,
+    apply:(AutomationProfile)->Unit) {
+    val choices=remember(template,teams){
+        teams.filter(CruiseTeamBinding::real).sortedByDescending(template::matches)
+    }
+    var id by remember(template){mutableStateOf(choices.singleOrNull(template::matches)?.id)}
+    val target=choices.firstOrNull{it.id==id}
+    var paste by remember(template){mutableStateOf(choices.isEmpty())}
+    var code by remember(template){mutableStateOf("")}
+    var error by remember(template){mutableStateOf<String?>(null)}
+    val canEdit=!busy&&!active
+    BybusDialog(onDismissRequest={if(!busy)dismiss()}, title={Text("导入队伍策略")},text={
+        Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Text(template.title,style=MaterialTheme.typography.titleMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text("文件未启用编队码。选择队伍后更新策略和出战顺序，保留人格、E.G.O 和已存任务。",style=MaterialTheme.typography.bodyMedium)
+            if(template.order.isNotEmpty())Text(template.order.joinToString(" → "){CruiseSinners.names[it]},color=C.Accent)
+            if(template.themeCount>0)Text("主题权重 · ${template.themeCount} 条",style=MaterialTheme.typography.bodyMedium)
+            template.giftWarning?.let{Text(it,style=MaterialTheme.typography.bodyMedium,color=C.Muted)}
+            if(active)Text("请在巡航结束后应用策略",color=C.Error)
+            if(paste) {
+                OutlinedTextField(code,{code=it;error=null},singleLine=true,label={Text("游戏编队码")},isError=error!=null)
+                error?.let{Text(it,color=C.Error)}
+                if(choices.isEmpty())TextButton(sync,enabled=canEdit){Text("从游戏同步队伍")}
+            } else {
+                LazyColumn(Modifier.heightIn(max=220.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                    items(choices,key={it.id}) {team->
+                        val selected=team.id==id
+                        Surface(onClick={id=team.id},color=if(selected)C.AccentSoft else C.Panel,shape=RoundedCornerShape(14.dp)) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,
+                                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                if(template.matches(team))Text("第 ${template.number} 队",color=C.Accent)
+                                Text(team.displayName,Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis)
+                                if(selected)CruiseGlyph(CruiseIcon.Check,C.Accent,Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            if(choices.isNotEmpty())TextButton({paste=!paste},enabled=canEdit){Text(if(paste)"选择已有队伍" else "改用游戏编队码")}
+        }
+    },confirmButton={
+        CruiseActionPair("取消",if(paste)"预览队伍" else "应用策略",dismiss,{
+            if(paste)runCatching{template.withCode(code)}.onSuccess(withCode).onFailure{error=it.message}
+            else target?.let(apply)
+        },enabled=canEdit && (if(paste)code.isNotBlank() else target!=null),secondaryEnabled=!busy)
+    })
 }
 
 @Composable internal fun SaveTeamTaskDialog(teams:List<AutomationProfile>,draft:CruisePresetSelection.Draft,

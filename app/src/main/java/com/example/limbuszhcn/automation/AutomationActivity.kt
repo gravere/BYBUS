@@ -655,7 +655,41 @@ class AutomationActivity : ComponentActivity() {
             text={Text("游戏会保持当前页面，队伍和配置仍会保留。")},
             confirmButton={TextButton({CruiseService.end(this@AutomationActivity);pendingEnd=false}){Text("结束巡航",color=C.Error)}},
             dismissButton={TextButton({pendingEnd=false}){Text("取消")}})
-        preview?.let { result->
+        preview?.let previewBlock@{ result->
+            val checked=remember(result){runCatching{AalcTeamTemplate.validatePreview(result)}}
+            checked.exceptionOrNull()?.let { failure ->
+                BybusDialog(onDismissRequest={preview=null},title={Text("无法导入")},
+                    text={Text(failure.message?:"请检查编队码和出战顺序")},
+                    confirmButton={TextButton({preview=null}){Text("知道了")}})
+                return@previewBlock
+            }
+            val template=checked.getOrNull()
+            if(template!=null) {
+                ImportTeamStrategyDialog(template,profiles,busy,active,dismiss={preview=null},
+                    sync={preview=null;requestTeamRefresh=true},withCode={preview=it}) {target->
+                    if(!busy&&!active) {
+                        busy=true
+                        val current=draft
+                        scope.launch {
+                            runCatching {withContext(Dispatchers.IO){
+                                val updated=store.applyTemplate(target,template,current)
+                                updated to runCatching{template.taskOffer(updated)}
+                            }}.onSuccess { (team,offer)->
+                                profiles=profiles.map{if(it.id==team.id)team else it}
+                                saveDraft(current.copy(profile=team.id,plan=CruiseTeams.selectPlan(team,current.plan),presetId=null))
+                                clearQuickDraft()
+                                error=null
+                                notice="已将策略应用到「${team.displayName}」"
+                                offer.onSuccess{if(it!=null){importPrompt=true;reuseTeam=true;importedTasks=it}}
+                                    .onFailure{error="已保存策略，附带任务无法载入"}
+                            }.onFailure {error=it.message?:"无法导入策略"}
+                            preview=null
+                            busy=false
+                        }
+                    }
+                }
+                return@previewBlock
+            }
             val duplicate=remember(result,profiles){AutomationImportIdentity.duplicate(profiles,result)}
             fun saveImport(forceNew:Boolean) {if(busy)return;busy=true;scope.launch {
                 runCatching {withContext(Dispatchers.IO){

@@ -111,7 +111,7 @@ internal object CruiseConfigExport {
         return CruiseExport("BYBUS-AALC队伍.yaml",bounded(Yaml(options).dump(output)),warnings)
     }
     private fun bounded(text:String)=text.also{require(it.toByteArray(Charsets.UTF_8).size<=AalcImport.MAX_BYTES)}
-    private val allowedTeamKeys=("team_system team_number shop_strategy sinners_be_select chosen_sinners sinner_order "+
+    internal val allowedTeamKeys=("team_system team_number shop_strategy sinners_be_select chosen_sinners sinner_order "+
         "system_burn system_bleed system_tremor system_rupture system_poise system_sinking system_charge system_slash system_pierce system_blunt "+
         "do_not_heal do_not_buy do_not_fuse do_not_sell do_not_enhance only_aggressive_fuse do_not_system_fuse only_system_fuse "+
         "avoid_skill_3 prioritize_skill_3 re_formation_each_floor normal_to_hard_floor use_starlight aggressive_also_enhance aggressive_save_systems "+

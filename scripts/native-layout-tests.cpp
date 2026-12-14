@@ -673,42 +673,74 @@ int main() {
             auto lower = codec.from_bytes("瓦吉特 先锋三队 队长");
             assert(apply_tmp_component_layout_markup(c, &lower) == &lower);
         }
-        for (const auto *other : {"夜锥组\n队长", "流浪乐队\n老大", "脑叶公司E.G.O::\n泪锋之剑"}) {
+        for (const auto *other : {"夜锥组\n队长", "流浪乐队\n老大", "脑叶公司\nE.G.O::\n泪锋之剑"}) {
             auto value = codec.from_bytes(other);
             assert(apply_tmp_component_layout_markup(c, &value) == &value);
         }
     }
-    // Same translated identity in the lineup and in the scroll/picker.
-    // The game can send a mixture of hard breaks and presenter-inserted ones.
+    // The same compact card in the lineup and selector. A package break
+    // before the name must not erase the group/equipment boundary.
     const std::string card_name = "脑叶公司E.G.O::\n庄严哀悼";
     g_package_line_breaks["脑叶公司E.G.O::庄严哀悼"] = card_name;
     for (auto *c : {&title, &upper}) {
-        auto fragmented = codec.from_bytes("脑叶公司\nE.G.O::\n庄严哀悼");
-        auto *restored = static_cast<std::u16string *>(apply_tmp_component_layout_markup(c,&fragmented));
-        assert(codec.to_bytes(*restored) == card_name);
-        assert(apply_tmp_component_layout_markup(c,restored) == restored);
-        auto distinct=codec.from_bytes("其他组织\nE.G.O::\n庄严哀悼");
-        assert(apply_tmp_component_layout_markup(c,&distinct) == &distinct);
-        c->fitted = c->fitter = true;
+        c->fitted = c->fitter = c->measure_caption = true;
         c->values[FitterEnabled] = c->values[FitY] = 1;
         c->values[FitX] = c->values[AutoSize] = 0;
-        c->values[Size] = 30; c->glyph_em=8;
-        c->rect={192,0}; c->values[Wrap]=1;
-        c->writes.clear();
-        prepare_card_title_soft_wrap(c,restored);
-        assert(c->values[Size]>22.2 && c->values[Size]<=22.5 && c->values[Wrap]==0);
-        c->rect.height=80;
-        float fitted=c->values[Size]; c->writes.clear();
-        apply_translated_tmp_style(c,restored,c->tmp);
-        assert(c->values[Size]==fitted && c->writes.empty());
-        c->glyph_em=2;
-        auto shorter=codec.from_bytes("短名");
-        prepare_card_title_soft_wrap(c,&shorter);
-        assert(c->values[Size]==30);
-        c->values[FitX]=1;c->glyph_em=8;c->writes.clear();
-        prepare_card_title_soft_wrap(c,restored);
-        assert(c->values[Wrap]==1 && c->values[Size]==30);
-        c->fitted=c->fitter=false;c->values[AutoSize]=1;
+        c->values[Size] = 30; c->values[Base]=30; c->values[Overflow]=0;
+        c->rect={212,0}; c->values[Wrap]=1;
+        c->tmp.label_size={}; c->tmp.wrapping={}; c->writes.clear();
+        auto check=[&](const std::string &input,const std::string &expected) {
+            auto value=codec.from_bytes(input);
+            auto *out=static_cast<std::u16string *>(apply_tmp_component_layout_markup(c,&value));
+            assert(codec.to_bytes(*out)==expected);
+            assert(apply_tmp_component_layout_markup(c,out)==out);
+            prepare_card_title_soft_wrap(c,out);
+            assert(c->values[Size]==30);
+            c->writes.clear();
+            apply_translated_tmp_style(c,out,c->tmp);
+            assert(c->writes.empty());
+        };
+        for (auto &name:{"庄严哀悼","以爱与憎之名","余香·孤独","目灯"}) {
+            std::string expected=std::string("脑叶公司\nE.G.O::\n")+name;
+            check(std::string("脑叶公司E.G.O::\n")+name,expected);
+            check(expected,expected);
+        }
+        check("脑叶公司E.G.O::庄严哀悼","脑叶公司\nE.G.O::\n庄严哀悼");
+        check("脑叶公司E.G.O::","脑叶公司\nE.G.O::");
+        check("し协会\n东部3科","し协会\n东部3科");
+        check("食指 代行者\n绽放E.G.O::\n代行","食指 代行者\n绽放E.G.O::\n代行");
+        check("绽放E.G.O::\n山茶花","绽放E.G.O::\n山茶花");
+        check("N公司E.G.O::\n凶弹","N公司E.G.O::\n凶弹");
+        // First assignment sees the outgoing font and width. Only decide
+        // after the new language font and its content size have taken effect.
+        auto entering=codec.from_bytes(flattened);
+        c->rect.width=360;
+        bool pending=false;
+        auto *normalized=static_cast<std::u16string *>(apply_tmp_component_layout_markup(c,&entering,&pending));
+        assert(pending && codec.to_bytes(*normalized)==authored);
+        c->rect.width=212;
+        auto *rendered=static_cast<std::u16string *>(apply_tmp_component_layout_markup(c,normalized));
+        assert(codec.to_bytes(*rendered)=="LCA\n瓦吉特\n先锋三队 队长");
+        c->values[AutoSize]=1;
+        assert(*static_cast<std::u16string *>(apply_tmp_component_layout_markup(c,&entering))==*rendered);
+        c->values[AutoSize]=0;
+        check(authored,"LCA\n瓦吉特\n先锋三队 队长");
+        check(flattened,"LCA\n瓦吉特\n先锋三队 队长");
+        check("瓦吉特 先锋三队 队长","瓦吉特\n先锋三队 队长");
+        check("短名","短名");
+        check("且去轻蔑、敬畏吧","且去轻蔑、\n敬畏吧");
+        check("背井离乡的那一夜","背井离乡的\n那一夜");
+        check("蜘蛛巢之刃","蜘蛛巢之刃");
+        c->rect.width=192;
+        check("W公司 4级\n清扫人员 - CCA","W公司 4级\n清扫人员\n- CCA");
+        c->rect.width=212;
+        c->rect.width=360;
+        check(authored,authored);
+        c->rect.width=212;
+        c->measure_error=true;
+        check(authored,authored);
+        c->measure_error=false;
+        c->fitted=c->fitter=c->measure_caption=false;c->values[AutoSize]=1;
     }
     title.name="ordinary";title.card_owner=nullptr;apply(title,"中文正文");assert(title.values[Spacing]==4);
     assert(apply_tmp_component_layout_markup(&title,&collapsed)==&collapsed);

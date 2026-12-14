@@ -7,6 +7,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CruiseGestureFramesTest {
+    @Test fun guardPortraitReleasesInSameDispatchEvenAtFiveFps() {
+        for (purpose in listOf("battle_defense","battle_smart")) {
+            assertTrue(LimbusGestureFrames.guardTap(purpose,"battle_defense_portrait",0,0.0,0.0))
+            assertFalse(LimbusGestureFrames.guardTap(purpose,"battle_defense_target",0,0.0,0.0))
+            assertFalse(LimbusGestureFrames.guardTap(purpose,"battle_defense_portrait",0,0.0,0.1))
+            assertFalse(LimbusGestureFrames.guardTap(purpose,"battle_defense_portrait",650,0.0,0.0))
+        }
+        assertFalse(LimbusGestureFrames.guardTap("battle_ego_open","battle_defense_portrait",650,0.0,0.0))
+        val hold=LimbusGestureFrames(0,5,false,650)
+        assertEquals(LimbusGestureFrames.WAIT,hold.next(400,7))
+        assertEquals(LimbusGestureFrames.UP,hold.next(800,9))
+    }
+
     @Test fun throttledDragsFinishOnRealFramesAndHostWaitsForTheirReceipts() {
         for(period in listOf(100L,200L,250L,350L))for(scroll in listOf(false,true)) {
             val drag=LimbusGestureFrames(1000,50,true,0,scroll)

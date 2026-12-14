@@ -39,6 +39,19 @@ internal class AutomationStore(private val directory: File) {
         }
     }
 
+    fun applyTemplate(target:AutomationProfile,template:AalcTeamTemplate,draft:CruisePresetSelection.Draft)
+        :AutomationProfile = synchronized(lock) {
+        val saved=profiles()
+        val current=requireNotNull(saved.firstOrNull{it.id==target.id}){"队伍已被删除"}
+        require(CruiseTeams.rosterPreview(current)==CruiseTeams.rosterPreview(target) &&
+            current.configuration.optInt("_gameFormationId",-1)==target.configuration.optInt("_gameFormationId",-1)) {
+            "队伍已变动，请重新选择"
+        }
+        template.applyTo(current,draft).also { updated ->
+            saveProfiles(saved.map{if(it.id==target.id)updated else it})
+        }
+    }
+
     fun updateRemark(id: String, value: String): AutomationProfile = synchronized(lock) {
         val saved = profiles()
         val current = requireNotNull(saved.firstOrNull { it.id == id }) { "队伍已被删除" }
@@ -49,6 +62,7 @@ internal class AutomationStore(private val directory: File) {
         }
     }
     fun import(value: AalcImportResult, now: Long = System.currentTimeMillis(), forceNew:Boolean=false): AutomationProfile = synchronized(lock) {
+        require(AalcTeamTemplate.find(value)==null) { "此配置未启用编队码，请先选择目标队伍" }
         val existing = profiles()
         val fingerprint = AutomationImportIdentity.fingerprint(value.kind, value.data)
         if(!forceNew)AutomationImportIdentity.duplicate(existing,value)?.let { return@synchronized it }
@@ -226,11 +240,7 @@ internal class AutomationStore(private val directory: File) {
     private fun saveProfiles(profiles: List<AutomationProfile>) = write("profiles.json", JSONObject().put("schema", 1)
         .put("profiles", JSONArray(profiles.map { p -> JSONObject().put("id", p.id).put("name", p.name)
             .put("kind", p.kind.name).put("addedAt", p.addedAt).put("configuration", p.configuration).put("warnings", JSONArray(p.warnings)) })))
-    private fun teamObject(config:JSONObject,kind:AalcImportKind):JSONObject = if(kind==AalcImportKind.Configuration) {
-            val teams=config.getJSONObject("teams")
-            val key=config.optJSONArray("teams_active_queue")?.opt(0)?.toString()?:teams.keys().next()
-            teams.getJSONObject(key)
-        } else config
+    private fun teamObject(config:JSONObject,kind:AalcImportKind)=CruiseTeams.source(config,kind)
     private fun setTeamCode(config:JSONObject,kind:AalcImportKind,code:String) {
         teamObject(config,kind).put("team_code",code).put("use_team_code",true)
     }

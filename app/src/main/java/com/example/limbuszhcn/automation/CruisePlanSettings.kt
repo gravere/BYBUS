@@ -173,16 +173,16 @@ internal data class CruisePlanSettings(
         fun fromAalc(profile: AutomationProfile): CruisePlanSettings {
             require(profile.kind == AalcImportKind.Configuration) { "请选择包含任务设置的 AALC 配置" }
             val c=profile.configuration
-            val teams=c.optJSONObject("teams")
-            val teamKey=c.optJSONArray("teams_active_queue")?.opt(0)?.toString()
-                ?:teams?.keys()?.asSequence()?.firstOrNull()
-            val team=teamKey?.let{teams?.optJSONObject(it)}?:JSONObject()
+            val team=CruiseTeams.source(c,profile.kind)
             fun on(key:String)=c.opt(key).let { it==true || it is Number && it.toInt()!=0 }
+            val floor=team.optInt("normal_to_hard_floor")
+            val hard=on("hard_mirror") || floor==1
             return CruisePlanSettings(daily=on("daily_task"),exp=c.optInt("set_EXP_count",1).coerceIn(0,99),
                 thread=c.optInt("set_thread_count",1).coerceIn(0,99),refill=on("buy_enkephalin"),
                 refillTarget=c.optInt("set_lunacy_to_enkephalin",1).coerceIn(1,10),
                 lunacyLimit=refillBudget(c.optInt("set_lunacy_to_enkephalin",1).coerceIn(1,10)),automaticLunacy=true,
-                modules=!on("skip_enkephalin"),mirror=on("mirror"),hard=on("hard_mirror"),
+                modules=!on("skip_enkephalin"),mirror=on("mirror"),hard=hard,
+                hardFromFloor=if(!hard && floor in 2..5)floor else 0,
                 mirrorRuns=if(on("save_rewards"))1 else c.optInt("set_mirror_count",1).coerceIn(1,99),
                 saveRewards=on("save_rewards"),missions=on("get_reward")&&on("claim_mission_rewards"),
                 pass=on("get_reward")&&on("claim_battle_pass_rewards"),mail=on("get_reward")&&on("claim_mail_rewards"),

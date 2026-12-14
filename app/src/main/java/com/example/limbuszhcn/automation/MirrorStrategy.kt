@@ -87,7 +87,8 @@ internal data class MirrorStrategy(
                 team.optBoolean("do_not_system_fuse")->FusionPolicy.Spare
                 else->FusionPolicy.System
             },shop=CruiseShopOptions.fromAalc(team),
-            skipGiftObservation=team.has("observe_ego_gift")&&!team.optBoolean("observe_ego_gift")
+            skipGiftObservation=team.has("observe_ego_gift")&&!team.optBoolean("observe_ego_gift") ||
+                AalcTeamTemplate.desktopObservation(team)
         ).let {base->if(team.optBoolean("use_custom_theme_pack_weight"))team.optJSONObject("custom_theme_pack_weight")?.let{MirrorThemeImport.apply(base,it)}?:base else base}
         fun parse(o:JSONObject?):MirrorStrategy {
             if(o==null)return MirrorStrategy()

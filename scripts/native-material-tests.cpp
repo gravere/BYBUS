@@ -216,7 +216,7 @@ void *new_managed_string(const std::string &value) {
     return &property_name;
 }
 bool remember_translated_text(void *, const std::string &) { assert(false); return false; }
-void *apply_tmp_component_layout_markup(void *, void *text) { return text; }
+void *apply_tmp_component_layout_markup(void *, void *text, bool * = nullptr) { return text; }
 limbus_font_proof::Catalogue fonts;
 bool is_translated_managed_string(void *text) { return fonts.contains(codec.to_bytes(*static_cast<std::u16string *>(text))); }
 bool is_translated_tmp_fragment(void *, void *, std::vector<void *> * = nullptr) { return false; }

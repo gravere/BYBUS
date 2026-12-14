@@ -126,6 +126,7 @@ internal class DebugLogExporter(private val context: Context) {
             }
             zip.writeText("native/termination-format.txt", "event: 0=ready 1=kill 2=raise 3=tkill 4=tgkill 5=pthread_kill 6=exit 7=libc_syscall 8=fault 9=unhandled_fault 10=fault_return_address\n" +
                 "disposition: -1=observed_handler_entry 0=forwarded 1=existing_block 2=existing_exit_handler 3=unconsumed_fault\n" +
+                "samePidSignalRequestLastSecond: request within 1s before game exit, not proof of the delivered signal's origin\n" +
                 "scope: existing libc hooks only; direct kernel calls and external SIGKILL senders are not intercepted\n" +
                 "limit: first 8 records per termination event; latest 8 fault PCs and 8 return addresses per trace family; fixed 384-byte slots; whole file up to 64KiB, records only, at most 6 files\n")
             zip.writeText("capture-files.txt", buildString {
@@ -367,7 +368,18 @@ internal class DebugLogExporter(private val context: Context) {
                 appendLine("process=${reason.processName}")
                 appendLine("reason=${exitReasonName(reason.reason)}(${reason.reason})")
                 appendLine("status=${reason.status}")
-                appendLine("checkpoint=${SystemStartupDiagnostics.exitCheckpoint(reason.processStateSummary)}")
+                val checkpoint=SystemStartupDiagnostics.exitCheckpoint(reason.processStateSummary)
+                appendLine("checkpoint=$checkpoint")
+                if(reason.reason==ApplicationExitInfo.REASON_SIGNALED && reason.status==9 &&
+                    checkpoint.endsWith(":GAME_BOUND") && reason.pid>0) {
+                    val file=File(context.filesDir,"translation-cache/translation-index/termination-${reason.pid}.log")
+                    val observation=runCatching {
+                        if(java.nio.file.Files.isRegularFile(file.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                            terminationObservation(nativeTerminationTrace(file),reason.pid,reason.timestamp)
+                        else "unknown"
+                    }.getOrDefault("unknown")
+                    appendLine("samePidSignalRequestLastSecond=$observation")
+                }
                 val code = SystemStartupDiagnostics.exitVersionCode(reason.processStateSummary)
                 appendLine("appVersionCode=${code ?: "unavailable"}")
                 appendLine("buildRelation=" + when (code) {

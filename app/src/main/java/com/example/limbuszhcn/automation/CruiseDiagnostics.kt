@@ -82,7 +82,7 @@ internal object CruiseDiagnostics {
         capture.put("enabledControls",enabled).put("locatedControls",located).put("centeredControls",centered)
         out.put("capture",capture)
         out.put("window",select(window,"pid observedElapsed","foreground focused"))
-        out.put("input",select(receipt,"pid at generation frames","attempted delivered","reason"))
+        out.put("input",select(receipt,"pid at generation frames touchMillis gameFrames","attempted delivered","reason"))
         out.put("lastInput",select(task?.optJSONObject("lastInput"),"pid at generation",
             "attempted delivered","purpose reason"))
         task?.optJSONObject("planTransaction")?.takeIf { it.optString("kind")=="module" }?.let { tx ->

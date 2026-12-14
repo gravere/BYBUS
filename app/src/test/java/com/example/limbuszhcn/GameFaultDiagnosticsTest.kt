@@ -5,6 +5,19 @@ import org.junit.Test
 import java.io.File
 
 class GameFaultDiagnosticsTest {
+    @Test fun blockedSignalRequestDoesNotIdentifyExitSource() {
+        fun event(target:Int,disposition:Int,ms:Long=5000)=
+            "seq=3 unixMs=$ms monoMs=20 pid=42 tid=44 event=1 value=9 target=$target caller=0 disposition=$disposition"
+        val trace=event(55,0)+"\n"+event(42,1)
+        assertEquals("blocked",terminationObservation(trace,42,5008))
+        assertEquals("unknown",terminationObservation(trace,55,5008))
+        assertEquals("unknown",terminationObservation(trace,42,6001))
+        assertEquals("unknown",terminationObservation(trace,42,4999))
+        assertEquals("unknown",terminationObservation(trace.replace("event=1","event=8"),42,5008))
+        assertEquals("forwarded",terminationObservation(event(42,0),42,5008))
+        assertEquals("blocked_and_forwarded",terminationObservation(trace+"\n"+event(42,0),42,5008))
+    }
+
     @Test fun splitLibcPagesCannotHideUnityAndContainerMappings() {
         val maps = (0 until 100).map { index ->
             val start = 0x10000 + index * 0x1000

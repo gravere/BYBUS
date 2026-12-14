@@ -242,11 +242,30 @@ class ModPipelineTest {
         org.junit.Assume.assumeTrue(Files.isRegularFile(path))
         assertEquals("50175a3e7c502fa7a306c9435293e30c94cd05464bcfd8109ca0be6e01f09a05", ModStore.digest(path))
         val s = store()
+        // Only the installation payload is a candidate. The stock file is a
+        // reference for the portable converter, never a second installation.
+        java.util.zip.ZipFile(path.toFile()).use { zip ->
+            val entry=InstallerBundles.find(zip.entries().asSequence().map{it.name}.toList()).single()
+            assertEquals("98801144caefb134e292c465ea03f8d5",entry.target)
+            assertTrue(entry.path.contains("/Assets/Installation/"))
+            assertEquals(138496920L,zip.getEntry(entry.path).size)
+            val reference=requireNotNull(entry.reference)
+            assertTrue(reference.contains("/Assets/Uninstallation/"))
+            assertEquals(19413934L,zip.getEntry(reference).size)
+        }
         val imported = s.import(Files.newInputStream(path), path.fileName.toString()).item
-        val entry = imported.assets.single()
-        assertEquals(ModStore.Kind.BUNDLE, entry.kind)
-        assertEquals("98801144caefb134e292c465ea03f8d5", entry.target)
-        assertEquals(138496920L, entry.bytes)
+        val portraits=imported.assets.filter{it.kind==ModStore.Kind.PORTRAIT}
+        val frames=imported.assets.filter{it.kind==ModStore.Kind.FRAME}
+        val style=imported.assets.single{it.kind==ModStore.Kind.STYLE}
+        assertEquals(23,imported.assets.size)
+        assertEquals(8,portraits.size)
+        assertTrue(portraits.all{it.target.startsWith("10807_")})
+        val actions=listOf("dmg","miss","idle","mov")+(1..10).map{"skill1_$it"}
+        assertEquals(actions.map{"10807/$it.png"}.toSet(),frames.map{it.target}.toSet())
+        assertEquals("10807/style.json",style.target)
+        val meta=ModStore.readObject(s.assetPath(imported,style))
+        assertTrue(meta.getBoolean("portableVisuals"))
+        assertEquals(actions.toSet(),meta.getJSONObject("frame").keys().asSequence().toSet())
         assertFalse(imported.enabled)
     }
 

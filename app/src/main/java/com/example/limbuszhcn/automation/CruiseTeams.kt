@@ -88,18 +88,20 @@ internal object CruiseTeams {
             .put("skill_replacement_select",listOf(1,3,7,12).indexOf(shop.skillSinnerCount).coerceAtLeast(0))
         return copy
     }
+    fun source(root:JSONObject,kind:AalcImportKind):JSONObject = if (kind == AalcImportKind.Configuration) {
+        val teams = requireNotNull(root.optJSONObject("teams")) { "配置没有队伍" }
+        val queue = root.optJSONArray("teams_active_queue")
+        val key = if (queue != null && queue.length() > 0) queue.get(0).toString()
+            else teams.keys().asSequence().firstOrNull()
+        requireNotNull(key?.let(teams::optJSONObject)) { "请在配置中选择有效队伍" }
+    } else root
+
     private data class ValidTeam(val source:JSONObject,val code:String,val useCode:Boolean)
     private fun validated(profile: AutomationProfile?):ValidTeam {
         requireNotNull(profile) { "请先选择本次使用的队伍" }
         require(profile.kind != AalcImportKind.ThemeWeights) { "主题包不是队伍，请先选择队伍" }
         val root = profile.configuration
-        val team = if (profile.kind == AalcImportKind.Configuration) {
-            val teams = requireNotNull(root.optJSONObject("teams")) { "配置没有队伍" }
-            val queue = root.optJSONArray("teams_active_queue")
-            val key = if (queue != null && queue.length() > 0) queue.get(0).toString()
-                else teams.keys().asSequence().firstOrNull()
-            requireNotNull(key?.let(teams::optJSONObject)) { "请在配置中选择有效队伍" }
-        } else root
+        val team = source(root,profile.kind)
         val code = team.optString("team_code").trim()
         val useCode = profile.kind==AalcImportKind.TeamCode || (root.optBoolean("_gameCreatePending")&&code.isNotBlank()) ||
             if(team.has("use_team_code"))team.optBoolean("use_team_code") else code.isNotEmpty()

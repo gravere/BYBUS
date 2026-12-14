@@ -185,7 +185,11 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             if(plan.boxes||plan.mirrorSupply.boxes)Text("已开启脑啡肽盒子补充",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
         }
         if(result.kind!=AalcImportKind.ThemeWeights) {
-            val missing=CruiseInventory.missing(CruiseTeams.resolve(profile),LocalCruiseInventory.current)
+            val team=remember(profile){CruiseTeams.resolve(profile)}
+            if(!result.data.has("_bybus_plan"))AalcTeamTemplate.giftNotice(team)?.let{
+                Text(it,style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+            }
+            val missing=CruiseInventory.missing(team,LocalCruiseInventory.current)
             if(missing.isNotEmpty())Text("${missing.size} 个人格未拥有，游戏内使用初始人格，原配置保留。",style=MaterialTheme.typography.bodyMedium,color=C.Error)
         }
         if(result.kind==AalcImportKind.Configuration&&result.teamCount>1)Text("配置中包含 ${result.teamCount} 支队伍，先使用配置中的首支启用队伍。",style=MaterialTheme.typography.bodySmall,color=C.Muted)

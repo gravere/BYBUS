@@ -4456,7 +4456,7 @@ void fit_fixed_tmp_label(void *instance, void *managed_text, const std::string &
                 // unreadably tiny. Rich text and paragraphs are excluded above.
                 if (std::isfinite(fitted) && fitted > 0) {
                     if (announcer_name) desired = std::max(baseline * 0.75f, std::min(baseline, fitted));
-                    else if (fitted >= baseline * 0.5f) desired = std::min(baseline, fitted);
+                    else if (fitted >= baseline * (before_card_measure && card_title ? .90f : .50f)) desired = std::min(baseline, fitted);
                 }
                 if (std::fabs(desired - current) < 0.05f) desired = current;
                 if (row_fits) *row_fits = std::isfinite(fitted) && desired <= fitted + .05f;
@@ -4634,7 +4634,7 @@ void apply_translated_tmp_style(void *instance, void *managed_text,
                 state.label_size.active ? state.label_size.applied : size);
 }
 
-void *apply_tmp_component_layout_markup(void *instance, void *managed_text) {
+void *apply_tmp_component_layout_markup(void *instance, void *managed_text, bool *defer_card = nullptr) {
     if (instance == nullptr || managed_text == nullptr ||
         g_string_length == nullptr || g_string_chars == nullptr) {
         return managed_text;
@@ -4665,18 +4665,105 @@ void *apply_tmp_component_layout_markup(void *instance, void *managed_text) {
     if (!text_layout_owner(instance, g_card_title_owner) && !text_layout_owner(instance, g_card_upper_title_owner)) {
         return managed_text;
     }
-    // A title may already carry its authored breaks, or the presenter may
-    // have passed a flattened variant. Restore only the exact package form.
-    // Never add character-count breaks: both TMP fields have their own
-    // measured width and auto-sizing, including when reused in a new card.
-    std::string key = text;
-    if (text.find('\n') != std::string::npos) {
-        if (text.find_first_of("<>") != std::string::npos) return managed_text;
-        key.erase(std::remove(key.begin(), key.end(), '\n'), key.end());
+    // A language-pack newline is a required boundary, not a maximum line
+    // count. Never compact an already laid-out title into a lookup key.
+    if (g_fitting_fixed_label || length > 128 ||
+            text.find_first_of("<>\r") != std::string::npos) return managed_text;
+    std::string formatted = text;
+    if (text.find('\n') == std::string::npos) {
+        const auto package_layout = g_package_line_breaks.find(text);
+        if (package_layout != g_package_line_breaks.end()) formatted = package_layout->second;
     }
-    const auto package_layout = g_package_line_breaks.find(key);
-    if (package_layout == g_package_line_breaks.end() || package_layout->second == text) return managed_text;
-    const std::string &formatted = package_layout->second;
+    if (formatted.find_first_of("<>\r") != std::string::npos) return managed_text;
+
+    // Both the complete title and a separately assigned upper field occur.
+    // Group a company's attached equipment label independently of the item's
+    // name. A qualifier such as 绽放 belongs to the label, not an organization.
+    if (std::count(formatted.begin(), formatted.end(), '\n') < 2) {
+        const auto boundary = formatted.find("公司E.G.O::");
+        if (boundary != std::string::npos) {
+            const size_t pos = boundary + sizeof("公司") - 1;
+            const size_t end = pos + sizeof("E.G.O::") - 1;
+            if ((end == formatted.size() || formatted[end] == '\n') &&
+                    count_visible_codepoints(formatted.substr(0, pos)) >= 4) formatted.insert(pos, 1, '\n');
+        }
+    }
+    // Measure with the chosen language font and localized margins. The first
+    // pass can still restore a pack break for the language/ownership checks.
+    const bool phrase = formatted.find('\n') == std::string::npos &&
+            (formatted.find("、") != std::string::npos || formatted.find("，") != std::string::npos ||
+             formatted.find("的") != std::string::npos);
+    const auto spaces = std::count(formatted.begin(), formatted.end(), ' ');
+    const bool word_fit = !g_inside_tmp_parse && (phrase || spaces > 0) && spaces <= 6 &&
+            std::count(formatted.begin(), formatted.end(), '\n') < 2;
+    if (defer_card) *defer_card = word_fit;
+    if (word_fit && !defer_card && g_fixed_label_preferred_info &&
+            g_fixed_label_margin_info && g_runtime_invoke && g_object_unbox &&
+            g_tmp_measuring_field && g_field_get_value) {
+        bool measuring = true;
+        g_field_get_value(instance, g_tmp_measuring_field, &measuring);
+        const auto rect = read_component_rect(instance, g_tmp_get_rect_transform_info);
+        const float current = read_tmp_layout_size(instance);
+        if (!measuring && current > 0 && std::isfinite(rect.width) && rect.width >= current &&
+                fixed_label_dimensions(instance, true)) {
+            struct Guard { Guard() { g_fitting_fixed_label = true; } ~Guard() { g_fitting_fixed_label = false; } } guard;
+            float live = 0;
+            TmpComponentState state;
+            float base = current;
+            if (find_tmp_component_state(instance, &state) && state.label_size.active)
+                base = state.label_size.observe(current);
+            void *err = nullptr;
+            void *box = g_runtime_invoke(g_fixed_label_margin_info, instance, nullptr, &err);
+            auto *m = !err && box ? static_cast<float *>(g_object_unbox(box)) : nullptr;
+            if (m && std::isfinite(m[0]) && std::isfinite(m[2]) &&
+                    invoke_float_getter(g_tmp_get_font_size_info, instance, &live) && live > 0) {
+                const float margins = std::max(0.f, m[0]) + std::max(0.f, m[2]);
+                const float room = rect.width - margins - std::min(base * .45f, rect.width * .07f);
+                auto width = [&](void *s) {
+                    if (!s) return 0.f;
+                    void *args[] = {s}, *error = nullptr;
+                    void *value = g_runtime_invoke(g_fixed_label_preferred_info, instance, args, &error);
+                    auto *v = !error && value ? static_cast<float *>(g_object_unbox(value)) : nullptr;
+                    return v && std::isfinite(v[0]) ? (v[0] - margins) * base / live : 0.f;
+                };
+                float best = width(formatted == text ? managed_text : new_managed_string(formatted));
+                if (room > 0 && best > room) {
+                    // Keep both the equipment name and any suffix whole. On
+                    // unspaced Chinese lines prefer a clause boundary to
+                    // arbitrarily breaking between the last two characters.
+                    std::string winner;
+                    auto consider = [&](size_t at, size_t remove) {
+                        auto candidate = formatted;
+                        candidate.replace(at, remove, 1, '\n');
+                        const float measured = width(new_managed_string(candidate));
+                        if (measured > 0 && measured < best) {
+                            best = measured;
+                            winner = std::move(candidate);
+                        }
+                    };
+                    for (size_t at = formatted.find(' '); at != std::string::npos; at = formatted.find(' ', at+1)) {
+                        if (!at || at + 1 == formatted.size() || formatted[at-1] == '\n' ||
+                                formatted[at+1] == '\n' || formatted[at-1] == '-' ||
+                                formatted[at-1] == ' ' || formatted[at+1] == ' ') continue;
+                        // Keep a hyphen with its suffix if the entire phrase fits at near-normal size.
+                        if (formatted[at+1] == '-' && best * .90f <= room) continue;
+                        consider(at, 1);
+                    }
+                    if (phrase && winner.empty()) {
+                        for (const char *mark : {"、", "，", "的"}) {
+                            const size_t at = formatted.find(mark);
+                            if (at == std::string::npos) continue;
+                            const size_t next = at + strlen(mark);
+                            if (count_visible_codepoints(formatted.substr(0, at)) >= 2 &&
+                                    count_visible_codepoints(formatted.substr(next)) >= 2) consider(next, 0);
+                        }
+                    }
+                    if (!winner.empty()) formatted = std::move(winner);
+                }
+            }
+        }
+    }
+    if (formatted == text) return managed_text;
     void *replacement = new_managed_string(formatted);
     if (replacement == nullptr) return managed_text;
     pthread_mutex_lock(&g_font_state_lock);
@@ -5036,6 +5123,7 @@ void *localized_face_for(void *target) {
 }
 
 void *prepare_tmp_text(void *instance, void *managed_text, bool restore_untranslated = true) {
+    bool defer_card = false;
     void *replacement = managed_text;
     if (instance != nullptr && managed_text != nullptr && g_string_length != nullptr &&
         g_string_chars != nullptr && g_string_new_utf16 != nullptr) {
@@ -5075,7 +5163,7 @@ void *prepare_tmp_text(void *instance, void *managed_text, bool restore_untransl
             if (replacement != managed_text && !ensure_tmp_font()) {
                 return managed_text;
             }
-            if (!notice) replacement = apply_tmp_component_layout_markup(instance, replacement);
+            if (!notice) replacement = apply_tmp_component_layout_markup(instance, replacement, &defer_card);
             if (instance == g_language_font_update_target) return replacement;
             if (!notice && !choice_proof && replacement == managed_text &&
                     ((!source.empty() && !needs_fallback) || limbus_font_proof::numeric_display(source))) {
@@ -5151,6 +5239,7 @@ void *prepare_tmp_text(void *instance, void *managed_text, bool restore_untransl
         }
     }
     refresh_localized_layout(instance, replacement);
+    if (defer_card) replacement = apply_tmp_component_layout_markup(instance, replacement);
     prepare_card_title_soft_wrap(instance, replacement);
     prepare_tmp_line_spacing(instance);
     prepare_skill_description_layout(instance);
