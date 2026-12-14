@@ -656,14 +656,18 @@ class AutomationActivity : ComponentActivity() {
             confirmButton={TextButton({CruiseService.end(this@AutomationActivity);pendingEnd=false}){Text("结束巡航",color=C.Error)}},
             dismissButton={TextButton({pendingEnd=false}){Text("取消")}})
         preview?.let previewBlock@{ result->
-            val checked=remember(result){runCatching{AalcTeamTemplate.validatePreview(result)}}
+            val checked=remember(result,profiles){runCatching {
+                val model=AalcTeamTemplate.preparePreview(result)
+                model to if(model.template==null)AutomationImportIdentity.duplicate(profiles,result) else null
+            }}
             checked.exceptionOrNull()?.let { failure ->
                 BybusDialog(onDismissRequest={preview=null},title={Text("无法导入")},
                     text={Text(failure.message?:"请检查编队码和出战顺序")},
                     confirmButton={TextButton({preview=null}){Text("知道了")}})
                 return@previewBlock
             }
-            val template=checked.getOrNull()
+            val (model,duplicate)=checked.getOrThrow()
+            val template=model.template
             if(template!=null) {
                 ImportTeamStrategyDialog(template,profiles,busy,active,dismiss={preview=null},
                     sync={preview=null;requestTeamRefresh=true},withCode={preview=it}) {target->
@@ -690,7 +694,6 @@ class AutomationActivity : ComponentActivity() {
                 }
                 return@previewBlock
             }
-            val duplicate=remember(result,profiles){AutomationImportIdentity.duplicate(profiles,result)}
             fun saveImport(forceNew:Boolean) {if(busy)return;busy=true;scope.launch {
                 runCatching {withContext(Dispatchers.IO){
                     val saved=store.import(result,forceNew=forceNew)
@@ -710,7 +713,7 @@ class AutomationActivity : ComponentActivity() {
                 busy=false
             }}
             if(duplicate!=null)CruiseDuplicateDialog(duplicate.displayName,busy=busy,dismiss={if(!busy)preview=null},reuse={saveImport(false)},create={saveImport(true)})
-            else BybusDialog(onDismissRequest={preview=null},title={Text("确认导入")},text={CruiseImportPreview(result)},
+            else BybusDialog(onDismissRequest={preview=null},title={Text("确认导入")},text={CruiseImportPreview(result,model)},
                 confirmButton={TextButton({saveImport(false)},enabled=!busy){Text("导入")}},dismissButton={TextButton({preview=null}){Text("取消")}})
         }
         task?.takeIf{it.optString("status")=="paused"}?.optJSONObject("teamDuplicate")?.let { question->
@@ -734,7 +737,7 @@ class AutomationActivity : ComponentActivity() {
                 codeError?.let{Text(it,style=MaterialTheme.typography.bodyMedium,color=C.Error)}
             }},
             confirmButton={TextButton(enabled=code.isNotBlank()&&!busy,onClick={busy=true;scope.launch {
-                runCatching {withContext(Dispatchers.IO){importer.read(code.toByteArray(),if(weights)AalcImportKind.ThemeWeights else AalcImportKind.TeamCode)}}
+                runCatching {withContext(Dispatchers.IO){importer.read(code.toByteArray(),if(weights)AalcImportKind.ThemeWeights else AalcImportKind.TeamCode).also { AalcTeamTemplate.validatePreview(it) }}}
                     .onSuccess {preview=it;codeDialog=false;codeError=null}.onFailure {codeError=it.message}
                 busy=false
             }}){Text(if(busy)"正在读取" else "继续")}},dismissButton={TextButton({codeDialog=false},enabled=!busy){Text("取消")}})

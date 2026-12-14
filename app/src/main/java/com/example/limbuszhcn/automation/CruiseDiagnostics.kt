@@ -44,7 +44,7 @@ internal object CruiseDiagnostics {
             if(code.isBlank()){missingCode++;continue}
             val formation=(FormationCode.read(code) as? FormationRead.Known)?.formation
             if(formation==null){unrecognizedCode++;continue}
-            if(formation.active.isEmpty()){inactiveRoster++;continue}
+            if(!formation.usable || row.optBoolean("empty")&&formation.active.isEmpty()){inactiveRoster++;continue}
             eligible++
             if(!slots.add(slot))duplicateEligible++
         }

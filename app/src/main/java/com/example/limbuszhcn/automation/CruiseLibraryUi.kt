@@ -4,8 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -156,21 +154,18 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     }
 }
 
-@Composable internal fun CruiseImportPreview(result:AalcImportResult) {
-    val profile=remember(result){AutomationProfile("preview",result.title,result.kind,0L,
-        org.json.JSONObject(result.data.toString()).apply{if(result.kind!=AalcImportKind.ThemeWeights)put("_gameCreatePending",true)},result.warnings)}
-    val members=remember(profile){profileMembers(profile)}
-    Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+@Composable internal fun CruiseImportPreview(result:AalcImportResult,preview:AalcTeamTemplate.Companion.Preview) {
+    val members=preview.members
+    Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             CruiseIconTile(if(result.kind==AalcImportKind.ThemeWeights)CruiseIcon.Plans else CruiseIcon.Crew)
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Text(result.title,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.SemiBold)
-                Text(if(members.isNotEmpty())"${members.size} 人出战" else result.kind.title,style=MaterialTheme.typography.bodySmall,color=C.Muted)
+                Text(if(preview.defaultOrder)"未排出战顺序，按罪人编号依次上场" else if(members.isNotEmpty())"${members.size} 人出战" else result.kind.title,style=MaterialTheme.typography.bodySmall,color=C.Muted)
             }
         }
         CruiseRosterStrip(members.map{it.identity})
-        result.data.optJSONObject("_bybus_plan")?.let {saved->
-            val plan=remember(saved.toString()){CruisePlanSettings.parse(saved)}
+        preview.plan?.let {plan->
             HorizontalDivider(color=C.Line)
             Text(plan.summary(),style=MaterialTheme.typography.bodyMedium,color=C.Ink)
             if(plan.mirror) {
@@ -184,8 +179,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             if(plan.refill||plan.mirrorSupply.lunacy)Text("已开启狂气补充",style=MaterialTheme.typography.bodyMedium,color=C.Error)
             if(plan.boxes||plan.mirrorSupply.boxes)Text("已开启脑啡肽盒子补充",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
         }
-        if(result.kind!=AalcImportKind.ThemeWeights) {
-            val team=remember(profile){CruiseTeams.resolve(profile)}
+        preview.team?.let {team->
             if(!result.data.has("_bybus_plan"))AalcTeamTemplate.giftNotice(team)?.let{
                 Text(it,style=MaterialTheme.typography.bodyMedium,color=C.Muted)
             }

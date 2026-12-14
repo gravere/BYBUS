@@ -36,7 +36,7 @@ internal object CruiseConfigExport {
         // Synced formations keep their code in _gameCode. Export the complete requested
         // formation, never a device-local slot or a temporary unowned-personality fallback.
         val code=CruiseTeams.displayCode(frozen)
-        require((FormationCode.read(code) as? FormationRead.Known)?.formation?.active?.isNotEmpty()==true){"请先同步完整编队再导出"}
+        require((FormationCode.read(code) as? FormationRead.Known)?.formation?.usable==true){"请先同步完整编队再导出"}
         team.put("team_code",code).put("use_team_code",true)
         val warnings=mutableListOf<String>()
         if(!aalc) {

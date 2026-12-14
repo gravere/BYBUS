@@ -7,7 +7,7 @@ internal class CruiseSkillSelection(team:JSONObject?,rule:CruiseShopOptions) {
     private val identities=rule.skillPersonalities
     private val sinners=if(identities!=null||team==null)emptyList() else
         (CruiseSinners.order(team) ?: (FormationCode.read(CruiseTeams.displayCode(team)) as? FormationRead.Known)
-            ?.formation?.active?.sortedBy{it.order}?.mapNotNull{CruiseSinners.index(it.identity)}.orEmpty())
+            ?.formation?.deployment?.mapNotNull{CruiseSinners.index(it.identity)}.orEmpty())
             .take(rule.skillSinnerCount)
     fun rank(identity:Int):Int = if(identities!=null)identities.indexOf(identity)
         else sinners.indexOf(CruiseSinners.index(identity))

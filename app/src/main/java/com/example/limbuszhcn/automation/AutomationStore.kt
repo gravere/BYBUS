@@ -107,7 +107,7 @@ internal class AutomationStore(private val directory: File) {
         val incoming=(0 until rows.length()).mapNotNull {i->
             val row=rows.getJSONObject(i);val slot=row.optInt("id",-1);val code=row.optString("code")
             val formation=(FormationCode.read(code) as? FormationRead.Known)?.formation
-            if(slot !in 0..39 || formation==null || formation.active.isEmpty() || (row.optBoolean("empty")&&!row.optBoolean("current")))null else Triple(slot,code,
+            if(slot !in 0..39 || formation?.usable!=true || (row.optBoolean("empty")&&(!row.optBoolean("current")||formation.active.isEmpty())))null else Triple(slot,code,
                 row.optString("name").trim().take(160))
         }
         require(incoming.map{it.first}.distinct().size==incoming.size&&incoming.isNotEmpty()) {"游戏内没有可用的参战编队"}

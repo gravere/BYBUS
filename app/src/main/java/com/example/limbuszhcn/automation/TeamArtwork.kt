@@ -123,7 +123,7 @@ internal fun profileMembers(profile: AutomationProfile): List<FormationMember> {
     val (code,order) = runCatching { CruiseTeams.rosterPreview(profile) }.getOrNull() ?: return emptyList()
     val formation = (FormationCode.read(code) as? FormationRead.Known)?.formation ?: return emptyList()
     if(order != null)return order.mapNotNull { sinner -> formation.members.firstOrNull { CruiseSinners.index(it.identity)==sinner } }
-    return formation.active.sortedBy { it.order }.ifEmpty { formation.members }.filter{it.identity>0}
+    return formation.deployment
 }
 
 internal val LocalTeamPortraits=androidx.compose.runtime.compositionLocalOf{CruiseInventory.portraits(null)}

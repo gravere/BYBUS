@@ -107,9 +107,8 @@ internal object CruiseTeams {
             if(team.has("use_team_code"))team.optBoolean("use_team_code") else code.isNotEmpty()
         if (useCode) {
             val formation = (FormationCode.read(code) as? FormationRead.Known)?.formation
-            require(formation != null && formation.active.isNotEmpty() &&
-                formation.active.all { it.identity > 0 } &&
-                formation.active.map { it.order }.distinct().size == formation.active.size) { "编队码无效或没有参战队员" }
+            requireNotNull(formation) { "无法读取编队码，请检查是否复制完整" }
+            require(formation.usable) { "编队缺少人格或出战顺序无效" }
         } else require(root.has("_gameFormationId")&&root.optInt("_gameFormationId") in 0..39) { "请先从游戏同步，或导入编队码" }
         CruiseSinners.order(team)
         return ValidTeam(team,code,useCode)

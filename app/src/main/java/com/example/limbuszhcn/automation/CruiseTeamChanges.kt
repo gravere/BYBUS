@@ -9,7 +9,7 @@ internal object CruiseTeamChanges {
     const val RESTORE = "_gameRestoreExpected"
     const val TASK = "teamChanged"
     fun known(code:String) = (FormationCode.read(code) as? FormationRead.Known)?.formation
-        ?.takeIf { it.active.isNotEmpty() }
+        ?.takeIf { it.usable }
     fun row(rows:JSONArray?,slot:Int):JSONObject? = (0 until (rows?.length() ?: 0))
         .mapNotNull { rows!!.optJSONObject(it) }.singleOrNull { it.optInt("id",-1)==slot && known(it.optString("code"))!=null }
 

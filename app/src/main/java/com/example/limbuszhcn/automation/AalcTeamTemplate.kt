@@ -86,14 +86,24 @@ internal class AalcTeamTemplate private constructor(
             return AalcTeamTemplate(result,team)
         }
 
-        fun validatePreview(result:AalcImportResult):AalcTeamTemplate? {
-            if(result.kind==AalcImportKind.ThemeWeights)return null
-            find(result)?.let{return it}
-            val team=CruiseTeams.source(result.data,result.kind)
-            result.data.optJSONObject("_bybus_plan")?.let(CruisePlanSettings::parse)
-            require(team.optString("team_code").isNotBlank()){"已启用编队码，但文件里没有填写编队码"}
-            CruiseTeams.resolve(AutomationProfile("preview",result.title,result.kind,0L,result.data,result.warnings))
-            return null
+        // Resolve the same profile the store will persist exactly once. A renderer must
+        // never attempt a second, throwable decode after the dialog has been opened.
+        data class Preview(val template:AalcTeamTemplate?=null, val team:JSONObject?=null,
+            val members:List<FormationMember> = emptyList(), val plan:CruisePlanSettings?=null,
+            val defaultOrder:Boolean=false)
+        fun validatePreview(result:AalcImportResult)=preparePreview(result).template
+        fun preparePreview(result:AalcImportResult):Preview {
+            if(result.kind==AalcImportKind.ThemeWeights)return Preview()
+            find(result)?.let{return Preview(template=it)}
+            val config=JSONObject(result.data.toString()).put("_gameCreatePending",true)
+            val source=CruiseTeams.source(config,result.kind)
+            require(source.optString("team_code").isNotBlank()){"已启用编队码，但文件里没有填写编队码"}
+            val profile=AutomationProfile("preview",result.title,result.kind,0L,config,result.warnings)
+            val team=CruiseTeams.resolve(profile)
+            val members=profileMembers(profile)
+            val plan=config.optJSONObject("_bybus_plan")?.let(CruisePlanSettings::parse)
+            val defaultOrder=CruiseSinners.order(team)==null && members.isNotEmpty() && members.none { it.order>0 }
+            return Preview(team=team,members=members,plan=plan,defaultOrder=defaultOrder)
         }
 
         fun desktopObservation(team:JSONObject)=team.optBoolean("observe_ego_gift") &&

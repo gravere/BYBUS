@@ -32,7 +32,7 @@ internal object CruiseSinners {
         }
         val code=team.optString("team_code")
         if(code.isBlank())return null
-        return (FormationCode.read(code) as? FormationRead.Known)?.formation?.active?.sortedBy{it.order}?.take(maximum)?.map{it.identity}
+        return (FormationCode.read(code) as? FormationRead.Known)?.formation?.deployment?.take(maximum)?.map{it.identity}
     }
     fun withAvailableSubstitutes(wanted:List<Int>,visible:List<JSONObject>):List<Int> {
         require(visible.size==12&&visible.mapNotNull{index(it.optInt("identity"))}.toSet()==(0..11).toSet()&&

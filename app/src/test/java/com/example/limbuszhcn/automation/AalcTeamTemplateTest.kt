@@ -9,6 +9,38 @@ import java.nio.file.Files
 
 class AalcTeamTemplateTest {
     private val importer=AalcImport(JSONObject(File("src/main/assets/automation/aalc-v1.6.2-schema.json").readText()))
+    @Test fun lcbLoadoutsWithoutSelectedRanksImportPreviewSaveAndExport() {
+        val code="H4sIAAAAAAAACnMMdEx3BAInR2cQ5ejq6AmmqSLsaGsLANDKykhgAAAA"
+        val expected=(1..12).map {10001+100*it}
+        val result=importer.read(code.toByteArray(),AalcImportKind.TeamCode)
+        val preview=AalcTeamTemplate.preparePreview(result)
+        assertTrue(preview.defaultOrder)
+        assertEquals(expected,preview.members.map{it.identity})
+        val dir=Files.createTempDirectory("bybus-lcb").toFile()
+        try {
+            val store=AutomationStore(dir)
+            val saved=store.import(result)
+            val team=CruiseTeams.resolve(store.profiles().single())
+            assertEquals(code,team.getString("team_code"))
+            assertEquals(expected.take(6),CruiseSinners.identities(team,emptyList(),6))
+            assertEquals(expected.take(7),CruiseSinners.identities(team,emptyList(),7))
+            val export=CruiseConfigExport.build(saved,CruisePlanSettings(mirror=true),"winrate",false)
+            val restored=importer.read(export.text.toByteArray())
+            assertEquals(expected,AalcTeamTemplate.preparePreview(restored).members.map{it.identity})
+            assertTrue(CruiseTeamChanges.known(code)!!.active.isEmpty())
+            val rows=JSONArray().put(JSONObject().put("id",4).put("name","LCB").put("code",code))
+            assertEquals(1,store.syncGameTeams(rows))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun invalidInputsCannotReachTheConfirmationBody() {
+        val empty=FormationCode.write(Formation("bitset-553",(1..12).map {FormationMember(it,0,0,List(5){0})}))
+        for (code in listOf(empty,"not-a-code")) {
+            val result=importer.read(code.toByteArray(),AalcImportKind.TeamCode)
+            assertTrue(runCatching { AalcTeamTemplate.preparePreview(result) }.isFailure)
+        }
+    }
+
     private val example="""
         team_number: 2
         team_system: 0

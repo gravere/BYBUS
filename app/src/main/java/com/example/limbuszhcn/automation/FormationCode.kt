@@ -8,6 +8,14 @@ import java.util.zip.GZIPInputStream
 internal data class FormationMember(val sinner:Int,val identity:Int,val order:Int,val egos:List<Int>)
 internal data class Formation(val format:String,val members:List<FormationMember>) {
     val active get()=members.filter {it.order>0}
+    // A formation records twelve loadouts independently from the last battle's
+    // selection. Keep the original zero ranks for round trips and comparison.
+    val usable:Boolean get() {
+        val selected=active
+        return members.any{it.identity>0} && selected.all{it.identity>0 && it.order<=12} &&
+            selected.distinctBy{it.order}.size==selected.size
+    }
+    val deployment get()=active.sortedBy{it.order}.ifEmpty{members.filter{it.identity>0}}
 }
 internal sealed class FormationRead {
     data class Known(val formation:Formation):FormationRead()
