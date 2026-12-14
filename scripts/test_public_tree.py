@@ -19,6 +19,23 @@ class PublicTreeTests(unittest.TestCase):
                  ".claude/settings.json", "app/.private/notes.txt"]
         self.assertEqual(CHECK.find_private_paths(paths, RULES), sorted(paths))
 
+    def test_local_credentials_and_diagnostic_archives(self):
+        rules = (SCRIPT.parents[1] / ".gitignore").read_text(encoding="utf-8")
+        paths = ["app/.env", "prod/.env.local", "app/release.JKS", "keys/key.p8",
+                 "link/id_ed25519", "app/keystore.properties", "keys/adbkey",
+                 "app/google-services.json", "nested/.cursor/rules/notes",
+                 "BYBUS-1.2_游戏-1.120_20261101-010101.zip", "limbus-diagnostics-12.zip"]
+        safe = [".env.example", "docs/building.md", "docs/assets/bybus-icon.png"]
+        self.assertEqual(CHECK.find_private_paths(paths + safe, rules), sorted(paths))
+
+    def test_sensitive_values_and_false_positives(self):
+        examples = [b"gh" + b"p_" + b"x" * 36, b"-----BEGIN " + b"RSA PRIVATE KEY-----",
+                    b"192.168." + b"88.5:45201", b"D:" + b"/Users/example/project"]
+        for data in examples:
+            self.assertIsNotNone(CHECK.SENSITIVE.search(data))
+        for data in [b"10.0.2.2:8080", b"localhost", b"192.168.1.0/24", b"public KEY"]:
+            self.assertIsNone(CHECK.SENSITIVE.search(data))
+
     def test_exact_paths_preserve_public_docs(self):
         paths = ["docs/internal.md", "app/docs/internal.md", "docs/building.md",
                  "docs/release-notes.md", "app/src/AgentState.kt"]
@@ -46,6 +63,16 @@ class PublicTreeTests(unittest.TestCase):
             git("add", ".gitignore", "README.md")
             git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                 "-c", "core.hooksPath=/dev/null", "commit", "-qm", "Public files")
+            marker = b"gh" + b"p_" + b"X" * 36
+            (root / "README.md").write_bytes(marker)
+            self.assertEqual(check().returncode, 0)
+            git("add", "README.md")
+            (root / "README.md").write_text("Public guide again", encoding="utf-8")
+            blocked = check()
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn(b"README.md", blocked.stderr)
+            self.assertNotIn(marker, blocked.stderr)
+            git("add", "README.md")
             (root / "AGENTS.md").write_text("Private instructions\n", encoding="utf-8")
             self.assertEqual(check().returncode, 0)
             git("add", "-f", "AGENTS.md")

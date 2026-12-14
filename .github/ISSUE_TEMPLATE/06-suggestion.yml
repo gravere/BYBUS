@@ -11,14 +11,14 @@ body:
   id: situation
   attributes:
     label: 你想解决什么不便？
-    description: 描述在哪一步遇到麻烦；文档建议可贴出具体句子或链接。
+    description: 描述在哪一步遇到麻烦。文档建议可贴出具体句子或链接。
   validations:
     required: true
 - type: textarea
   id: desired-result
   attributes:
     label: 你希望怎样改进？
-    description: 说明希望达到的结果；有简单示例更好。
+    description: 说明希望达到的结果。有简单示例更好。
   validations:
     required: true
 - type: dropdown
@@ -28,6 +28,8 @@ body:
     options:
     - 首次使用流程
     - 汉化与启动
+    - Mod、音乐与字体
+    - 巡航与战斗领航
     - 账号与商店
     - 更新与数据管理
     - 手机 / 平板界面

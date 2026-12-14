@@ -1,0 +1,45 @@
+name: Mod、音乐与字体
+description: 资源导入、预览、应用、播放或恢复异常
+title: '[Mod] '
+labels:
+- bug
+body:
+- type: markdown
+  attributes:
+    value: 说明资源类型和文件格式即可。请勿上传版权资源或带有私人访问凭据的链接。
+- type: upload
+  id: diagnostics
+  attributes:
+    label: BYBUS 诊断包
+    description: 请在问题出现后尽快打开「设置与工具 → 导出诊断」，上传导出的 ZIP。附件公开可见，请先检查隐私。请勿上传存档或游戏资源包。
+  validations:
+    required: true
+    accept: ".zip"
+- type: dropdown
+  id: stage
+  attributes:
+    label: 哪一步出了问题？
+    options:
+    - 导入、分类或预览
+    - 立绘、皮肤或战斗动作
+    - 文本或字体
+    - 语音或音效
+    - 登录页或大厅音乐
+    - 排序、停用或移除
+    - 其他
+  validations:
+    required: true
+- type: textarea
+  id: what-happened
+  attributes:
+    label: 预期和实际结果有什么不同？
+    placeholder: 例如导入的格式、启用顺序、预览效果和重启游戏后实际看到或听到的内容。
+  validations:
+    required: true
+- type: textarea
+  id: evidence
+  attributes:
+    label: 截图或录屏（选填）
+    description: 可直接拖入图片或视频，请遮住账号、通知和支付信息。
+  validations:
+    required: false

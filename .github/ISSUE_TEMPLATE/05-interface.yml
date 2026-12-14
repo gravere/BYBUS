@@ -6,7 +6,15 @@ labels:
 body:
 - type: markdown
   attributes:
-    value: 这个入口反馈 BYBUS 本身的界面；游戏内的文字问题请选“汉化与文字显示”。
+    value: 请描述 BYBUS 本身的界面问题。游戏内文字问题请选「汉化与文字显示」。
+- type: upload
+  id: diagnostics
+  attributes:
+    label: BYBUS 诊断包
+    description: 请在问题出现后尽快打开「设置与工具 → 导出诊断」，上传导出的 ZIP。附件公开可见，请先检查隐私。请勿上传存档或游戏资源包。
+  validations:
+    required: true
+    accept: ".zip"
 - type: input
   id: page
   attributes:
@@ -20,21 +28,6 @@ body:
     label: 怎样操作，哪里不对？
     placeholder: 例如：横屏后按钮被系统导航条挡住，无法点击。
     description: 说明实际显示 / 动作与希望的结果。
-  validations:
-    required: true
-- type: input
-  id: app-version
-  attributes:
-    label: BYBUS 版本
-    description: 关于页中查看；无法查看可直接说明。
-  validations:
-    required: true
-- type: input
-  id: device
-  attributes:
-    label: 设备与系统
-    placeholder: 手机或平板型号 / Android 版本 / OriginOS、HyperOS 等系统版本
-    description: 填写机型、Android 版本和系统名称；不知道的部分可留空。
   validations:
     required: true
 - type: dropdown
@@ -56,7 +49,7 @@ body:
 - type: textarea
   id: evidence
   attributes:
-    label: 截图或诊断包（选填）
-    description: 可拖入截图、录屏或“设置与工具 → 导出诊断”生成的 ZIP；无法获取可留空。附件请遮住邮箱、账号及付款信息。
+    label: 截图或录屏（选填）
+    description: 可直接拖入图片或视频，请遮住账号、通知和支付信息。
   validations:
     required: false

@@ -22,3 +22,16 @@ jobs:
         run: python3 -m unittest discover -s scripts -p test_public_tree.py
       - name: Verify release retention checks
         run: python3 -m unittest discover -s scripts -p test_release_retention.py
+      - name: Verify issue forms and attachment handling
+        run: |
+          python3 -m unittest discover -s scripts -p test_bug_diagnostics.py
+          ruby -ryaml -e '
+            dir = ".github/ISSUE_TEMPLATE"
+            abort "Blank issues must be disabled" unless YAML.safe_load_file("#{dir}/config.yml")["blank_issues_enabled"] == false
+            Dir["#{dir}/*.{yaml,yml}"].reject { |f| f.end_with?("/config.yml") }.each do |file|
+              form = YAML.safe_load_file(file)
+              next unless Array(form["labels"]).map(&:downcase).include?("bug")
+              uploads = form.fetch("body").select { |field| field["type"] == "upload" && field["id"] == "diagnostics" }
+              valid = uploads.size == 1 && uploads.first["validations"] == {"required" => true, "accept" => ".zip"}
+              abort "Missing required diagnostic ZIP in #{file}" unless valid
+            end'

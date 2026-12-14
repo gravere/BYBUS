@@ -68,6 +68,26 @@ local.properties
 
 # Local collaboration and private working records
 .codex-attachments/
+.cursor/
+.windsurf/
+.netrc
+.npmrc
+.pypirc
+*.diagnostic.zip
+BYBUS-*_游戏-*.zip
+BYBUS-*_*-*_????????-??????.zip
+limbus-diagnostics-*.zip
+adbkey
+adbkey.pub
+id_rsa
+id_ed25519
+*.p8
+*.mobileprovision
+*.gpg
+*.kdbx
+*.ovpn
+*service-account*.json
+credentials.json
 AGENTS.md
 AGENTS.override.md
 CLAUDE.md

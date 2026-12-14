@@ -2,7 +2,7 @@ blank_issues_enabled: false
 contact_links:
 - name: 先看使用步骤
   url: https://github.com/gravere/BYBUS#开始使用
-  about: 原版安装后不用打开，直接进入 BYBUS；账号、资源和更新说明都在这里。
+  about: 查看安装、登录、巡航和资源管理说明。
 - name: 下载 BYBUS
   url: https://github.com/gravere/BYBUS/releases/latest
-  about: 完整 APK 与发行说明；无法更新时也可以直接提交问题。
+  about: 获取完整 APK 和最新发行说明。

@@ -1,0 +1,45 @@
+name: 巡航与战斗领航
+description: 任务卡住、编队不符、后台中断、选招或结算问题
+title: '[巡航] '
+labels:
+- bug
+body:
+- type: markdown
+  attributes:
+    value: 先暂停，保留现场。请勿为复现问题额外消耗模块、狂气或每周加成。
+- type: upload
+  id: diagnostics
+  attributes:
+    label: BYBUS 诊断包
+    description: 请在问题出现后尽快打开「设置与工具 → 导出诊断」，上传导出的 ZIP。附件公开可见，请先检查隐私。请勿上传存档或游戏资源包。
+  validations:
+    required: true
+    accept: ".zip"
+- type: dropdown
+  id: stage
+  attributes:
+    label: 哪一步出了问题？
+    options:
+    - 编队与任务配置
+    - 采光、兑换或补给
+    - 镜像迷宫开局、地图与商店
+    - 战斗领航或 E.G.O
+    - 领奖、收益与下一轮
+    - 悬浮窗、暂停或后台运行
+    - 其他
+  validations:
+    required: true
+- type: textarea
+  id: what-happened
+  attributes:
+    label: 预期和实际结果有什么不同？
+    placeholder: 例如第几层、哪个界面、原本应执行什么、实际停在哪一步。若有提示，请附提示原文。
+  validations:
+    required: true
+- type: textarea
+  id: evidence
+  attributes:
+    label: 截图或录屏（选填）
+    description: 可直接拖入图片或视频，请遮住账号、通知和支付信息。
+  validations:
+    required: false

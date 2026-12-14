@@ -7,6 +7,14 @@ body:
 - type: markdown
   attributes:
     value: 先选正在处理哪一种内容，避免把 BYBUS 更新、原版游戏更新和汉化更新混在一起。数据异常时无需先清空或重装。
+- type: upload
+  id: diagnostics
+  attributes:
+    label: BYBUS 诊断包
+    description: 请在问题出现后尽快打开「设置与工具 → 导出诊断」，上传导出的 ZIP。附件公开可见，请先检查隐私。请勿上传存档或游戏资源包。
+  validations:
+    required: true
+    accept: ".zip"
 - type: dropdown
   id: operation
   attributes:
@@ -28,22 +36,6 @@ body:
   attributes:
     label: 在哪一步出了问题？
     description: 说明入口、进度或提示，以及哪些数据没有按预期保留 / 释放。
-  validations:
-    required: true
-- type: input
-  id: versions
-  attributes:
-    label: BYBUS / 游戏版本
-    placeholder: BYBUS：…；游戏：…
-    description: 填写实际版本；看不到的可写“无法查看”，还没安装游戏可写“未安装”。不用先升级才能反馈。
-  validations:
-    required: true
-- type: input
-  id: device
-  attributes:
-    label: 设备与系统
-    placeholder: 手机或平板型号 / Android 版本 / OriginOS、HyperOS 等系统版本
-    description: 填写机型、Android 版本和系统名称；不知道的部分可留空。
   validations:
     required: true
 - type: dropdown
@@ -68,7 +60,7 @@ body:
 - type: textarea
   id: evidence
   attributes:
-    label: 截图或诊断包（选填）
-    description: 可拖入截图、录屏或“设置与工具 → 导出诊断”生成的 ZIP；无法获取可留空。附件请遮住邮箱、账号及付款信息。
+    label: 截图或录屏（选填）
+    description: 可直接拖入图片或视频，请遮住账号、通知和支付信息。
   validations:
     required: false
