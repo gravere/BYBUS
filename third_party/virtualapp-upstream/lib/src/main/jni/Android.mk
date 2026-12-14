@@ -15,6 +15,8 @@ LOCAL_CFLAGS += -DLOG_TAG=\"VA++\"
 LOCAL_CFLAGS += -fno-rtti -fno-strict-aliasing
 LOCAL_CPP_FEATURES := exceptions
 LOCAL_CPPFLAGS += -std=c++11
+# Keep __FILE__ diagnostics relative to the JNI sources on every build host.
+LOCAL_CPPFLAGS += -fmacro-prefix-map=$(LOCAL_PATH)/=jni/
 ifeq ($(BYBUS_LOCAL_VOICE_SWAP),1)
 LOCAL_CPPFLAGS += -DBYBUS_LOCAL_VOICE_SWAP=1
 endif
