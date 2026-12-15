@@ -773,7 +773,9 @@ class AutomationActivity : ComponentActivity() {
 
 @Composable internal fun CruisePanel(modifier:Modifier=Modifier,content:@Composable ColumnScope.()->Unit) {
     Surface(modifier.fillMaxWidth(),color=C.Panel,shape=RoundedCornerShape(24.dp)) {
-        Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp),content=content)
+        androidx.compose.runtime.CompositionLocalProvider(LocalPanelInset provides 20.dp) {
+            Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp),content=content)
+        }
     }
 }
 @Composable internal fun CruiseActionPair(first: @Composable (Modifier) -> Unit, second: @Composable (Modifier) -> Unit) {

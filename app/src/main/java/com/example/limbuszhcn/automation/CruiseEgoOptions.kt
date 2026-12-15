@@ -3,7 +3,6 @@ package com.example.limbuszhcn.automation
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -75,9 +74,10 @@ internal object CruiseEgoNames {
                             if(rules.isEmpty())item{CruisePanel{Text("按卡包与回合使用指定 E.G.O",style=MaterialTheme.typography.titleMedium)
                                 Text("使用已装备的 E.G.O；不满足条件时保留普通技能。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)}}
                             items(rules.withIndex().toList(),key={it.index}){(i,r)->CruisePanel {
-                                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                                    TeamPortrait(r.identity,Modifier.size(68.dp).clickable{editIndex=i;edited=r})
-                                    Column(Modifier.weight(1f).clickable{editIndex=i;edited=r},verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                                Row(Modifier.fillMaxWidth().cruisePress(panelRow=true){editIndex=i;edited=r},
+                                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                                    TeamPortrait(r.identity,Modifier.size(68.dp))
+                                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)) {
                                         Text(names[r.ego]?:"E.G.O #${r.ego}",Modifier.basicMarquee(),maxLines=1,style=MaterialTheme.typography.titleSmall)
                                         Text("${if(r.themes.isEmpty())"全部卡包" else "${r.themes.size} 个卡包"} · 第 ${r.fromTurn}–${r.toTurn} 回合",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                                     }
@@ -90,7 +90,7 @@ internal object CruiseEgoNames {
                                 Text("参战人格",style=MaterialTheme.typography.titleSmall)
                                 LazyRow(horizontalArrangement=Arrangement.spacedBy(10.dp)) {items(available,key={it.identity}){m->
                                     Surface(shape=RoundedCornerShape(16.dp),border=BorderStroke(2.dp,if(m.identity==rule.identity)C.Accent else C.Line)) {
-                                        Column(Modifier.width(96.dp).clickable{edited=rule.copy(identity=m.identity,ego=m.egos.first{it>0})}.padding(6.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                                        Column(Modifier.width(96.dp).cruisePress{edited=rule.copy(identity=m.identity,ego=m.egos.first{it>0})}.padding(6.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                                             TeamPortrait(m.identity,Modifier.fillMaxWidth().height(86.dp))
                                             Text(CruiseSinners.names[m.sinner-1],Modifier.padding(top=6.dp),style=MaterialTheme.typography.labelLarge)
                                         }
@@ -160,7 +160,7 @@ internal object CruiseEgoNames {
                 items(themes.filter{query.isBlank()||it.name.contains(query,true)||it.english.contains(query,true)},key={it.id}){theme->
                     val selected=theme.id in chosen
                     Surface(shape=RoundedCornerShape(18.dp),color=if(selected)C.AccentSoft else C.Panel,border=BorderStroke(1.dp,if(selected)C.Accent else C.Line)) {
-                        Column(Modifier.clickable{chosen=if(selected)chosen-theme.id else chosen+theme.id}.padding(12.dp)) {
+                        Column(Modifier.cruisePress{chosen=if(selected)chosen-theme.id else chosen+theme.id}.padding(12.dp)) {
                             CruiseThemePicture(theme,Modifier.fillMaxWidth().height(160.dp))
                             Text(theme.name,Modifier.padding(top=8.dp).basicMarquee(),maxLines=1,style=MaterialTheme.typography.labelLarge)
                         }

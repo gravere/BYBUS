@@ -1,6 +1,5 @@
 package com.example.limbuszhcn.automation
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -49,7 +48,7 @@ internal fun SmartOverrideNotice(p: SmartPolicy, opts: CruiseBattleOptions, clea
 
 @Composable
 internal fun RuleDisclosure(icon: CruiseIcon, title: String, hint: String, open: Boolean, click: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = click),
+    Row(Modifier.fillMaxWidth().cruisePress(panelRow = true, onClick = click).heightIn(min = 48.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         CruiseGlyph(icon, modifier = Modifier.size(21.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -119,15 +118,17 @@ internal fun SmartRuleCard(index: Int, r: SmartRule, p: SmartPolicy, book: Smart
     val summary = when {
         base == null -> SmartRuleGuide.sentence(r, book)
         base.copy(enabled = r.enabled) == r -> r.family.tip
-        else -> ruleSummary(r)
+        else -> if (r.effect.isBlank()) ruleSummary(r)
+            else ruleSummary(r) + " · " + SmartStatusIndex.label(r, book.statuses)
     }
     var menu by remember(index, r) { mutableStateOf(false) }
     fun replace(next: SmartRule) = change(p.rules.toMutableList().apply { set(index, next) })
     fun move(to: Int) = change(p.rules.toMutableList().apply { add(to, removeAt(index)) })
     Surface(shape = RoundedCornerShape(20.dp), color = C.Panel) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+        Column(Modifier.fillMaxWidth().cruisePress(onClickLabel = "编辑规则") { edit(index, r) }
+            .padding(horizontal = 14.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable(onClickLabel = "编辑规则") { edit(index, r) },
+                Row(Modifier.weight(1f).heightIn(min = 48.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Surface(color = C.AccentSoft, shape = MaterialTheme.shapes.small) {
                         Text((index + 1).toString().padStart(2, '0'), Modifier.padding(7.dp), color = C.OnAccentSoft,
@@ -156,7 +157,7 @@ internal fun SmartRuleCard(index: Int, r: SmartRule, p: SmartPolicy, book: Smart
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { edit(index, r) }.padding(vertical = 6.dp),
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (r.identity != 0 && base == null) TeamPortrait(r.identity, Modifier.size(42.dp))
                 Text(summary, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,

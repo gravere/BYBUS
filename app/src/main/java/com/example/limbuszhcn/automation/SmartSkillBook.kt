@@ -14,7 +14,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object SmartSkillBook {
     data class Trait(val label:String,val applies:Int,val checks:Int,val partner:Int,val unknown:Boolean,val assists:Set<Int> = emptySet())
     data class Book(val skills:Map<Int,Trait>,val red:Set<Int>,val black:Set<Int>,val synced:Boolean=true,
-                    val titles:Map<Int,String> = emptyMap())
+                    val titles:Map<Int,String> = emptyMap(),
+                    val statuses:Map<String,SmartStatusIndex.Entry> = SmartStatusIndex.common)
     private val empty=Book(emptyMap(),emptySet(),emptySet(),false)
     @Volatile var current=empty
         private set

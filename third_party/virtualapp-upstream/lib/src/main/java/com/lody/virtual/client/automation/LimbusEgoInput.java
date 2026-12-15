@@ -18,8 +18,15 @@ public final class LimbusEgoInput {
     }
     // A solo decision is never permission to hit an ally. Recheck the full
     // roster at preview, confirmation and dispatch, including assistant units.
-    private static boolean needsSolo(JSONObject rule,String actual) {
-        return rule.optBoolean("soloOnly") || "UnstableOverclock".equals(actual)&&Boolean.TRUE.equals(rule.opt("soloUnstable"));
+    private static boolean needsSolo(JSONObject rule,String actual,JSONObject mode) {
+        if(rule.optBoolean("soloOnly"))return true;
+        if(!Boolean.TRUE.equals(rule.opt("soloUnstable")))return false;
+        if("UnstableOverclock".equals(actual))return true;
+        // A stable corrosion may be tagged indiscriminate, too. A solo fallback
+        // never changes the policy for a targeted, ally-safe cast in a group.
+        return "StableOverclock".equals(actual)&&!rule.optBoolean("allowFriendlyFire")&&
+            (mode==null||!Boolean.FALSE.equals(mode.opt("friendlyFire"))||
+             !mode.optBoolean("friendlyFireKnown",mode.optBoolean("known")));
     }
     private static boolean soloReady(JSONObject mode,JSONObject rule) {
         if(mode==null||!Boolean.TRUE.equals(mode.opt("confirmedSolo")))return false;
@@ -34,7 +41,7 @@ public final class LimbusEgoInput {
     private static String check(JSONObject mode,JSONObject rule,String wanted) {
         if(!known(mode))return "Unknown";
         boolean sanity=rule.optBoolean("ignoreSanityThreshold"),friendly=rule.optBoolean("allowFriendlyFire");
-        if(needsSolo(rule,wanted)) {
+        if(needsSolo(rule,wanted,mode)) {
             if(!soloReady(mode,rule))return "Policy";
             if("StableOverclock".equals(wanted)) {
                 if(!Boolean.TRUE.equals(mode.opt("stable")))return "Policy";
@@ -151,7 +158,7 @@ public final class LimbusEgoInput {
                 candidate.optInt("equippedSlot")==0||candidate.optInt("equippedSkill")<=0||
                 mode==null||!Boolean.FALSE.equals(mode.opt("available"))||!passesPolicy(mode,rule.optInt("minSanityAfter"),
                     rule.optBoolean("ignoreSanityThreshold"),rule.optBoolean("allowFriendlyFire")||
-                        needsSolo(rule,actual)&&soloReady(mode,rule)))return 0;
+                        needsSolo(rule,actual,mode)&&soloReady(mode,rule)))return 0;
         }
         if(ego.optBoolean("focused"))return restoring||selected?0:candidate.optInt("equippedSlot");
         JSONArray saved=intent.optJSONArray("chain"),live=ego.optJSONArray("chain");
@@ -194,11 +201,13 @@ public final class LimbusEgoInput {
         JSONArray rules=options.optJSONArray("egoRules");
         if(intent==null||ego==null||rules==null)return false;
         JSONObject rule=rules.optJSONObject(intent.optInt("rule",-1));if(rule==null)return false;
-        if(needsSolo(rule,requested(intent,rule))&&!purpose.equals("battle_ego_restore")&&!"restoring".equals(intent.optString("phase"))) {
+        if((rule.optBoolean("soloOnly")||rule.optBoolean("soloUnstable"))&&
+           !purpose.equals("battle_ego_restore")&&!"restoring".equals(intent.optString("phase"))) {
             JSONObject current=single(ego.optJSONArray("slots"),"action",intent.optInt("action"));
             JSONObject card=current==null?null:single(current.optJSONArray("candidates"),"id",rule.optInt("ego"));
-            if(current==null||current.optInt("identity")!=rule.optInt("identity")||card==null||
-                !soloReady(card.optJSONObject("overclock"),rule))return false;
+            JSONObject mode=card==null?null:card.optJSONObject("overclock");
+            if(needsSolo(rule,requested(intent,rule),mode)&&
+               (current==null||current.optInt("identity")!=rule.optInt("identity")||!soloReady(mode,rule)))return false;
         }
         int control=request.optInt("control"),hold=request.optInt("holdMs");
         String actual=requested(intent,rule);

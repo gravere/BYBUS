@@ -3,7 +3,6 @@ package com.example.limbuszhcn.automation
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -98,7 +97,7 @@ import kotlinx.coroutines.withContext
                     items(visible,key={it.id}){gift->
                         val selected=!browsing&&goals.any{it.gift==gift.id}
                         Surface(shape=RoundedCornerShape(18.dp),color=if(selected)C.AccentSoft else C.Panel,border=BorderStroke(1.dp,if(selected)C.Accent else C.Line)) {
-                            val card=if(browsing)Modifier else Modifier.clickable(enabled=selected||goals.size<20){
+                            val card=if(browsing)Modifier else Modifier.cruisePress(enabled=selected||goals.size<20){
                                 goals=if(selected)goals.filterNot{it.gift==gift.id}else goals+CruiseFusionGoal(gift.id,gift.tier,gift.keyword)
                             }
                             Column(card.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {

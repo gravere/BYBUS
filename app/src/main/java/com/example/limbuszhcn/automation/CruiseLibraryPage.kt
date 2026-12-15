@@ -20,7 +20,6 @@ import android.content.Intent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.clickable
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -183,7 +182,7 @@ import androidx.compose.ui.text.style.TextAlign
                 items(visible,key={it.id},contentType={"community"}) {team->
                         CruisePanel(Modifier) {
                             CommunityTeamArt(team)
-                            Text(team.title,Modifier.fillMaxWidth().clickable{details(team.source)},style=MaterialTheme.typography.titleSmall)
+                            Text(team.title,Modifier.fillMaxWidth().cruisePress{details(team.source)},style=MaterialTheme.typography.titleSmall)
                             Text("${team.author} · ${team.likes} 赞 · ${team.comments} 条讨论",style=MaterialTheme.typography.bodySmall,color=C.Muted)
                             val reading=importing?.id==team.id
                             val error=failed?.takeIf{it.first==team.id}?.second

@@ -57,7 +57,7 @@ internal object SmartRuleGuide {
             if (r.atLeast > 0) add("指定阵容至少 ${r.atLeast} 人")
             if (r.minSanity > -45 || r.maxSanity < 45) add("理智 ${r.minSanity} 至 ${r.maxSanity}")
             if (r.hpAtMost < 100) add("生命不超过 ${r.hpAtMost}%")
-            if (r.effect.isNotBlank()) add("${r.effect} ≥ ${r.minStacks} 强度 / ${r.minCount} 层")
+            if (r.effect.isNotBlank()) add(SmartStatusIndex.label(r, book.statuses))
             if (r.need > 0) add(smartColors[r.color] + "至少 ${r.need} 槽")
         }.joinToString("，")
         val then = when {

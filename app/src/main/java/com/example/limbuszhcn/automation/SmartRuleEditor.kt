@@ -1,6 +1,5 @@
 package com.example.limbuszhcn.automation
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -39,6 +38,9 @@ internal fun SmartRuleEditor(r: SmartRule, members: List<FormationMember>, battl
         item { headline() }
         item { CruisePanel {
             RuleActor(r, actors, book, update)
+            HorizontalDivider(color = C.Line)
+            MissingSkillOptions(r, update)
+            HorizontalDivider(color = C.Line)
             val ranges = listOf(1 to 1, 1 to 2, 1 to 3, 1 to 99)
             val range = ranges.indexOf(r.from to r.to)
             var custom by remember { mutableStateOf(range < 0) }
@@ -53,8 +55,6 @@ internal fun SmartRuleEditor(r: SmartRule, members: List<FormationMember>, battl
             }
         } }
         item { CruisePanel {
-            MissingSkillOptions(r, update)
-            HorizontalDivider(color = C.Line)
             val moves = SmartRuleGuide.basicMoves
             ChoiceChips("满足条件就用", moves.map { it.title },
                 if (r.specificSkill == 0) moves.indexOf(r.move) else -1) {
@@ -89,22 +89,25 @@ internal fun SmartRuleEditor(r: SmartRule, members: List<FormationMember>, battl
 
 @Composable
 internal fun MissingSkillOptions(r: SmartRule, change: (SmartRule) -> Unit) {
-    Text("手牌中缺少", style = MaterialTheme.typography.labelLarge)
+    Text("没抽到哪个技能时才执行？", style = MaterialTheme.typography.titleSmall)
     CruiseSegments(listOf("不限", "一技能", "二技能", "三技能"), r.missing) {
         change(r.copy(missing = it, wholeHand = it != 0 && (r.wholeHand || r.missing == 0)))
     }
-    if (r.missing == 0) return
-    CruiseSegments(listOf("看整个人格", "逐槽判断"), if (r.wholeHand) 0 else 1) { change(r.copy(wholeHand = it == 0)) }
+    if (r.missing == 0) {
+        Text("可选。选「不限」就不检查手牌。", style = MaterialTheme.typography.bodyMedium, color = C.Muted)
+        return
+    }
+    CruiseSegments(listOf("看全部行动槽", "只看当前槽"), if (r.wholeHand) 0 else 1) { change(r.copy(wholeHand = it == 0)) }
     val skill = SmartRuleGuide.skills[r.missing]
-    Text(if (r.wholeHand) "同一人格的所有行动槽都没有${skill}才触发。"
-        else "只看当前槽，其他槽有${skill}也会触发。",
+    Text(if (r.wholeHand) "这个人格的所有行动槽都没抽到${skill}，才执行下面的动作。"
+        else "当前槽没抽到${skill}就执行，其他槽有这张牌也不影响。",
         style = MaterialTheme.typography.bodyMedium, color = C.Muted)
 }
 
 @Composable
 internal fun RuleActor(r: SmartRule, actors: List<Int>, book: SmartSkillBook.Book, change: (SmartRule) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable { open = true },
+    Row(Modifier.fillMaxWidth().cruisePress(panelRow = true) { open = true }.heightIn(min = 50.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         if (r.identity != 0) TeamPortrait(r.identity, Modifier.size(44.dp)) else CruiseGlyph(CruiseIcon.Crew)
         Column(Modifier.weight(1f)) {

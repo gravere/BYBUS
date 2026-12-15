@@ -122,7 +122,8 @@ void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,boo
     if(friendly_known)out<<",\"friendlyFire\":"<<(friendly?"true":"false");
     // Unstable overclock can borrow affinities. Only the game's positive prediction
     // AND CanEquipEgo authorize it. Solo proof is needed even without Helm enabled.
-    if(overclock&&skill&&(unstable||smart_observation.load())&&tactics_alone(unit))out<<",\"confirmedSolo\":true";
+    // Report the same live solo evidence for indiscriminate stable overclocks.
+    if(overclock&&skill&&(unstable||friendly||!friendly_known||smart_observation.load())&&tactics_alone(unit))out<<",\"confirmedSolo\":true";
     if(smart_observation.load()&&skill) {
         int32_t id=0;get_int(ego,"get_ID",id);
         if(id==20211||id==20510||id==20107||(overclock&&id/100==204)) {

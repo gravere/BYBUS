@@ -221,10 +221,12 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
     }
 }
 @Composable internal fun ToggleOption(title:String,value:Boolean,enabled:Boolean,change:(Boolean)->Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min=44.dp),verticalAlignment=Alignment.CenterVertically,
+    Row(Modifier.fillMaxWidth().cruisePress(enabled, panelRow = true,
+            role = androidx.compose.ui.semantics.Role.Switch, checked = value) { change(!value) }
+            .heightIn(min=42.dp),verticalAlignment=Alignment.CenterVertically,
         horizontalArrangement=Arrangement.spacedBy(12.dp)) {
         Text(title,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.weight(1f))
-        Switch(value,change,enabled=enabled)
+        Switch(value,null,enabled=enabled)
     }
 }
 @OptIn(ExperimentalLayoutApi::class)

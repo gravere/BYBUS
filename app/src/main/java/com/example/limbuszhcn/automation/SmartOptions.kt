@@ -1,6 +1,5 @@
 package com.example.limbuszhcn.automation
 
-import androidx.compose.foundation.clickable
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -46,11 +45,15 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     }
     if(!show)return
     val cache=LocalContext.current.applicationContext
-    var book by remember(cache) { mutableStateOf(SmartSkillBook.current) }
+    var skillBook by remember(cache) { mutableStateOf(SmartSkillBook.current) }
+    val statuses by produceState(SmartStatusIndex.common, cache, skillBook) {
+        this.value = withContext(Dispatchers.IO) { SmartStatusIndex.read(cache.filesDir.toPath().resolve("translation-cache")) }
+    }
+    val book = remember(skillBook, statuses) { skillBook.copy(statuses = statuses) }
     LaunchedEffect(cache) {
-        val before=book
+        val before=skillBook
         val initial=withContext(Dispatchers.IO){CruiseIdentityIndex.read(cache,false)}
-        if (book === before) book=initial
+        if (skillBook === before) skillBook=initial
     }
     var draft by remember{mutableStateOf(saved)}
     var battle by remember{mutableStateOf(value)}
@@ -106,7 +109,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                             }
                         } }
                         if(!layer) item("floor-plans") { CruisePanel { FloorPlans(draft, members) { draft=it } } }
-                        if(!layer) item("identity-index") { CruisePanel { RefreshIdentityIndex(book) { book=it } } }
+                        if(!layer) item("identity-index") { CruisePanel { RefreshIdentityIndex(skillBook) { skillBook=it } } }
                         item("suggest") { CruisePanel {
                             RuleDisclosure(CruiseIcon.Plans, "常用打法", if (templates) "" else "缺牌守备 · 技能优先",
                                 templates) { templates = !templates }
@@ -322,6 +325,9 @@ internal fun ruleSummary(r:SmartRule)=buildList {
         }}
         if(!rabbit)item{CruisePanel {
             RuleActor(r, SmartRuleGuide.actors(members), book, update)
+            HorizontalDivider(color = C.Line)
+            MissingSkillOptions(r, update)
+            HorizontalDivider(color = C.Line)
             if(r.family==SmartFamily.Personal&&r.identity!=0) {
                 val ids=(book.skills.keys.filter{it/100==r.identity&&it%100>0}+r.specificSkill)
                     .filter{it>0}.distinct().sorted()
@@ -358,7 +364,7 @@ internal fun ruleSummary(r:SmartRule)=buildList {
             LazyRow(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 items(pool){id->
                     val chosen=id in r.lineup
-                    Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.clickable(enabled=chosen||r.lineup.size<12){
+                    Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.cruisePress(enabled=chosen||r.lineup.size<12){
                         val next=if(chosen)r.lineup-id else r.lineup+id
                         val n=next.distinctBy{it/100}.size
                         update(r.copy(lineup=next,atLeast=if(n==0)0 else r.atLeast.coerceIn(1,n)))
@@ -395,7 +401,6 @@ internal fun ruleSummary(r:SmartRule)=buildList {
                 Text("每 ${r.every} 回合执行一次")
                 Slider(r.every.toFloat(),{update(r.copy(every=it.roundToInt()))},valueRange=1f..99f,steps=97)
             }
-            if(!rabbit) MissingSkillOptions(r,update)
         }}
         if(!rabbit)item{CruisePanel {
             val required=r.move==SmartMove.Affinity
@@ -410,8 +415,9 @@ internal fun ruleSummary(r:SmartRule)=buildList {
             },valueRange=-45f..45f,steps=89)
             Text("生命不高于 ${r.hpAtMost}%")
             Slider(r.hpAtMost.toFloat(),{update(r.copy(hpAtMost=it.toInt()))},valueRange=1f..100f,steps=98)
-            OutlinedTextField(r.effect,{if(it.matches(Regex("[A-Za-z0-9_]{0,72}")))update(r.copy(effect=it))},
-                Modifier.fillMaxWidth(),label={Text("自身状态 ID · 可选")},singleLine=true)
+        }}
+        if(!rabbit)item{CruisePanel {
+            SmartStatusField(r,book.statuses,update)
             if(r.effect.isNotEmpty()){
                 NumberOption("强度至少",r.minStacks,0..999,true){update(r.copy(minStacks=it))}
                 NumberOption("层数至少",r.minCount,0..999,true){update(r.copy(minCount=it))}

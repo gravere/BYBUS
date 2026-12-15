@@ -340,7 +340,13 @@ internal object CruiseEgo {
                     else->"游戏判定当前资源或行动条件不足"
                 }
                 done.put(key,"unavailable");s.put("egoSkipReason",reason)
-                runCatching{PersistentDiagnosticLog.info("BybusCruise","EgoRule round=$round rule=$key reason=$resolved")}
+                runCatching {
+                    val over = candidate?.optJSONObject("overclock")
+                    val evidence = if (rule.mode != CruiseEgoMode.StableOverclock || over == null) "" else
+                        listOf("resourceAvailable","canEquip","stable","unstableAvailable","confirmedSolo","friendlyFire")
+                            .joinToString(" ",prefix=" ") { "$it=${over.opt(it) as? Boolean ?: "-"}" }
+                    PersistentDiagnosticLog.info("BybusCruise","EgoRule round=$round rule=$key reason=$resolved$evidence")
+                }
                 continue
             }
             val liveSlot=slot?:continue

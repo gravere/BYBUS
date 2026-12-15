@@ -1,7 +1,6 @@
 package com.example.limbuszhcn.automation
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -113,7 +112,7 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
                                 row.forEach {i->val rank=order.indexOf(i)+1
                                     Surface(Modifier.weight(1f),shape=RoundedCornerShape(18.dp),color=if(rank>0)C.AccentSoft else C.Panel,
                                         border=BorderStroke(if(rank>0)2.dp else 1.dp,if(rank>0)C.Accent else C.Line)) {
-                                        Column(Modifier.clickable{order=if(i in order)order-i else order+i;picked=i}.padding(7.dp),
+                                        Column(Modifier.cruisePress{order=if(i in order)order-i else order+i;picked=i}.padding(7.dp),
                                             verticalArrangement=Arrangement.spacedBy(6.dp)) {
                                             Box(Modifier.fillMaxWidth().heightIn(max=170.dp).aspectRatio(1.15f)) {
                                                 TeamPortrait(identities[i]?:((101+i)*100+1),Modifier.fillMaxSize())

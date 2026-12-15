@@ -1,0 +1,58 @@
+package com.example.limbuszhcn.automation
+
+import com.lody.virtual.client.automation.LimbusEgoInput
+import java.nio.file.Paths
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class Cruise323Test {
+    @Test fun realCatalogSharesTheSameGameKeysAndPreservesDuplicateNames() {
+        val path = System.getenv("BYBUS_STATUS_CACHE") ?: return
+        val index = SmartStatusIndex.read(Paths.get(path))
+        assertTrue("loaded only ${index.size} entries", index.size >= 2000)
+        println("Loaded ${index.size} local sprint status keys")
+        assertEquals("破裂", index.getValue("Burst").name)
+        assertEquals("Combustion", SmartStatusIndex.search(index, "灼烧").first().key)
+        val duplicate = index.values.first { it.duplicate }
+        assertTrue(SmartStatusIndex.search(index, duplicate.name).count { it.name == duplicate.name } > 1)
+        assertTrue(index.values.none { it.name.contains("<s>") })
+    }
+    @Test fun selectByNamePreservesIdentityAndClearsThresholdsOnlyOnChange() {
+        val book = SmartSkillBook.current
+        val rule = SmartRuleGuide.opener(10315).copy(effect = "Charge", minStacks = 4, minCount = 7)
+        val restored = SmartRule.parse(JSONObject(rule.json().toString()))
+        assertEquals(rule, restored)
+        assertEquals(rule, SmartStatusIndex.select(rule, "Charge"))
+        val label = SmartRuleGuide.sentence(rule,book)
+        assertTrue(label.contains("充能") && label.contains("至少 4") && label.contains("7 层") && !label.contains("Charge"))
+        val new = SmartStatusIndex.select(rule, "Burst")
+        assertEquals(0, new.minCount)
+        assertEquals(0, new.minStacks)
+        assertEquals(SmartRuleGuide.opener(10315), SmartStatusIndex.select(rule, ""))
+        val future = SmartStatusIndex.select(rule, "NewStatus_12")
+        assertTrue(SmartStatusIndex.label(future, emptyMap()).contains("NewStatus_12"))
+        assertEquals(future, SmartRule.parse(future.json()))
+        assertEquals(0, SmartRule(identity = 0, move = SmartMove.Keep).missing)
+    }
+    @Test fun rabbitStableCanUseSoloEvidenceWithoutWaivingAllyOrSanityChecks() {
+        val configured = MirrorGuide.Rabbit.battle().egoRules.single()
+        val over = JSONObject().put("known",true).put("available",true).put("stable",true)
+            .put("friendlyFire",true).put("sanityAfter",-8)
+        val card = JSONObject().put("id",20211).put("overclock",over)
+        fun resolve(r: CruiseEgoRule = configured) = LimbusEgoInput.resolveMode(card,r.json())
+        assertEquals("Policy",resolve())
+        over.put("confirmedSolo",true)
+        assertEquals("StableOverclock",resolve())
+        assertEquals("Policy",resolve(configured.copy(ignoreSanityThreshold=false)))
+        assertEquals("Policy",resolve(configured.copy(soloUnstable=false)))
+        over.put("confirmedSolo",false)
+        assertEquals("Policy",resolve())
+        over.put("friendlyFire",false)
+        assertEquals("StableOverclock",resolve())
+        over.put("available",false).put("resourceAvailable",false).put("stable",false)
+        assertEquals("Shortage",resolve())
+        over.put("confirmedSolo",true).put("unstableAvailable",true)
+        assertEquals("UnstableOverclock",resolve())
+    }
+}

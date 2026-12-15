@@ -5,7 +5,6 @@ package com.example.limbuszhcn.automation
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -52,7 +51,7 @@ import kotlinx.coroutines.withContext
 ) {
     Surface(shape = RoundedCornerShape(18.dp), color = if (highlighted) C.AccentSoft else C.Panel,
         border = BorderStroke(if (highlighted) 2.dp else 1.dp, if (highlighted) C.Accent else C.Line)) {
-        Column(modifier.clickable(onClick = onClick).padding(8.dp),
+        Column(modifier.cruisePress(onClick = onClick).padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(Modifier.fillMaxWidth().heightIn(max = 210.dp).aspectRatio(.72f),
                 contentAlignment = Alignment.TopEnd) {
