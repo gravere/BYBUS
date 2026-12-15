@@ -18,6 +18,27 @@ class CruiseThemeRefreshTest {
     }
     private fun next(s:JSONObject,f:CruiseFrame,now:Long=3000,p:MirrorStrategy=strategy)=CruiseThemes.next(s,f,
         CruisePlanRunner.data(f,"MirrorDungeonSelectThemeItemUI"),p,false,now)
+    @Test fun rabbitComparesEncounterPoolsOnlyAfterPreferencesAndDoesNotBuyExtraRefreshes() {
+        fun pick(plan:MirrorStrategy,first:Int=1103,second:Int=1124):Int? {
+            theme.put("theme",first)
+            val raw=frame(left="0/7",floor=3)
+            raw.raw.getJSONArray("models").put(JSONObject(theme.toString()).put("theme",second).put("select",3))
+            val other=CruiseControl(3,"Theme/Other",listOf("卡包"),600.0,300.0,"mirror_theme")
+            return next(JSONObject(),raw.copy(controls=raw.controls+other),p=plan)?.control?.id
+        }
+        val guide=MirrorGuide.Rabbit.strategy()
+        assertEquals(3,pick(guide))
+        assertEquals(1,pick(guide,1124,1103))
+        assertEquals(3,pick(guide,1104,1124))
+        assertEquals(1,pick(guide,1119,1124))
+        assertEquals(1,pick(guide.copy(floorThemes=mapOf("normal:4" to listOf(1103,1124)))))
+        assertEquals(1,pick(guide.copy(themeWeights=mapOf(1103 to 2))))
+        assertEquals(1,pick(MirrorStrategy()))
+        assertEquals(1,pick(MirrorGuide.Thrill.strategy()))
+        assertEquals(1,pick(guide,90001,90002))
+        assertEquals(0,RabbitThemes.risk(90001))
+    }
+
     @Test fun bonusRefreshCountersAreAcceptedWithoutAssumingThreeOrOneDigit() {
         assertEquals(7 to 7,CruiseThemes.refreshCount("<color=#fff>7</color> / 7"))
         assertEquals(10 to 12,CruiseThemes.refreshCount("10/12"))

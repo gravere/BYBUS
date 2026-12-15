@@ -141,7 +141,8 @@ internal object CruiseThemes {
         val cards=wanted.mapNotNull {m->CruisePlanRunner.button(f,m,"select")?.let{m to it}}
         if(cards.isEmpty())return CruisePlanRunner.waitOrPause(s,now,"等待主题包就绪")
         val best=cards.minWith(compareBy<Pair<JSONObject,CruiseControl>>{(m,_)->CruiseFloorThemes.rank(m.optInt("theme"),preferred)}
-            .thenByDescending{(m,c)->strategy.themeScore(m.optInt("theme"),c.labels,hard)})
+            .thenByDescending{(m,c)->strategy.themeScore(m.optInt("theme"),c.labels,hard)}
+            .thenBy{(m,_)->if(strategy.guide==MirrorGuide.Rabbit)RabbitThemes.risk(m.optInt("theme")) else 0})
         val score=strategy.themeScore(best.first.optInt("theme"),best.second.labels,hard)
         val missingPreferred=preferred.isNotEmpty()&&best.first.optInt("theme") !in preferred
         s.put("themeDecision",JSONObject().put("floor",selectingFloor).put("offered",org.json.JSONArray(cards.map{it.first.optInt("theme")}))
