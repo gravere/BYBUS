@@ -203,7 +203,7 @@ internal object CruiseDiagnostics {
             })))
         out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation gift price before from to currencySwitchAt",
             "","kind phase"))
-        out.put("shopProgress",select(task?.optJSONObject("shopProgress"),"spent sold enhanced exchanged bought fusionTarget fusionPool fusionScores fusionTiers fusionSlots fusionAllowed","sellDone enhanceDone fusionDone fusionInPool"))
+        out.put("shopProgress",select(task?.optJSONObject("shopProgress"),"spent sold enhanced exchanged bought fusionTarget fusionPool fusionScores fusionTiers fusionSlots fusionAllowed","sellDone enhanceDone fusionDone fusionInPool searchDebitOnly"))
         if(frame!=null) {
             val models=SmartPlanner.rows(frame.optJSONArray("models"))
             val sale=models.filter{it.optString("type")==CruiseShopServices.SELL_SLOT}
@@ -239,11 +239,17 @@ internal object CruiseDiagnostics {
         task?.optJSONObject("shopProgress")?.optJSONObject("skillScroll")?.let { scroll ->
             out.put("skillScroll",select(scroll,"attempts stalled at"))
         }
+        if(task?.optJSONObject("shopTransaction")?.optString("kind")=="skillSearch") {
+            rows.singleOrNull{it.optString("type")=="Dungeon.Shop.MirrorDungeonShopUIController"}?.let { shop ->
+                out.put("skillBalance",select(shop,"cost refreshCount skillStarlightConsumed","itemsVisible")
+                    .put("savedPools",shop.optJSONArray("savedSkills")?.length()?:0))
+            }
+        }
         rows.singleOrNull{it.optString("type")==CruiseShopServices.SKILL}?.let { panel ->
             out.put("skillExchange",select(panel,"selected cost","usesCost confirming purchased")
                 .put("choiceCount",panel.optJSONArray("choices")?.length()?:0)
                 .put("tiers",org.json.JSONArray((0 until minOf(12,panel.optJSONArray("choices")?.length()?:0)).map {index->
-                    select(panel.optJSONArray("choices")?.optJSONObject(index),"index price from to","allowed")
+                    select(panel.optJSONArray("choices")?.optJSONObject(index),"index price from to searchCost searchStars","allowed")
                 }))
                 .put("poolSize",panel.optJSONArray("skillPool")?.length()?:0)
                 .put("targetMatches",task?.optJSONObject("shopTransaction")?.optInt("personality",-1)==panel.optInt("personality",-2)))

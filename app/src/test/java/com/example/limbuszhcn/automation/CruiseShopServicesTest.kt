@@ -332,10 +332,73 @@ class CruiseShopServicesTest {
         assertEquals(4,CruiseShopServices.pending(s,frame(panel),strategy,progress,shop(1000),tx,2000).action?.control?.id)
         assertNull(CruiseShopServices.pending(s,frame(panel,generation=4),strategy,progress,shop(1000),tx,3000).action)
         assertFalse(tx.has("price"));assertEquals("enter",tx.getString("phase"))
-        panel.put("usesCost",true)
-        assertEquals(3,CruiseShopServices.pending(s,frame(panel,generation=5),strategy,progress,shop(1000),tx,4000).action?.control?.id)
+        panel.put("usesCost",true).put("cost",1000).put("instance",34)
+        panel.getJSONArray("choices").getJSONObject(0).put("price",240).put("searchCost",240).put("searchStars",75)
+        val store=shop(1000).put("instance",31).put("skillStarlightConsumed",0).put("refreshCount",0)
+        assertEquals(3,CruiseShopServices.pending(s,frame(panel,generation=5),strategy,progress,store,tx,4000).action?.control?.id)
         assertEquals("review",tx.getString("phase"));assertFalse(tx.has("currencySwitchAt"))
     }
+    @Test fun searchReceiptSurvivesPopupClosingButNotCurrencyChangeOrUnrelatedDebit() {
+        for(case in listOf("receipt","missing","unchanged","other","starlight","debit","refresh","manual","stock","button")) {
+            val strat=MirrorStrategy(shop=CruiseShopOptions(skillExchange=SkillExchange.OneToThree,skillPersonalities=listOf(10103)))
+            val tx=JSONObject().put("kind","skillSearch").put("phase","enter").put("at",1000).put("personality",10103)
+            val state=JSONObject().put("shopTransaction",tx)
+            val progress=JSONObject()
+            val unit=JSONObject().put("personality",10103).put("values",JSONArray(listOf(3,2,1)))
+            val store=shop(1034).put("instance",31).put("skillStarlightConsumed",0).put("refreshCount",0)
+                .put("savedSkills",JSONArray().put(unit)).put("main",6).put("itemsVisible",false).put("mainText","返回")
+            val option=JSONObject().put("index",0).put("allowed",true).put("from",1).put("to",3)
+                .put("price",240).put("searchCost",240).put("searchStars",75)
+            val panel=model(CruiseShopServices.SKILL).put("personality",10103).put("usesCost",true)
+                .put("selected",0).put("confirm",3).put("close",5).put("confirming",false).put("instance",34)
+                .put("skillPool",JSONArray(listOf(3,2,1))).put("cost",1034).put("choices",JSONArray().put(option))
+            val person=model("MainUI.DungeonShopPersonalityChoiceButtonUI").put("personality",10103).put("select",2)
+            fun step(gen:Long,now:Long,visible:Boolean=false):Int? {
+                val f=if(visible)frame(store,panel,generation=gen) else frame(store,person,generation=gen)
+                if(!visible&&case=="manual")f.raw.put("lastUserInput",JSONObject().put("at",5001))
+                return CruiseShopServices.pending(state,f,strat,progress,store,tx,now).action?.control?.id
+            }
+            assertEquals(case,3,step(3,2000,true))
+            panel.put("confirming",true)
+            if(case=="refresh")store.put("refreshCount",1)
+            if(case=="button")option.put("price",75)
+            if(case in setOf("refresh","button")) {
+                assertEquals(5,step(4,3000,true));assertFalse(tx.has("before"));continue
+            }
+            assertEquals(3,step(4,3000,true))
+            val verifier=com.lody.virtual.client.automation.LimbusSkillQuote::matches
+            val live=frame(store,panel).raw
+            assertTrue(verifier(tx,live,3))
+            assertFalse(verifier(tx,live,5))
+            for((obj,key,value) in listOf(Triple(option,"searchCost",75),Triple(option,"searchStars",240),
+                Triple(panel,"usesCost",false),Triple(store,"skillStarlightConsumed",75),Triple(panel,"selected",1),
+                Triple(panel,"personality",10102),Triple(store,"cost",1024),Triple(panel,"confirming",false))) {
+                val old=obj.get(key);obj.put(key,value);assertFalse(key,verifier(tx,live,3));obj.put(key,old)
+            }
+            store.put("cost",if(case=="debit")795 else 794)
+            if(case!="unchanged")unit.put("values",JSONArray(listOf(2,2,2)))
+            when(case) {
+                "other"->unit.put("personality",10104)
+                "missing"->store.remove("savedSkills")
+                "stock"->store.put("refreshCount",1)
+                "starlight"->store.put("skillStarlightConsumed",75)
+            }
+            assertNull(step(5,4000))
+            if(case=="starlight"){assertEquals("paused",state.getString("status"));continue}
+            if(case!="receipt")assertNull(step(6,5100))
+            if(case in setOf("manual","stock","debit")){
+                assertEquals("sent",tx.getString("phase"));assertFalse(progress.has("spent"));continue
+            }
+            assertEquals(case,240,progress.optInt("spent"))
+            assertEquals(case,case=="receipt",progress.optInt("exchanged")==1)
+            assertEquals(case,case!="receipt",progress.optBoolean("recoverLeaveOnly"))
+            assertEquals("closing",tx.getString("phase"))
+            assertEquals(6,step(7,5900))
+            store.put("itemsVisible",true).put("mainText","离开商店")
+            assertNull(step(8,6200));assertFalse(state.has("shopTransaction"));assertEquals(240,progress.optInt("spent"))
+        }
+    }
+
     @Test fun explicitlyRejectedShopNavigationDoesNotLeaveAnUnrecoverableTransaction() {
         val s=JSONObject().put("shopTransaction",JSONObject().put("kind","enhance").put("phase","enter"))
             .put("pending",JSONObject().put("id","touch").put("purpose","plan_navigate"))

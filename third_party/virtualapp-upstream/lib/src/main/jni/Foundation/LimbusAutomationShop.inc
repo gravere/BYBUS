@@ -190,6 +190,29 @@ void add_shop_inventory(std::ostringstream &s,void *model) {
         add_gift(s,get_ref(gift,mapGift?"get_StaticData":"get_staticData","EGOGiftStaticData"));s<<'}';}
     s<<']';
 }
+// The popup goes away when a paid search completes. Read the saved party
+// while it is still on screen instead of treating a vanished popup as success.
+void add_shop_skill_state(std::ostringstream &s,void *model) {
+    void *current=get_ref(model,"get__currentInfo","MirrorDungeonCurrentInfo");
+    if(!current)return;
+    add_get_int(s,current,"GetConsumedStarlightToDetectPersonalitySkill","skillStarlightConsumed");
+    void *units=formation_list(current,"get_DungeonUnitList","MirrorDungeonSaveUnitInfo");
+    int32_t count=0;
+    if(!units||!get_int(units,"get_Count",count)||count<1||count>12)return;
+    s<<",\"savedSkills\":[";
+    bool first=true;
+    for(int32_t i=0;i<count;++i) {
+        void *unit=formation_item(units,i,"MirrorDungeonSaveUnitInfo");
+        int32_t id=0,n=0;
+        if(!unit||!get_int(unit,"GetPersonalityId",id)||id<=0)continue;
+        void *pool=list_field(unit,"_changeSkillPoolByShopIndexList","System.Int32");
+        if(!pool||!get_int(pool,"get_Count",n)||n<0||n>18)continue;
+        if(!first)s<<',';
+        s<<"{\"personality\":"<<id<<",\"values\":"<<int_list(pool)<<'}';
+        first=false;
+    }
+    s<<']';
+}
 void add_shop_treatment(std::ostringstream &s,void *shop) {
     void *store=model_field(shop,"_shopUI","UnityEngine.GameObject");
     add_get_bool(s,store,"get_activeInHierarchy","itemsVisible");
@@ -336,6 +359,8 @@ void capture_shop_services(std::ostringstream &out) {
                 if(get_int(rule,"get_FromSkill",raw_from)&&get_int(rule,"get_ToSkill",raw_to)&&
                         limbus_shop::skill_exchange_tiers(raw_from,raw_to,from,to))
                     s<<",\"from\":"<<from<<",\"to\":"<<to;
+                add_get_int(s,rule,"get_DetectingPrice","searchCost");
+                add_get_int(s,rule,"get_DetectingStarLight","searchStars");
                 void *price=model_field(choice,"price","Dungeon.Shop.DungeonShopPriceString");
                 // DungeonShopPriceString is a boxed struct, shared with product/treatment prices.
                 Root price_hold(price);int32_t amount=0;

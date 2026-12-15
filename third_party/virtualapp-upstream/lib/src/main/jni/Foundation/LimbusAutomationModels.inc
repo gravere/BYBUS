@@ -1142,6 +1142,7 @@ std::string capture_models(const std::string &paths) {
         add_get_int(s,shopInfo,"get_FreeKeywordRefreshCount","freeKeywordRefreshCount");
         add_text(s,o,"tmp_name","title");add_text(s,o,"tmp_desc","description");
         add_shop_treatment(s,o);
+        add_shop_skill_state(s,model);
         add_shop_viewport(s,o);
     });
     if(paths.find("Shop")!=std::string::npos) {

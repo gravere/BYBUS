@@ -421,7 +421,7 @@ internal object CruiseShop {
         return question in setOf("要离开商店吗","Leave the shop","상점을 나가시겠습니까","ショップを出ますか")&&shop.optBoolean("shopMode")
     }
 
-    private fun leaveMain(shop:JSONObject):Boolean {
+    internal fun leaveMain(shop:JSONObject):Boolean {
         val text=shop.optString("mainText").replace(Regex("<[^>]+>"),"").trim()
         return text in setOf("离开","离开商店","退出商店","Leave","Leave Shop","Exit Shop","退出する","退出","出る","나가기","상점 나가기")
     }

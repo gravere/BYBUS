@@ -58,9 +58,10 @@ internal object CruiseTreatment {
         if(CruiseWaitClock.expired(s,tx.optLong("at"),now))return CruisePlanRunner.stop(s,"$label，已暂停核对")
         s.put("label",label);return null
     }
+    internal fun isReturn(shop:JSONObject)=plain(shop.optString("mainText")) in
+        setOf("返回","返回商店","返回店铺","Back","Return","Return to Shop","상점으로 돌아가기","돌아가기","戻る","ショップに戻る")
     private fun back(s:JSONObject,f:CruiseFrame,shop:JSONObject,tx:JSONObject,now:Long):CruiseBattle.Action? {
-        val label=plain(shop.optString("mainText"))
-        if(label in setOf("返回","返回商店","返回店铺","Back","Return","Return to Shop","상점으로 돌아가기","돌아가기","戻る","ショップに戻る"))
+        if(isReturn(shop))
             return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,shop,"main"),"返回商店",now)
         return wait(s,tx,now,"等待治疗页面关闭")
     }

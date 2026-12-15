@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.automation
 
+import com.lody.virtual.client.automation.LimbusSkillQuote
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -68,12 +69,14 @@ internal object CruiseShopServices {
     private fun finish(s:JSONObject,f:CruiseFrame,p:JSONObject,tx:JSONObject,panel:JSONObject?,now:Long):Step {
         val kind=tx.optString("kind")
         if(kind=="skill")p.put("skillDone_${tx.optInt("entry")}",true)
-        else if(kind=="skillSearch"&&panel?.has("personality")==true) {
+        else if(kind=="skillSearch"&&(panel?.optInt("personality")?:tx.optInt("personality"))>0) {
             val done=p.optJSONArray("searchUsed")?:JSONArray().also{p.put("searchUsed",it)}
-            val id=panel.getInt("personality");if((0 until done.length()).none{done.optInt(it)==id})done.put(id)
+            val id=panel?.optInt("personality")?:tx.optInt("personality")
+            if((0 until done.length()).none{done.optInt(it)==id})done.put(id)
         } else p.put(kind+"Done",true)
-        if(panel==null){clear(s,"继续整理商店");return Step(null)}
+        if(panel==null&&kind!="skillSearch"){clear(s,"继续整理商店");return Step(null)}
         tx.put("phase","closing").put("at",now)
+        if(panel==null){s.remove("planNavigation");return Step(null)}
         return send(s,f,panel,"close","返回商店",now)
     }
     fun pending(s:JSONObject,f:CruiseFrame,strategy:MirrorStrategy,p:JSONObject,shop:JSONObject?,tx:JSONObject,now:Long):Step {
@@ -81,6 +84,19 @@ internal object CruiseShopServices {
         val panel=data(f,when(kind){"enhance"->UPGRADE;"sell"->SELL;else->SKILL})
         val confirmation=data(f,if(kind=="enhance")UPGRADE_CONFIRM else SELL_CONFIRM)
         if(phase=="closing") {
+            if(kind=="skillSearch"&&panel==null&&confirmation==null) {
+                if(shop==null||shop.has("confirm")||present(f)||CruisePlanRunner.data(f,SKILL).isNotEmpty())
+                    return wait(s,tx,now,"等待技能页面关闭")
+                if(shop.optBoolean("itemsVisible")&&CruiseShop.leaveMain(shop)) {
+                    clear(s,"继续整理商店");return Step(null)
+                }
+                // The personality picker can outlive the payment popup. Only leave via Back.
+                if(shop.opt("itemsVisible")==false&&CruiseTreatment.isReturn(shop)&&
+                    CruisePlanRunner.data(f,PERSON).isNotEmpty()&&CruisePlanRunner.button(f,shop,"main")!=null&&
+                    CruiseWaitClock.elapsed(s,tx.optLong("at"),now)<=20_000)
+                    return send(s,f,shop,"main","退出技能搜索，返回商店",now)
+                return wait(s,tx,now,"等待返回商店")
+            }
             if(panel==null&&confirmation==null){clear(s,"继续整理商店");return Step(null)}
             if(panel!=null&&confirmation==null&&CruiseWaitClock.elapsed(s,tx.optLong("at"),now)<=20_000)
                 return send(s,f,panel,"close","返回商店",now)
@@ -104,6 +120,14 @@ internal object CruiseShopServices {
             // the shop model's collection type. Read the same gift's actual new level.
             val upgradedSlot=CruisePlanRunner.data(f,UPGRADE_SLOT).singleOrNull {
                 it.optInt("gift")==tx.optInt("gift")
+            }
+            if(kind=="skillSearch") {
+                val review=tx.optJSONObject("review")
+                val stars=shop.optInt("skillStarlightConsumed",-1)
+                if(review!=null&&stars>=0&&review.has("stars")&&stars!=review.optInt("stars"))
+                    return Step(CruisePlanRunner.stop(s,"技能搜索的星芒消耗发生变化，已停止消费"))
+                if(review==null||!sameSearch(review,f,shop))return wait(s,tx,now,"核对技能搜索余额和星芒")
+                if(panel==null) return searchResult(s,f,shop,p,tx,review,now)
             }
             val received=when(kind) {
                 "enhance"->confirmation==null&&(inventory.any{it.optInt("gift")==tx.optInt("gift")&&it.optInt("upgrade")==tx.optInt("target")}||
@@ -274,6 +298,48 @@ internal object CruiseShopServices {
         }
         return send(s,f,panel,if(kind=="enhance")"upgrade" else "sell","查看饰品确认",now)
     }
+    // A search item is shared by every personality, so its sold flag cannot
+    // certify an exchange. When the popup closes, bind the receipt to the
+    // same saved unit and debit. Never submit a second order to investigate.
+    private fun searchResult(s:JSONObject,f:CruiseFrame,shop:JSONObject,p:JSONObject,tx:JSONObject,review:JSONObject,now:Long):Step {
+        val id=tx.optInt("personality")
+        val price=tx.optInt("price")
+        val balance=shop.optInt("cost",-1)
+        val valid=id>0&&id==review.optInt("personality")&&price>0&&price==review.optInt("price")&&
+            tx.optInt("before")==review.optInt("balance")&&balance>=0&&balance.toLong()+price==tx.optInt("before").toLong()&&
+            f.generation>tx.optLong("generation")&&f.elapsed>=tx.optLong("frameAt")&&
+            (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:-1)<tx.optLong("frameAt")&&
+            !s.has("pending")&&!shop.has("confirm")&&!present(f)&&CruisePlanRunner.data(f,SKILL).isEmpty()&&
+            (shop.optBoolean("itemsVisible")&&CruiseShop.leaveMain(shop)||
+                shop.opt("itemsVisible")==false&&CruiseTreatment.isReturn(shop)&&CruisePlanRunner.data(f,PERSON).isNotEmpty())
+        if(!valid){
+            tx.remove("debitFrame")
+            return wait(s,tx,now,"等待技能搜索结果，未重复提交")
+        }
+        val saved=savedPool(shop,id)
+        val confirmed=saved!=null&&review.optJSONArray("saved")?.toString()==tx.optJSONArray("pool")?.toString()&&
+            skillReceipt(tx,JSONObject().put("skillPool",saved))
+        if(!confirmed) {
+            if(!tx.has("debitFrame"))tx.put("debitFrame",f.generation)
+            if(f.generation<=tx.optLong("debitFrame")||CruiseWaitClock.elapsed(s,tx.optLong("at"),now)<1800)
+                return wait(s,tx,now,"核对经费到账与技能变化")
+            // Debit is certain, contents are not. Reserve that cost and leave this
+            // visit without claiming the exchange succeeded or buying anything else.
+            p.put("recoverLeaveOnly",true).put("searchDebitOnly",true)
+        } else p.put("exchanged",p.optInt("exchanged")+1)
+        p.put("spent",p.optInt("spent")+price)
+        return finish(s,f,p,tx,null,now)
+    }
+
+    private fun sameSearch(review:JSONObject,f:CruiseFrame,shop:JSONObject)=
+        review.optInt("pid")==f.pid&&review.optInt("shop")!=0&&review.optInt("shop")==shop.optInt("instance")&&
+            review.optInt("stock",-1)>=0&&review.optInt("stock")==shop.optInt("refreshCount",-1)&&
+            review.optInt("stars",-1)>=0&&review.optInt("stars")==shop.optInt("skillStarlightConsumed",-1)
+
+    private fun savedPool(shop:JSONObject,personality:Int):JSONArray? =
+        array(shop.optJSONArray("savedSkills")).singleOrNull { it.optInt("personality")==personality }
+            ?.optJSONArray("values")?.takeIf { values -> values.length()==3&&(0..2).all { values.opt(it) is Int && values.optInt(it) in 0..99 } }
+
     internal fun skillReceipt(tx:JSONObject,panel:JSONObject):Boolean {
         val before=tx.optJSONArray("pool")?:return false;val after=panel.optJSONArray("skillPool")?:return false
         if(before.length()!=3||after.length()!=3)return false
@@ -330,6 +396,11 @@ internal object CruiseShopServices {
         if(tx.has("currencySwitchAt")){tx.remove("currencySwitchAt");s.remove("planNavigation")}
         val balance=shop.getInt("cost")
         if(panel.has("cost")&&panel.optInt("cost",-1)!=balance)return wait(s,tx,now,"刷新技能替换余额")
+        val search=tx.optString("kind")=="skillSearch"
+        if(search&&(panel.optInt("cost",-1)!=balance||panel.optInt("instance")==0||
+                shop.optInt("instance")==0||shop.optInt("skillStarlightConsumed",-1)<0||
+                shop.optInt("refreshCount",-1)<0))
+            return finish(s,f,p,tx,panel,now)
         val pool=panel.optJSONArray("skillPool")
         if(pool==null||pool.length()!=3||(0..2).any{pool.opt(it) !is Int||pool.optInt(it)<0})
             return wait(s,tx,now,"正在核对技能数量")
@@ -337,7 +408,8 @@ internal object CruiseShopServices {
         if(available.isEmpty()||!panel.has("confirming"))return wait(s,tx,now,"等待技能替换选项")
         val usable=available.filter { row->
             val from=row.optInt("from")-1
-            from in 0..2&&pool.getInt(from)>0&&row.optInt("index",-1)>=0&&
+            (!search||LimbusSkillQuote.costOption(row))&&
+                from in 0..2&&pool.getInt(from)>0&&row.optInt("index",-1)>=0&&
                 affordable(strategy,row.optInt("price",-1),balance,p.optInt("spent"))
         }
         val choice=skillChoice(usable,strategy.shop)
@@ -348,6 +420,7 @@ internal object CruiseShopServices {
             if(tx.optString("phase")!="review"||review==null||choice==null||
                 review.optInt("personality")!=panel.optInt("personality")||review.optInt("balance")!=balance||
                 review.optInt("panel")!=panel.optInt("instance")||
+                search&&!sameSearch(review,f,shop)||
                 review.optString("pool")!=pool.toString()||panel.optInt("selected",-1)!=choice.optInt("index")||
                 listOf("from","to","index","price").any{review.optInt(it,-1)!=choice.optInt(it,-2)})
                 return finish(s,f,p,tx,panel,now)
@@ -366,6 +439,11 @@ internal object CruiseShopServices {
         if(!confirming) {
             val review=JSONObject().put("personality",panel.getInt("personality")).put("balance",balance)
                 .put("pool",pool.toString()).put("panel",panel.optInt("instance"))
+            if(search) {
+                review.put("pid",f.pid).put("shop",shop.getInt("instance")).put("stock",shop.getInt("refreshCount"))
+                    .put("stars",shop.getInt("skillStarlightConsumed"))
+                savedPool(shop,panel.getInt("personality"))?.let { review.put("saved",it) }
+            }
             for(key in listOf("from","to","index","price"))review.put(key,choice.getInt(key))
             val action=CruisePlanRunner.send(s,f,button,"查看技能替换确认",now)
             if(action!=null)tx.put("phase","review").put("review",review).put("at",now)

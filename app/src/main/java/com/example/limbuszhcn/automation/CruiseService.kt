@@ -436,6 +436,8 @@ class CruiseService : Service() {
             .put("displayEpoch",frame.raw.optLong("displayEpoch"))
             .put("createdAt", now).put("expires", now + com.lody.virtual.client.automation.LimbusGestureFrames.START_WINDOW_MS).put("purpose", purpose)
         if (purpose==SmartBattle.PURPOSE) request.put("smartInput",state.getJSONObject("smartInput"))
+        if (purpose=="plan_shop_service"&&state.optJSONObject("shopTransaction")?.optString("kind")=="skillSearch")
+            request.put("skillCostOnly",true)
         if (purpose in setOf("select", "start",SmartBattle.PURPOSE)||purpose.startsWith("battle_ego_")) frame.raw.optJSONObject("battle")?.let {
             request.put("battleController", it.optInt("controllerId"))
             if (it.optBoolean("turnKnown")) request.put("battleRound", it.optInt("round"))

@@ -475,6 +475,15 @@ public final class LimbusAutomationGuest {
                     rejection="battle_hand_changed";
                     if (!LimbusSmartInput.matches(task,frame,request,target)) return;
                 }
+                if ("plan_shop_service".equals(request.optString("purpose"))) {
+                    JSONObject tx=task.optJSONObject("shopTransaction");
+                    boolean search=tx!=null && "skillSearch".equals(tx.optString("kind"));
+                    if (search || request.optBoolean("skillCostOnly")) {
+                        rejection="skill_quote_changed";
+                        if (!search || !request.optBoolean("skillCostOnly") ||
+                                !LimbusSkillQuote.matches(tx,frame,request.optInt("control"))) return;
+                    }
+                }
                 if (request.has("paidOpeningGrace")) {
                     rejection = "opening_grace_quote_changed";
                     if (!LimbusOpeningGraceInput.matches(request, frame)) return;
