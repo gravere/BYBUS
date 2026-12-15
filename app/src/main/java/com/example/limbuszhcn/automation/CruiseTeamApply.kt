@@ -8,6 +8,21 @@ internal object CruiseTeamApply {
         if(!f.raw.optBoolean("teamCodeEditor"))return null
         return CruisePlanRunner.data(f,POPUP).singleOrNull()?.takeIf{it.optBoolean("pasting")}
     }
+    // DeckCode's buttons exist before its opening animation stops intercepting touches.
+    // A pre-DOWN rejection on our own sheet must not run Back and reopen it indefinitely.
+    fun waitForPopup(s:JSONObject,f:CruiseFrame,p:JSONObject,r:JSONObject,now:Long):Boolean {
+        if(r.optString("reason") !in setOf("occluded","hit_test_pending","target_not_ready") ||
+            f.raw.optBoolean("truncated") || now-p.optLong("createdAt") !in 0..10_000)return false
+        val input=s.optJSONObject("teamCodeInput")?:return false
+        val popup=CruisePlanRunner.data(f,POPUP).singleOrNull()?:return false
+        val control=CruisePlanRunner.button(f,popup,"paste")?:return false
+        if(control.id!=p.optInt("control") || control.path!=p.optString("path") ||
+            !input.optString("key").startsWith("${f.pid}:${popup.optInt("instance")}:"))return false
+        val blocks=input.optInt("blocked")+1
+        input.put("blocked",blocks)
+        s.put("nextActionAt",now+when(blocks){1->240L;2->480L;else->850L})
+        return true
+    }
     private fun team(s:JSONObject)=s.optJSONObject("teamSnapshot")
     private fun code(s:JSONObject)=team(s)?.optString("team_code").orEmpty()
     private fun expected(s:JSONObject)=(FormationCode.read(code(s)) as? FormationRead.Known)?.formation
@@ -103,6 +118,7 @@ internal object CruiseTeamApply {
                     if(action!=null)input.put("sent",true)
                     return action
                 }
+                if(input.optInt("blocked")>3)return CruisePlanRunner.stop(s,"编队码窗口仍被遮挡，未改动队伍，请检查后继续")
                 return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,popup,"paste"),"打开编队输入框",now,"plan_team_paste")
             }
             s.remove("teamCodeInput")

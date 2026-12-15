@@ -261,7 +261,8 @@ class CruiseService : Service() {
                     CruiseReceipts.settle(state, result)
                     // A frame and receipt can be committed in the same scheduler turn.
                     if(!state.has("pending"))observationsReady.trySend(Unit)
-                    if(result.optString("reason")=="occluded"&&!result.optBoolean("attempted")&&!result.optBoolean("delivered"))
+                    if(retryNavigation && pending.optString("purpose")=="plan_team_paste")state.remove("blockedNavigation")
+                    else if(result.optString("reason")=="occluded"&&!result.optBoolean("attempted")&&!result.optBoolean("delivered"))
                         state.put("blockedNavigation",JSONObject().put("pid",frame.pid).put("scene",frame.scene).put("path",pending.optString("path")).put("at",now))
                     else if(result.optBoolean("delivered"))state.remove("blockedNavigation")
                     if (shopOcclusionAlarm) {

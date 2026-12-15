@@ -7,6 +7,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class Cruise323Test {
+    @Test fun openingTeamSheetStaysOpenOnlyForItsOwnRejectedPasteAndHasABound() {
+        val model = JSONObject().put("type","LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup")
+            .put("instance",88).put("paste",7).put("code","")
+        val raw = JSONObject().put("focused",true).put("models",org.json.JSONArray().put(model))
+        val frame = CruiseFrame(12,4,3000,1200,800,listOf(CruiseControl(7,"Deck/Load",emptyList(),500.0,600.0)),"deck",raw)
+        val s=JSONObject().put("teamSnapshot",JSONObject().put("team_code","ABC"))
+        val pending=JSONObject().put("id","nav").put("pid",12).put("generation",4).put("createdAt",3000)
+            .put("control",7).put("path","Deck/Load").put("purpose","plan_team_paste")
+        val rejected=JSONObject().put("id","nav").put("delivered",false).put("attempted",false).put("reason","occluded")
+        repeat(4){ i ->
+            val now=3000L+i*1000
+            val action=CruiseTeamApply.next(s,frame,JSONObject(),now)
+            assertEquals("plan_team_paste",action?.purpose)
+            s.put("pending",pending)
+            assertFalse(CruiseReceipts.retryNavigation(s,frame,rejected.put("attempted",true),now))
+            rejected.put("attempted",false)
+            model.put("instance",89)
+            assertFalse(CruiseReceipts.retryNavigation(s,frame,rejected,now))
+            model.put("instance",88)
+            assertTrue(CruiseReceipts.retryNavigation(s,frame,rejected,now))
+            assertTrue(s.getLong("nextActionAt")>now)
+            CruiseReceipts.settle(s,rejected)
+        }
+        assertNull(CruiseTeamApply.next(s,frame,JSONObject(),8000))
+        assertEquals("paused",s.getString("status"))
+    }
     @Test fun realCatalogSharesTheSameGameKeysAndPreservesDuplicateNames() {
         val path = System.getenv("BYBUS_STATUS_CACHE") ?: return
         val index = SmartStatusIndex.read(Paths.get(path))

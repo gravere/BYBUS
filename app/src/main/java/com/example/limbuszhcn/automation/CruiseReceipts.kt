@@ -47,13 +47,15 @@ internal object CruiseReceipts {
         val title=pending.optString("purpose")=="plan_login"&&
             pending.optString("path").startsWith("[Script]LoginSceneManager/")
         val team=pending.optString("purpose")=="plan_team_select"
+        val paste=pending.optString("purpose")=="plan_team_paste"
         val summary=pending.optString("purpose")=="plan_mirror_summary_open"&&
             pending.optString("path").startsWith("[Canvas]MirrorDungeonPanels/MirrorDungeonFinishedPanel/")
         if(receipt.optString("id")!=pending.optString("id")||receipt.optBoolean("delivered")||
-            !receipt.has("attempted")||receipt.optBoolean("attempted")||(!title&&!team&&pending.optString("purpose")!="plan_navigate"&&!summary)||
+            !receipt.has("attempted")||receipt.optBoolean("attempted")||(!title&&!team&&!paste&&pending.optString("purpose")!="plan_navigate"&&!summary)||
             frame.pid!=pending.optInt("pid")||!(frame.raw.optBoolean("focused")||frame.raw.optBoolean("privateDisplay"))||frame.generation<pending.optLong("generation")||
             (frame.raw.optJSONObject("lastUserInput")?.optLong("at")?:0)>pending.optLong("createdAt")||
             (state.has("planTransaction")||state.has("shopTransaction")||state.has("mirrorRewardTx")||state.has("supplyTransaction")))return false
+        if(paste)return CruiseTeamApply.waitForPopup(state,frame,pending,receipt,now)
         // The previous sheet can disappear after a successful transition, before a queued
         // navigation reaches it. Nothing was touched: re-enter the semantic planner with
         // the current frame instead of requiring the obsolete button to remain present.
