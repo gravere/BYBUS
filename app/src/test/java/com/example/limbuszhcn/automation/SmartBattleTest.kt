@@ -660,6 +660,55 @@ class SmartBattleTest {
         assertTrue(s.getString("smartEvidence").contains("confirmed=7"))
     }
 
+    @Test fun ordinaryGuardFindsTheLiveGapAgainAfterResumeAndWhenEarlierSlotsDrop() {
+        val s=state(auto.copy(guardTurns=-1)).apply{remove("battlePhase")}
+        val slots=(1..7).map { i->row(10001+i*100,i).put("equipped",true).put("selectedDefense",i<6)
+            .put("picked",if(i<6)200+i else 0) }
+        val b=board(*slots.reversed().toTypedArray()).put("focused",false).put("selectedAll",false)
+        fun next(gen:Long,hide:Int=0):Int? {
+            val base=frame(b,gen)
+            val live=(1..7).flatMap{i->listOf(
+                CruiseControl(100+i,"Battle/portrait",emptyList(),i*90.0,200.0,role="battle_defense_portrait"),
+                CruiseControl(200+i,"Battle/guard",emptyList(),i*90.0,150.0,role="battle_defense_skill"))}
+            return CruiseBattle.next(s,base.copy(controls=base.controls.filter{it.id>=500}+
+                live.filterNot{it.id==hide}),gen*400)?.control?.id
+        }
+        assertEquals(206,next(1))
+        assertTrue(s.getJSONObject("smartInput").getBoolean("quick"))
+        assertNull(next(1))
+        slots[5].put("selectedDefense",true)
+        slots[2].put("selectedDefense",false).put("picked",0)
+        assertNull(next(2,203))
+        assertEquals(203,next(3))
+        slots[2].put("selectedDefense",true)
+        assertEquals(207,next(4))
+        slots[6].put("selectedDefense",true)
+        b.put("selectedAll",true).put("endEnabled",true)
+        assertEquals(500,next(5))
+        assertTrue(SmartBattle.canSubmit(s,b))
+    }
+
+    @Test fun regularChainWaitsOnOneUnconfirmedCardAndNeverClicksPastIt() {
+        val s=state(auto.copy(guardTurns=-1))
+        val first=row(10101).put("equipped",true).put("picked",0)
+        val second=row(10201,2).put("equipped",true).put("picked",0)
+        val b=board(first,second).put("focused",false).put("selectedAll",false)
+        fun poll(n:Long,t:Long):Int? {
+            val f=frame(b,n)
+            return SmartBattle.next(s,f.copy(controls=f.controls+
+                CruiseControl(202,"Battle/tail",emptyList(),300.0,150.0,role="battle_defense_skill")),t).action?.control?.id
+        }
+        assertEquals(201,poll(1,1000))
+        assertNull(poll(2,1250))
+        assertEquals(201,poll(3,1600))
+        assertFalse(s.getJSONObject("smartInput").optBoolean("quick"))
+        assertEquals(201,poll(4,2400))
+        assertNull(poll(5,3300))
+        assertNull(poll(6,9300))
+        assertEquals("paused",s.optString("status"))
+        assertFalse(SmartBattle.canSubmit(s,b))
+    }
+
     @Test fun fixingSlotFourRebuildsOnlyTheDroppedTailOfSevenGuards() {
         val s=state(auto.copy(guardTurns=1))
         val slots=(1..7).map{i->row(10001+i*100,i).put("equipped",true).put("selectedDefense",i!=4)}

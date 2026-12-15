@@ -65,6 +65,7 @@ internal object SmartBattle {
         val input=s.optJSONObject("smartInput")
         val transient=r.optString("reason") in setOf("occluded","target_missing","target_unlocated",
             "target_disabled","battle_hand_changed","hit_test_pending","capture_incomplete")
+        if(OrdinaryGuard.rejected(hand,input,transient))return true
         if(transient && link!=null && input!=null &&
             input.optString("stage")=="card" && input.optInt("picked",-1)==0 &&
             listOf("action","identity","control").all { link.optInt(it)!=0 && link.optInt(it)==input.optInt(it) } &&
@@ -346,8 +347,9 @@ internal object SmartBattle {
         var hand=s.optJSONObject(KEY)?.takeIf{it.optString("scope")==scope(f,b)}
         if(hand==null) {
             val pending=schedule?.let{pendingGuard(b,it)}
-            if(!b.optBoolean("selectedAll")&&pending==null)return pass
-            val partial=pending==null&&!complete(b)
+            val reconnect=schedule!=null&&OrdinaryGuard.pending(b,schedule)
+            if(!b.optBoolean("selectedAll")&&pending==null&&!reconnect)return pass
+            val partial=pending==null&&!reconnect&&!complete(b)
             if(partial) {
                 val turn=scope(f,b)
                 val read=s.optJSONObject("smartReading")?.takeIf{it.optString("scope")==turn}
@@ -451,6 +453,9 @@ internal object SmartBattle {
                 return CruiseDefense.Decision(true,CruiseBattle.Action(control,PURPOSE))
             }
             hand.put("prepared",true)
+        }
+        if(!focused&&b.has("focused")&&schedule?.guardIdentity==0&&slots.size>1&&moves.length()>0) {
+            OrdinaryGuard.next(s,f,b,hand,slots,now)?.let{return it}
         }
         while(true) {
             if(hand.optInt("at")>=moves.length()) {
