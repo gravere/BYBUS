@@ -79,7 +79,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                     note("优先强化弹带","保留核心饰品。用多余材料尝试合成明镜止水、蚕食残片、美感与骄慢残片。")
                 }else{
                     note("破裂开局 · 零观测","建议编队免费星芒达到 90。选起始之星、倾落的流星雨和全面的可能性，优先荆棘套索。")
-                    note("拿到快感再守备","合成前按游戏胜率选招。商店优先买二、三级材料，预留 480 经费强化套索和快感。")
+                    note("拿到快感再守备","合成前按游戏胜率选招。第二层优先地狱鸡。商店凑齐两件三级、一件二级，预留 480 经费强化套索和快感。")
                     note("普通三层 · 提前结束","打完第三层，在第四层入口停下。要像教程一样提前结算，请关闭「保留奖励，不结算」。")
                 }
                 variant.warning(members)?.let{ Text(it,color=MaterialTheme.colorScheme.error) }

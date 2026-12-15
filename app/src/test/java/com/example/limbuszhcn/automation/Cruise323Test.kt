@@ -7,6 +7,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class Cruise323Test {
+    @Test fun saveTheBudgetForThreesAndTakeTheChickenPackOnFloorTwo() {
+        val strat=MirrorGuide.Thrill.strategy()
+        assertEquals(listOf(1101),CruiseFloorThemes.choices(strat,false,2))
+        fun offer(id:Int,tier:Int)=JSONObject().put("gift",id).put("tier",tier).put("price",182)
+            .put("kind","gift").put("sold",false).put("clickable",true)
+            .put("upgrade",0).put("noCombine",false).put("constraint",false).put("hardship",false)
+        val owned=org.json.JSONArray().put(offer(9080,2))
+        val spare=offer(9046,2)
+        val third=offer(9206,3)
+        fun choose(vararg stock:JSONObject)=CruiseShop.purchase(stock.toList(),strat,1000,0,owned)
+        assertNull(choose(spare))
+        assertSame(third,choose(spare,third))
+        owned.put(offer(9199,3)).put(offer(9205,3))
+        assertNull(choose(spare,third))
+        owned.put(offer(9126,4))
+        assertSame(spare,choose(spare,third))
+        owned.put(offer(9060,4))
+        assertNull(choose(spare,third))
+    }
     @Test fun emptyFusionAnimationIsNotTreatedAsAMaterialShortage() {
         val p=JSONObject()
         val panel=JSONObject().put("maximum",3)

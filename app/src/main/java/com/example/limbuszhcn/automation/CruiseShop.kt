@@ -11,15 +11,34 @@ internal object CruiseShop {
     private const val CONFIRM="EGOGift.EgoGiftCombineConfirmUI"
     fun present(f:CruiseFrame)=CruisePlanRunner.data(f,FUSION).isNotEmpty()||CruisePlanRunner.data(f,CONFIRM).isNotEmpty()||
         CruisePlanRunner.data(f,"Dungeon.Shop.MirrorDungeonShopUIController").isNotEmpty()||CruiseShopServices.present(f)
-    internal fun purchase(items:List<JSONObject>,strategy:MirrorStrategy,balance:Int,spent:Int):JSONObject? = items
+    // In the Thrill route, the next shop needs money for two III materials.
+    // Do not fill each visit's budget with surplus II copies before the first attempt.
+    private fun thrillTierLimit(inventory:JSONArray?,strategy:MirrorStrategy):Set<Int> {
+        if(strategy.guide!=MirrorGuide.Thrill||inventory==null||inventory.length()>300)return setOf(2,3)
+        val rows=(0 until inventory.length()).mapNotNull(inventory::optJSONObject)
+        if(rows.any{it.optInt("gift")==9060})return emptySet()
+        val tiers=rows.filter { it.optInt("gift")>0&&it.optInt("gift") !in strategy.protectedGifts&&
+            it.optInt("upgrade",-1)==0&&it.opt("noCombine")==false&&it.opt("constraint")==false&&
+            it.opt("hardship")==false }.map{it.optInt("tier")}
+        val twos=tiers.count{it==2}
+        return buildSet {
+            if(twos<(if(4 in tiers)2 else 1))add(2)
+            if(tiers.count{it==3}<2&&(4 !in tiers||twos<2))add(3)
+        }
+    }
+
+    internal fun purchase(items:List<JSONObject>,strategy:MirrorStrategy,balance:Int,spent:Int,inventory:JSONArray?=null):JSONObject? {
+        val tiers=if(strategy.guide==MirrorGuide.Thrill)thrillTierLimit(inventory,strategy)else null
+        return items
         .filter {it.optString("kind")=="gift"&&it.has("sold")&&!it.getBoolean("sold")&&it.optBoolean("clickable")&&
             it.has("price")&&it.optInt("price")>=0&&it.optInt("gift")>0&&
             it.optInt("price").toLong()+maxOf(strategy.reserve,if(strategy.guide==MirrorGuide.Thrill)480 else 0)<=balance.toLong()&&
             spent.toLong()+it.optInt("price")<=strategy.spendLimit&&
             (it.optInt("gift") in strategy.purchasePriority||it.optInt("gift") in strategy.preferredGifts||
-                (strategy.guide?.wantsTier(it.optInt("tier"))?:strategy.accepts(it.optString("keyword"))))}
+                (tiers?.contains(it.optInt("tier"))?:strategy.guide?.wantsTier(it.optInt("tier"))?:strategy.accepts(it.optString("keyword"))))}
         .sortedWith(compareBy<JSONObject>{strategy.purchasePriority.indexOf(it.optInt("gift")).takeIf{rank->rank>=0}?:Int.MAX_VALUE}
             .thenByDescending{it.optInt("gift") in strategy.preferredGifts}.thenByDescending{it.optInt("tier")}.thenBy{it.optInt("price")}).firstOrNull()
+    }
 
     internal fun ingredients(items:List<JSONObject>,recipes:JSONArray?,strategy:MirrorStrategy,maximum:Int):List<JSONObject> {
         if(maximum !in 2..5)return emptyList()
@@ -210,7 +229,7 @@ internal object CruiseShop {
         CruiseTreatment.begin(s,f,strategy,progress,items,now)?.let{return it.action}
         CruiseShopServices.begin(s,f,strategy,progress,shop,items,now,CruiseShopServices.Stage.Sell)?.let{return it.action}
         if(strategy.buy&&progress.optInt("bought")<strategy.maxPurchases) {
-            val candidate=purchase(items,strategy,shop.getInt("cost"),progress.optInt("spent"))
+            val candidate=purchase(items,strategy,shop.getInt("cost"),progress.optInt("spent"),shop.optJSONArray("inventory"))
             if(candidate!=null) {
                 CruiseShopScroll.reveal(s,f,progress,shop,candidate,now)?.let{return it.action}
                 val select=CruisePlanRunner.button(f,candidate,"select")

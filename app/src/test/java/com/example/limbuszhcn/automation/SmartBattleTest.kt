@@ -335,7 +335,8 @@ class SmartBattleTest {
             val f=frame(battle,gen)
             val controls=f.controls.map{if(it.id==402)it.copy(y=y)else it}+
                 (2..7).map{CruiseControl(100+it,"p$it",emptyList(),it*100.0,500.0,"battle_defense_portrait")}
-            return SmartBattle.next(s,f.copy(controls=controls),now).action?.control?.id
+            val visible=if(gen==10L)controls.filterNot{it.role=="battle_defense_portrait"}else controls
+            return SmartBattle.next(s,f.copy(controls=visible),now).action?.control?.id
         }
         assertEquals(101,step(5,1000))
         val first=slots.first().put("equipped",true).put("picked",0).put("targetAction",0)
@@ -348,11 +349,14 @@ class SmartBattleTest {
         assertFalse(SmartBattle.canSubmit(s,battle))
         first.put("selectedDefense",true).put("picked",201).put("targetAction",52)
         battle.put("selectedAll",true)
+        assertNull(step(10,2410))
+        assertEquals(1,s.getJSONObject("smartHand").getInt("at"))
+        assertEquals("等待守备栏归位",s.optString("label"))
         for(i in 2..7){
-            assertEquals(100+i,step(8L+i,2300L+200*i))
+            assertEquals(100+i,step(9L+i,2300L+200*i))
             slots[i-1].put("selectedDefense",true).put("picked",200+i).put("equipped",true)
         }
-        assertNull(step(16,3900))
+        assertNull(step(17,3900))
         assertEquals(7,s.getJSONObject("smartHand").getInt("confirmed"))
         assertTrue(SmartBattle.canSubmit(s,battle))
     }

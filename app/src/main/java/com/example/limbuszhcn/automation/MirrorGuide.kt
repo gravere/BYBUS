@@ -36,7 +36,7 @@ internal enum class MirrorGuide(val title:String) {
             observationBudget=if(rabbit)observation else 0, themeRefreshLimit=if(rabbit)3 else 1,
             floorThemes=if(rabbit)mapOf("normal:1" to listOf(1003),"normal:2" to listOf(1101),
                 "normal:3" to listOf(1306),"normal:4" to listOf(1119),"hard:5" to listOf(1109))
-                else mapOf("normal:1" to listOf(1001,1003,1006,1009)))
+                else mapOf("normal:1" to listOf(1001,1003,1006,1009),"normal:2" to listOf(1101)))
     }
 
     fun battle()=when(this){
