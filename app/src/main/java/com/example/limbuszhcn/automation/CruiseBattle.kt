@@ -164,7 +164,8 @@ internal object CruiseBattle {
         val schedule=SmartBattle.schedule(state)
         // An already-linked hand (manual input or resuming) belongs to the same turn.
         // Do not issue P again and discard a guard the player or navigator has linked.
-        if(phase=="selecting"||schedule!=null&&active&&selected&&frame.controls.any{it.role=="battle_start"}) {
+        val openGuard=schedule!=null&&active&&battle!=null&&SmartBattle.pendingGuard(battle,schedule)!=null
+        if(phase=="selecting"||openGuard||schedule!=null&&active&&selected&&frame.controls.any{it.role=="battle_start"}) {
             if(phase!="selecting")state.put("battlePhase","selecting").put("phaseSince",now)
             val smart=SmartBattle.next(state,frame,now)
             if(smart.handled)return smart.action

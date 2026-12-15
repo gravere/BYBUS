@@ -80,6 +80,8 @@ internal object CruiseDiagnostics {
                     .put("uniqueSlots",slots.map{it.optInt("action")}.filter{it!=0}.distinct().size)
                     .put("equipped",slots.count{it.optBoolean("equipped")})
                     .put("guarded",slots.count{it.optBoolean("selectedDefense")})
+                    .put("aimingGuard",FocusedGuard.missing(slots)!=null)
+                    .put("enemySlots",battle.optJSONArray("defenseTargets")?.length()?:0)
                     .put("stageKnown",battle.optString("stageType").isNotBlank())
                     .put("giftsKnown",battle.optJSONArray("guardGifts")!=null)
             }

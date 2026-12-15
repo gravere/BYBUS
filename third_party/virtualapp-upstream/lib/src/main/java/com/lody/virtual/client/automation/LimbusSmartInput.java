@@ -43,6 +43,9 @@ final class LimbusSmartInput {
         if (id==0 || id!=hit.optInt("id") || row==null || !row.optBoolean("playable") ||
             input.optInt("identity")<=0 || input.optInt("identity")!=row.optInt("identity")) return false;
         if (stage.equals("target")) {
+            // A late target tap must not redirect a newly confirmed defense.
+            if (input.optInt("skill")==0 && (!row.optBoolean("equipped") ||
+                row.optInt("targetAction")!=0 && row.optBoolean("selectedDefense"))) return false;
             JSONObject target=unique(battle,"defenseTargets","action",input.optInt("target"));
             return target!=null && target.optInt("control")==id && role.equals("battle_defense_target") &&
                 battle.optBoolean("focused") && !battle.optBoolean("selectedAll");

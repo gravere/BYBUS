@@ -326,6 +326,54 @@ class SmartBattleTest {
         assertEquals(1,s.getJSONObject("smartHand").getInt("confirmed"))
     }
 
+    @Test fun focusedGuardRepairsOnlyTheOpenReticleThenContinuesTheOtherSix() {
+        val slots=(1..7).map { row(10001+it*100,it).put("targetAction",52) }
+        val battle=board(*slots.toTypedArray()).put("focused",true).put("defenseTargets",JSONArray()
+            .put(JSONObject().put("action",52).put("control",402)))
+        val s=state(auto.copy(guardTurns=-1,rules=emptyList()))
+        fun step(gen:Long,now:Long,y:Double=200.0):Int? {
+            val f=frame(battle,gen)
+            val controls=f.controls.map{if(it.id==402)it.copy(y=y)else it}+
+                (2..7).map{CruiseControl(100+it,"p$it",emptyList(),it*100.0,500.0,"battle_defense_portrait")}
+            return SmartBattle.next(s,f.copy(controls=controls),now).action?.control?.id
+        }
+        assertEquals(101,step(5,1000))
+        val first=slots.first().put("equipped",true).put("picked",0).put("targetAction",0)
+        battle.put("selectedAll",false)
+        assertEquals(201,step(6,1150))
+        assertEquals(402,step(7,1450))
+        assertNull(step(8,2030,270.0))
+        assertEquals(402,step(9,2200,270.0))
+        assertEquals(0,s.getJSONObject("smartHand").getInt("at"))
+        assertFalse(SmartBattle.canSubmit(s,battle))
+        first.put("selectedDefense",true).put("picked",201).put("targetAction",52)
+        battle.put("selectedAll",true)
+        for(i in 2..7){
+            assertEquals(100+i,step(8L+i,2300L+200*i))
+            slots[i-1].put("selectedDefense",true).put("picked",200+i).put("equipped",true)
+        }
+        assertNull(step(16,3900))
+        assertEquals(7,s.getJSONObject("smartHand").getInt("confirmed"))
+        assertTrue(SmartBattle.canSubmit(s,battle))
+    }
+
+    @Test fun resumeWithoutAPresetOnlyCompletesAnUnambiguousGuard() {
+        val r=row(10415).put("targetAction",0).put("picked",0).put("equipped",true)
+        val b=board(r).put("focused",true).put("selectedAll",false)
+            .put("defenseTargets",JSONArray().put(JSONObject().put("action",52).put("control",402)))
+        val s=state(auto.copy(guardTurns=-1,rules=emptyList())).apply{remove("battlePhase")}
+        assertNull(CruiseBattle.next(s,frame(b),1000))
+        assertEquals(402,CruiseBattle.next(s,frame(b,6),1400)?.control?.id)
+        assertEquals(402,CruiseBattle.next(s,frame(b,7),2000)?.control?.id)
+        assertEquals(402,CruiseBattle.next(s,frame(b,8),2600)?.control?.id)
+        assertNull(CruiseBattle.next(s,frame(b,9),3600))
+        assertNull(CruiseBattle.next(s,frame(b,10),6000))
+        assertEquals("paused",s.optString("status"))
+        val other=row(10212,2).put("targetAction",0).put("picked",0)
+        assertNull(FocusedGuard.missing(listOf(r,other)))
+        assertNull(SmartBattle.pendingGuard(b,auto.copy(guardTurns=-1,guardIdentity=10315)))
+    }
+
     @Test fun focusedTargetAndStaleReceipt() {
         val b=board(row(10415)).put("focused",true).put("defenseTargets",JSONArray()
             .put(JSONObject().put("action",52).put("control",402).put("hp",42)))

@@ -34,7 +34,7 @@ internal object CruiseDefense {
             slots.map{it.optInt("action")}.sorted().joinToString(",")
         if(s.optString("defenseRound")!=round){
             s.put("defenseRound",round);s.remove("defenseWaiting");s.remove("defenseStarted");s.remove("defenseReadySince")
-            s.remove("defenseTargets")
+            s.remove("defenseTargets");s.remove("defenseAim")
         }
         // Establish normal target assignments once. Portrait/defense controls then replace the
         // actual selected skill; the observer must confirm every slot before starting the turn.
@@ -56,15 +56,23 @@ internal object CruiseDefense {
             if(waiting==identity||waiting==targetIdentity) {
                 // A clash counter opens target selection instead of immediately replacing the
                 // attack. Keep the game's original assignment; never re-run auto-select here.
-                if(key=="defense"&&waiting==identity&&now-s.optLong("defenseWaitingAt")>=700&&
+                val aim=s.optJSONObject("defenseAim")?.takeIf{it.optString("key")==identity}
+                    ?:JSONObject().put("key",identity).also{s.put("defenseAim",it)}
+                val retry=waiting==targetIdentity&&b.optBoolean("focused")&&!b.optBoolean("selectedAll")&&
+                    missing===FocusedGuard.missing(slots)&&aim.optInt("attempts") in 1..2&&
+                    (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:-1)<s.optLong("defenseWaitingAt")
+                val age=now-s.optLong("defenseWaitingAt")
+                if(key=="defense"&&(waiting==identity||retry)&&age>=(if(retry)500 else 260)&&
                     f.generation>s.optLong("defenseWaitingGeneration")) {
                     val assigned=s.optJSONObject("defenseTargets")?.optInt(missing.optInt("action").toString())?:0
-                    val targets=b.optJSONArray("defenseTargets")
-                    val matches=(0 until (targets?.length()?:0)).map{targets!!.getJSONObject(it)}
-                        .filter{assigned!=0&&it.optInt("action")==assigned}
-                    val targetControl=matches.singleOrNull()?.optInt("control")?.let{id->
+                    val targets=FocusedGuard.targets(f,b)
+                    val selected=if(b.optBoolean("focused"))FocusedGuard.target(targets,assigned,missing)
+                        else targets.singleOrNull{assigned!=0&&it.optInt("action")==assigned}
+                    val targetControl=selected?.optInt("control")?.let{id->
                         f.controls.singleOrNull{it.id==id&&it.role=="battle_defense_target"}}
-                    if(targetControl!=null) {
+                    if(targetControl!=null&&(!retry||aim.optInt("target")==selected.optInt("action"))) {
+                        if(FocusedGuard.moving(aim,f,targetControl)&&age<1100)return Decision(true)
+                        aim.put("attempts",aim.optInt("attempts")+1).put("target",selected.optInt("action"))
                         s.put("defenseWaiting",targetIdentity).put("defenseWaitingAt",now)
                             .put("defenseWaitingGeneration",f.generation).put("label","确认防御目标")
                         return Decision(true,CruiseBattle.Action(targetControl,"battle_defense"))

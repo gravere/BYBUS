@@ -296,6 +296,15 @@ internal object SmartBattle {
     }
     // Check the final board, including retries. A successful tap is not proof that
     // the later chain edits preserved every defense and focused target.
+    fun pendingGuard(b:JSONObject,p:SmartPolicy):JSONObject? {
+        if(!b.optBoolean("focused")||b.optBoolean("selectedAll")||p.guardThisTurn(b)!=true||
+            !b.optBoolean("defenseComplete")||!b.optBoolean("tactics"))return null
+        val slots=rows(b,"defenseSlots")
+        if(slots.size!=b.optInt("slotCount")||slots.any{it.optInt("action")==0}||
+            slots.distinctBy{it.optInt("action")}.size!=slots.size)return null
+        return FocusedGuard.missing(slots)?.takeIf{p.guardIdentity==0||p.guardIdentity==it.optInt("identity")}
+    }
+
     fun canSubmit(s:JSONObject,b:JSONObject):Boolean {
         val schedule=schedule(s)?:return true
         when(schedule.guardThisTurn(b)) {
@@ -336,8 +345,9 @@ internal object SmartBattle {
         if(schedule!=null&&schedule.guardThisTurn(b)!=true)return pass
         var hand=s.optJSONObject(KEY)?.takeIf{it.optString("scope")==scope(f,b)}
         if(hand==null) {
-            if(!b.optBoolean("selectedAll"))return pass
-            val partial=!complete(b)
+            val pending=schedule?.let{pendingGuard(b,it)}
+            if(!b.optBoolean("selectedAll")&&pending==null)return pass
+            val partial=pending==null&&!complete(b)
             if(partial) {
                 val turn=scope(f,b)
                 val read=s.optJSONObject("smartReading")?.takeIf{it.optString("scope")==turn}
@@ -350,6 +360,13 @@ internal object SmartBattle {
             val options=CruiseBattleOptions.parse(opts)
             if(schedule==null&&prepareEgos(s,b,options))return wait("核对可用 E.G.O")
             hand=queue(s,f,b,options.turnPolicy()).put("partial",partial)
+            if(pending!=null) {
+                // On resume, resolve the one open reticle before touching another portrait.
+                val sequence=rows(hand,"moves").sortedBy{it.optInt("action")!=pending.optInt("action")}
+                hand.put("moves",JSONArray(sequence)).put("stage","card").put("since",now)
+                    .put("generation",f.generation)
+                return wait("恢复当前守备目标")
+            }
         }
         val moves=hand.getJSONArray("moves")
         val slots=rows(b,"defenseSlots")
@@ -389,10 +406,7 @@ internal object SmartBattle {
             hand.remove("waitingSince")
             s.put("phaseSince",now)
         }
-        val targets=rows(b,"defenseTargets").filter{t->
-            t.optInt("action")!=0&&t.optInt("control")!=0&&
-                f.controls.count{it.id==t.optInt("control")&&it.role=="battle_defense_target"}==1
-        }
+        val targets=if(focused)FocusedGuard.targets(f,b) else emptyList()
         fun attackRole(id:Int)=f.controls.singleOrNull{it.id==id&&it.role in setOf("battle_smart_skill","battle_ego_slot")}?.role
         fun advance(ok:Boolean) {
             val step=moves.getJSONObject(hand.getInt("at"))
@@ -400,7 +414,7 @@ internal object SmartBattle {
             runCatching{android.util.Log.i("BybusCruise","Helm step="+hand.optInt("at")+
                 " phase="+hand.optString("stage","preset")+" guard="+step.optBoolean("guard")+" corrected="+step.optBoolean("corrected")+
                 " equipped="+live?.optBoolean("equipped")+" defend="+live?.optBoolean("selectedDefense")+
-                " ok="+ok+" linked="+(live?.optInt("picked")!=0)+" rejected="+hand.optBoolean("skip"))}
+                " aim="+step.optInt("retargets")+" ok="+ok+" linked="+(live?.optInt("picked")!=0)+" rejected="+hand.optBoolean("skip"))}
             if(step.optBoolean("guard") && live?.optBoolean("selectedDefense")==true)
                 step.put("linkedDefense",live.optInt("defense"))
             val field=if(ok)"verified" else "skipped"
@@ -487,9 +501,7 @@ internal object SmartBattle {
             fun enemy(action:Int)=targets.singleOrNull{it.optInt("action")==action}
             val wanted=enemy(preferred)?.takeIf{!m.optBoolean("cover")||
                 slots.none{other->other!==row&&other.optInt("targetAction")==preferred}}
-                ?:enemy(m.optInt("original"))
-                ?:if(guard)SmartEncounter.incoming(row).sortedByDescending{it.optInt("speed")}
-                    .firstNotNullOfOrNull{enemy(it.optInt("action"))}?:targets.singleOrNull() else null
+                ?:if(guard)FocusedGuard.target(targets,m.optInt("original"),row) else enemy(m.optInt("original"))
             if(stage.isNotEmpty()&&f.generation<=hand.optLong("generation")) {
                 if(elapsed<1800)return wait("核对选招")
                 advance(false);continue
@@ -509,6 +521,28 @@ internal object SmartBattle {
                     .put("skill",m.optInt("skill")).put("control",id).put("target",wanted?.optInt("action")?:0))
                 s.put("label",(if(s.optBoolean("smartOnly"))"" else "领航 · ")+m.getString("source")).put("phaseSince",now)
                 return CruiseDefense.Decision(true,CruiseBattle.Action(control,PURPOSE))
+            }
+            // When the guard picker owns the pointer, every other portrait may disappear.
+            // Finish this exact link before moving the cursor. Never press P or toggle it off.
+            if(focused&&guard&&wanted!=null&&row.optBoolean("equipped")&&!b.optBoolean("selectedAll")) {
+                val enemyControl=f.controls.single{it.id==wanted.optInt("control")&&it.role=="battle_defense_target"}
+                val moving=FocusedGuard.moving(m,f,enemyControl)
+                if(stage=="target"&&!selected&&row===FocusedGuard.missing(slots)) {
+                    val prior=s.optJSONObject("smartInput")
+                    val own=prior!=null&&prior.optString("stage")=="target"&&
+                        prior.optInt("action")==row.optInt("action")&&prior.optInt("identity")==row.optInt("identity")&&
+                        prior.optInt("target")==wanted.optInt("action")&&prior.optInt("skill",-1)==0&&
+                        (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:-1)<hand.optLong("since")
+                    if(own&&m.optInt("retargets")<2) {
+                        if(elapsed<450 || moving&&elapsed<1300)return wait("等待目标位置稳定")
+                        m.put("retargets",m.optInt("retargets")+1)
+                        return send("target",enemyControl.id,enemyControl.role)!!
+                    }
+                }
+                if(stage=="card"||stage=="open"&&selected) {
+                    if(moving&&elapsed<1100)return wait("目标正在移动")
+                    if(elapsed>=260)return send("target",enemyControl.id,enemyControl.role)!!
+                }
             }
             // The portrait can already select defense while dropping the target.
             // Tapping the defense again toggles it off. Complete this action first.
@@ -542,6 +576,12 @@ internal object SmartBattle {
                         m.put("corrected",true)
                         attackRole(id)?.let{role->send("card",id,role)?.let{return it}}
                     }
+                }
+                if(focused&&guard&&!b.optBoolean("selectedAll")&&row.optBoolean("equipped")&&
+                    !selected&&row===FocusedGuard.missing(slots)&&schedule!=null) {
+                    if(elapsed<2800)return wait("核对当前守备的目标")
+                    s.put("status","paused")
+                    return wait("未确认第${hand.optInt("at")+1}个守备目标，已保留其他连线")
                 }
                 advance(false);continue
             }
