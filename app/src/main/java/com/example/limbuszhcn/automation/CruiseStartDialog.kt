@@ -65,7 +65,16 @@ import org.json.JSONObject
                             if(supply.boxes)ResourceRow("循环补给 · 盒子",if(supply.boxLimit==0)"不限" else "最多 ${supply.boxLimit} 个",true)
                             if(supply.lunacy)ResourceRow("循环补给 · 狂气",if(supply.refillLimit==0)"不限次数" else "最多 ${supply.refillLimit} 次",true)
                         }
-                        if (plan.mirror) ResourceRow("镜像迷宫奖励", if (plan.saveRewards) "保留，不结算" else "通关后领取")
+                        if(plan.mirror)plan.strategy.guide?.let{guide->
+                            ResourceRow("镜牢专用策略",guide.title)
+                            if(plan.strategy.observedGifts.isNotEmpty())
+                                ResourceRow("每轮饰品观测","最多 ${plan.strategy.observationBudget} 星芒",true)
+                            if((plan.strategy.guideBattle?:guide.battle()).hasSoloUnstable())
+                                Text("仅单人允许不稳定超频，可能透支罪孽资源。",color=C.Muted,style=MaterialTheme.typography.bodySmall)
+                        }
+                        if (plan.mirror) ResourceRow("镜像迷宫奖励", if (plan.saveRewards)
+                            if(plan.endFloor%5!=0)"保留探索，不结算" else "保留，不结算"
+                            else if(plan.endFloor%5!=0)"第 ${plan.endFloor} 层后提前结算" else "通关后领取")
                         if (plan.mirror&&!plan.strategy.manualStartBuffs) {
                             val spend=plan.strategy.spendStartStarlight
                             ResourceRow("开局星芒补差",if(spend)"消耗库存星芒（仅补差额）" else "不消耗库存星芒",spend)

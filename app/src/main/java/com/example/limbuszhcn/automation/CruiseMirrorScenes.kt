@@ -22,7 +22,7 @@ internal object CruiseMirrorScenes {
             s.put("giftNoticeState",JSONObject().put("signature",signature).put("at",now).put("frameAt",f.elapsed).put("generation",f.generation))
             s.remove("planWait");s.remove("planNavigation");s.remove("giftNotices");return null
         }
-        if(f.elapsed<=previous.optLong("frameAt",previous.optLong("at"))&&f.generation<=previous.optLong("generation")||now-previous.optLong("at")<1200)return null
+        if(f.elapsed<=previous.optLong("frameAt",previous.optLong("at"))&&f.generation<=previous.optLong("generation")||!CruisePacing.settled(f,previous.optLong("generation"),previous.optLong("at"),now))return null
         val sent=previous.optLong("sentAt")
         if(sent!=0L&&(now-sent<8000||f.elapsed<=previous.optLong("sentFrameAt")&&f.generation<=previous.optLong("sentGeneration")))return null
         if(previous.optInt("attempts")>=3)return CruisePlanRunner.stop(s,"同一饰品提示连续三次未关闭，已暂停")
@@ -88,7 +88,7 @@ internal object CruiseMirrorScenes {
             s.remove("planWait")
             s.remove("planNavigation");return null
         }
-        if(f.elapsed<=s.optLong("eventFrameAt",s.optLong("eventSince"))&&f.generation<=s.optLong("eventGeneration")||now-s.optLong("eventSince")<1200)return null
+        if(f.elapsed<=s.optLong("eventFrameAt",s.optLong("eventSince"))&&f.generation<=s.optLong("eventGeneration")||!CruisePacing.settled(f,s.optLong("eventGeneration"),s.optLong("eventSince"),now))return null
         f.controls.singleOrNull{it.role=="event_continue"}?.let {
             return CruisePlanRunner.send(s,f,it,"继续事件结果",now)
         }

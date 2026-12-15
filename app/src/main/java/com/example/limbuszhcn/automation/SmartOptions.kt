@@ -20,10 +20,11 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun SmartOptions(value:CruiseBattleOptions,members:List<FormationMember>,
-                                     editable:Boolean=true,teamEditor:Boolean=false,onChange:(CruiseBattleOptions)->Unit) {
+                                     editable:Boolean=true,teamEditor:Boolean=false,layer:Boolean=false,global:Boolean=false,onChange:(CruiseBattleOptions)->Unit) {
     var show by remember{mutableStateOf(false)}
     val saved=value.smart
     val summary=when {
+        saved.enabled && saved.floors.isNotEmpty() -> "已按楼层调整 · ${saved.floors.size} 层"
         saved.scripted -> saved.guardLabel()
         value.fixedGuard -> if(saved.enabled)"固定防御优先" else "仅固定防御"
         !saved.enabled -> "未启用"
@@ -37,16 +38,19 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             CruiseGlyph(CruiseIcon.Compass)
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                Text("战斗领航",style=MaterialTheme.typography.titleSmall)
+                Text(if(layer)"编辑本层打法" else if(global)"全局战斗领航" else "战斗领航",style=MaterialTheme.typography.titleSmall)
                 Text(summary,style=MaterialTheme.typography.bodyMedium)
             }
             if(editable)CruiseGlyph(CruiseIcon.Edit,modifier=Modifier.size(20.dp))
         }
     }
     if(!show)return
-    val cache=LocalContext.current.filesDir
-    val book by produceState(SmartSkillBook.current,cache) {
-        this.value=withContext(Dispatchers.IO){SmartSkillBook.load(cache.toPath().resolve("translation-cache"))}
+    val cache=LocalContext.current.applicationContext
+    var book by remember(cache) { mutableStateOf(SmartSkillBook.current) }
+    LaunchedEffect(cache) {
+        val before=book
+        val initial=withContext(Dispatchers.IO){CruiseIdentityIndex.read(cache,false)}
+        if (book === before) book=initial
     }
     var draft by remember{mutableStateOf(saved)}
     var battle by remember{mutableStateOf(value)}
@@ -90,7 +94,8 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                         val personal = draft.rules.count { it.family == SmartFamily.Personal }
                         val canAdd = draft.rules.size < 64
                         item("overview") { CruisePanel {
-                            SmartOverview(draft, teamEditor) { draft = draft.copy(enabled = it) }
+                            if(!layer) SmartOverview(draft, teamEditor) { draft = draft.copy(enabled = it) }
+                            else Text("仅应用到选定楼层，其他楼层不变。",color=C.Muted)
                             if (draft.guardTurns != 0 || battle.fixedGuard) {
                                 SmartOverrideNotice(draft, battle) {
                                     draft = SmartRuleGuide.automatic(draft)
@@ -100,6 +105,8 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                                 }
                             }
                         } }
+                        if(!layer) item("floor-plans") { CruisePanel { FloorPlans(draft, members) { draft=it } } }
+                        if(!layer) item("identity-index") { CruisePanel { RefreshIdentityIndex(book) { book=it } } }
                         item("suggest") { CruisePanel {
                             RuleDisclosure(CruiseIcon.Plans, "常用打法", if (templates) "" else "缺牌守备 · 技能优先",
                                 templates) { templates = !templates }
@@ -145,7 +152,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                                 if (draft.guardTurns != 0) draft.guardLabel() else "按回合、楼层或持有饰品切换",
                                 showPlan) { showPlan = !showPlan }
                             if (showPlan) GuardSchedule(draft, members) { draft = it }
-                            if (draft.guardTurns == 0) {
+                            if (draft.guardTurns == 0 && !layer && !global) {
                                 HorizontalDivider(color = C.Line)
                                 RuleDisclosure(CruiseIcon.Crew, "固定防御",
                                     if (battle.fixedGuard) "已设置 · 优先于选招" else "首回合或单通开局全员防御",
@@ -155,10 +162,12 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                                     CruiseDefenseOptions(battle, true) { battle = it }
                                 }
                             }
-                            HorizontalDivider(color = C.Line)
-                            ToggleOption("长按加速 E.G.O 动画", battle.accelerateEgo, true) { battle = battle.copy(accelerateEgo = it) }
+                            if(!layer && !global) {
+                                HorizontalDivider(color = C.Line)
+                                ToggleOption("长按加速 E.G.O 动画", battle.accelerateEgo, true) { battle = battle.copy(accelerateEgo = it) }
+                            }
                         } }
-                        item("exchange") { SmartRuleExchange(draft) {
+                        if(!layer) item("exchange") { SmartRuleExchange(draft) {
                             draft = it
                             showPlan = it.guardTurns != 0
                             showAll = false

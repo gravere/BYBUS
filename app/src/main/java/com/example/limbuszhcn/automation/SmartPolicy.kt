@@ -138,7 +138,10 @@ internal val standardRules:List<SmartRule> by lazy {
 internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRule> = standardRules,
     // The counter is the actual turn of this encounter, never the count of automation ticks.
     val guardTurns:Int=0, val guardIdentity:Int=0,
-    val guardFloor:Int=0,val guardLastFloor:Int=0,val guardGift:Int=0,val guardFirstTurn:Int=1) {
+    val guardFloor:Int=0,val guardLastFloor:Int=0,val guardGift:Int=0,val guardFirstTurn:Int=1,
+    val floors:Map<Int,SmartPolicy> = emptyMap()) {
+    fun onFloor(number:Int) = if(enabled) floors[number] ?: this else this
+    fun plain()=if(floors.isEmpty())this else copy(floors=emptyMap())
     val scripted get()=enabled && guardTurns!=0
     fun guarding(round:Int)=scripted && round>=guardFirstTurn && (guardTurns<0 || round<=guardTurns)
 
@@ -173,7 +176,11 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
         return listOfNotNull(if(guardFloor==0)null else if(guardFloor==guardLastFloor)"第 $guardFloor 层" else "第 $guardFloor–$guardLastFloor 层",
             if(guardGift==0)null else "持有饰品后", "$who $mode").joinToString(" · ")
     }
-    fun writeGuard(o:JSONObject) = o.apply {
+    fun writeGuard(o:JSONObject):JSONObject = o.apply {
+        if(floors.isNotEmpty())put("floors",JSONArray().also{rows->
+            for((policy,numbers) in floors.keys.sorted().groupBy { floors.getValue(it) })
+                rows.put(JSONObject().put("on",JSONArray(numbers)).put("use",policy.json()))
+        })
         if(guardTurns!=0)put("guardTurns",guardTurns)
         if(guardIdentity!=0)put("guardIdentity",guardIdentity)
         if(guardFloor>0)put("guardFloor",guardFloor).put("guardLastFloor",guardLastFloor)
@@ -181,6 +188,7 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
         if(guardFirstTurn>1)put("guardFirstTurn",guardFirstTurn)
     }
     init {
+        require(floors.keys.all{it in 1..15} && floors.values.all{it.enabled && it.floors.isEmpty()})
         require(guardTurns in -1..30)
         require(guardFloor==0&&guardLastFloor==0 || guardTurns!=0&&guardFloor in 1..15&&guardLastFloor in guardFloor..15)
         require(guardGift in 0..9999999 && (guardGift==0 || guardTurns!=0))
@@ -209,7 +217,29 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
     companion object {
         fun readSchedule(o:JSONObject,rules:List<SmartRule>,enabled:Boolean=o.optBoolean("enabled"))=
             SmartPolicy(enabled,rules,o.optInt("guardTurns"),o.optInt("guardIdentity"),
-                o.optInt("guardFloor"),o.optInt("guardLastFloor"),o.optInt("guardGift"),o.optInt("guardFirstTurn",1))
+                o.optInt("guardFloor"),o.optInt("guardLastFloor"),o.optInt("guardGift"),o.optInt("guardFirstTurn",1),readFloors(o))
+        private fun readFloors(o:JSONObject):Map<Int,SmartPolicy> {
+            if(!o.has("floors"))return emptyMap()
+            val rows=o.getJSONArray("floors")
+            require(rows.length() in 1..15)
+            val result=mutableMapOf<Int,SmartPolicy>()
+            repeat(rows.length()){idx->
+                val row=rows.getJSONObject(idx)
+                val numbers=row.getJSONArray("on")
+                val raw=row.getJSONObject("use")
+                require(!raw.has("floors") && numbers.length() in 1..15)
+                val child=parse(raw)
+                require(child.enabled)
+                repeat(numbers.length()){
+                    // The JSON importer represents integers as Long, JSONObject as Int.
+                    val rawNumber=numbers.get(it)
+                    require(rawNumber is Int || rawNumber is Long)
+                    val number=(rawNumber as Number).toLong()
+                    require(number in 1L..15L && result.put(number.toInt(),child)==null)
+                }
+            }
+            return result
+        }
         fun parse(o:JSONObject?):SmartPolicy {
             if(o==null)return SmartPolicy()
             val rules=if(o.has("rules"))readRows(o.getJSONArray("rules"),legacyDefaults=true) else standardRules

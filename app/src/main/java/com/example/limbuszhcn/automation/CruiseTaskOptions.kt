@@ -49,6 +49,7 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
     val mirror:@Composable ()->Unit={
         TaskOption(CruiseIcon.Maze,"镜像迷宫",value.mirror,editable,{onChange(value.copy(mirror=it))},
             if(value.mirror)"${if(value.hardFromFloor>0)value.difficultyLabel()+" · ${value.endFloor} 层" else CruiseAdversity.label(value.hard,value.endFloor,value.constraintTarget())} · ${if(value.unlimitedMirror())"持续运行" else "${value.mirrorRuns} 轮"}" else "难度、层数与轮次") {
+            MirrorGuidePicker(value,smartMembers,editable,onChange)
             SourceTabs(listOf(false,true),value.hard,{if(it)"困难" else "普通"},"镜像迷宫难度",{if(editable)onChange(value.withMirrorFloors(hard=it))})
             CountOption("结束层数",value.endFloor,1..CruiseFloorThemes.maximum(value.hard),editable){onChange(value.withMirrorFloors(endFloor=it))}
             if(!value.hard&&value.endFloor>=2) {
@@ -145,18 +146,8 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
     item("jobs-rewards"){rewards()}
     item("jobs-smart"){CruisePanel {
         SectionTitle(CruiseIcon.Compass,"战斗策略")
-        if(teamHelm!=null) {
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("队伍领航优先",color=C.Accent,style=MaterialTheme.typography.titleSmall)
-                    Text(teamHelm.smart.guardLabel(),style=MaterialTheme.typography.bodyMedium)
-                }
-                if(onEditHelm!=null)TextButton(onEditHelm,enabled=editable){Text("编辑队伍")}
-            }
-        } else {
-            SmartOptions(value.battleOptions,smartMembers,editable){onChange(value.copy(battleOptions=it))}
-            if(editable)CruiseEgoOptions(value.battleOptions,smartMembers){onChange(value.copy(battleOptions=it))}
-        }
+        GlobalHelm(value.battleOptions,teamHelm,smartMembers,editable,onEditHelm) { onChange(value.copy(battleOptions=it)) }
+        if(editable && teamHelm==null) CruiseEgoOptions(value.battleOptions,smartMembers){onChange(value.copy(battleOptions=it))}
     }}
      item("jobs-budget") {CruisePanel {
         if(!value.daily&&!value.mirror&&!value.modules&&!value.refill&&!value.boxes&&!value.missions&&!value.pass&&!value.mail)

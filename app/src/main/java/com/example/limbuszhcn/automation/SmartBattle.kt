@@ -18,7 +18,7 @@ internal object SmartBattle {
         if(s.has("pending")||s.has("egoIntent")||s.has(CruiseBattleReceipt.KEY)||s.has("smartInput"))return
         finished(s)
         s.put("battleOptions",explicit(s).copy(smart=SmartPolicy.parse(change)).json())
-        s.remove("smartNext")
+        s.remove("smartNext");s.remove("helmBase");s.remove("helmFloor");s.remove("floorReadAt")
     }
     fun finished(s:JSONObject) {
         clear(s)

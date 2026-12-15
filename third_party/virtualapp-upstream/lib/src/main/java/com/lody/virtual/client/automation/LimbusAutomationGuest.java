@@ -35,7 +35,36 @@ public final class LimbusAutomationGuest {
     });
     private static File directory;
     private static ScheduledFuture<?> polling;
-    private static long nextPollAt;
+    private static long nextPollAt, fastUntil;
+    private static android.os.FileObserver commands;
+    private static void stopCommands() {
+        if (commands != null) commands.stopWatching();
+        commands = null;
+        fastUntil = 0;
+    }
+    @SuppressWarnings("deprecation")
+    private static void watchCommands(long id, File dir) {
+        stopCommands();
+        try {
+            commands = new android.os.FileObserver(dir.getAbsolutePath(),
+                    android.os.FileObserver.MOVED_TO | android.os.FileObserver.CLOSE_WRITE) {
+                final java.util.concurrent.atomic.AtomicBoolean queued = new java.util.concurrent.atomic.AtomicBoolean();
+                @Override public void onEvent(int event, String path) {
+                    if (!"input.json".equals(path) || !queued.compareAndSet(false,true)) return;
+                    worker.execute(() -> {
+                        queued.set(false);
+                        synchronized (LimbusAutomationGuest.class) {
+                            if (id != activityGeneration || commands != this) return;
+                            nextPollAt = 0;
+                            fastUntil = SystemClock.elapsedRealtime() + 1200;
+                        }
+                        poll(id);
+                    });
+                }
+            };
+            commands.startWatching();
+        } catch (RuntimeException ignored) { stopCommands(); } // timed fallback remains
+    }
     private static WeakReference<Activity> foreground = new WeakReference<>(null);
     private static long activityGeneration;
     private static final LimbusObservationPayload payloadCache=new LimbusObservationPayload();
@@ -98,7 +127,8 @@ public final class LimbusAutomationGuest {
         if (polling != null) polling.cancel(false);
         nextPollAt = 0;
         lastParkReport="";
-        polling = worker.scheduleWithFixedDelay(() -> poll(id), 0, 200, TimeUnit.MILLISECONDS);
+        watchCommands(id,directory);
+        polling = worker.scheduleWithFixedDelay(() -> poll(id), 0, 50, TimeUnit.MILLISECONDS);
         recordObserver("attached", activity);
         android.util.Log.i("LimbusAutomation", "observer=attached pid=" + android.os.Process.myPid()
                 + " activity=" + activity.getClass().getName());
@@ -119,6 +149,7 @@ public final class LimbusAutomationGuest {
         if(LimbusCruiseDisplay.owns(activity)||LimbusCruiseDisplay.inputTransitioning())return;
         foreground.clear(); final long id = ++activityGeneration;
         if (polling != null) polling.cancel(false);
+        stopCommands();
         polling = null; payloadCache.clear();lastWindowState=null;lastPayload=null;
         worker.execute(() -> {
             synchronized (LimbusAutomationGuest.class) {
@@ -198,7 +229,10 @@ public final class LimbusAutomationGuest {
                 if (id != activityGeneration) return;
                 current=foreground.get();
                 if(current==null)return;
-                if(running)nextPollAt=SystemClock.elapsedRealtime();
+                if(running) {
+                    long now = SystemClock.elapsedRealtime();
+                    nextPollAt = now + (now < fastUntil ? 0 : 180);
+                }
             }
             // processInput is intentionally silent while paused. A cancellation, however,
             // needs a receipt even if Unity is parked and never produces another frame.
@@ -245,6 +279,7 @@ public final class LimbusAutomationGuest {
             int tactics=0;
             if(helm!=null&&helm.optBoolean("enabled")) {
                 tactics=4;
+                if(helm.has("floors") || task.has("helmBase"))tactics|=16;
                 if(helm.optInt("guardTurns")!=0) {
                     if(helm.optInt("guardGift")>0)tactics|=8;
                     if(helm.optInt("guardFloor")>0)tactics|=16;
@@ -350,6 +385,7 @@ public final class LimbusAutomationGuest {
         NativeEngine.disableLimbusAutomation();
         final long stoppedGeneration=++activityGeneration;
         if (polling != null) polling.cancel(false);
+        stopCommands();
         polling = null; foreground.clear(); lastPayload = null; payloadCache.clear();lastWindowState=null;directory = null;
         main.post(() -> {
             synchronized (LimbusAutomationGuest.class) {
@@ -718,6 +754,12 @@ public final class LimbusAutomationGuest {
                 if(gameFrames>=0)receipt.put("gameFrames",gameFrames);
                 if(occlusionEvidence!=null)receipt.put("occlusionEvidence",occlusionEvidence);
                 writeFile(dir,"input-result.json",receipt.toString());
+                synchronized(LimbusAutomationGuest.class) {
+                    if(dir.equals(directory) && id.equals(lastInputId)) {
+                        nextPollAt=0;
+                        fastUntil=SystemClock.elapsedRealtime()+850;
+                    }
+                }
             }
             catch (Exception ignored) { }
         }); } catch (java.util.concurrent.RejectedExecutionException ignored) { }

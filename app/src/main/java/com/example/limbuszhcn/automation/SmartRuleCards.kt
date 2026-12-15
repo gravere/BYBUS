@@ -23,7 +23,7 @@ internal fun SmartOverview(p: SmartPolicy, team: Boolean, toggle: (Boolean) -> U
             Text(when {
                 !p.enabled -> "仅保存配置，开启后生效"
                 p.scripted -> p.guardLabel()
-                team -> "本队规则优先于任务"
+                team -> "调整当前选招规则"
                 else -> "已启用 ${p.rules.count { it.enabled }} 条选招规则"
             }, style = MaterialTheme.typography.bodyMedium, color = C.Muted)
         }

@@ -308,7 +308,12 @@ internal object CruiseEgo {
             val options=slots.filter{it.optInt("identity")==rule.identity&&(auto==null||auto.action==it.optInt("action"))}
             if(options.any{it.optInt("selected")!=0}){done.put(key,"occupied");continue}
             val eligible=options.filter{row->defenses.none{it.optInt("action")==row.optInt("action")&&it.optBoolean("selectedDefense")}}
-            val availableSlots=eligible.filter{!com.lody.virtual.client.automation.LimbusEgoInput.isForcedSlot(it)}
+            val candidates=eligible.filter{!com.lody.virtual.client.automation.LimbusEgoInput.isForcedSlot(it)}
+            // Models follow the speed queue, not necessarily their on-screen order.
+            val availableSlots=if(rule.ego==20211 && MirrorGuide.active(s)==MirrorGuide.Rabbit)
+                candidates.sortedBy{row->f.controls.singleOrNull{it.id==row.optInt("portrait")&&it.role=="battle_defense_portrait"}
+                    ?.x?:Double.POSITIVE_INFINITY}
+                else candidates
             fun candidateFor(row:JSONObject)=rows(row.optJSONArray("candidates")).singleOrNull{it.optInt("id")==rule.ego}
             val slot=availableSlots.firstOrNull{usable(candidateFor(it),rule)}?:availableSlots.firstOrNull()
             if(slot==null&&eligible.isNotEmpty()){

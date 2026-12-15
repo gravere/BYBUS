@@ -41,7 +41,7 @@ internal object CruiseConfigExport {
         val warnings=mutableListOf<String>()
         if(!aalc) {
             // Older importers clamp adversity to 15. Schema 3 prevents silently weakening a full run.
-            val version=if(plan.battleOptions.smart.guardTurns!=0||plan.strategy.preferShop)13 else if(plan.hardFromFloor>0||plan.battleOptions.hasSoloUnstable())12 else if(plan.battleOptions.smart!=SmartPolicy())11 else if(plan.battleOptions.egoRules.any{it.allowUnstableOverclock||it.shortage!=CruiseEgoShortage.Skip})10 else if(plan.strategy.hasAdvancedStartBuffs)9 else if(plan.battleOptions.egoRules.any{it.ignoreSanityThreshold})8 else if(plan.battleOptions.egoRules.isNotEmpty()||plan.battleOptions.accelerateEgo||plan.strategy.fusionGoals.isNotEmpty())7 else if(plan.expSkip>0||plan.threadSkip>0||plan.strategy.selectedSystems.size>1)6 else if(plan.strategy.shop.skillPersonalities!=null)5 else if(plan.floorConstraints!=null)4 else if(plan.constraintTarget()>15||plan.strategy.manualStartBuffs)3 else if(plan.strategy.shop.usesSpecificRules())2 else 1
+            val version=if(plan.strategy.guide!=null||plan.battleOptions.smart.floors.isNotEmpty()||plan.battleOptions.helmMode!=HelmMode.Legacy)14 else if(plan.battleOptions.smart.guardTurns!=0||plan.strategy.preferShop)13 else if(plan.hardFromFloor>0||plan.battleOptions.hasSoloUnstable())12 else if(plan.battleOptions.smart!=SmartPolicy())11 else if(plan.battleOptions.egoRules.any{it.allowUnstableOverclock||it.shortage!=CruiseEgoShortage.Skip})10 else if(plan.strategy.hasAdvancedStartBuffs)9 else if(plan.battleOptions.egoRules.any{it.ignoreSanityThreshold})8 else if(plan.battleOptions.egoRules.isNotEmpty()||plan.battleOptions.accelerateEgo||plan.strategy.fusionGoals.isNotEmpty())7 else if(plan.expSkip>0||plan.threadSkip>0||plan.strategy.selectedSystems.size>1)6 else if(plan.strategy.shop.skillPersonalities!=null)5 else if(plan.floorConstraints!=null)4 else if(plan.constraintTarget()>15||plan.strategy.manualStartBuffs)3 else if(plan.strategy.shop.usesSpecificRules())2 else 1
             val root=JSONObject().put("format","bybus-cruise").put("version",version).put("name",profile.name)
                 .put("team",team).put("plan",plan.json()).put("policy",policy)
             if(profile.remark.isNotEmpty())root.put("remark",CruiseTeamLabels.normalize(profile.remark))
@@ -93,6 +93,7 @@ internal object CruiseConfigExport {
         }
         if(plan.floorConstraints!=null)warnings+="逐层制约选择仅保存在 BYBUS 格式中。"
         if(plan.battleOptions.smart!=SmartPolicy())warnings+="战斗领航和自定义选招规则仅保存在 BYBUS 格式中。"
+        if(plan.strategy.guide!=null)warnings+="速刷路线的出战、战斗和合成偏好仅保存在 BYBUS 格式中。"
         if(plan.strategy.eventChoices.isNotEmpty())warnings+="卡包事件选项仅保存在 BYBUS 格式或独立事件码中。"
         if(plan.battleOptions.requireEvade)warnings+="AALC 格式不能保留“必须使用闪避”检查。"
         if(plan.battleOptions.egoRules.isNotEmpty()||plan.battleOptions.accelerateEgo)warnings+="指定 E.G.O 与长按加速仅保存在 BYBUS 格式中。"
@@ -122,8 +123,9 @@ internal object CruiseConfigExport {
         "skill_replacement skill_replacement_select skill_replacement_mode ignore_shop max_keyword_refresh max_normal_refresh remark_name "+
         "use_custom_theme_pack_weight custom_theme_pack_weight use_team_code team_code").split(' ').toSet()
     fun read(root:JSONObject):AalcImportResult {
-        require(root.optString("format")=="bybus-cruise"&&root.optInt("version") in 1..13){"巡航配置版本不支持，请更新 BYBUS"}
+        require(root.optString("format")=="bybus-cruise"&&root.optInt("version") in 1..14){"巡航配置版本不支持，请更新 BYBUS"}
         val plan=CruisePlanSettings.parse(root.getJSONObject("plan"));plan.plan()
+        require(root.getInt("version")>=14 || (plan.strategy.guide==null && plan.battleOptions.smart.floors.isEmpty() && plan.battleOptions.helmMode==HelmMode.Legacy)){"分层与全局领航需要新版巡航格式"}
         require(root.getInt("version")>=13||plan.battleOptions.smart.guardTurns==0&&!plan.strategy.preferShop){"守备回合或路线组合需要新版巡航格式"}
         require(root.getInt("version")>=12||plan.hardFromFloor==0&&!plan.battleOptions.hasSoloUnstable()){"转困难或单人超频需要新版巡航格式"}
         require(root.getInt("version")>=11||plan.battleOptions.smart==SmartPolicy()){"战斗领航需要新版巡航格式"}

@@ -14,10 +14,10 @@ internal object CruiseShop {
     internal fun purchase(items:List<JSONObject>,strategy:MirrorStrategy,balance:Int,spent:Int):JSONObject? = items
         .filter {it.optString("kind")=="gift"&&it.has("sold")&&!it.getBoolean("sold")&&it.optBoolean("clickable")&&
             it.has("price")&&it.optInt("price")>=0&&it.optInt("gift")>0&&
-            it.optInt("price").toLong()+strategy.reserve<=balance.toLong()&&
+            it.optInt("price").toLong()+maxOf(strategy.reserve,if(strategy.guide==MirrorGuide.Thrill)480 else 0)<=balance.toLong()&&
             spent.toLong()+it.optInt("price")<=strategy.spendLimit&&
             (it.optInt("gift") in strategy.purchasePriority||it.optInt("gift") in strategy.preferredGifts||
-                strategy.accepts(it.optString("keyword")))}
+                (strategy.guide?.wantsTier(it.optInt("tier"))?:strategy.accepts(it.optString("keyword"))))}
         .sortedWith(compareBy<JSONObject>{strategy.purchasePriority.indexOf(it.optInt("gift")).takeIf{rank->rank>=0}?:Int.MAX_VALUE}
             .thenByDescending{it.optInt("gift") in strategy.preferredGifts}.thenByDescending{it.optInt("tier")}.thenBy{it.optInt("price")}).firstOrNull()
 

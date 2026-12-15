@@ -11,7 +11,7 @@ internal object CruiseTeams {
     // team tactics here. Never bring over another itinerary, reward or spending option.
     fun teamHelm(profile:AutomationProfile?):CruiseBattleOptions? {
         val raw=profile?.configuration?.optJSONObject("_bybus_team_plan")?.optJSONObject("battleOptions")?:return null
-        return CruiseBattleOptions.parse(raw).takeIf{it.smart.enabled}
+        return CruiseBattleOptions.parse(raw).takeIf{it.smart.enabled || it.helmMode!=HelmMode.Legacy || it.smart!=SmartPolicy()}
     }
     fun effective(profile:AutomationProfile?,plan:CruisePlanSettings):CruisePlanSettings {
         val options=teamHelm(profile)?:return plan

@@ -48,6 +48,8 @@ Method volume_get=nullptr,volume_set=nullptr;
 std::atomic<int64_t> lease_until{0};
 std::atomic<int32_t> requested_target{0};
 std::atomic<int64_t> input_until{0};
+std::atomic<int64_t> released_at{0};
+std::atomic<bool> fresh_target{false};
 std::atomic<int64_t> input_frames{0};
 std::atomic<bool> input_frame_ready{false};
 int32_t last_input_frame = -1;
@@ -1284,7 +1286,13 @@ void render(Method method) {
         // Let Unity consume DOWN / MOVE / UP before the next bounded capture.
         return;
     }
-    if(now-last_capture<(outro_id.load()&&requested_target.load()==outro_id.load()?160:750))return;
+    // Hit tests and the first frame after UP are edge-triggered. Do not
+    // rescan the whole Unity hierarchy at high frequency while idle.
+    const int64_t released=released_at.load();
+    const bool recent= released>0 && now>=released && now-released<850;
+    const bool outro=outro_id.load() && requested_target.load()==outro_id.load();
+    if(!fresh_target.exchange(false) && !(recent && released>=last_capture) &&
+        now-last_capture<(outro?160:recent?220:750))return;
     last_capture=now;
     try {capture();} catch(...) {publish("{\"schema\":1,\"status\":\"observation_failed\"}");lease_until=0;}
 }
@@ -1313,7 +1321,7 @@ void battle_feature_flags(int flags,const std::vector<int32_t> &rules) {
     battle_features.store(available.load()?(flags&3):0);if(!(flags&2))ego_animation_id=0;
 }
 int64_t input_frame(int lease) {
-    if(lease==0)input_until=0;
+    if(lease==0 && input_until.exchange(0)>0) released_at.store(millis());
     if(!available.load()||!input_frame_ready.load()||millis()>lease_until.load())return -1;
     if(lease==-3)return outro_id.load();
     if(lease==-2)return battle_features.load()&2?ego_animation_id.load():0;
@@ -1322,7 +1330,10 @@ int64_t input_frame(int lease) {
 }
 void request_observation(int lease, int target) {
     lease_until.store(available.load()&&lease>0?millis()+std::min(lease,5000):0);
-    requested_target.store(available.load()&&lease>0?target:0);
+    const int32_t next=available.load()&&lease>0?target:0;
+    const int32_t previous=requested_target.exchange(next);
+    if(next!=previous && next!=0 && next!=-1)fresh_target.store(true);
+    if(lease<=0){released_at=0;fresh_target=false;}
 }
 std::string snapshot() {std::lock_guard<std::mutex> guard(result_lock);return result;}
 

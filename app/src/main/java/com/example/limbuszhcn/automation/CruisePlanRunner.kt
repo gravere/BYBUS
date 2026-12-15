@@ -169,7 +169,7 @@ internal object CruisePlanRunner {
             s.remove("planWait")
             s.put("jobScene",f.scene).put("jobSceneSince",now).put("jobGeneration",f.generation).put("jobFrameAt",f.elapsed);return null
         }
-        if(f.elapsed<=s.optLong("jobFrameAt")||now-s.optLong("jobSceneSince")<1200)return null
+        if(f.elapsed<=s.optLong("jobFrameAt")||!CruisePacing.settled(f,s.optLong("jobGeneration"),s.optLong("jobSceneSince"),now))return null
         if(step.job !in setOf(AutomationJob.RefillEnergy,AutomationJob.MakeModules) &&
             (models(f,"MainUI.ChargeEnkephalinByLunacyPanel").isNotEmpty()||models(f,"MainUI.PurchaseEnkephalinModulePanel").isNotEmpty())) {
             val close=f.controls.singleOrNull{it.path.contains("PurchaseEnkephalinUIPopup")&&it.path.endsWith("/[Button]Cancel")}

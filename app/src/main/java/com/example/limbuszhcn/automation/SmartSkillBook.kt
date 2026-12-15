@@ -111,12 +111,12 @@ internal object SmartSkillBook {
     }
 
     @Volatile private var stamp:Pair<Long,Long>?=null
-    @Synchronized fun load(cache:Path):Book {
+    @Synchronized fun load(cache:Path, force:Boolean=false):Book {
         val index=cache.resolve("translation-index/live-resources.json")
         return runCatching {
             fun modified()=Files.getLastModifiedTime(index).toMillis() to Files.size(index)
             val start=modified()
-            if(stamp==start)return current
+            if(!force && stamp==start)return current
             val snapshot=requireNotNull(LiveTranslationStore(cache).read())
             val selected=snapshot.entries.filter{table.matches(it.key.substringAfterLast('/').removePrefix("JP_"))}
             val entries=selected.associateBy{it.key.substringAfterLast('/').removePrefix("JP_")}
@@ -133,7 +133,7 @@ internal object SmartSkillBook {
             require(book.skills.isNotEmpty()&&modified()==start)
             stamp=start
             book
-        }.getOrElse{stamp=null;empty}.also{current=it}
+        }.getOrElse{stamp=null; if(force && current.synced) return current else empty}.also{current=it}
     }
 
     fun refresh(cache:Path) {

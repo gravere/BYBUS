@@ -60,16 +60,17 @@ internal object CruiseTargetFusion {
         // combinations, not O(n^3) inventory permutations, and let the live preview confirm it.
         val groups=eligible.filter{it.optInt("gift") !in reserves&&it.optInt("tier") in scores&&scores.getValue(it.optInt("tier"))>0}
             .groupBy{it.optInt("tier")}.mapValues{(_,v)->v.sortedBy{it.optInt("gift")}}
-        var best:List<JSONObject>?=null;var bestScore=Int.MAX_VALUE
+        var best:List<JSONObject>?=null;var bestScore=Int.MAX_VALUE;var bestPriority=Int.MAX_VALUE
         fun search(tiers:List<Int>,start:Int,count:Int) {
             if(tiers.size==count) {
                 val score=tiers.sumOf{scores.getValue(it)}
-                if(score>=bestScore||ranges.none{score in it.optInt("min")..it.optInt("max")})return
+                val priority=strategy.guide?.ingredients(tiers)?:0
+                if(priority>bestPriority||priority==bestPriority&&score>=bestScore||ranges.none{score in it.optInt("min")..it.optInt("max")})return
                 val taken=mutableListOf<JSONObject>()
                 tiers.groupingBy{it}.eachCount().forEach{(tier,n)->val g=groups[tier].orEmpty();if(g.size<n)return;taken+=g.take(n)}
                 val chosenIds=taken.map{it.optInt("gift")}.sorted()
                 if(recipes.any{ids(it.optJSONArray("ingredients")).sorted()==chosenIds})return
-                best=taken;bestScore=score;return
+                best=taken;bestScore=score;bestPriority=priority;return
             }
             for(tier in groups.keys.sorted().filter{it>=start})search(tiers+tier,tier,count)
         }

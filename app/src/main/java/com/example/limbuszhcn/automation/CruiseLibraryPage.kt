@@ -145,6 +145,9 @@ import androidx.compose.ui.text.style.TextAlign
             CruiseLibraryActions(teams.isEmpty(),teams.size,editable,profiles.any{it.kind!=AalcImportKind.ThemeWeights},
                 if(teams.isEmpty())onGameSync else onGameRefresh,{onCode(false)},onFile,{onCode(true)},onClear)
         }
+        if(tab=="我的队伍")item(key="speed-teams",span=StaggeredGridItemSpan.FullLine) {
+            MirrorGuideTeams(editable,onImport)
+        }
         if(tab!="我的队伍"||teams.size>3)item(span=StaggeredGridItemSpan.FullLine) {OutlinedTextField(search,{search=it.take(120);page=1},Modifier.fillMaxWidth(),singleLine=true,
             shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
             textStyle=MaterialTheme.typography.bodyMedium,placeholder={Text(if(tab=="发现队伍")"搜索社区全部队伍" else "搜索队伍")},

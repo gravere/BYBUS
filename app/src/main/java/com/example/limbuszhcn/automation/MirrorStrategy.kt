@@ -30,7 +30,8 @@ internal data class MirrorStrategy(
     val eventChoices:List<CruisePackEventChoice> = emptyList(),
     val startBuffLevels:Map<Int,Int> = emptyMap(),
     val spendStartStarlight:Boolean = false,
-    val preferShop:Boolean=false
+    val preferShop:Boolean=false,
+    val guide:MirrorGuide?=null, val guideBattle:CruiseBattleOptions?=null
 ) {
     // Legacy Shop meant "one shop, then a low-risk route".
     val travelMode get()=if(route==CruiseRoute.Shop)CruiseRoute.Short else route
@@ -50,7 +51,8 @@ internal data class MirrorStrategy(
         val next=if(value==MirrorSystem.Any)emptySet() else selectedSystems.toMutableSet().apply{if(!add(value))remove(value)}
         return copy(system=next.firstOrNull()?:MirrorSystem.Any,systems=next)
     }
-    init { require(reserve in 0..100000 && spendLimit in 0..100000 && maxPurchases in 0..30 && maxFusions in 0..20)
+    init { require(guide!=null||guideBattle==null)
+        require(reserve in 0..100000 && spendLimit in 0..100000 && maxPurchases in 0..30 && maxFusions in 0..20)
         require(protectedGifts.size<=200 && preferredGifts.size<=200 && themeWeights.size<=500 && themeRules.size<=3000)
         require(themeThreshold in -1000000..1000000&&themeRefreshLimit in 0..99)
         require(startBuffs.size<=10&&startBuffs.distinct()==startBuffs&&startBuffs.all{it in 100..109})
@@ -75,6 +77,8 @@ internal data class MirrorStrategy(
         .put("purchasePriority",JSONArray(purchasePriority)).put("systems",JSONArray(systems.map{it.name}))
         .put("fusionGoals",JSONArray(fusionGoals.map{it.json()}))
         .apply {
+            guide?.let{put("guide",it.name)}
+            guideBattle?.let{put("guideBattle",it.json())}
             if(preferShop)put("preferShop",true)
             if(eventChoices.isNotEmpty())put("eventChoices",JSONArray(eventChoices.map{it.json()}))
             if(startBuffLevels.isNotEmpty())put("startBuffLevels",JSONObject().apply{startBuffLevels.forEach{(id,level)->put(id.toString(),level)}})
@@ -113,6 +117,8 @@ internal data class MirrorStrategy(
                 o.optJSONArray("systems")?.let{a->require(a.length()<=10);(0 until a.length()).map{MirrorSystem.valueOf(a.getString(it))}.toSet()}.orEmpty(),
                 o.optJSONArray("fusionGoals")?.let{a->require(a.length()<=20);(0 until a.length()).map{CruiseFusionGoal.parse(a.getJSONObject(it))}}.orEmpty(),
                 preferShop=o.optBoolean("preferShop"),
+                guide=if(o.has("guide"))MirrorGuide.valueOf(o.getString("guide")) else null,
+                guideBattle=o.optJSONObject("guideBattle")?.let(CruiseBattleOptions::parse),
                 eventChoices=CruisePackEventChoices.parse(o.optJSONArray("eventChoices")),
                 startBuffLevels=o.optJSONObject("startBuffLevels")?.let { levels ->
                     require(levels.length()<=10)

@@ -75,7 +75,7 @@ internal object CruiseBattle {
                 else state.put("label","等待说明结束")
                 return null
             }
-            if(frame.generation<=state.optLong("descriptionGeneration")||now-state.optLong("descriptionSince")<1200)return null
+            if(frame.generation<=state.optLong("descriptionGeneration")||!CruisePacing.settled(frame,state.optLong("descriptionGeneration"),state.optLong("descriptionSince"),now))return null
             val controller=battle!!.optInt("controllerId")
             val count=if(state.optInt("descriptionBattle")==controller)state.optInt("descriptionCount") else 0
             if(controller==0||count>=32) {state.put("status","paused").put("label","战斗说明需要确认，已暂停");return null}
@@ -96,6 +96,16 @@ internal object CruiseBattle {
             return null
         }
         state.remove("unknownBattlePopup");state.remove("unknownBattlePopupAt")
+        if(active && battle!=null && battle.optBoolean("turnKnown") && !HelmFloor.select(state,battle)) {
+            if(!state.has("floorReadAt"))state.put("floorReadAt",now)
+            state.put("label","正在读取本场楼层")
+            if(now-state.optLong("floorReadAt")>15000) {
+                state.remove("floorReadAt")
+                state.put("status","paused").put("label","楼层尚未确认，保留当前选招")
+            }
+            return null
+        }
+        state.remove("floorReadAt")
         val selected = battle?.optBoolean("selectedAll") == true
         val endEnabled = battle?.optBoolean("endEnabled") == true
         val phase = state.optString("battlePhase", "ready")

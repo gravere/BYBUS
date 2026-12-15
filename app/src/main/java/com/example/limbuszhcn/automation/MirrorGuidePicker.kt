@@ -1,0 +1,116 @@
+package com.example.limbuszhcn.automation
+
+import androidx.compose.foundation.layout.*
+import com.example.limbuszhcn.BybusDialog
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.example.limbuszhcn.ui.theme.LauncherColors as C
+
+@Composable internal fun MirrorGuidePicker(plan:CruisePlanSettings, members:List<FormationMember>, editable:Boolean,
+                                          change:(CruisePlanSettings)->Unit) {
+    val guide=plan.strategy.guide
+    var preview by remember{mutableStateOf<MirrorGuide?>(null)}
+    var expanded by remember(guide){mutableStateOf(false)}
+    val quote=CruiseStarlight.cost(LocalCruiseInventory.current,2)
+    Surface(color=C.AccentSoft,shape=MaterialTheme.shapes.large,modifier=Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                CruiseGlyph(CruiseIcon.Compass,C.Accent,Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("速刷方案",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall,color=C.Accent)
+                if(guide!=null)TextButton({
+                    change(plan.copy(strategy=plan.strategy.copy(guide=null,guideBattle=null)))
+                },enabled=editable){Text("改用队伍打法")}
+            }
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                MirrorGuide.entries.forEach{variant->
+                    Surface(onClick={preview=variant},enabled=editable,modifier=Modifier.weight(1f),
+                        color=if(variant==guide)C.Accent else C.Background,shape=MaterialTheme.shapes.medium) {
+                        val ink=if(variant==guide) MaterialTheme.colorScheme.onPrimary else C.Ink
+                        Column(Modifier.padding(horizontal=10.dp,vertical=12.dp)) {
+                            Text(variant.title,style=MaterialTheme.typography.titleSmall,color=ink)
+                            Text(if(variant==MirrorGuide.Rabbit)"单人 · 五层转难" else "全队 · 三层停",
+                                style=MaterialTheme.typography.bodySmall,color=ink)
+                        }
+                    }
+                }
+            }
+            if(guide==null)Text("点开预览，确认后填入一轮镜像迷宫。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
+            else {
+                guide.warning(members)?.let{Text(it,color=MaterialTheme.colorScheme.error)}
+                Text(if(guide==MirrorGuide.Rabbit)"镜牢只派兔浮，其他人格留在后备。" else
+                    "优先非反击初始人格。拿到快感才全队守备。",color=C.Ink,style=MaterialTheme.typography.bodyMedium)
+                RuleDisclosure(CruiseIcon.Maze,"调整本轮选招","仅覆盖本轮镜牢，其他任务沿用队伍领航",expanded){expanded=!expanded}
+                if(expanded) {
+                    val local=plan.strategy.guideBattle?:guide.battle()
+                    fun apply(next:CruiseBattleOptions)=change(plan.copy(strategy=plan.strategy.copy(guideBattle=next)))
+                    SmartOptions(local,members,editable,teamEditor=true,onChange=::apply)
+                    if(editable) {
+                        ToggleOption("长按加速 E.G.O",local.accelerateEgo,true){apply(local.copy(accelerateEgo=it))}
+                        CruiseEgoOptions(local,members,::apply)
+                    }
+                }
+            }
+        }
+    }
+    preview?.let { variant->
+        val rabbit=variant==MirrorGuide.Rabbit
+        val budget=if(rabbit)quote?:0 else 0
+        BybusDialog(onDismissRequest={preview=null},title={Text(variant.title+" · 一轮预设")},
+            text={Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
+                @Composable fun note(title:String,body:String) {
+                    Text(title,color=C.Accent,style=MaterialTheme.typography.titleSmall)
+                    Text(body,style=MaterialTheme.typography.bodyMedium)
+                }
+                if(rabbit){
+                    note("兔浮单人 · 空洞","空洞建议解析 IV。首轮尝试超频并长按加速，单人可用不稳定超频，资源可能透支。不可用时先普通选招。")
+                    note("弹带 · 双观测", "突刺开局，观测盛情款待和锐利的针与线。"+
+                        if(quote!=null)"按已读报价，观测上限 $budget 星芒。" else "未读取报价，预算为零。启动前请在饰品观测中核价，或关闭观测。")
+                    note("前四层普通 · 第五层困难","赌徒 → 地狱鸡 → 因情感困惑者 → 憎恶与绝望 → 2 号线。没刷到指定卡包时按可用路线继续。")
+                    note("优先强化弹带","保留核心饰品。用多余材料尝试合成明镜止水、蚕食残片、美感与骄慢残片。")
+                }else{
+                    note("破裂开局 · 零观测","建议编队免费星芒达到 90。选起始之星、倾落的流星雨和全面的可能性，优先荆棘套索。")
+                    note("拿到快感再守备","合成前按游戏胜率选招。商店优先买二、三级材料，预留 480 经费强化套索和快感。")
+                    note("普通三层 · 提前结束","打完第三层，在第四层入口停下。要像教程一样提前结算，请关闭「保留奖励，不结算」。")
+                }
+                variant.warning(members)?.let{ Text(it,color=MaterialTheme.colorScheme.error) }
+                Text("将替换当前任务草稿。只执行一轮，保留奖励，不用周常加成，不改游戏编队。已有探索会沿用原进度，请核对结束层。",color=C.Muted)
+            }},confirmButton={TextButton({change(variant.task(budget));preview=null}){Text("载入任务")}},
+            dismissButton={TextButton({preview=null}){Text("取消")}})
+    }
+}
+
+@Composable internal fun MirrorGuideTeams(editable:Boolean,deliver:(AalcImportResult)->Unit) {
+    var open by remember{mutableStateOf(false)}
+    var failure by remember{mutableStateOf<String?>(null)}
+    val inventory=LocalCruiseInventory.current
+    CruisePanel {
+        RuleDisclosure(CruiseIcon.Maze,"速刷建队","兔子洞 · 破裂快感",open) { open=!open }
+        if(open){
+            Text("先预览编队和任务，确认后再保存。已有队伍不会被直接替换。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+            for(guide in MirrorGuide.entries){
+                val rabbit=guide==MirrorGuide.Rabbit
+                Surface(onClick={
+                    val result=runCatching{MirrorGuideRoster.proposal(guide,inventory)}.getOrNull()
+                    if(result==null)failure="未能生成编队，请同步队伍后再试"
+                    else {failure=null;deliver(result)}
+                },enabled=editable,color=C.AccentSoft,shape=MaterialTheme.shapes.medium) {
+                    Row(Modifier.fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                        CruiseGlyph(if(rabbit)CruiseIcon.Compass else CruiseIcon.Crew,C.Accent,Modifier.size(22.dp))
+                        Column(Modifier.weight(1f)){
+                            Text(guide.title,color=C.Accent,style=MaterialTheme.typography.titleSmall)
+                            Text(if(rabbit)"兔浮与空洞 · 按已同步的免费星芒选后备" else "初始人格 · 快感到手后全员守备",
+                                color=C.Ink,style=MaterialTheme.typography.bodySmall)
+                        }
+                        Text("预览",color=C.Accent,style=MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+            failure?.let{ Text(it,color=MaterialTheme.colorScheme.error) }
+        }
+    }
+}

@@ -31,10 +31,22 @@ internal object CruiseFormation {
             selected.mapNotNull{CruiseSinners.index(it.optInt("identity"))}.distinct().size!=count)return null
         return count
     }
+    // Don't let an incomplete encounter default to the entire saved deck.
+    // Use the same proof before changing the lineup and before accepting Start.
+    private fun awaitingGuideRoster(s:JSONObject,f:CruiseFrame,m:JSONObject,items:List<JSONObject>):Boolean {
+        if(MirrorGuide.active(s)==null || m.opt("battle")==false)return false
+        val step=s.optJSONObject("plan")?.optJSONArray("steps")?.optJSONObject(s.optInt("planStep"))
+        if(step?.optString("job")!="Mirror")return false
+        return m.opt("mirrorFormation")!=true || m.opt("battle")!=true || m.opt("showDeck")!=false ||
+            CruisePlanRunner.data(f,"MainUI.FormationUIPanel").size!=1 ||
+            items.size!=12 || items.any{it.opt("blocked") !is Boolean || it.opt("selected") !is Boolean} ||
+            items.mapNotNull{CruiseSinners.index(it.optInt("identity"))}.toSet().size!=12
+    }
     private fun target(s:JSONObject,f:CruiseFrame,m:JSONObject):Int? {
         val items=portraits(f)
         val maximum=maximum(m)
         if(maximum !in 1..12||items.isEmpty()||items.size>12||items.any{!it.has("selected")||!it.has("blocked")})return null
+        if(awaitingGuideRoster(s,f,m,items))return null
         verifiedCount(m,items)?:return null
         desired(s,f,maximum)?.let {wanted->
             if(wanted.any{id->items.none{it.optInt("identity")==id}})return null
@@ -48,16 +60,25 @@ internal object CruiseFormation {
         val items=portraits(f)
         // Select from the entire saved priority list before applying this encounter's
         // cap. A fallen/restricted member must not displace a later selected reserve.
-        val wanted=CruiseSinners.identities(team,items,12)?:return null
+        val saved=CruiseSinners.identities(team,items,12)
         val formation=CruisePlanRunner.data(f,"MainUI.FormationUIPanel").singleOrNull()
         val step=s.optJSONObject("plan")?.optJSONArray("steps")?.optJSONObject(s.optInt("planStep"))
+        val guide=MirrorGuide.active(s)
+        if(guide!=null && step?.optString("job")=="Mirror" && formation?.optBoolean("mirrorFormation")==true &&
+            items.size==12 && items.all{it.has("blocked")} && items.mapNotNull{CruiseSinners.index(it.optInt("identity"))}.toSet().size==12) {
+            val visible=items.filterNot{it.getBoolean("blocked")}.map{it.getInt("identity")}
+            if(formation.optBoolean("battle") && formation.opt("showDeck")==false)
+                return guide.line(saved.orEmpty(),visible,maximum)
+            if(!formation.optBoolean("battle"))return (saved.orEmpty()+visible).distinct().filter{it in visible}.take(maximum)
+        }
+        val wanted=saved?:return null
         if(step?.optString("job")=="Mirror"&&formation?.optBoolean("battle")==true&&
             formation.optBoolean("mirrorFormation")&&formation.has("showDeck")&&!formation.getBoolean("showDeck")&&
             items.size==12&&items.all{it.has("blocked")}) {
             val available=wanted.filter{id->items.single{it.optInt("identity")==id}.getBoolean("blocked").not()}
             if(available.firstOrNull()==10212&&formation.optBoolean("ordinaryNode")&&
                 SmartCombo.singleStarter(formation,items.single{it.optInt("identity")==10212},
-                    SmartBattle.explicit(s)))return listOf(10212)
+                    HelmFloor.deployment(s)))return listOf(10212)
             return if(step.optJSONObject("options")?.optJSONObject("strategy")?.optBoolean("useAvailableSubstitutes")==true)
                 CruiseSinners.withAvailableSubstitutes(wanted,items).take(maximum)
             else available.take(maximum)
@@ -85,6 +106,7 @@ internal object CruiseFormation {
         val items=portraits(f)
         val dataCount=m.optInt("dataSelectedCount",-1)
         val limit=maximum(m)
+        if(awaitingGuideRoster(s,f,m,items))return CruisePlanRunner.waitOrPause(s,now,"等待速刷出战名单同步")
         val selected=items.filter{it.optBoolean("selected")}
         s.put("formationCheck",JSONObject().put("maximum",limit).put("activeMaximum",m.optInt("activeMaximum",-1))
             .put("selected",selected.size).put("dataSelected",dataCount).put("displaySelected",m.optInt("selectedCount",-1))

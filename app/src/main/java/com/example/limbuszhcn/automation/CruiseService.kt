@@ -27,6 +27,22 @@ class CruiseService : Service() {
     private var returning=false
     private var completedId=""
     private var tickInterval=650L
+    private val observationsReady=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    private var filesObserver: FileObserver? = null
+    @Volatile private var awaitingFrame=false
+
+    @Suppress("DEPRECATION")
+    private fun watchInputs() {
+        if(filesObserver!=null)return
+        val dir=File(filesDir,"automation-runtime").also { it.mkdirs() }
+        filesObserver=runCatching {
+            object:FileObserver(dir.absolutePath,FileObserver.MOVED_TO or FileObserver.CLOSE_WRITE) {
+                override fun onEvent(event:Int,path:String?) {
+                    if(awaitingFrame&&(path=="input-result.json"||path=="snapshot.json"))observationsReady.trySend(Unit)
+                }
+            }.also { it.startWatching() }
+        }.getOrNull()
+    }
     private val data by lazy { storage(this) }
     private val observations by lazy {CruiseObservationReader(File(filesDir,"automation-runtime/snapshot.json").toPath())}
     private val main=Handler(Looper.getMainLooper())
@@ -87,20 +103,25 @@ class CruiseService : Service() {
             } else CruiseOverlayNotice.hintPermission(this)
         }
         restoredAlert?.let{CruiseAlertNotice.post(this,it)}
+        watchInputs()
         if (loop == null) loop = scope.launch { while (isActive) {
             runCatching { tick() }.onFailure {
                 android.util.Log.w("BybusCruise","Cruise tick failed: "+it.javaClass.simpleName+" "+
                     it.stackTrace.take(8).joinToString(" <- "){f->"${f.className}.${f.methodName}:${f.lineNumber}"})
                 pause(this@CruiseService, "运行状态读取中断，进度已保留", serviceError=true)
             }
-            delay(tickInterval)
+            // A file notification is only a wake-up. tick() reopens the atomic
+            // files, checks the request ID and still requires a post-touch frame.
+            withTimeoutOrNull(tickInterval){ observationsReady.receive() }
         } }
         return START_STICKY
     }
 
     private fun tick() = synchronized(lock) {
         val state = data.read("cruise.json") ?: idleState()
+        awaitingFrame=state.optString("status") in setOf("waiting","running","recovering")
         val previousState = state.toString()
+        if(awaitingFrame)MirrorGuide.update(state,SystemClock.elapsedRealtime())
         if (!CruiseSettings(this).enabled) {
             end(this); stopSelf(); return@synchronized
         }
@@ -238,6 +259,8 @@ class CruiseService : Service() {
                         CruiseReceipts.retryNavigation(state,frame,result,now)||CruiseReceipts.retryBattle(state,frame,result,now)
                     val shopOcclusionAlarm = CruiseShopOcclusion.rejected(state,frame,pending,result,now)
                     CruiseReceipts.settle(state, result)
+                    // A frame and receipt can be committed in the same scheduler turn.
+                    if(!state.has("pending"))observationsReady.trySend(Unit)
                     if(result.optString("reason")=="occluded"&&!result.optBoolean("attempted")&&!result.optBoolean("delivered"))
                         state.put("blockedNavigation",JSONObject().put("pid",frame.pid).put("scene",frame.scene).put("path",pending.optString("path")).put("at",now))
                     else if(result.optBoolean("delivered"))state.remove("blockedNavigation")
@@ -456,6 +479,8 @@ class CruiseService : Service() {
     }
 
     override fun onDestroy() {
+        filesObserver?.stopWatching()
+        filesObserver=null
         gameBinding.close()
         main.removeCallbacks(renderOverlay);overlayUpdate=null
         keepAwake(false,SystemClock.elapsedRealtime())
@@ -509,7 +534,7 @@ class CruiseService : Service() {
             if(!CruiseRecovery.unfinished(state)) {
                 require(expected==null && enable){"本轮任务已结束"}
                 val draft=CruisePresetSelection.load(context)
-                val options=CruiseTeams.teamHelm(storage(context).profiles().firstOrNull{it.id==draft.profile})?:draft.plan.battleOptions
+                val options=HelmDefaults.resolve(context,storage(context).profiles().firstOrNull{it.id==draft.profile},draft.plan.battleOptions)
 
                 begin(context,draft.policy,soloBattle=options.copy(smart=options.smart.copy(enabled=true)))
             } else {
@@ -519,7 +544,7 @@ class CruiseService : Service() {
                 if(!enable&&state.optBoolean("smartOnly")) {
                     end(context)
                 } else {
-                    val old=SmartBattle.explicit(state).smart
+                    val old=state.optJSONObject("helmBase")?.let(SmartPolicy::parse)?:SmartBattle.explicit(state).smart
 
                     val next=old.copy(enabled=enable)
                     state.put("smartNext",next.json())
@@ -537,6 +562,13 @@ class CruiseService : Service() {
             val quotePreview=soloBattle!=null||plan?.steps?.singleOrNull()?.options?.optBoolean(CruiseSettlementConsent.PREVIEW)==true
             require(quotePreview||profile?.configuration?.has(CruiseTeamChanges.SAVED)!=true){"请先确认游戏编队的变动"}
             val team = if(quotePreview)JSONObject() else CruiseTeams.resolve(profile)
+            if(!quotePreview)plan?.steps?.firstOrNull{it.job==AutomationJob.Mirror}?.options
+                ?.optJSONObject("strategy")?.takeIf{it.has("guide")}?.let{raw->
+                    val guide=MirrorStrategy.parse(raw).guide?:return@let
+                    val members=(FormationCode.read(CruiseTeams.displayCode(team)) as? FormationRead.Known)?.formation?.members
+                    val warning=guide.warning(members.orEmpty())
+                    require(warning==null){warning.orEmpty()}
+                }
             val current = snapshot(context)
             require(current == null || current.optString("status") in setOf("ended", "done")) { "请先继续或结束当前巡航" }
             val state = JSONObject().put("schema", 1).put("id", UUID.randomUUID().toString()).put("status", "waiting")
@@ -546,8 +578,8 @@ class CruiseService : Service() {
                 .put("checkTeamChange",!quotePreview)
                 .put("policy", policy).put("turns", 0).put("startedAt", System.currentTimeMillis()).put("label", "等待进入游戏")
             if(!quotePreview&&profile!=null&&CruiseTeamBinding.pending(profile))state.put("prepareTeams",true)
-            val battle=soloBattle?:profile?.takeUnless{quotePreview}?.let(CruiseTeams::teamHelm)
-                ?:plan?.battleOptions?:CruiseBattleOptions.fromAalc(team)
+            val battle=soloBattle?:if(quotePreview)CruiseBattleOptions() else
+                HelmDefaults.resolve(context,profile,plan?.battleOptions?:CruiseBattleOptions.fromAalc(team))
             if(plan!=null)state.put("plan",plan.copy(battleOptions=battle).json()).put("planStep",0).put("completedInStep",0)
                 .put("modulesUsed",0).put("lunacyUsed",0).put("refillsUsed",0)
             if(soloBattle!=null)state.put("smartOnly",true).put("label","进入战斗后自动选招")

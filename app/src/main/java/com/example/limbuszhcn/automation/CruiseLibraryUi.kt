@@ -164,7 +164,13 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             CruiseIconTile(if(result.kind==AalcImportKind.ThemeWeights)CruiseIcon.Plans else CruiseIcon.Crew)
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Text(result.title,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.SemiBold)
-                Text(if(preview.defaultOrder)"未排出战顺序，按罪人编号依次上场" else if(members.isNotEmpty())"${members.size} 人出战" else result.kind.title,style=MaterialTheme.typography.bodySmall,color=C.Muted)
+                val deployment=when(preview.plan?.takeIf{it.mirror}?.strategy?.guide) {
+                    MirrorGuide.Rabbit -> "兔子洞 · 仅兔浮出战，其余后备"
+                    MirrorGuide.Thrill -> "破裂快感 · 按关卡人数上场，优先非反击初始人格"
+                    null -> if(preview.defaultOrder)"未排出战顺序，按罪人编号依次上场"
+                        else if(members.isNotEmpty())"${members.size} 人编队" else result.kind.title
+                }
+                Text(deployment,style=MaterialTheme.typography.bodySmall,color=C.Muted)
             }
         }
         CruiseRosterStrip(members.map{it.identity})
