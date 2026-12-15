@@ -72,7 +72,10 @@ internal enum class MirrorGuide(val title:String) {
 
     fun deployment(order:List<Int>,visible:List<Int>,limit:Int,formation:JSONObject,reserve:Boolean):List<Int> {
         val normal=line(order,visible,limit)
-        if(this!=Rabbit||!reserve||normal.isEmpty()||formation.opt("eliteBattle")!=true||
+        if(this!=Rabbit||!reserve||normal.isEmpty())return normal
+        val chain=formation.opt("eliteBattle")==true||
+            (formation.opt("ordinaryNode")==true&&RabbitThemes.ordinaryChain(formation.optInt("stage",-1)))
+        if(!chain||
             formation.opt("hasBoss")!=false||formation.optInt("activeMaximum") !in 2 until limit||
             limit !in 3..12||formation.opt("battle")!=true||formation.opt("mirrorFormation")!=true||
             formation.opt("showDeck")!=false)return normal

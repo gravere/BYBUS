@@ -141,6 +141,66 @@ class CruiseShopTest {
             CruiseControl(8,"Shop/Combine/Keyword/Confirm",emptyList(),180.0,120.0)))
     }
     private fun stock(vararg ids:Int)=JSONArray(ids.mapIndexed{i,id->item(id).put("slot",i)})
+    private fun scorePanel()=JSONObject().put("selectedCount",0).put("maximum",3)
+        .put("recipes",JSONArray())
+        .put("fusionScores",JSONArray().put(JSONObject().put("tier",2).put("points",6)))
+        .put("fusionTiers",JSONArray().put(JSONObject().put("tier",4).put("min",19).put("max",30)))
+
+    @Test fun rabbitSkipsEveryKeywordOnlyWhenEvenBestScoreIsTooLow() {
+        val rabbit=MirrorGuide.Rabbit.strategy()
+        val stock=stock(1,2,3,4,9145)
+        val shop=JSONObject().put("shopMode",true).put("inventory",stock)
+        val rows=(0 until stock.length()).map{stock.getJSONObject(it).put("selected",false)}
+        fun skip(panel:JSONObject,rule:MirrorStrategy=rabbit,slots:List<JSONObject> = rows)=
+            CruiseTargetFusion.belowEveryGoal(panel,shop,slots,rule)
+        assertTrue(skip(scorePanel(),slots=rows.reversed()))
+        val exact=scorePanel()
+        exact.getJSONArray("fusionTiers").getJSONObject(0).put("min",18)
+        assertFalse(skip(exact))
+        assertFalse(skip(scorePanel().put("maximum",4)))
+        assertFalse(skip(scorePanel(),slots=rows.drop(1)))
+        assertFalse(skip(scorePanel(),slots=rows.drop(1)+rows.last()))
+        assertFalse(skip(scorePanel().put("selectedCount",1)))
+        assertFalse(skip(scorePanel(),MirrorStrategy(fusionGoals=rabbit.fusionGoals)))
+        assertFalse(skip(scorePanel(),rabbit.copy(fusionGoals=rabbit.fusionGoals+CruiseFusionGoal(9050,3,"Breath"))))
+        val fixed=scorePanel()
+        fixed.getJSONArray("recipes").put(JSONObject().put("result",rabbit.fusionGoals.last().gift))
+        assertFalse(skip(fixed))
+        for(key in listOf("recipes","fusionScores","fusionTiers","maximum"))
+            assertFalse(skip(scorePanel().apply{remove(key)}))
+        val duplicate=scorePanel()
+        duplicate.getJSONArray("fusionScores").put(JSONObject().put("tier",2).put("points",8))
+        assertFalse(skip(duplicate))
+        val protected=scorePanel().put("maximum",5)
+        protected.getJSONArray("fusionTiers").getJSONObject(0).put("min",25)
+        assertTrue(skip(protected))
+        assertFalse(skip(protected,rabbit.copy(protectedGifts=emptySet())))
+        val huge=scorePanel()
+        huge.getJSONArray("fusionScores").getJSONObject(0).put("points",Int.MAX_VALUE)
+        assertFalse(skip(huge))
+    }
+
+    @Test fun insufficientScoreOnlyDismissesKeywordAndWorkbenchWithoutPayment() {
+        val rules=MirrorGuide.Rabbit.strategy()
+        val inventory=stock(1,2,9145)
+        fun frame(dialog:Boolean):CruiseFrame {
+            val frame=lowStockFrame(inventory,true,dialog)
+            val models=frame.raw.getJSONArray("models")
+            val panel=(0 until models.length()).map(models::getJSONObject)
+                .single{it.optString("type")=="EGOGift.EgoGiftCombinePanelUI"}
+            val table=scorePanel()
+            table.keys().forEach{panel.put(it,table.get(it))}
+            for(i in 0 until inventory.length())models.put(item(inventory.getJSONObject(i).getInt("gift"))
+                .put("type","EGOGift.EgoGiftCombineSlot_Owned").put("selected",false))
+            return frame
+        }
+        val state=JSONObject().put("status","running")
+        assertEquals(7,CruiseShop.next(state,frame(true),rules,3000)?.control?.id)
+        assertEquals(6,CruiseShop.next(state,frame(false),rules,4000)?.control?.id)
+        assertTrue(state.getJSONObject("shopProgress").getBoolean("fusionDone"))
+        assertFalse(state.has("shopTransaction"))
+    }
+
     @Test fun knownShortageSkipsWorkbenchWithoutSpending() {
         for(inventory in listOf(stock(),stock(1))) {
             val s=JSONObject().put("status","running")

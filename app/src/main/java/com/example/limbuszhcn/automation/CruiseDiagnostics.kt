@@ -94,6 +94,12 @@ internal object CruiseDiagnostics {
         task?.optJSONObject(ThrillTempo.KEY)?.let {
             out.put("thrill",select(it,"round since through","lure"))
         }
+        task?.optJSONObject("rabbitLineup")?.let {
+            out.put("rabbitLineup",select(it,"stage verified generation","ordinary elite"))
+        }
+        task?.optJSONObject("themeDecision")?.let {
+            out.put("themeChoice",select(it,"floor selected remaining used"))
+        }
         task?.optJSONObject("themeSelection")?.let {
             out.put("themeGesture",select(it,"pid control generation theme at receiptAt attempts"))
         }

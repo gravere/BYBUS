@@ -1,6 +1,7 @@
 """Derive wave risk groups for the five-floor Rabbit guide from an Android static data bundle."""
 import argparse
 from collections import defaultdict
+from itertools import groupby
 import json
 from pathlib import Path
 import re
@@ -48,6 +49,19 @@ def generate(bundle, root):
             if row["id"] in target:
                 raise ValueError(f"Duplicate id {row['id']}")
             target[row["id"]] = row
+    # A normal node can have more than one front line too. Index the actual
+    # stage, not the whole theme. Abnormality sub-units may just be summons.
+    maps = [themes[key]["mapGenOption"] for key in enabled & themes.keys()]
+    ordinary = {i for m in maps for i in m.get("battlePool", [])}
+    bosses = {i for m in maps for i in m.get("bossPool", [])}
+    chains = []
+    for stage_id in sorted(ordinary - bosses):
+        stage = stages[stage_id]
+        if stage.get("stageType") != "Normal" or stage.get("isBatonPassOn") != "TRUE":
+            continue
+        if any(w.get("subUnitList") and sum(u["unitCount"] for u in
+               w["unitList"] + w["subUnitList"]) > 7 for w in stage["waveList"]):
+            chains.append(stage_id)
     risks = defaultdict(list)
     for key in sorted(enabled & themes.keys()):
         risks[group(themes[key]["mapGenOption"], stages)].append(key)
@@ -59,7 +73,16 @@ def generate(bundle, root):
     for rank, ids in sorted(risks.items()):
         lines = [", ".join(map(str, ids[i:i + 12])) for i in range(0, len(ids), 12)]
         result.append("        " + ",\n        ".join(lines) + " -> " + str(rank))
-    result.extend(["        else -> 0", "    }", "}", ""])
+    result.extend(["        else -> 0", "    }", "",
+                   "    // Ordinary non-boss battles with reserves beyond a full front line.",
+                   "    fun ordinaryChain(stage:Int):Boolean = when(stage) {"])
+    ranges = []
+    for _, items in groupby(enumerate(chains), key=lambda pair: pair[1] - pair[0]):
+        ids = [i for _, i in items]
+        ranges.append(str(ids[0]) if len(ids) == 1 else f"in {ids[0]}..{ids[-1]}")
+    for i in range(0, len(ranges), 4):
+        result.append("        " + ", ".join(ranges[i:i+4]) + " -> true")
+    result.extend(["        else -> false", "    }", "}", ""])
     path = root / "app/src/main/java/com/example/limbuszhcn/automation/RabbitThemes.kt"
     path.write_text("\n".join(result), encoding="utf-8", newline="\n")
 

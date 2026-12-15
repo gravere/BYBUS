@@ -67,7 +67,7 @@ import org.json.JSONObject
                         }
                         if(plan.mirror)plan.strategy.guide?.let{guide->
                             ResourceRow("镜牢专用策略",guide.title)
-                            if(guide==MirrorGuide.Rabbit)ResourceRow("强敌连续战",if(plan.strategy.rabbitReserve)"后备增援" else "仅兔浮")
+                            if(guide==MirrorGuide.Rabbit)ResourceRow("连续战",if(plan.strategy.rabbitReserve)"后备增援" else "仅兔浮")
                             if(plan.strategy.observedGifts.isNotEmpty())
                                 ResourceRow("每轮饰品观测","最多 ${plan.strategy.observationBudget} 星芒",true)
                             if((plan.strategy.guideBattle?:guide.battle()).hasSoloUnstable())

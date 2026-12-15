@@ -41,11 +41,11 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             if(guide==null)Text("点开预览，确认后填入一轮镜像迷宫。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
             else {
                 guide.warning(members)?.let{Text(it,color=MaterialTheme.colorScheme.error)}
-                if(guide==MirrorGuide.Rabbit) ToggleOption("强敌连续战增援",plan.strategy.rabbitReserve,editable){
+                if(guide==MirrorGuide.Rabbit) ToggleOption("连续战增援",plan.strategy.rabbitReserve,editable){
                     change(plan.copy(strategy=plan.strategy.copy(rabbitReserve=it)))
                 }
                 Text(if(guide==MirrorGuide.Rabbit){
-                    if(plan.strategy.rabbitReserve)"普通关兔浮单人。强敌连续战由后备一起上场，下关重新判断。"
+                    if(plan.strategy.rabbitReserve)"平时兔浮单人。遇到强敌或有大批后备的普通连续战时，队友一起上场。"
                     else "只派兔浮，其他人格留在后备。"
                 } else
                     "快感到手后全队守备。遇精灵提灯或单体久攻不下时改用胜率。",color=C.Ink,style=MaterialTheme.typography.bodyMedium)
@@ -74,7 +74,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                 }
                 if(rabbit){
                     note("兔浮 · 空洞","建议解析 IV。首回合优先超频，仍有多个敌人时前四回合最多放三次。单人可透支资源，不可用时继续普通选招。")
-                    note("强敌连续战增援","优先绕开强敌。必须走强敌连续战时派后备支援，下一关恢复单人。可在任务中关闭。")
+                    note("连续战增援","优先绕开强敌。遇到强敌连续战，或普通战有后备且敌人超过 7 名时，派队友支援。下一关重新判断。")
                     note("突刺开局 · 撕裂的弹带","起始之星、星际旅行。剩余免费点数换经费，不额外购买点数。")
                     ToggleOption("观测两件饰品",observe&&quote!=null,quote!=null){observe=it}
                     Text(when {

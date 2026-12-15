@@ -120,7 +120,8 @@ internal object CruiseShop {
         val tx=s.optJSONObject("shopTransaction")
         if(tx==null&&shop!=null&&progress.optBoolean("recoverLeaveOnly"))return leave(s,f,shop,now)
         if(fusion!=null&&tx==null&&confirm==null&&fusion.optInt("selectedCount",-1)==0&&
-            owned(f).none{it.optBoolean("selected")}&&definitelyTooFewMaterials(shop,strategy)) {
+            owned(f).none{it.optBoolean("selected")}&&(definitelyTooFewMaterials(shop,strategy)||
+                CruiseTargetFusion.belowEveryGoal(fusion,shop,owned(f),strategy))) {
             // The keyword dialog blocks the workbench close button. Dismiss only
             // its own cancel control; never confirm a keyword just to leave.
             val dialogs=CruisePlanRunner.data(f,"EGOGift.EgoGiftCombineKeywordSelectUI")

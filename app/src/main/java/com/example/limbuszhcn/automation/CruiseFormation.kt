@@ -97,7 +97,14 @@ internal object CruiseFormation {
         val wanted=runCatching{desired(s,f,maximum(m))}.getOrNull()
         if(wanted!=null&&ordered(portraits(f))?.map{it.optInt("identity")}!=wanted)return false
         val ready=target>0&&verifiedCount(m,portraits(f))==target&&m.optBoolean("canStart")
-        if(ready){s.remove("teamApplyWait");s.remove("appliedTeamCode")}
+        if(ready){
+            s.remove("teamApplyWait");s.remove("appliedTeamCode")
+            if(MirrorGuide.active(s)==MirrorGuide.Rabbit&&m.opt("battle")==true&&m.opt("mirrorFormation")==true) {
+                s.put("rabbitLineup",JSONObject().put("generation",f.generation)
+                    .put("stage",m.optInt("stage",-1)).put("verified",target)
+                    .put("ordinary",m.opt("ordinaryNode")==true).put("elite",m.opt("eliteBattle")==true))
+            }
+        }
         return ready
     }
     fun select(s:JSONObject,f:CruiseFrame,m:JSONObject,now:Long):CruiseBattle.Action? {

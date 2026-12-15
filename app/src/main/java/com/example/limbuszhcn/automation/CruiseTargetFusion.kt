@@ -35,6 +35,62 @@ internal object CruiseTargetFusion {
         }
         return null
     }
+    // A different keyword can change the pool, but cannot raise the material
+    // score. Count even disabled ingredients in the upper bound. Never shortcut
+    // a fixed recipe or trust a partially populated / recycled list of slots.
+    internal fun belowEveryGoal(panel:JSONObject,shop:JSONObject?,items:List<JSONObject>,strategy:MirrorStrategy):Boolean {
+        if(strategy.guide!=MirrorGuide.Rabbit||strategy.fusionGoals.isEmpty()||
+            shop?.opt("shopMode")!=true||panel.opt("selectedCount")!=0)return false
+        val inventory=shop.optJSONArray("inventory")?:return false
+        val maximum=panel.opt("maximum") as? Int?:return false
+        if(maximum !in 2..5||inventory.length() !in 2..300||items.size!=inventory.length())return false
+        val targets=strategy.fusionGoals.map{it.gift}.toSet()
+        val recipes=panel.optJSONArray("recipes")?:return false
+        for(i in 0 until recipes.length()) {
+            val result=recipes.optJSONObject(i)?.opt("result") as? Int?:return false
+            if(result<=0||result in targets)return false
+        }
+        val scores=mutableMapOf<Int,Int>()
+        val table=panel.optJSONArray("fusionScores")?:return false
+        for(i in 0 until table.length()) {
+            val row=table.optJSONObject(i)?:return false
+            val tier=row.opt("tier") as? Int?:return false
+            val points=row.opt("points") as? Int?:return false
+            if(points<0||scores.put(tier,points)!=null)return false
+        }
+        val tiers=strategy.fusionGoals.map{it.tier}.toSet()
+        val minimum=mutableMapOf<Int,Int>()
+        val ranges=panel.optJSONArray("fusionTiers")?:return false
+        for(i in 0 until ranges.length()) {
+            val row=ranges.optJSONObject(i)?:return false
+            val tier=row.opt("tier") as? Int?:return false
+            if(tier !in tiers)continue
+            val low=row.opt("min") as? Int?:return false
+            val high=row.opt("max") as? Int?:return false
+            if(low<=0||high<low||minimum.put(tier,low)!=null)return false
+        }
+        if(minimum.keys!=tiers)return false
+        val visible=items.map {
+            if(it.opt("empty")!=false||it.opt("selected")!=false)return false
+            Triple(it.opt("gift"),it.opt("tier"),it.opt("upgrade"))
+        }.groupingBy{it}.eachCount().toMutableMap()
+        val points=mutableListOf<Int>()
+        for(i in 0 until inventory.length()) {
+            val row=inventory.optJSONObject(i)?:return false
+            val id=row.opt("gift") as? Int?:return false
+            val tier=row.opt("tier") as? Int?:return false
+            val grade=row.opt("upgrade") as? Int?:return false
+            if(row.opt("slot")!=i||id<=0||grade !in 0..10)return false
+            val key=Triple(id,tier,grade)
+            val n=visible[key]?:return false
+            if(n<=0)return false
+            visible[key]=n-1
+            if(id !in strategy.protectedGifts&&(!strategy.protectUpgraded||grade==0))
+                points+=scores[tier]?:return false
+        }
+        return points.sortedDescending().take(maximum).sumOf{it.toLong()}<minimum.values.min()
+    }
+
     internal fun materials(panel:JSONObject,items:List<JSONObject>,strategy:MirrorStrategy,goal:CruiseFusionGoal):Choice? {
         val max=panel.optInt("maximum")
         if(max !in 2..5||items.size>300)return null

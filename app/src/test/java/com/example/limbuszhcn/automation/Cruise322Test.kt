@@ -23,6 +23,24 @@ class Cruise322Test {
         assertFalse(MirrorStrategy.parse(old).rabbitReserve)
         assertTrue(MirrorStrategy.parse(guide.strategy().json()).rabbitReserve)
     }
+    @Test fun ordinaryReinforcementUsesCurrentStageAndResetsForNextEncounter() {
+        val guide=MirrorGuide.Rabbit
+        val party=listOf(10106,10212,10301,10401,10501,10601,10701,10801,10901,11001,11101,11201)
+        val screen=JSONObject().put("ordinaryNode",true).put("hasBoss",false).put("battle",true)
+            .put("mirrorFormation",true).put("showDeck",false).put("activeMaximum",7)
+        fun line(stage:Int,enable:Boolean=true,visible:List<Int> = party)=
+            guide.deployment(party,visible,12,screen.put("stage",stage),enable)
+        for(stage in 2070601..2070615)assertEquals(listOf(10212)+(party-10212),line(stage))
+        for(stage in listOf(0,-1,2070600,2070616,2070626))assertEquals(listOf(10212),line(stage))
+        assertEquals(listOf(10212),line(2070601,false))
+        assertEquals(11,line(2070601,visible=party-10501).size)
+        assertTrue(line(2070601,visible=party-10212).isEmpty())
+        for(k in screen.keys())assertEquals(listOf(10212),
+            guide.deployment(party,party,12,JSONObject(screen.toString()).apply{remove(k)},true))
+        screen.put("hasBoss",true)
+        assertEquals(listOf(10212),line(2070601))
+    }
+
     @Test fun onlyDefaultRabbitRechecksLiveEnemyCountForFollowups() {
         val guide=MirrorGuide.Rabbit
         val state=JSONObject().put("mirrorGuide",guide.name)
