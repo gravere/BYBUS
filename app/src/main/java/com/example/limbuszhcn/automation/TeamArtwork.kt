@@ -44,7 +44,7 @@ internal object TeamArtwork {
     fun thumbnail(id:Int):Bitmap? = thumbnails.get("identity-$id")
     fun loadThumbnail(context:Context,id:Int,localOnly:Boolean=false):Bitmap? {
         if(id !in 10101..11299)return null
-        return loadAsset(context,"identity-$id",url(id),thumbnail=true,localOnly=localOnly)
+        return identity(context,id,thumbnail=true,localOnly=localOnly)
     }
     private val permits = java.util.concurrent.Semaphore(3)
     private val diskLock=Any()
@@ -68,7 +68,14 @@ internal object TeamArtwork {
         val kind = if (id % 100 == 1) "normal" else "gacksung"
         return "https://limbus-assets.eldritchtools.com/assets/identities/${id}_$kind.webp"
     }
-    fun load(context:Context,id:Int):Bitmap? = if(id in 10101..11299)loadAsset(context,"identity-$id",url(id)) else null
+    fun load(context:Context,id:Int):Bitmap? = if(id in 10101..11299)identity(context,id,false,false) else null
+    // A new identity may be in the game before the alternate portrait is published.
+    // Never store a normal illustration under the awakened cache key.
+    private fun identity(context:Context,id:Int,thumbnail:Boolean,localOnly:Boolean):Bitmap? {
+        val primary=url(id)
+        return loadAsset(context,"identity-$id",primary,thumbnail,localOnly)
+            ?: if(id%100==1)null else loadAsset(context,"normal-$id",primary.replace("_gacksung.","_normal."),thumbnail,localOnly)
+    }
     private fun loadAsset(context: Context, id: String, address:String, thumbnail:Boolean=false, localOnly:Boolean=false): Bitmap? = synchronized(keyLocks[(id.hashCode() and Int.MAX_VALUE)%keyLocks.size]) {
         val cache = if(thumbnail) thumbnails else memory
         cache.get(id)?.let { return@synchronized it }
@@ -84,6 +91,8 @@ internal object TeamArtwork {
                 try {
                     connection.connectTimeout = 7000; connection.readTimeout = 7000
                     connection.instanceFollowRedirects = false
+                    connection.setRequestProperty("User-Agent","BYBUS/1.2 (Android)")
+                    connection.setRequestProperty("Accept","image/webp,image/*")
                     require(connection.responseCode == 200)
                     val data = connection.inputStream.use { input ->
                         val out = java.io.ByteArrayOutputStream(); val block = ByteArray(8192)
@@ -110,7 +119,7 @@ internal object TeamArtwork {
             BitmapFactory.decodeFile(file.path, bounds)
             val sample = BitmapFactory.Options().apply {
                 inSampleSize = 1
-                val limit=if(thumbnail)224 else if(id.startsWith("identity-"))384 else 640
+                val limit=if(thumbnail)224 else if(id.startsWith("identity-")||id.startsWith("normal-"))384 else 640
                 while (bounds.outWidth / inSampleSize > limit || bounds.outHeight / inSampleSize > limit) inSampleSize *= 2
             }
             BitmapFactory.decodeFile(file.path, sample)?.also { it.prepareToDraw(); cache.put(id,it) }
@@ -120,12 +129,22 @@ internal object TeamArtwork {
     }
 }
 
-internal fun profileMembers(profile: AutomationProfile): List<FormationMember> {
-    val (code,order) = runCatching { CruiseTeams.rosterPreview(profile) }.getOrNull() ?: return emptyList()
-    val formation = (FormationCode.read(code) as? FormationRead.Known)?.formation ?: return emptyList()
-    if(order != null)return order.mapNotNull { sinner -> formation.members.firstOrNull { CruiseSinners.index(it.identity)==sinner } }
-    return formation.deployment
+internal data class TeamRoster(val primary:List<FormationMember>,val reserves:List<FormationMember>) {
+    val activeIds=primary.map{it.identity}
+    val reserveIds=reserves.map{it.identity}
 }
+
+internal fun profileRoster(profile:AutomationProfile):TeamRoster {
+    val empty=TeamRoster(emptyList(),emptyList())
+    val (code,order)=runCatching{CruiseTeams.rosterPreview(profile)}.getOrNull()?:return empty
+    val formation=(FormationCode.read(code) as? FormationRead.Known)?.formation?:return empty
+    val equipped=formation.members.filter{it.identity>0}
+    val primary=order?.mapNotNull{sinner->equipped.firstOrNull{it.sinner==sinner+1}}?:formation.deployment
+    return TeamRoster(primary,equipped.filterNot{it in primary})
+}
+
+// Policy previews and battle execution still use the requested deployment only.
+internal fun profileMembers(profile:AutomationProfile)=profileRoster(profile).primary
 
 internal val LocalTeamPortraits=androidx.compose.runtime.compositionLocalOf{CruiseInventory.portraits(null)}
 internal val LocalCruiseInventory=compositionLocalOf<org.json.JSONObject?>{null}
@@ -142,7 +161,7 @@ internal val LocalCruiseInventory=compositionLocalOf<org.json.JSONObject?>{null}
         if (bitmap != null) Image(bitmap!!.asImageBitmap(), "人格 $id", Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter,
             colorFilter=if(unavailable)androidx.compose.ui.graphics.ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix().apply{setToSaturation(0f)})else null,
             alpha=if(unavailable).45f else 1f)
-        else CruiseGlyph(CruiseIcon.Crew, C.Accent.copy(alpha = .65f), Modifier.size(24.dp))
+        else Text(id.toString(),color=C.Accent,style=MaterialTheme.typography.labelSmall,maxLines=1)
         index.training[id]?.let { training ->
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val compact=maxWidth<70.dp

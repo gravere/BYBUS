@@ -95,9 +95,9 @@ internal object CruiseInventory {
         val settings=CruiseSettings(context).preferences
         val stamp=document.optLong("capturedAt")
         if(stamp<=0||stamp==settings.getLong("formations_synced_at",0)&&
-            settings.getInt("formations_sync_schema",0)==2)return
+            settings.getInt("formations_sync_schema",0)==3)return
         store.syncGameTeams(rows)
         store.recoverNames(names)
-        settings.edit().putLong("formations_synced_at",stamp).putInt("formations_sync_schema",2).apply()
+        settings.edit().putLong("formations_synced_at",stamp).putInt("formations_sync_schema",3).apply()
     }
 }

@@ -903,6 +903,8 @@ public final class LimbusAutomationGuest {
             int id=row.optInt("id",-1);String code=row.optString("code"),name=row.optString("name");
             if(id<0||id>=40||!ids.add(id)||code.isEmpty()||code.length()>8192||name.length()>160)return;
             JSONObject item=new JSONObject().put("id",id).put("code",code).put("name",name);
+            JSONArray equipped=row.optJSONArray("equippedIds");
+            if(equipped!=null && equipped.length()==12)item.put("equippedIds",equipped);
             if(row.has("current"))item.put("current",row.getBoolean("current"));
             if(row.has("empty"))item.put("empty",row.getBoolean("empty"));
             if(row.has("defaultCode")&&row.optString("defaultCode").length()<=8192)item.put("defaultCode",row.getString("defaultCode"));

@@ -34,7 +34,7 @@ import kotlinx.coroutines.withContext
 internal enum class ModCategory(val caption:String,val ink:Color,val light:Color,vararg val types:Kind) {
     All("全部",Color(0xff22483f),Color(0xffc3efdc)),
     Art("立绘",Color(0xff3a4a86),Color(0xffc8d7ff),Kind.PORTRAIT,Kind.OBJECT),
-    Battle("战斗",Color(0xff793d35),Color(0xffffcead),Kind.FRAME,Kind.SPINE,Kind.FX),
+    Battle("战斗",Color(0xff793d35),Color(0xffffcead),Kind.FRAME,Kind.SPINE,Kind.FX,Kind.APPEARANCE),
     Texts("文本",Color(0xff665027),Color(0xffffe3a4),Kind.TEXT,Kind.LOCALE,Kind.SHARED),
     Fonts("字体",Color(0xff543c62),Color(0xfff4d9fc),Kind.FONT),
     Audio("声音",Color(0xff5b407f),Color(0xffe3cbff),Kind.VOICE,Kind.BANK,Kind.WAVE),

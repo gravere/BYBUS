@@ -113,6 +113,38 @@ class SkinPackTest {
         assertThrows(IllegalArgumentException::class.java){SkinIdle.verify(dir,row)}
     }
 
+    @Test fun wardrobeIndexKeepsAllCardsAndAliasesBeyondTheOldBatchLimit() {
+        val store=ModStore(tmp.newFolder().toPath())
+        val png=ModPortraitImage.png(ByteArray(32*32*4){1},0,32,32)
+        val ids=(10101..10114)
+        val variants=listOf("","_info","_profile","_profile_support_personality")
+        for(id in ids) {
+            val buffer=ByteArrayOutputStream()
+            ZipOutputStream(buffer).use { zip ->
+                fun part(name:String,data:ByteArray) { zip.putNextEntry(ZipEntry(name));zip.write(data);zip.closeEntry() }
+                part("pack.json","""{"schema_version":2,"skins":["one"]}""".toByteArray())
+                part("skins/one/manifest.json","""{"schema_version":2,"target":{"kind":"personality","personality_id":$id},"visual":{"illust_dir":"images"}}""".toByteArray())
+                for(v in variants)part("skins/one/images/${id}_normal$v.png",png)
+            }
+            val item=store.import(buffer.toByteArray().inputStream(),"$id.zip").item
+            store.select(item.id,true)
+        }
+        val activation=ModActivation(store)
+        val prepared=activation.prepare(emptyMap(),"509")
+        assertEquals(14,prepared.packages)
+        assertEquals(70,prepared.files) // four portraits plus each skin’s style
+        val runtime=ModRuntime.open(store.root)!!
+        val targets=runtime.portraitTargetShapes()
+        assertEquals(112,targets.split(";").size)
+        assertTrue(targets.length in 1025..65536)
+        for(id in ids)for(v in variants)for(stage in listOf("normal","gacksung")) {
+            val name="${id}_$stage$v"
+            assertTrue(targets.contains("$name:32x32"))
+            assertNotNull(runtime.portrait(name,32,32))
+        }
+        assertEquals(prepared.generation,activation.prepare(emptyMap(),"509").generation)
+    }
+
     @Test fun onlyDeclaredResourcesAndBoundIds() {
         val store=ModStore(tmp.newFolder().toPath())
         val p=store.import(skin().inputStream(),"sample.zip").item

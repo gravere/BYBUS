@@ -63,7 +63,7 @@ internal class CruiseOverlayMods(
                 ModStore.Kind.VOICE -> "音频"
                 ModStore.Kind.FRAME,ModStore.Kind.SPINE,ModStore.Kind.FX -> "战斗"
                 ModStore.Kind.STYLE,ModStore.Kind.PORTRAIT -> "外观"
-                ModStore.Kind.OBJECT, ModStore.Kind.BUNDLE -> "外观"
+                ModStore.Kind.OBJECT, ModStore.Kind.BUNDLE, ModStore.Kind.APPEARANCE -> "外观"
                 ModStore.Kind.BANK, ModStore.Kind.WAVE -> "音频"
                 ModStore.Kind.FONT -> "字体 · 下次启动游戏时生效"
                 ModStore.Kind.PLUGIN -> "插件"

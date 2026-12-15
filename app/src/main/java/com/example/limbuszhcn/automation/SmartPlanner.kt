@@ -59,7 +59,22 @@ internal object SmartPlanner {
             SmartThreat.Outnumbered->all.filter{it.optInt("unit")==slot.optInt("unit")}.let{group->
                 group.sumOf{it.optInt("incoming").coerceIn(0,40)}<=group.size}
         })return false
-        if(r.missing>0&&(cards(slot).size!=2||cards(slot).any{it.optInt("tier")==r.missing}))return false
+        if (r.missing > 0) {
+            // Only a pair of distinct, known cards proves absence. Check the initial hand
+            // before editing any slot; the execution queue retains this decision.
+            fun lacksCard(row: JSONObject): Boolean {
+                val hand = cards(row)
+                return hand.size == 2 && hand[0].getInt("id") != hand[1].getInt("id") &&
+                    hand.all { it.optInt("tier") in 1..3 && it.optInt("tier") != r.missing }
+            }
+            if (!lacksCard(slot)) return false
+            if (r.wholeHand) {
+                val unit = slot.optInt("unit")
+                if (unit == 0 || all.any { it.optInt("unit") == 0 }) return false
+                if (all.any { it !== slot && it.optInt("unit") == unit &&
+                        (it.optInt("identity") != slot.optInt("identity") || !lacksCard(it)) }) return false
+            }
+        }
         return r.effect.isEmpty()||effects(slot).any{it.optString("key")==r.effect&&
             it.optInt("stack")>=r.minStacks&&it.optInt("turn")>=r.minCount}
     }

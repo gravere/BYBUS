@@ -94,9 +94,9 @@ import kotlinx.coroutines.withContext
                         dest.set(x,0f,w-x,image.height*scale)
                         canvas.drawBitmap(image,null,dest,if(missing)grey else photo)
                     } else {
-                        fill.color=mark
-                        canvas.drawCircle(w*.5f,h*.4f,w*.105f,fill)
-                        canvas.drawRoundRect(w*.3f,h*.53f,w*.7f,h*.68f,pad,pad,fill)
+                        label.color=mark
+                        label.textAlign=Paint.Align.CENTER
+                        canvas.drawText(ids[i].toString(),w/2,h*.55f,label)
                     }
                     if(missing || levels[i]!=null)canvas.drawRect(bounds,shade)
                     if(missing) {

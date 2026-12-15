@@ -102,6 +102,7 @@ class ModsActivity : ComponentActivity() {
     private var packages by mutableStateOf<List<ModStore.Package>>(emptyList())
     private var conflicts by mutableStateOf<List<ModActivation.Conflict>>(emptyList())
     private var launchSkipped by mutableStateOf(false)
+    private var launchOmitted by mutableStateOf(0)
     private var busy by mutableStateOf(false)
     private var message by mutableStateOf("")
     private var error by mutableStateOf(false)
@@ -276,6 +277,9 @@ class ModsActivity : ComponentActivity() {
                                                 work("正在停用") { store.changeSelection(store::disableAll,::apply); "已全部停用，字体将在下次启动游戏时恢复" }
                                             }
                                         }
+                                        if (launchOmitted > 0) item(key="launchOmitted",span={GridItemSpan(maxLineSpan)}) {
+                                            ModNotice("有 $launchOmitted 个包缺少匹配的游戏资源或依赖，其他包已加载。开关已保留，下次启动会重试。",true)
+                                        }
                                         if(launchSkipped) item(key="launchSkipped",span={GridItemSpan(maxLineSpan)}) {
                                             ModNotice("上次启动未加载 Mod：游戏资源未通过核验。已保留原选择，资源就绪后可重试。",true)
                                         }
@@ -424,10 +428,10 @@ class ModsActivity : ComponentActivity() {
             val state=withContext(Dispatchers.IO) {
                 val activation=ModActivation(store)
                 val items=store.list()
-                Triple(items,activation.conflicts(items),activation.launchSkipped())
+                Triple(items,activation.conflicts(items),activation.launchSkipped() to activation.launchOmitted())
             }
             if(id==refreshId){
-                packages=state.first;conflicts=state.second;launchSkipped=state.third
+                packages=state.first;conflicts=state.second;launchSkipped=state.third.first;launchOmitted=state.third.second
             }
         }
     }

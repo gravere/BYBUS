@@ -107,9 +107,11 @@ class LimbusZhCNApplication : Application() {
         private var titleEnabled = false
         private var lobbyEnabled = false
         private fun musicOn() = ExtensionGate.MUSIC.enabled(VirtualCore.get().context.filesDir.toPath())
+        override fun hasLimbusAppearances(): Boolean = mods?.hasAppearances==true
         override fun hasLimbusModResources(): Boolean = mods != null || titleEnabled || lobbyEnabled
         override fun resolveLimbusModResource(path: String, kind: String): String? =
             when(kind) {
+                "appearance-cache" -> mods?.resolveAppearance(path)
                 "cache-read" -> if (BuildConfig.LOCAL_CACHE_OVERLAY) mods?.resolveCacheRead(path) else null
                 "bank" -> mods?.resolveVoiceBank(path)
                 "voice-qa-selection-v2" -> if (LocalModQaFlags.voice) mods?.voiceQaSelection() else null
@@ -131,8 +133,8 @@ class LimbusZhCNApplication : Application() {
                 "portrait-receipt-token" -> mods?.portraitReceiptToken()
                 "portrait-targets" -> mods?.portraitTargets()
                 "portrait-report" -> null.also { mods?.reportPortrait(path) }
-                "portrait-reload","portrait-raw" -> path.split(':').takeIf{it.size==3}?.let {
-                    mods?.portrait(it[0],it[1].toIntOrNull()?:0,it[2].toIntOrNull()?:0,raw=kind=="portrait-raw")
+                "portrait-reload","portrait-raw","portrait-cached" -> path.split(':').takeIf{it.size==3}?.let {
+                    mods?.portrait(it[0],it[1].toIntOrNull()?:0,it[2].toIntOrNull()?:0,raw=kind!="portrait-reload",cachedOnly=kind=="portrait-cached")
                 }
                 else -> mods?.current?.resolve(path, kind)
             }

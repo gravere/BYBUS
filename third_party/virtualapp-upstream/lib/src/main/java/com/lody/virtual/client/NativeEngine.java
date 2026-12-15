@@ -307,7 +307,8 @@ public class NativeEngine {
             if (limbusAutomationEnabled) com.lody.virtual.client.automation.LimbusAutomationGuest.configure(automationPath);
             refreshLimbusFrameLimit();
             nativeConfigureLimbusTranslationRuntime(activeIndexPointer, VirtualCore.getConfig().prepareLimbusTranslationResources());
-            nativeConfigureLimbusMods(VirtualCore.getConfig().hasLimbusModResources());
+            nativeConfigureLimbusMods(VirtualCore.getConfig().hasLimbusModResources(),
+                    VirtualCore.getConfig().hasLimbusAppearances());
         } catch (Throwable e) {
             VLog.e(TAG, VLog.getStackTraceString(e));
         }
@@ -659,7 +660,7 @@ public class NativeEngine {
     private static native void nativeConfigureLimbusTranslationRuntime(String activeIndexPointer, boolean liveResources);
 
     private static native void nativeConfigureLimbusAutomation(boolean enabled);
-    private static native void nativeConfigureLimbusMods(boolean resources);
+    private static native void nativeConfigureLimbusMods(boolean resources, boolean appearances);
     private static native void nativeRequestLimbusFrameLimit(int limit);
     public static native byte[] unpackLimbusCrunch(byte[] data, int width, int height, int levels, boolean dxt5);
 

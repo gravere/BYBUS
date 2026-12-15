@@ -2,7 +2,7 @@
 #include "LimbusRuntimeSymbols.h"
 #include <cstddef>
 namespace limbus_mods {
-void configure(bool resources);
+void configure(bool resources, bool appearances);
 bool active();
 // Only while verifying the already-qualified original cache source on this thread.
 class StockCacheReadScope {

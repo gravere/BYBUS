@@ -22,7 +22,6 @@ internal object CruiseLaunch {
 
     fun syncIntent(context:Context):Intent {
         val id=CruiseService.beginSync(context)
-        CruiseSettings(context).preferences.edit().putBoolean("sync_pending",true).commit()
         return intent(context,id)
     }
     fun catalogIntent(context:Context)=intent(context,CruiseService.beginSync(context,true))

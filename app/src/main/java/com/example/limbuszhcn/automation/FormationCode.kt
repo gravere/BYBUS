@@ -32,8 +32,8 @@ internal object FormationCode {
         fun bits(value:Int,n:Int){require(value in 0 until (1 shl n));for(i in n-1 downTo 0){
             if(value and (1 shl i)!=0)raw[bit/8]=(raw[bit/8].toInt() or (1 shl (7-bit%8))).toByte();bit++}}
         formation.members.forEach {m->
-            require(m.identity==0 || m.identity/100==100+m.sinner)
-            require(m.egos.size==5 && m.egos.all{it==0 || it/100==200+m.sinner})
+            require(m.identity==0 || m.identity/100==100+m.sinner && m.identity%100>0)
+            require(m.egos.size==5 && m.egos.all{it==0 || it/100==200+m.sinner && it%100>0})
             bits(m.identity%100,7);bits(m.order,4);m.egos.forEach{bits(it%100,7)}
         }
         val out=ByteArrayOutputStream()
@@ -67,10 +67,13 @@ internal object FormationCode {
                 repeat(count) {value=(value shl 1) or ((raw[bit/8].toInt() ushr (7-bit%8)) and 1);bit++}
                 return value
             }
+            // 7-bit ordinals above 99 cannot be represented by the current
+            // two-digit ID suffix. Do not silently roll into the next sinner.
+            fun ordinal()=readBits(7).also{require(it<=99)}
             val members=(1..12).map {sinner->
-                val identity=readBits(7).let {if(it==0)0 else 10000+sinner*100+it}
+                val identity=ordinal().let {if(it==0)0 else 10000+sinner*100+it}
                 val order=readBits(4)
-                FormationMember(sinner,identity,order,List(5){readBits(7).let {if(it==0)0 else 20000+sinner*100+it}})
+                FormationMember(sinner,identity,order,List(5){ordinal().let {if(it==0)0 else 20000+sinner*100+it}})
             }
             FormationRead.Known(Formation("bitset-553",members))
         } catch (_:Exception) {

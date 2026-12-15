@@ -4,7 +4,7 @@ namespace hot_portrait {
 struct Rect {float x,y,w,h;};
 struct V2 {float x,y;};
 using Ref=limbus_managed::Ref;
-struct Item {Ref image,original,sprite,texture; bool rawImage,directSprite;Ref owner,overlay;bool retired;};
+struct Item {Ref image,original,sprite,texture; bool rawImage,directSprite;Ref owner,overlay;bool retired;size_t pixels;};
 std::vector<Item> owned;
 std::string generation;
 int64_t next=0;
@@ -23,7 +23,7 @@ std::string ask(const std::string &input,const char *kind) {
     if(!a||!b)return {};
     auto r=static_cast<jstring>(jni.env->CallStaticObjectMethod(nativeEngineClass,m,a,b));
     const std::string_view request(kind);
-    const int limit=request=="skin-fx-index"?131072:(request=="skin-fx-spec"||request=="skin-effect")?8192:1024;
+    const int limit=request=="portrait-targets"?65536:request=="skin-units"?8192:request=="skin-fx-index"?131072:(request=="skin-fx-spec"||request=="skin-effect")?8192:1024;
     if(!r||jni.env->ExceptionCheck()||jni.env->GetStringUTFLength(r)>limit)return {};
     auto v=jni.env->GetStringUTFChars(r,nullptr);
     if(!v)return {};
@@ -36,7 +36,7 @@ const char *image_type="UnityEngine.UI.Image";
 const char *sprite_type="UnityEngine.Sprite";
 const char *texture_type="UnityEngine.Texture2D";
 bool named(const std::string &s) {
-    if(s.size()<12||s.size()>40)return false;
+    if(s.size()<12||s.size()>42)return false;
     for(int i=0;i<5;++i)if(s[i]<'0'||s[i]>'9')return false;
     auto t=s.substr(5);
     return t=="_normal"||t=="_gacksung"||t=="_normal_info"||t=="_gacksung_info"||t=="_normal_profile"||t=="_gacksung_profile"||t=="_normal_profile_support_personality"||t=="_gacksung_profile_support_personality";
@@ -227,7 +227,11 @@ void draw(int64_t now) {
     }
     if(generation!=wanted&&!owned.empty())return;
     generation=wanted;
-    if(wanted.empty()||owned.size()>=8)return;
+    // Keep the previous worst-case pixel budget, not the previous eight-card limit.
+    constexpr size_t maxPixels=8u*2100000u, maxItems=32;
+    size_t resident=0;
+    for(const auto &item:owned)resident+=item.pixels;
+    if(wanted.empty()||owned.size()>=maxItems||resident>=maxPixels)return;
     bool diagnosed=false;
     auto images=objects(api.klass(image_type));
     int candidates=0, matched=0, hidden=0, geometry=0, occupied=0;
@@ -242,7 +246,7 @@ void draw(int64_t now) {
     auto texture_class=api.klass(texture_type);
     auto image_class=api.klass(image_type);
     auto raw_class=api.klass(raw_type);
-    for(int i=0,n=length(images),limit=n+length(rawImages);i<limit&&owned.size()<8;++i) {
+    for(int i=0,n=length(images),limit=n+length(rawImages);i<limit&&owned.size()<maxItems;++i) {
         const bool rawImage=i>=n;
         auto image=limbus_managed::retain(api.gc,element(rawImage?rawImages:images,rawImage?i-n:i));
         if(!image)continue;
@@ -309,12 +313,19 @@ void draw(int64_t now) {
              pivot.x>=0&&pivot.x<=rect.w&&pivot.y>=0&&pivot.y<=rect.h))){++geometry;if(targeted)put_stage("geometry");continue;}
         auto query=name+":"+std::to_string(w)+":"+std::to_string(h);
         if(lookups.size()<1000&&lookups.find(query)==std::string::npos)lookups+=" "+query;
+        const size_t pixels=size_t(w)*h;
+        if(pixels>maxPixels-resident)continue;
         std::string png;
+        bool raw=use_raw;
         if(targeted) {
             // Otherwise hashing this original from the guest recursively reads the
             // selected patch through BYBUS's own cosmetic overlay.
             limbus_mods::StockCacheReadScope original_source;
-            png=ask(query,use_raw?"portrait-raw":"portrait-reload");
+            png=ask(query,raw?(ctor&&(load||short_load)?"portrait-cached":"portrait-raw"):"portrait-reload");
+            if(raw&&png.empty()&&ctor&&(load||short_load)) {
+                raw=false;
+                png=ask(query,"portrait-reload");
+            }
         }
         if(targeted)put_stage(std::to_string(w)+"x"+std::to_string(h)+(png.empty()?"-reject":"-bound"));
         if(png.empty())continue;
@@ -328,9 +339,9 @@ void draw(int64_t now) {
         auto texture=limbus_managed::retain(api.gc,api.object_new(api.klass(texture_type)));
         int32_t rgba32=4;bool no_mips=false;
         void *size[]={&w,&h,&rgba32,&no_mips,&no_mips};
-        if(!texture||!api.perform(use_raw?(raw_ctor?raw_ctor:raw_ctor_linear):ctor,texture->get(),size))continue;
+        if(!texture||!api.perform(raw?(raw_ctor?raw_ctor:raw_ctor_linear):ctor,texture->get(),size))continue;
         bool mark=true,decoded=false;
-        if(use_raw) {
+        if(raw) {
             void *upload_args[]={bytes->get()},*apply_args[]={&no_mips,&mark};
             int32_t count=0;bool accepted=false;
             if(api.value(array_length,bytes->get(),count)&&count==w*h*4) {
@@ -348,7 +359,8 @@ void draw(int64_t now) {
             if(!api.perform(raw_set,image->get(),args)||api.call(raw_get,image->get())!=texture->get()){
                 dispose(texture);continue;
             }
-            owned.push_back({image,original,{},texture,true,false});
+            owned.push_back({image,original,{},texture,true,false,{},{},false,pixels});
+            resident+=pixels;
             __android_log_print(ANDROID_LOG_INFO,"BybusMods","portrait RawImage reloaded name=%s",name.c_str());
             continue;
         }
@@ -368,7 +380,8 @@ void draw(int64_t now) {
         if(!selected_set||!api.perform(selected_set,image->get(),sprite_arg)||api.call(selected_get,image->get())!=replacement->get()){
             dispose(replacement);dispose(texture);continue;
         }
-        owned.push_back({image,original,replacement,texture,false,source_mode});
+        owned.push_back({image,original,replacement,texture,false,source_mode,{},{},false,pixels});
+        resident+=pixels;
         if((result||!inBattle)&&(name.size()==14||name.size()==12))syncIllustration(owned.back(),false);
         __android_log_print(ANDROID_LOG_INFO,"BybusMods","portrait reloaded name=%s mode=%s",name.c_str(),source_mode?"source":"override");
     }

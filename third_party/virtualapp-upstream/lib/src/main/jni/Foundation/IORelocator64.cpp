@@ -6,9 +6,7 @@
 #include "ExecSyscallEntry.h"
 #include "LimbusDirectSyscall.h"
 #include "IoErrno.h"
-#if defined(BYBUS_LOCAL_CACHE_OVERLAY) || defined(BYBUS_LOCAL_BATTLE_BUNDLE_TRACE)
 #include "LimbusModRuntime.h"
-#endif
 #if defined(BYBUS_LOCAL_BUNDLE_TRACE)
 #include "LimbusBundleReadTrace.h"
 #endif
@@ -2457,16 +2455,13 @@ HOOK_DEF(DIR *, opendir, const char *pathname) {
 }
 
 extern "C++" {
-#if defined(BYBUS_LOCAL_CACHE_OVERLAY) || defined(BYBUS_LOCAL_BATTLE_BUNDLE_TRACE)
 static inline bool limbus_overlay_open_succeeded(int fd) { return fd>=0; }
 static inline bool limbus_overlay_open_succeeded(long fd) { return fd>=0; }
 static inline bool limbus_overlay_open_succeeded(FILE *file) { return file!=nullptr; }
-#endif
 
 template<class Open>
 static auto limbus_read_only_overlay(const char *original, int flags, Open operation)
     -> decltype(operation(original)) {
-#if defined(BYBUS_LOCAL_CACHE_OVERLAY)
     char alternate[PATH_MAX];
     const char *path=limbus_mods::cacheReadPath(original,flags,alternate,sizeof(alternate));
     if(path!=original) {
@@ -2480,7 +2475,6 @@ static auto limbus_read_only_overlay(const char *original, int flags, Open opera
             return result;
         }
     }
-#endif
 #if defined(BYBUS_LOCAL_BATTLE_BUNDLE_TRACE)
     auto result=operation(original);
     if(limbus_overlay_open_succeeded(result)) {

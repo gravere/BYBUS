@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.unit.dp
@@ -26,7 +27,9 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         saved.scripted -> saved.guardLabel()
         value.fixedGuard -> if(saved.enabled)"固定防御优先" else "仅固定防御"
         !saved.enabled -> "未启用"
-        else -> "智能选招 · ${saved.rules.count{it.enabled}} 条规则"
+        else -> saved.rules.count { it.enabled && it.family == SmartFamily.Personal }.let {
+            if (it > 0) "智能选招 · $it 条自定义规则" else "智能选招 · ${saved.rules.count { r -> r.enabled }} 条规则"
+        }
     }
     Surface(onClick={show=true},enabled=editable,modifier=Modifier.fillMaxWidth(),
         shape=MaterialTheme.shapes.large,color=C.AccentSoft,contentColor=C.OnAccentSoft) {
@@ -47,10 +50,23 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     }
     var draft by remember{mutableStateOf(saved)}
     var battle by remember{mutableStateOf(value)}
-    var expand by remember{mutableStateOf(value.fixedGuard)}
+    var showPlan by remember { mutableStateOf(saved.guardTurns != 0) }
+    var showFixed by remember { mutableStateOf(value.fixedGuard) }
+    var showAll by remember { mutableStateOf(false) }
+    val actors = remember(members) { SmartRuleGuide.actors(members) }
+    var templates by remember { mutableStateOf(saved.rules.none { it.family == SmartFamily.Personal }) }
+    val scope = rememberCoroutineScope()
     var index by remember{mutableIntStateOf(-1)}
     var editing by remember{mutableStateOf<SmartRule?>(null)}
     val list=rememberLazyListState()
+    fun editRule(i: Int, r: SmartRule) { index = i; editing = r }
+    fun saveRule(i: Int, r: SmartRule) {
+        draft = if (i < 0) SmartRuleGuide.prioritize(draft, r)
+            else draft.copy(rules = draft.rules.toMutableList().apply { set(i, r) })
+        templates = false
+        editing = null
+        if (i < 0) scope.launch { list.scrollToItem(0) }
+    }
     fun back(){if(editing!=null)editing=null else show=false}
     CruiseFullScreenDialog(::back) {
         Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
@@ -59,70 +75,96 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                     val edit=editing
                     Box(Modifier.padding(horizontal=20.dp)){
                         CruiseHeader(if(edit==null)"战斗领航" else "选招规则",::back) {
-                            CruiseAction(if(edit!=null)"保存规则" else "完成",CruiseIcon.Check,primary=true) {
+                            CruiseAction(if(edit!=null)"保存" else "完成",CruiseIcon.Check,primary=true,
+                                enabled=edit == null || !SmartRuleGuide.contradictory(edit)) {
                                 if(edit!=null) {
-                                    val rules=draft.rules.toMutableList()
-                                    if(index<0)rules.add(0,edit) else rules[index]=edit
-                                    draft=draft.copy(rules=rules)
-                                    editing=null
+                                    saveRule(index,edit)
                                 } else {onChange(battle.copy(smart=draft));show=false}
                             }
                         }
                     }
-                    if(edit!=null)SmartRuleForm(edit,members,battle.fixedGuard,book){editing=it}
-                    else LazyColumn(state=list,contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-                        item{CruisePanel {
-                            ToggleOption("自动选招并开战",draft.enabled,true){draft=draft.copy(enabled=it)}
-                            if(teamEditor)Text("开启后，这支队伍的领航设置优先于巡航任务。",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
-                            GuardSchedule(draft,members){draft=it}
-                            ToggleOption("长按加速 E.G.O 动画",battle.accelerateEgo,true){battle=battle.copy(accelerateEgo=it)}
-                            SmartRuleExchange(draft) { draft = it }
-                        }}
-                        if(!draft.scripted)item{CruisePanel {
-                            Row(Modifier.fillMaxWidth().clickable{expand=!expand},verticalAlignment=Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("固定防御",style=MaterialTheme.typography.titleSmall)
-                                    val mode=buildList {
-                                        if(battle.firstRoundDefense)add("首回合")
-                                        if(battle.soloDefenseTurns>0)add("单通 "+battle.soloDefenseTurns+" 回合")
-                                    }
-                                    Text(if(mode.isEmpty())"未指定" else mode.joinToString(" · "),color=C.Accent,style=MaterialTheme.typography.bodyMedium)
+                    if (edit != null) {
+                        SmartRuleEditor(edit, members, battle, book) { editing = it }
+                    } else LazyColumn(state = list, contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val personal = draft.rules.count { it.family == SmartFamily.Personal }
+                        val canAdd = draft.rules.size < 64
+                        item("overview") { CruisePanel {
+                            SmartOverview(draft, teamEditor) { draft = draft.copy(enabled = it) }
+                            if (draft.guardTurns != 0 || battle.fixedGuard) {
+                                SmartOverrideNotice(draft, battle) {
+                                    draft = SmartRuleGuide.automatic(draft)
+                                    battle = battle.copy(firstRoundDefense = false, soloDefenseTurns = 0, requireEvade = false)
+                                    showPlan = false
+                                    showFixed = false
                                 }
-                                TextButton({expand=!expand}){Text(if(expand)"收起" else "设置")}
                             }
-                            if(expand){
-                                Text("指定回合全员防御，跳过 E.G.O 和领航选招。关闭领航后固定防御仍然有效。",color=C.Muted)
-                                CruiseDefenseOptions(battle,true){battle=it}
-                            }
-                        }}
-                        if(draft.guardTurns==0){
-                        item{Row(verticalAlignment=Alignment.CenterVertically){
-                            Text("规则顺序",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
-                            TextButton({index=-1;editing=SmartRule()},enabled=draft.rules.size<64){Text("＋ 添加规则")}
-                        }}
-                        items(draft.rules.withIndex().toList()){(i,r)->CruisePanel {
-                            val preset=standardRules.firstOrNull{it.family==r.family}
-                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                                if(r.identity!=0)TeamPortrait(r.identity,Modifier.size(44.dp))
-                                Column(Modifier.weight(1f).clickable{index=i;editing=r}) {
-                                    val title=if(preset==null)(if(r.identity==0)"全队" else CruiseSinners.names[r.identity/100-101])+" · "+(if(r.specificSkill==0)r.move.title else
-                                        book.skills[r.specificSkill]?.label?.takeIf{it.isNotBlank()}?:"指定招式") else r.family.title
-                                    Text("${i+1}   $title",style=MaterialTheme.typography.titleSmall)
-                                    Text(if(preset!=null&&preset==r)r.family.tip else ruleSummary(r),
-                                        style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                        } }
+                        item("suggest") { CruisePanel {
+                            RuleDisclosure(CruiseIcon.Plans, "常用打法", if (templates) "" else "缺牌守备 · 技能优先",
+                                templates) { templates = !templates }
+                            if (templates) SmartTemplates(actors, draft, book, { r ->
+                                if (SmartRuleGuide.starter(draft)) draft = draft.copy(enabled = true)
+                                saveRule(-1, r)
+                            }, ::editRule)
+                        } }
+                        item("order") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (showAll) "全部规则" else "我的规则", Modifier.weight(1f),
+                                    style = MaterialTheme.typography.titleMedium)
+                                CruiseAction("新规则", CruiseIcon.Edit, enabled = canAdd, primary = true) {
+                                    editRule(-1, SmartRuleGuide.opener(actors.firstOrNull() ?: 0))
                                 }
-                                Switch(r.enabled,{on->draft=draft.copy(rules=draft.rules.toMutableList().apply{set(i,r.copy(enabled=on))})})
                             }
-                            FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                                fun move(to:Int){draft=draft.copy(rules=draft.rules.toMutableList().apply{add(to,removeAt(i))})}
-                                TextButton({move(i-1)},enabled=i>0){Text("上移")}
-                                TextButton({move(i+1)},enabled=i<draft.rules.lastIndex){Text("下移")}
-                                if(preset==null)TextButton({draft=draft.copy(rules=draft.rules.filterIndexed{j,_->j!=i})}){Text("删除")}
-                                else if(preset!=r)TextButton({draft=draft.copy(rules=draft.rules.toMutableList().apply{set(i,preset)})}){Text("还原")}
-                                TextButton({index=i;editing=r}){Text("微调")}
-                            }
-                        }}
+                            Text(when {
+                                !canAdd -> "已到 64 条上限。可修改现有规则，或删除一条自定义规则。"
+                                personal == 0 && !showAll -> "目前使用内置策略。套用常用打法，或点「新规则」自己搭配。"
+                                else -> "按编号优先执行第一条可用规则。"
+                            }, style = MaterialTheme.typography.bodyMedium, color = C.Muted)
+                        } }
+                        if (showAll) item("fold") {
+                            TextButton({ showAll = false }) { Text("只看自定义规则") }
                         }
+                        draft.rules.forEachIndexed { i, r ->
+                            if (showAll || r.family == SmartFamily.Personal) item("rule-$i") {
+                                SmartRuleCard(i, r, draft, book, actors, battle, ::editRule) {
+                                    draft = draft.copy(rules = it)
+                                }
+                            }
+                        }
+                        if (!showAll) item("defaults") { CruisePanel {
+                            val builtin = draft.rules.filter { it.family != SmartFamily.Personal }
+                            RuleDisclosure(CruiseIcon.Library, "内置策略与排序",
+                                "启用 ${builtin.count { it.enabled }} / ${builtin.size} · 全部顺序", false) {
+                                showAll = true
+                                scope.launch { list.scrollToItem(2) }
+                            }
+                        } }
+                        item("defense") { CruisePanel {
+                            RuleDisclosure(CruiseIcon.Compass, "守备计划",
+                                if (draft.guardTurns != 0) draft.guardLabel() else "按回合、楼层或持有饰品切换",
+                                showPlan) { showPlan = !showPlan }
+                            if (showPlan) GuardSchedule(draft, members) { draft = it }
+                            if (draft.guardTurns == 0) {
+                                HorizontalDivider(color = C.Line)
+                                RuleDisclosure(CruiseIcon.Crew, "固定防御",
+                                    if (battle.fixedGuard) "已设置 · 优先于选招" else "首回合或单通开局全员防御",
+                                    showFixed) { showFixed = !showFixed }
+                                if (showFixed) {
+                                    Text("固定防御时跳过 E.G.O 和领航选招。关闭领航后仍生效。", color = C.Muted)
+                                    CruiseDefenseOptions(battle, true) { battle = it }
+                                }
+                            }
+                            HorizontalDivider(color = C.Line)
+                            ToggleOption("长按加速 E.G.O 动画", battle.accelerateEgo, true) { battle = battle.copy(accelerateEgo = it) }
+                        } }
+                        item("exchange") { SmartRuleExchange(draft) {
+                            draft = it
+                            showPlan = it.guardTurns != 0
+                            showAll = false
+                            templates = it.rules.none { r -> r.family == SmartFamily.Personal }
+                            scope.launch { list.scrollToItem(0) }
+                        } }
                     }
                 }
             }
@@ -135,7 +177,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     val modes=listOf(0,1,-1)
     CruiseSegments(listOf("智能选招","回合守备","全程守备"),modes.indexOf(p.guardTurns.coerceAtMost(1))) { index ->
         val mode=modes[index]
-        change(p.copy(enabled=true,guardTurns=if(mode==1)p.guardTurns.takeIf{it>0}?:2 else mode,
+        change(p.copy(enabled=p.enabled || mode!=0,guardTurns=if(mode==1)p.guardTurns.takeIf{it>0}?:2 else mode,
             guardIdentity=if(mode==0)0 else p.guardIdentity,guardFirstTurn=if(mode==1)p.guardFirstTurn else 1,
             guardFloor=if(mode==0)0 else p.guardFloor,guardLastFloor=if(mode==0)0 else p.guardLastFloor,
             guardGift=if(mode==0)0 else p.guardGift))
@@ -192,8 +234,9 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         color=C.Muted,style=MaterialTheme.typography.bodyMedium)
 }
 
-private fun ruleSummary(r:SmartRule)=buildList {
+internal fun ruleSummary(r:SmartRule)=buildList {
     if(r.family!=SmartFamily.Personal)add("已微调")
+    if(r.missing>0)add(SmartRuleGuide.condition(r))
     if(r.soloUnstable)add("单人可不稳定超频")
     if(r.specificSkill!=0)add("手牌出现时使用 · "+r.specificSkill)
     if(r.venue!=SmartVenue.Any)add(r.venue.title)
@@ -212,8 +255,9 @@ private fun ruleSummary(r:SmartRule)=buildList {
     if(r.target!=SmartTarget.Game||isEmpty())add(r.target.title)
 }.joinToString("  ·  ")
 
-@Composable private fun SmartRuleForm(r:SmartRule,members:List<FormationMember>,fixedGuard:Boolean,book:SmartSkillBook.Book,update:(SmartRule)->Unit) {
+@Composable internal fun SmartRuleForm(r:SmartRule,members:List<FormationMember>,fixedGuard:Boolean,book:SmartSkillBook.Book,header:(@Composable () -> Unit)?,update:(SmartRule)->Unit) {
     LazyColumn(contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+        if (header != null) item { header() }
         val rabbit=r.family==SmartFamily.Rabbit
         val joint=r.family==SmartFamily.Allies
         if(r.family!=SmartFamily.Personal)item{CruisePanel {
@@ -268,17 +312,7 @@ private fun ruleSummary(r:SmartRule)=buildList {
             }
         }}
         if(!rabbit)item{CruisePanel {
-            Text("适用人格",style=MaterialTheme.typography.titleSmall)
-            LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
-                item{FilterChip(r.identity==0,{update(r.copy(identity=0,specificSkill=0))},{Text("全队")})}
-                items((members.map{it.identity}+r.identity).filter{it>0}.distinct()){id->
-                    Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.clickable{update(r.copy(identity=id,specificSkill=if(id==r.identity)r.specificSkill else 0))}) {
-                        TeamPortrait(id,Modifier.size(64.dp))
-                        Text((if(r.identity==id)"✓ " else "")+CruiseSinners.names[id/100-101],
-                            color=if(r.identity==id)C.Accent else C.Ink)
-                    }
-                }
-            }
+            RuleActor(r, SmartRuleGuide.actors(members), book, update)
             if(r.family==SmartFamily.Personal&&r.identity!=0) {
                 val ids=(book.skills.keys.filter{it/100==r.identity&&it%100>0}+r.specificSkill)
                     .filter{it>0}.distinct().sorted()
@@ -352,7 +386,7 @@ private fun ruleSummary(r:SmartRule)=buildList {
                 Text("每 ${r.every} 回合执行一次")
                 Slider(r.every.toFloat(),{update(r.copy(every=it.roundToInt()))},valueRange=1f..99f,steps=97)
             }
-            if(!rabbit)ChoiceChips("手牌中缺少",listOf("不限","一技能","二技能","三技能"),r.missing){update(r.copy(missing=it))}
+            if(!rabbit) MissingSkillOptions(r,update)
         }}
         if(!rabbit)item{CruisePanel {
             val required=r.move==SmartMove.Affinity

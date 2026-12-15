@@ -33,10 +33,18 @@ internal object CruiseDiagnostics {
         if(count !in 1..40)return out
         var malformed=0;var invalidSlot=0;var emptySlot=0;var missingCode=0
         var unrecognizedCode=0;var inactiveRoster=0;var eligible=0;var duplicateEligible=0
+        var confirmed=0;var filled=0;var conflicts=0
+        val checked=rows?.let{org.json.JSONArray(it.toString())}
+        EquippedRoster.check(checked)
         val slots=HashSet<Int>()
         for(i in 0 until count) {
-            val row=rows?.optJSONObject(i)
+            val row=checked?.optJSONObject(i)
             if(row==null){malformed++;continue}
+            when(row.optString("rosterCheck")) {
+                "confirmed"->confirmed++
+                "filled"->filled++
+                "conflict"->conflicts++
+            }
             val slot=row.optInt("id",-1)
             if(slot !in 0..39){invalidSlot++;continue}
             if(row.optBoolean("empty")&&!row.optBoolean("current")){emptySlot++;continue}
@@ -44,11 +52,12 @@ internal object CruiseDiagnostics {
             if(code.isBlank()){missingCode++;continue}
             val formation=(FormationCode.read(code) as? FormationRead.Known)?.formation
             if(formation==null){unrecognizedCode++;continue}
-            if(!formation.usable || row.optBoolean("empty")&&formation.active.isEmpty()){inactiveRoster++;continue}
+            if(!formation.usable){inactiveRoster++;continue}
             eligible++
             if(!slots.add(slot))duplicateEligible++
         }
-        return out.put("malformedRows",malformed).put("invalidSlots",invalidSlot).put("emptySlots",emptySlot)
+        return out.put("directConfirmed",confirmed).put("directFilled",filled).put("directConflict",conflicts)
+            .put("malformedRows",malformed).put("invalidSlots",invalidSlot).put("emptySlots",emptySlot)
             .put("missingCodes",missingCode).put("unrecognizedCodes",unrecognizedCode)
             .put("inactiveRosters",inactiveRoster).put("eligible",eligible).put("duplicateEligible",duplicateEligible)
     }
@@ -77,7 +86,7 @@ internal object CruiseDiagnostics {
             capture.put("battle",summary)
         }
         task?.optJSONObject("smartHand")?.let { hand ->
-            out.put("helm", select(hand,"at preparing verified skipped confirmed linkAt linkRetries","logged partial repaired")
+            out.put("helm", select(hand,"at preparing verified skipped confirmed linkAt linkRetries","logged partial repaired boardReady usedAlternate")
                 .put("planned",hand.optJSONArray("moves")?.length()?:0))
         }
         task?.optJSONObject("themeSelection")?.let {
@@ -241,7 +250,10 @@ internal object CruiseDiagnostics {
         out.put("localization",select(rows.singleOrNull{it.optString("type")=="Cruise.Localization"},
             "_loginUIList _errorCodeMsgList _uiList _gachaTitle _gachaNotice","remoteReady"))
         val formations=frame?.optJSONArray("formations")
-        out.put("formationCatalogue",formationCatalogue(formations))
+        out.put("formationCatalogue",formationCatalogue(formations).also { catalogue ->
+            val sampled=frame?.optLong("formationsAt")?:0
+            if(sampled>0)catalogue.put("sampleAgeMs",(System.currentTimeMillis()-sampled).coerceAtLeast(0))
+        })
         out.put("dialogs",org.json.JSONArray(rows.filter{it.optString("type") in setOf("NetworkingUI","MainUI.TextOkUIPopup",
             "MainUI.MinimalTextOkUIPopup","MainUI.AlarmUIPopup","GlobalPopupUI","MainUI.BattleResult.PlayerLevelUpUIPopup","MainUI.BattlePassLevelExpPopup")}
             .take(8).map{select(it,"instance confirm cancel retry update","errorActive connecting reportActive autoQuit retryEnabled retryTimer quitVisible retryReachable updateReachable confirmReachable cancelReachable hasConfirmAction","type")}))

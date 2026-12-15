@@ -307,12 +307,14 @@ class CruiseService : Service() {
                                     null
                                 } else CruiseTeamTransfer.next(state,frame,now,profiles,library::reserve,library::bind,selectedProfileId)
                             } else if(state.optBoolean("syncOnly")) {
-                                if(CruiseTeamSync.update(state,frame.raw.optJSONArray("formations"),frame.pid,now) {
-                                    AutomationStore(File(filesDir,"automation")).syncGameTeams(it)
+                                if(CruiseTeamSync.update(state,CruiseTeamSync.freshRows(state,frame.raw),frame.pid,now) {
+                                    AutomationStore(File(filesDir,"automation")).syncGameTeams(it) { skipped ->
+                                        state.put("incompleteTeams",JSONArray(skipped))
+                                    }
                                 }) {
-                                    CruiseSettings(this).preferences.edit().remove("sync_pending").apply()
+                                    state.put("syncedSampleAt",frame.raw.optLong("formationsAt"))
                                 }
-                                if(state.optString("status")=="running")CruiseTeamSync.navigate(state,frame,now) else null
+                                if(state.optString("status")=="running"&&frame.raw.optJSONArray("formations")==null)CruiseTeamSync.navigate(state,frame,now) else null
                             } else if(CruisePlanRunner.hasPlan(state))CruisePlanRunner.next(state,frame,now)
                             else CruiseBattle.next(state, frame, now))?.let { send(state, frame, it.control, it.purpose,it.dragY,it.dragX,it.holdMs) }
                     }

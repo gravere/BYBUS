@@ -72,8 +72,8 @@ static void jni_nativeConfigureLimbusTranslationRuntime(JNIEnv *env, jclass claz
 static void jni_nativeConfigureLimbusAutomation(JNIEnv *, jclass, jboolean enabled) {
     limbus_automation::configure(enabled == JNI_TRUE);
 }
-static void jni_nativeConfigureLimbusMods(JNIEnv *, jclass, jboolean resources) {
-    limbus_mods::configure(resources == JNI_TRUE);
+static void jni_nativeConfigureLimbusMods(JNIEnv *, jclass, jboolean resources, jboolean appearances) {
+    limbus_mods::configure(resources == JNI_TRUE, appearances == JNI_TRUE);
 }
 static void jni_nativeRequestLimbusFrameLimit(JNIEnv *, jclass, jint limit) {
     limbus_automation::request_frame_limit(limit);
@@ -241,7 +241,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *_vm, void *) {
             {"nativeScanLimbusNativeSyscalls",         "(Ljava/lang/String;)V",                                       (void *) jni_nativeScanLimbusNativeSyscalls},
             {"nativeMaintainLimbusAppSealingPatches",  "()I",                                                        (void *) jni_nativeMaintainLimbusAppSealingPatches},
             {"nativeConfigureLimbusTranslationRuntime", "(Ljava/lang/String;Z)V",                                     (void *) jni_nativeConfigureLimbusTranslationRuntime},
-            {"nativeConfigureLimbusMods", "(Z)V", (void *) jni_nativeConfigureLimbusMods},
+            {"nativeConfigureLimbusMods", "(ZZ)V", (void *) jni_nativeConfigureLimbusMods},
             {"nativeRequestLimbusFrameLimit", "(I)V", (void *) jni_nativeRequestLimbusFrameLimit},
             {"unpackLimbusCrunch", "([BIIIZ)[B", (void *) jni_unpackLimbusCrunch},
             {"nativeConfigureLimbusAutomation", "(Z)V", (void *) jni_nativeConfigureLimbusAutomation},

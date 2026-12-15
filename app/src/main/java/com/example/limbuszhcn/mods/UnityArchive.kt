@@ -204,6 +204,9 @@ internal object UnityArchive {
             require(table.objects.size <= 100000)
             objects = table.objects.associateBy { it.pathId }
         }
+        val cabName get()=node.name
+        val singleCab get()=archive.nodes.size==1
+        fun prefix(o:ObjectInfo, limit:Int)=range(o.start,minOf(o.size,limit))
         fun sameStreams(other:Source):Boolean {
             val external=archive.nodes.filter { it!=node }
             val originals=other.archive.nodes.filter { it!=other.node }
@@ -360,6 +363,23 @@ internal object UnityArchive {
                 ObjectInfo(id, type, classes[type], (dataOffset + relative).toInt(), size)
             }
             tableEnd = r.pos; require(tableEnd <= metaEnd && objects.map { it.pathId }.distinct().size == objects.size)
+        }
+        /** Compare serialized object dependencies including GUIDs, not only their labels. */
+        fun externalTable():ByteArray {
+            require(version==22)
+            val r=Reader(input,little)
+            r.skip(tableEnd)
+            val scripts=r.count(4096)
+            repeat(scripts) {
+                // Asset bundles reference MonoScripts in shared dependencies; no embedded script.
+                require(r.int()==1)
+                r.align()
+                require(r.long()!=0L)
+            }
+            val start=r.pos
+            repeat(r.count(4096)){r.cstr();r.skip(20);r.cstr()}
+            require(r.pos<=metaEnd)
+            return input.copyOfRange(start,r.pos)
         }
         // Do not publish independent portrait overrides from an inseparable scene patch.
         // Existing texture and sprite substitutions retain their previous live behavior.

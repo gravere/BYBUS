@@ -18,6 +18,7 @@ std::string formation_name_parts(void *data) {
     out<<']';return out.str();
 }
 std::string formation_names="null";
+int64_t formations_sampled_at=0;
 // Read-only readiness evidence. TextDataManager inherits Singleton<TextDataSet>,
 // so its existing static value is a TextDataSet, not a TextDataManager instance.
 int localization_table_count(void *data,const char *field) {
@@ -68,11 +69,36 @@ void capture_formation_names(void *formatter) {
     }
     out<<"]}";formation_names=out.str();
 }
+// FormationDetailInfo is the same list passed to the game encoder. Bind by
+// sinner, not list order, rank or a BYBUS catalogue of released identities.
+std::string equipped_identities(void *units) {
+    int32_t slots[12]={};
+    for(int32_t i=0;i<12;++i) {
+        void *detail=formation_item(units,i,"FormationDetailInfo");
+        int32_t id=0;
+        if(!detail || (!int_field(detail,"personalityId",id) &&
+           !get_int(detail,"get_PersonalityId",id)))return {};
+        int32_t slot=id/100-101;
+        if(slot<0||slot>=12||id%100<=0||slots[slot])return {};
+        slots[slot]=id;
+    }
+    std::ostringstream ids;
+    ids<<'[';
+    for(int i=0;i<12;++i){if(i)ids<<',';ids<<slots[i];}
+    ids<<']';
+    return ids.str();
+}
 std::string capture_formations() {
     static int64_t checked=0;static std::string cached="null";
-    if(millis()-checked<2500)return cached;
-    checked=millis();cached="null";formation_names="null";
-    void *owner=initialized_user_data();if(!owner)return cached;
+    // A fresh frame can still contain a cached roster. Stamp the actual encode, not the frame.
+    static uintptr_t last_owner=0;
+    void *owner=initialized_user_data();
+    auto identity=reinterpret_cast<uintptr_t>(owner);
+    if(owner&&last_owner==identity&&checked&&millis()-checked<2500)return cached;
+    last_owner=identity;checked=millis();cached="null";formation_names="null";formations_sampled_at=0;
+    if(!owner)return cached;
+    const auto sampled=std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
     const bool textsReady=ready_formation_texts()!=nullptr;
     void *data=get_ref(owner,"get_Formations","UserFormationListData");int32_t current=-1;
     get_int(data,"GetCurrentFormationId",current);
@@ -97,6 +123,7 @@ std::string capture_formations() {
         if(!get_int(formation,"get_FormationId",id)||id<0||id>=40)continue;
         void *units=formation_list(formation,"GetFormationDetailInfos","FormationDetailInfo");
         int32_t members=0;if(!get_int(units,"get_Count",members)||members!=12)continue;
+        Root keep_units(units);if(!keep_units.valid())continue;
         void *args[]={units};void *code=api.call(encode,nullptr,args);Root root(code);
         if(!root.valid()||api.string_length(code)<1||api.string_length(code)>8192)continue;
         auto codeJson=managed_json(code,8192);
@@ -109,16 +136,29 @@ std::string capture_formations() {
             if(nameRoot.valid()&&api.string_length(text)<=160)out<<",\"name\":"<<managed_json(text,160);
         }
         // Compare the actual game-generated default; no identity IDs or slot contents guessed.
+        bool empty=false;
         if(defaults) {
             void *tags=formation_list(nameData,"get_KeywordsList","Server.FormationNameElement");
             void *defaultArgs[]={&id,tags};void *base=api.call(defaults,nullptr,defaultArgs);Root baseRoot(base);
             void *baseUnits=formation_list(base,"GetFormationDetailInfos","FormationDetailInfo");
             if(baseRoot.valid()&&baseUnits){void *baseArgs[]={baseUnits};void *baseCode=api.call(encode,nullptr,baseArgs);Root codeRoot(baseCode);
-                if(codeRoot.valid())out<<",\"defaultCode\":"<<managed_json(baseCode,8192)<<",\"empty\":"<<(parts=="[]"&&managed_json(baseCode,8192)==codeJson?"true":"false");}
+                if(codeRoot.valid()) {
+                    const auto stock=managed_json(baseCode,8192);
+                    empty=parts=="[]"&&stock==codeJson;
+                    out<<",\"defaultCode\":"<<stock<<",\"empty\":"<<(empty?"true":"false");
+                }
+            }
         } else if(parts!="null")out<<",\"empty\":false";
+        if(!empty || id==current) {
+            const auto ids=equipped_identities(units);
+            if(!ids.empty())out<<",\"equippedIds\":"<<ids;
+        }
         out<<'}';
     }
-    out<<']';cached=out.str();return cached;
+    out<<']';
+    // Never treat an in-progress login or partial Encode as a full sync.
+    if(emitted==count){formations_sampled_at=sampled;cached=out.str();}
+    return cached;
 }
 
 void *formation_team_scroll(void *panel) {

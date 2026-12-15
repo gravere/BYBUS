@@ -340,6 +340,32 @@ internal object PortableSkin {
         return matches.singleOrNull()
     }
 
+    // A different prefab is more than its sprite frames. Verify the actual
+    // animator bindings, including movement, before retaining a mobile graph.
+    internal fun redirectedUnit(base:Source,mod:Source):String {
+        val before=base.bindings()
+        val after=mod.bindings()
+        require(before.keys==after.keys)
+        val key=before.keys.single{before[it]!=after[it]}
+        val old=before.getValue(key)
+        val replacement=after.getValue(key)
+        require(old.id==replacement.id && old.root!=replacement.root)
+        // Compare controller clips, not the subset representable by a static
+        // sprite. Auxiliary states (e.g. Special vs S4) are controller-specific.
+        fun Source.actions(binding:Binding):Map<String,Long> {
+            val clips=links(controller(binding),"m_AnimationClips").distinct().map{objects.getValue(it)}
+            require(clips.all{it.classId==CLIP})
+            val byAction=clips.groupBy{name(it).substringAfterLast('_').lowercase(java.util.Locale.ROOT)}
+            return listOf("move","default","guard","damaged","s1","s2","s3").associateWith {
+                byAction.getValue(it).single().pathId
+            }
+        }
+        val actions=base.actions(old)
+        val changed=mod.actions(replacement)
+        require(actions["move"]!=changed["move"])
+        return old.id
+    }
+
     private data class Redirect(val id:String,val frames:Map<Long,Set<Long>>,val axes:Axes?)
     private fun redirect(base:Source,mod:Source):Redirect? {
         val before=base.bindings()

@@ -26,6 +26,100 @@ class SmartBattleTest {
             402 to "battle_defense_target",500 to "battle_start",501 to "battle_winrate")
             .map{(i,role)->CruiseControl(i,"Battle/$i",emptyList(),100.0,200.0,role=role)},
         "battle",JSONObject().put("battle",b))
+    @Test fun openerUsesWholeLiveHandOfOnlyTheChosenIdentity() {
+        val rule = SmartRuleGuide.opener(10315)
+        val p = SmartRuleGuide.prioritize(auto, rule)
+        fun guards(b: JSONObject, policy: SmartPolicy = p) =
+            SmartPlanner.plan(b, policy).filter { it.guard && it.source == "规则 1" }.map { it.action }
+        for (focused in listOf(false, true)) {
+            val second = row(10315, 2, 1)
+            val other = row(10314, 3)
+            val b = board(row(10315), second, other).put("focused", focused)
+            assertEquals(listOf(1, 2), guards(b))
+            assertTrue(guards(b.put("round", 2)).isEmpty())
+            b.put("round", 1)
+            val pair = second.getJSONArray("hand")
+            val last = pair.getJSONObject(1)
+            last.put("tier", 3).put("skill", 1031503)
+            assertTrue(guards(b).isEmpty())
+            assertEquals(listOf(1), guards(b, SmartPolicy(true, listOf(rule.copy(wholeHand = false)))))
+            last.put("tier", 0)
+            assertTrue(guards(b).isEmpty())
+            last.put("tier", 2).put("id", 21)
+            assertTrue(guards(b).isEmpty())
+            pair.remove(1)
+            assertTrue(guards(b).isEmpty())
+            assertTrue(guards(board(row(10314))).isEmpty())
+            assertTrue(guards(board(row(10315)).put("turnKnown",false)).isEmpty())
+            assertTrue(guards(board(row(10315)).put("slotCount",2)).isEmpty())
+        }
+    }
+
+    @Test fun priorityTemplateDrivesStandaloneAndCruiseThroughSameGuardPath() {
+        val p = SmartRuleGuide.prioritize(auto, SmartRuleGuide.opener(10315))
+        for (focused in listOf(false, true)) for (standalone in listOf(true, false)) {
+            val r = row(10315).put("targetAction", 52)
+            val b = board(r).put("focused", focused).put("endEnabled",true)
+            val s = state(p).put("status", "running")
+            val next = if (standalone) {
+                s.put("smartOnly", true)
+                CruiseBattle.next(s, frame(b), 1000)
+            } else {
+                val plan = AutomationPlan(listOf(AutomationStep(AutomationJob.Mirror, 1)), AutomationBudget(),
+                    battleOptions = CruiseBattleOptions(smart = p))
+                s.put("plan", plan.json())
+                CruisePlanRunner.next(s, frame(b), 1000)
+            }
+            assertEquals("focused=$focused standalone=$standalone", 101, next?.control?.id)
+            r.put("equipped", true)
+            assertEquals(201, SmartBattle.next(s, frame(b, 6), 1400).action?.control?.id)
+        }
+    }
+
+    @Test fun starterAndAdvancedRulesRoundTripWithoutErasingGuardsOrTuning() {
+        val rule = SmartRuleGuide.opener(10315)
+        val advanced = rule.copy(identity=11298, every=2, maxSanity=15, slot=2, target=SmartTarget.Weak,
+            venue=SmartVenue.Mirror, effect="Shield", minCount=2, lineup=listOf(10315), atLeast=1)
+        val tuned = standardRules.first { it.family == SmartFamily.Reload }.copy(wholeHand = true)
+        val old = rule.copy(wholeHand=false)
+        assertFalse(old.json().has("wholeHand"))
+        assertEquals(old, SmartRule.parse(old.json()))
+        val before = SmartPolicy(false, listOf(advanced, tuned, rule.copy(enabled=false), old),
+            guardTurns=3, guardFirstTurn=2, guardGift=41, guardIdentity=11298)
+        val after = SmartRuleGuide.prioritize(before, rule)
+        assertTrue(SmartRuleGuide.starter(SmartPolicy()))
+        assertFalse(SmartRuleGuide.starter(before))
+        assertFalse(after.enabled)
+        assertEquals(listOf(rule, advanced, tuned, old), after.rules)
+        assertEquals(after, SmartRuleGuide.prioritize(after, rule))
+        assertEquals(after, SmartPolicy.parse(after.json()))
+        assertEquals(after, SmartRuleShare.preview(SmartRuleShare.export(after), before))
+        assertEquals(after.rules, SmartRuleGuide.automatic(after).rules)
+        assertEquals(0, SmartRuleGuide.automatic(after).guardGift)
+        assertTrue(SmartRuleGuide.simple(rule))
+        assertFalse(SmartRuleGuide.simple(advanced))
+        assertEquals("首回合没抽到三技能就守备", SmartRuleGuide.sentence(rule, SmartSkillBook.current))
+        assertTrue(SmartRuleGuide.contradictory(rule.copy(move=SmartMove.Third)))
+        assertFalse(SmartRuleGuide.contradictory(rule))
+        val full = SmartPolicy(true, List(64){old})
+        assertEquals(full, SmartRuleGuide.prioritize(full, rule))
+    }
+
+    @Test fun noTeamIdListNeededForNewPersonalitiesAndOneSlotCannotStealAnotherActorsCard() {
+        val ids = SmartRuleGuide.actors(listOf(FormationMember(2,10298,0,emptyList()), FormationMember(3,10315,1,emptyList())))
+        assertEquals(listOf(10315,10298), ids)
+        val book = SmartSkillBook.decode(listOf("Personalities.json")) {
+            JSONObject().put("dataList", JSONArray().put(JSONObject()
+                .put("name", "浮士德").put("title", "新司书").put("id", 10298)))
+        }
+        assertTrue(SmartRuleGuide.scope(10298, book).contains("新司书"))
+        val actor = row(10298)
+        val mate = row(10315,2)
+        mate.getJSONArray("hand").getJSONObject(0).put("tier",3)
+        val p = SmartPolicy(true,listOf(SmartRuleGuide.opener(0)))
+        assertEquals(10298, SmartPlanner.plan(board(actor,mate),p).single().identity)
+    }
+
     @Test fun spiderEvadeStartsAtZeroOnlyWithADeployedSpiderAlly() {
         val ryoshu=row(10415)
         val ally=row(10716,2)
@@ -632,5 +726,71 @@ class SmartBattleTest {
         val live=fresh.copy(controls=fresh.controls+CruiseControl(301,"Battle/new",emptyList(),30.0,25.0,role="battle_defense_skill"))
         assertEquals(301,SmartBattle.next(s,live,2200).action?.control?.id)
         assertFalse(SmartBattle.rejected(s,req,receipt.put("attempted",true)))
+    }
+    @Test fun completedHandOnResumeCanStartWithoutOptionalRowsButNotWithoutGuardProof() {
+        val slots=(1..6).map{row(10001+it*100,it)}
+        val battle=board(*slots.toTypedArray()).put("round",2).put("focused",false).put("endEnabled",true)
+        val s=state()
+        val hand=JSONObject().put("scope","12/54/2").put("moves",JSONArray((1..6).map{JSONObject()}))
+            .put("at",6).put("linkAt",2).put("linkRetries",2).put("generation",1245).put("prepared",true)
+        s.put("smartHand",hand).put("smartInput",JSONObject().put("stage","card"))
+        battle.put("defenseComplete",false).put("defenseSlots",JSONArray())
+        assertNull(SmartBattle.next(s,frame(battle,1245),1000).action)
+        assertTrue(hand.has("waitingSince"))
+        battle.put("selectedAll",false)
+        assertTrue(SmartBattle.next(s,frame(battle,1255),1500).handled)
+        battle.put("selectedAll",true)
+        val required=state(auto.copy(guardTurns=-1)).put("smartHand",JSONObject(hand.toString()))
+        assertTrue(SmartBattle.next(required,frame(battle,1275),2000).handled)
+        assertEquals("start",CruiseBattle.next(s,frame(battle,1275),3000)?.purpose)
+        assertFalse(hand.has("waitingSince"))
+        assertFalse(s.has("smartInput"))
+        assertTrue(hand.getBoolean("boardReady"))
+    }
+
+    @Test fun ordinaryOcclusionCanUseOtherLiveAttackWithoutErasingGuardOrLooping() {
+        val s=state(auto.copy(rules=listOf(SmartRule(identity=10115,move=SmartMove.Second))))
+        val left=row(10115);val middle=row(10212,2);val right=row(10507,3)
+        val battle=board(left,middle,right).put("focused",false)
+        fun step(gen:Long):Int? {
+            val f=frame(battle,gen)
+            return SmartBattle.next(s,f.copy(controls=f.controls+(31..32).map {
+                CruiseControl(it,"Battle/$it",emptyList(),300.0,150.0,role="battle_smart_skill")
+            }),gen*650).action?.control?.id
+        }
+        assertEquals(12,step(1))
+        left.put("picked",12)
+        middle.put("selectedDefense",true).put("equipped",true)
+        right.put("picked",0);battle.put("selectedAll",false)
+        val req=JSONObject().put("purpose",SmartBattle.PURPOSE).put("id","one")
+        val receipt=JSONObject().put("id","one").put("attempted",false).put("delivered",false).put("reason","occluded")
+        assertEquals(31,step(2))
+        assertTrue(SmartBattle.rejected(s,req,receipt))
+        assertEquals(31,step(3))
+        assertTrue(SmartBattle.rejected(s,req,receipt))
+        assertEquals(32,step(4))
+        right.put("picked",32);battle.put("selectedAll",true)
+        assertNull(step(5))
+        assertTrue(middle.getBoolean("selectedDefense"))
+        assertTrue(s.getJSONObject("smartHand").getBoolean("usedAlternate"))
+    }
+
+    @Test fun guardDroppedByLaterEditIsReconnectedBeforeTheRemainingAttacks() {
+        val s=state(auto.copy(guardTurns=-1,guardIdentity=10115))
+        val left=row(10115);val right=row(10507,2)
+        val battle=board(left,right).put("focused",false)
+        fun step(gen:Long):Int? {
+            val f=frame(battle,gen)
+            return SmartBattle.next(s,f.copy(controls=f.controls+
+                CruiseControl(21,"Battle/right-card",emptyList(),300.0,150.0,role="battle_smart_skill")),gen*650).action?.control?.id
+        }
+        assertEquals(101,step(1))
+        left.put("equipped",true).put("selectedDefense",true)
+        assertNull(step(2))
+        left.put("selectedDefense",false).put("picked",0)
+        right.put("picked",0);battle.put("selectedAll",false)
+        assertEquals(201,step(3))
+        left.put("selectedDefense",true)
+        assertEquals(21,step(4))
     }
 }

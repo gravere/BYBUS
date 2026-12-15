@@ -316,9 +316,20 @@ class AutomationActivity : ComponentActivity() {
             withContext(Dispatchers.IO){runCatching{RetiredCruiseData.clear(filesDir)}}
             withContext(Dispatchers.IO){runCatching{CruiseInventory.syncLocal(this@AutomationActivity)}}
             runCatching {refresh()}.onFailure {error="保存的配置无法读取"}
-            if(!active && settings.preferences.getBoolean("sync_pending",false)) {
-                runCatching{syncSavedTeams()}.onSuccess{count->
-                    settings.preferences.edit().remove("sync_pending").apply();notice="已同步 $count 支游戏编队";refresh()
+            // Only the running service can complete a manual sync. A saved file may
+            // predate the user's edit even when the activity has just resumed.
+
+        }
+        LaunchedEffect(task?.optString("id"),task?.optString("status"),resumed) {
+            val completed=task?:return@LaunchedEffect
+            if(completed.optBoolean("syncOnly") && completed.optString("status")=="done" &&
+                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && teamEdits.current==null) {
+                val receipt=completed.optString("id")
+                if(receipt.isNotBlank() && receipt!=settings.preferences.getString("last_roster_receipt","")) {
+                    runCatching{refresh()}.onSuccess {
+                        notice=completed.optString("label")
+                        settings.preferences.edit().putString("last_roster_receipt",receipt).apply()
+                    }
                 }
             }
         }
@@ -418,6 +429,7 @@ class AutomationActivity : ComponentActivity() {
                                 } else selectProfile(profile)
                             } ,onDelete={pendingDelete=it},onImport={result->preview=result},onFile={picker.launch(arrayOf("*/*"))},onCode={weights=it;code="";codeError=null;codeDialog=true},
                             onExport={exportProfile=it},onEdit=::editTeam,onRemark={remarkProfile=it},onGameSync={scope.launch {
+                                    if(enabled && gameRunning==true){requestTeamRefresh=true;return@launch}
                                     busy=true
                                     runCatching{syncSavedTeams()}.onSuccess{count->notice="已载入 $count 支保存的编队";refresh()}
                                         .onFailure{if(enabled)requestTeamRefresh=true else error="还没有保存的编队，请启用巡航后读取"}
@@ -603,7 +615,7 @@ class AutomationActivity : ComponentActivity() {
             confirmButton={TextButton({scope.launch {
                 busy=true
                 runCatching {withContext(Dispatchers.IO){runtime.forgetTeams();store.clearTeams()}}.onSuccess {
-                    saveDraft(draft.copy(profile=null));settings.preferences.edit().remove("sync_pending").apply()
+                    saveDraft(draft.copy(profile=null))
                     clearTeams=false;refresh();notice="队伍已清空"
                 }.onFailure{error=it.message?:"无法清空队伍，请重试"}
                 busy=false

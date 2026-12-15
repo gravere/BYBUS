@@ -15,7 +15,7 @@ import java.util.UUID
 /** Packages are immutable. The switch list and the compiled activation are separate transactions. */
 internal class ModStore(val root: Path) {
     enum class Kind(val label: String) { TEXT("文本"), OBJECT("对象补丁"), BUNDLE("图片与资源"), BANK("音频资源"), WAVE("事件音效"), PLUGIN("代码插件"),
-        PORTRAIT("立绘"), FRAME("战斗帧"), SPINE("骨骼"), FX("特效"), VOICE("语音"), LOCALE("专属文本"), SHARED("共享词条"), STYLE("样式"), FONT("字体") }
+        PORTRAIT("立绘"), FRAME("战斗帧"), APPEARANCE("战斗外观"), SPINE("骨骼"), FX("特效"), VOICE("语音"), LOCALE("专属文本"), SHARED("共享词条"), STYLE("样式"), FONT("字体") }
     data class Asset(val kind: Kind, val target: String, val file: String, val sha256: String, val bytes: Long)
     data class Package(val id: String, val name: String, val assets: List<Asset>, val enabled: Boolean = false,
         val dependencies: List<String> = emptyList(), val note: String = "", val format: String = "", val shared: Boolean = false,
@@ -26,6 +26,7 @@ internal class ModStore(val root: Path) {
         val portraitHint by lazy {
             val names=assets.filter { it.kind==Kind.PORTRAIT }.map { it.target }
             when {
+                Kind.APPEARANCE in kinds -> "保留原包的战斗模型、移动与特效。需匹配游戏资源，重启游戏后生效。"
                 format == "Unity · 战斗动作" -> "已转换战斗动作，兼容的粒子参数会随对应特效生效。"
                 format == "Unity · 外观转换" -> "已转换立绘和战斗帧。桌面脚本和专用着色器不会加载。"
                 names.isEmpty() -> null
@@ -202,7 +203,11 @@ internal class ModStore(val root: Path) {
             } else if (community.isNotEmpty()) {
                 community.forEach { (path, target) -> add(Kind.TEXT, target, raw.resolve(path)) }
             } else if (legacyInstall.isNotEmpty()) {
-                val parts = legacyInstall.map { entry ->
+                val parts = legacyInstall.filter { entry ->
+                    val appearance=AndroidAppearance.detect(raw,entry)
+                    if(appearance!=null)add(Kind.APPEARANCE,appearance,raw.resolve(entry.path))
+                    appearance==null
+                }.map { entry ->
                     entry to runCatching { PortableSkin.read(raw,entry) }.getOrDefault(emptyList())
                 }
                 val mapped=parts.flatMap { it.second }
@@ -268,6 +273,7 @@ internal class ModStore(val root: Path) {
             require(name.length in 1..120 && name.none { it.isISOControl() })
             val id = sha256((assets.sortedWith(compareBy({it.kind.name}, {it.target})).joinToString("\n") { "${it.kind}|${it.target}|${it.sha256}" } + "\n" + deps.sorted().joinToString()).toByteArray())
             val format = when {
+                assets.any { it.kind==Kind.APPEARANCE } -> "Unity · 战斗外观"
                 assets.first().kind==Kind.FONT -> assets.first().target.substringAfterLast('.').uppercase()
                 legacyInstall.isNotEmpty() && assets.any { it.kind==Kind.PORTRAIT } -> "Unity · 外观转换"
                 legacyInstall.isNotEmpty() && assets.any { it.kind==Kind.FRAME } -> "Unity · 战斗动作"
@@ -387,6 +393,7 @@ internal class ModStore(val root: Path) {
                 }
                 Kind.OBJECT -> require(target.matches(Regex("(?:[a-fA-F0-9]{32}/-?\\d+\\.\\d+|[a-fA-F0-9]{32}/[a-fA-F0-9]{32}/-?\\d+)")))
                 Kind.FONT -> GameFonts.validate(target,path)
+                Kind.APPEARANCE -> { AndroidAppearance.parse(target); UnityArchive.checkFile(path) }
                 Kind.BUNDLE -> UnityArchive.checkFile(path)
                 Kind.BANK -> bankFormatIssue(path, target)?.let { throw IllegalArgumentException(it) }
                 Kind.WAVE -> require(AudioModImport.isPcm16Wave(path)) { "事件音频未能生成有效的 PCM16 WAV。" }

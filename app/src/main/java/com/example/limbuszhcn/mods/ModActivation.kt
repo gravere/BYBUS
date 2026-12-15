@@ -11,12 +11,19 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Paths
 import java.util.UUID
 
+// This bounds the on-disk index, not the number of simultaneously loaded textures.
+// Each record contributes at most two ASCII names of <= 42 bytes plus dimensions.
+private const val MAX_PORTRAIT_ROWS = 512
+private const val PORTRAIT_COMPILER = 9
+private const val RAW_PORTRAIT_BUDGET = 128L * 1024 * 1024
+
 /** Compiles a whole selection before publishing it. No writes to any game resource. */
 internal class ModActivation(
     private val store: ModStore,
     private val allowCompleteBundleQa: Boolean = com.example.limbuszhcn.BuildConfig.LOCAL_COMPLETE_BUNDLE_QA,
 ) {
-    class Blocked(val category: Category, message: String) : IllegalArgumentException(message)
+    class Blocked(val category: Category, message: String, val unavailable: Set<String> = emptySet()) :
+        IllegalArgumentException(message)
     enum class Category { MISSING_DEPENDENCY, MISSING_GAME_RESOURCE, UNVERIFIED_TARGET, ENGINE_MISMATCH, UNSUPPORTED_RUNTIME, MEMORY_BUDGET, INCOMPATIBLE_DATA }
 
     data class Conflict(val target: String, val packages: List<String>)
@@ -72,8 +79,20 @@ internal class ModActivation(
         }, workspace.importedVersionCode?.toString() ?: "unknown", candidate)
     }
 
-    private fun compile(resourceRoots: () -> Map<String, Path>, gameVersion: String, candidate: ModStore.Package?): Result = synchronized(lock) {
-        val selected = if (candidate == null) store.list().filter { it.enabled && it.font==null } else listOf(candidate)
+    private fun compile(resourceRoots: () -> Map<String, Path>, gameVersion: String,
+                        candidate: ModStore.Package?, exclude: Set<String> = emptySet()): Result = synchronized(lock) {
+        val activePackages = if (candidate == null) store.list().filter { it.enabled && it.font==null } else listOf(candidate)
+        val skipped = exclude.toMutableSet()
+        if (skipped.isNotEmpty()) {
+            // Recompute priority and remove dependent packages as a unit. Never change user switches.
+            do {
+                val changed = activePackages.filter { item -> item.dependencies.any { it in skipped } }
+                    .map { it.id }.let(skipped::addAll)
+            } while (changed)
+        }
+        val selected = activePackages.filterNot { it.id in skipped }
+        if (skipped.isNotEmpty() && selected.isEmpty())
+            throw Blocked(Category.MISSING_GAME_RESOURCE, "没有可独立启用的 Mod")
         require(selected.none { ModStore.Kind.FONT in it.kinds }) { "字体由游戏启动时单独载入" }
         val conflicts = if (candidate == null) conflicts(selected) else emptyList()
         if (selected.isEmpty()) {
@@ -119,13 +138,20 @@ internal class ModActivation(
         require(sidecarPackages.size <= 1 && sidecarPackages.all { BattleSidecarQaProfile.matches(it.second, gameVersion) }) {
             "隔离资源包只能用于限定版本的本地验收"
         }
+        val appearances=entries.filter{it.second.kind==ModStore.Kind.APPEARANCE}
+            .map{AndroidAppearance.parse(it.second.target).first()}
+        require(appearances.distinct().size==appearances.size){"同一人格只能同时启用一份完整战斗外观"}
         val skins = entries.filter { (_,asset,_) ->
             asset.kind in SkinPack.kinds || (asset.kind==ModStore.Kind.WAVE && AudioModImport.playable(asset.target))
         }.filter { it.second.kind!=ModStore.Kind.SHARED || it.first.shared }
+            // Older imports may still contain the flattened fallback for this unit.
+            // Keep portraits, voice and text, but never overlay two sets of battle art.
+            .filterNot { (_,asset,_) -> asset.target.substringBefore('/') in appearances &&
+                asset.kind in setOf(ModStore.Kind.STYLE,ModStore.Kind.FX,ModStore.Kind.FRAME,ModStore.Kind.SPINE) }
             .associateBy { bindingKey(it.second) }.values
         val regularEntries = entries.filterNot { BattleSidecarQaProfile.reserved(it.second) || it.second.kind in SkinPack.kinds }
         val needsBase = regularEntries.any { (_, asset, _) -> when (asset.kind) {
-            ModStore.Kind.OBJECT, ModStore.Kind.BUNDLE, ModStore.Kind.BANK -> true
+            ModStore.Kind.OBJECT, ModStore.Kind.BUNDLE, ModStore.Kind.BANK, ModStore.Kind.APPEARANCE -> true
             else -> false
         } }
         val rootPaths = if (needsBase) resourceRoots().values.map { it.toAbsolutePath().normalize() }.distinct() else emptyList()
@@ -140,7 +166,7 @@ internal class ModActivation(
             val saved=runCatching { ModStore.readObject(ready.resolve("generation.json")) }.getOrNull()
             val ids=saved?.optJSONArray("packages")?.let{a->(0 until a.length()).map{a.getString(it)}}
             val resources=saved?.optJSONArray("resources")
-            if (saved?.optInt("portraitCompiler")==8 && (skins.isEmpty() || saved.optInt("skinCompiler")==SkinBattleFrames.VERSION) && saved.optBoolean("detailHotQa") == com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD && saved.optString("gameVersion") == gameVersion && ids == selectedIds && (saved.optJSONArray("shared") ?: JSONArray()).toString()==sharedIds.toString() && resources != null &&
+            if (current.optInt("launchOmitted")==skipped.size && saved?.optInt("portraitCompiler")==PORTRAIT_COMPILER && (skins.isEmpty() || saved.optInt("skinCompiler")==SkinBattleFrames.VERSION) && saved.optBoolean("detailHotQa") == com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD && saved.optString("gameVersion") == gameVersion && ids == selectedIds && (saved.optJSONArray("shared") ?: JSONArray()).toString()==sharedIds.toString() && resources != null &&
                 saved.optJSONArray("sourceRoots")?.toString() == sourceRoots.toString() &&
                 saved.has("voiceSampleQa") == voices.isNotEmpty() &&
                 saved.has("battleSidecarQa") == sidecarPackages.isNotEmpty()) {
@@ -176,25 +202,42 @@ internal class ModActivation(
         fun resourceKey(asset: ModStore.Asset) =
             if (asset.kind == ModStore.Kind.OBJECT) objectBundle(asset.target) else asset.target
         val sourceFiles = linkedMapOf<String,Path>()
-        regularEntries.forEach { (_,a,_) -> when(a.kind) {
-            ModStore.Kind.OBJECT -> {
-                val key = resourceKey(a)
-                sourceFiles[key] = target(key.substringAfterLast('/'), key.substringBeforeLast('/', "").ifEmpty { null })
+        // Collect every absent/ambiguous cache target in one pass. Never attribute an
+        // arbitrary compilation error to a package or retry each package separately.
+        val missing = mutableSetOf<String>()
+        var targetFailure: Blocked? = null
+        for ((owner, a, _) in regularEntries) {
+            try {
+                when (a.kind) {
+                    ModStore.Kind.OBJECT -> {
+                        val key = resourceKey(a)
+                        sourceFiles[key] = target(key.substringAfterLast('/'), key.substringBeforeLast('/', "").ifEmpty { null })
+                    }
+                    ModStore.Kind.APPEARANCE -> {
+                        val (_, cache, version) = AndroidAppearance.parse(a.target)
+                        sourceFiles[a.target] = target(version, cache)
+                    }
+                    ModStore.Kind.BUNDLE -> sourceFiles[a.target] = target(
+                        a.target, COMPLETE_CACHE_NAME.takeIf { isCompleteTestAsset(a, gameVersion) })
+                    ModStore.Kind.BANK -> {
+                        val found = inventory.filter { it.fileName.toString() == a.target }
+                        if (found.size != 1) throw Blocked(Category.MISSING_GAME_RESOURCE, "未找到唯一的音频资源 ${a.target}")
+                        sourceFiles[a.target] = found.single()
+                    }
+                    else -> Unit
+                }
+            } catch (error: Blocked) {
+                if (targetFailure == null) targetFailure = error
+                missing += owner.id
             }
-            ModStore.Kind.BUNDLE -> sourceFiles[a.target] = target(
-                a.target, COMPLETE_CACHE_NAME.takeIf { isCompleteTestAsset(a, gameVersion) })
-            ModStore.Kind.BANK -> {
-                val found = inventory.filter { it.fileName.toString() == a.target }
-                if (found.size != 1) throw Blocked(Category.MISSING_GAME_RESOURCE, "未找到唯一的音频资源：${a.target}"); sourceFiles[a.target] = found.single()
-            }
-            else -> Unit
-        } }
+        }
+        targetFailure?.let { throw Blocked(it.category, it.message.orEmpty(), missing) }
         skins.filter { it.second.kind==ModStore.Kind.PORTRAIT }.forEach { (_,a,path)->sourceFiles["png:"+a.target]=path }
         val bindings = sourceFiles.mapValues { (_, path) -> SourceBinding.capture(path) }
         val sourceIdentity = JSONArray(bindings.entries.sortedBy { it.key }
             .map { (key, binding) -> binding.json().put("target", key) })
         val signature = ModStore.sha256(JSONObject().put("shared",sharedIds).put("skinCompiler",SkinBattleFrames.VERSION).put("gameVersion", gameVersion).put("packages", JSONArray(selectedIds))
-            .put("sourceRoots", sourceRoots).put("sources", sourceIdentity).put("portraitCompiler",8).put("detailHotQa",com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD).apply {
+            .put("sourceRoots", sourceRoots).put("sources", sourceIdentity).put("portraitCompiler",PORTRAIT_COMPILER).put("detailHotQa",com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD).apply {
                 if (completeQaActive) put("completeBundleQa", true)
                 if (voices.isNotEmpty()) put("voiceSampleQa", VoiceSampleQaProfile.SHA)
                 if (sidecarPackages.isNotEmpty()) put("battleSidecarQa", BattleSidecarQaProfile.SHA)
@@ -210,6 +253,24 @@ internal class ModActivation(
                 val groups = regularEntries.filter { it.second.kind != ModStore.Kind.TEXT && it.second.kind != ModStore.Kind.WAVE }.groupBy { bindings.getValue(resourceKey(it.second)) }
                 for ((binding, group) in groups) {
                     val original = binding.path
+                    if(group.any{it.second.kind==ModStore.Kind.APPEARANCE}) {
+                        val (owner,asset,path)=requireNotNull(group.singleOrNull()){"同一战斗外观存在多个资源修改，请只启用一份"}
+                        val (unit,cache,version,baseDigest)=AndroidAppearance.parse(asset.target)
+                        val suffix="/UnityCache/Shared/$cache/$version/__data"
+                        if(!original.toString().replace('\\','/').endsWith("/files$suffix") ||
+                            UnityArchive.entryContentDigest(original)!=baseDigest)
+                            throw Blocked(Category.UNVERIFIED_TARGET,"战斗外观与本机原版资源不一致，未替换", setOf(owner.id))
+                        val fileName="resource-${resources.length()}"
+                        val file=stage.resolve(fileName)
+                        Files.copy(path,file)
+                        require(ModStore.digest(file)==asset.sha256 &&
+                            AndroidAppearance.qualify(original,file,cache)==unit && binding.metadataStillMatches()){
+                            "战斗外观与本机角色不匹配"
+                        }
+                        resources.put(binding.json().put("kind","bundle").put("appearanceUnit",unit)
+                            .put("suffix",suffix).put("sceneRestart",true).put("file",fileName).put("sha256",asset.sha256))
+                        continue
+                    }
                     val seekableObjects = group.all { it.second.kind == ModStore.Kind.OBJECT }
                     val whole = group.singleOrNull()?.takeIf { isCompleteTestAsset(it.second, gameVersion) }
                     if (whole != null) {
@@ -303,17 +364,25 @@ internal class ModActivation(
                         .put("file", filename).put("sha256", ModStore.digest(destination)).put("sceneRestart", sceneRestart))
                 }
                 val skinIndex=JSONArray()
-                for((_,a,path) in skins) {
+                // Prewarm small cards first. Preserve skin priority already resolved above.
+                // PNG files remain usable after the raw cache fills.
+                for((_,a,path) in skins.sortedBy { if(it.second.kind==ModStore.Kind.PORTRAIT)it.second.bytes else 0L }) {
                     if(a.kind==ModStore.Kind.PORTRAIT) {
                         val (width,height)=SkinPixels.size(path,true)
-                        portraitBytes+=a.bytes+width*height*4L
-                        require(portraits.length()<32 && portraitBytes<=128L*1024*1024){"已到立绘内存上限，请先停用部分皮肤"}
+                        require(portraits.length()<MAX_PORTRAIT_ROWS){"立绘索引最多支持 $MAX_PORTRAIT_ROWS 张图片"}
                         val name="portrait-${portraits.length()}"
-                        Files.copy(path,stage.resolve("$name.png"))
-                        val raw=stage.resolve("$name.rgba")
-                        Files.write(raw,SkinPixels.rgba(path))
-                        portraits.put(bindings.getValue("png:"+a.target).json().put("wardrobe",true).put("name",a.target).put("width",width).put("height",height)
-                            .put("file","$name.png").put("sha256",a.sha256).put("raw","$name.rgba").put("rawSha",ModStore.digest(raw)))
+                        val png=stage.resolve("$name.png")
+                        try { Files.createLink(png,path) } catch (_:Exception) { Files.copy(path,png) }
+                        val row=bindings.getValue("png:"+a.target).json().put("wardrobe",true).put("name",a.target)
+                            .put("width",width).put("height",height).put("file","$name.png").put("sha256",a.sha256)
+                        val bytes=width*height*4L
+                        if(portraitBytes+bytes<=RAW_PORTRAIT_BUDGET) {
+                            val raw=stage.resolve("$name.rgba")
+                            Files.write(raw,SkinPixels.rgba(path))
+                            row.put("raw","$name.rgba").put("rawSha",ModStore.digest(raw))
+                            portraitBytes+=bytes
+                        }
+                        portraits.put(row)
                     } else {
                         val ext=when(a.kind) {
                             ModStore.Kind.VOICE,ModStore.Kind.WAVE->"wav"
@@ -348,7 +417,7 @@ internal class ModActivation(
                 // A resource changing while we compile never enters an active generation.
                 require(bindings.values.all(SourceBinding::stillMatches)) { "游戏资源正在更新，请更新完成后重试" }
                 ModStore.writeJson(stage.resolve("generation.json"), JSONObject().put("schema",1).put("gameVersion",gameVersion)
-                    .put("resources",resources).put("texts",texts).put("portraits",portraits).put("portraitCompiler",8).put("skinCompiler",SkinBattleFrames.VERSION)
+                    .put("resources",resources).put("texts",texts).put("portraits",portraits).put("portraitCompiler",PORTRAIT_COMPILER).put("skinCompiler",SkinBattleFrames.VERSION)
                     .put("detailHotQa",com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD).put("detailPortrait",detailPortrait)
                     .put("packages",JSONArray(selectedIds)).put("shared",sharedIds).put("skins",skinIndex).put("sourceRoots",sourceRoots).put("voiceSampleQa",voiceSample)
                     .put("battleSidecarQa", sidecar))
@@ -358,15 +427,31 @@ internal class ModActivation(
         // Opening validates every derived file before replacing the previous pointer.
         ModRuntime.openGeneration(final)
         if (candidate == null) ModStore.writeJson(store.root.resolve("active.json"),
-            ModLivePointer.stamp(JSONObject().put("schema",1).put("enabled",true).put("generation",signature)))
+            ModLivePointer.stamp(JSONObject().put("schema",1).put("enabled",true).put("generation",signature)
+                .apply { if (skipped.isNotEmpty()) put("launchOmitted", skipped.size) }))
         Result(selected.size,entries.size,conflicts,signature)
     }
     /** Cold launch only: bypass unavailable Mods without deselecting or deleting them. */
     fun prepareForLaunch(roots: Map<String, Path>, gameVersion: String): Boolean = synchronized(lock) {
         try {
-            prepare(roots, gameVersion)
+            val ready = try {
+                prepare(roots, gameVersion)
+            } catch (error: Blocked) {
+                if (error.unavailable.isEmpty()) throw error
+                // A single bounded cold-start retry. Manual toggles stay transactional.
+                compile({ roots }, gameVersion, null, exclude = error.unavailable)
+            }
+            val omitted = launchOmitted()
+            runCatching { com.example.limbuszhcn.PersistentDiagnosticLog.info("LimbusMods",
+                "stage=launch result=ready packages=${ready.packages} files=${ready.files} conflicts=${ready.conflicts.size} omitted=$omitted") }
             true
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            val reason=(error as? Blocked)?.category?.name ?: when(error) {
+                is java.io.IOException -> "io"
+                is IllegalArgumentException -> "validation"
+                else -> "compile"
+            }
+            runCatching { com.example.limbuszhcn.PersistentDiagnosticLog.info("LimbusMods","stage=launch result=skipped reason=$reason") }
             val active = store.root.resolve("active.json")
             val previous = runCatching { ModStore.readObject(active).optString("generation") }.getOrNull()
             val bypass = JSONObject().put("schema", 1).put("enabled", false).put("launchSkipped", true)
@@ -376,6 +461,10 @@ internal class ModActivation(
             false
         }
     }
+
+    fun launchOmitted(): Int = runCatching {
+        ModStore.readObject(store.root.resolve("active.json")).optInt("launchOmitted")
+    }.getOrDefault(0)
 
     fun launchSkipped(): Boolean = runCatching {
         ModStore.readObject(store.root.resolve("active.json")).optBoolean("launchSkipped")
@@ -423,6 +512,11 @@ internal class ModRuntime private constructor(private val directory: Path, priva
     private val sceneBundles = resources.filter {
         it.optString("kind") == "bundle" && it.optBoolean("sceneRestart") && !it.optBoolean("preparedWholeQa")
     }
+    private val appearancePaths=sceneBundles.filter{it.has("appearanceUnit")}
+        .map{it.getString("source").replace('\\','/')}.toSet()
+    internal val hasAppearances get()=appearancePaths.isNotEmpty()
+    internal fun appearanceRead(path:String):String? =
+        if(path in appearancePaths) resolveCacheRead(path,allowCompleteQa=false) else null
     internal val sceneBundleIdentity: Set<Triple<String,String,String>> = sceneBundles.map {
         Triple(it.getString("source"), it.getString("sourceHash"), it.getString("sha256"))
     }.toSet()
@@ -463,7 +557,7 @@ internal class ModRuntime private constructor(private val directory: Path, priva
             runCatching { android.util.Log.i("BybusMods","portrait request $name rejected: $detail") }
         return null
     }
-    @Synchronized fun portrait(name:String,width:Int,height:Int,raw:Boolean=false,allowSource: (String) -> Boolean = { true }):String? {
+    @Synchronized fun portrait(name:String,width:Int,height:Int,raw:Boolean=false,cachedOnly:Boolean=false,allowSource: (String) -> Boolean = { true }):String? {
         if(!ModPortraitImage.validName.matches(name))return null
         val named=portraitLookup[name].orEmpty().filter { allowSource(it.getString("source")) }
         if(named.isEmpty())return null
@@ -474,7 +568,20 @@ internal class ModRuntime private constructor(private val directory: Path, priva
             Files.getLastModifiedTime(source, NOFOLLOW_LINKS).toMillis()!=row.getLong("sourceModified"))return missingPortrait(name,"stock identity changed")
         val sourceHash=row.getString("sourceHash")
         val yes=verified.getOrPut("portrait:$source:$sourceHash"){ModStore.digest(source)==sourceHash}
-        return if(yes)row.optString(if(raw)"raw" else "file").takeIf{it.isNotEmpty()}?.let{directory.resolve(it).toString()} else missingPortrait(name,"stock hash mismatch")
+        if(!yes)return missingPortrait(name,"stock hash mismatch")
+        val png=directory.resolve(row.getString("file"))
+        if(!raw)return png.toString()
+        if(row.has("raw"))return directory.resolve(row.getString("raw")).toString()
+        if(cachedOnly || !row.optBoolean("wardrobe"))return null
+        // Some Unity builds strip LoadImage. Only the render thread uses this
+        // fallback, and it consumes each upload before requesting the next one.
+        val output=directory.resolve(".portrait-upload.rgba")
+        val temp=Files.createTempFile(directory,".portrait-upload-",".tmp")
+        try {
+            Files.write(temp,SkinPixels.rgba(png))
+            AtomicFiles.move(temp,output,replace=true)
+            return output.toString()
+        } finally { Files.deleteIfExists(temp) }
     }
     fun voiceSampleQa(): String? {
         if (!LocalModQaFlags.voice || manifest.optString("gameVersion") != "506") return null
@@ -505,6 +612,7 @@ internal class ModRuntime private constructor(private val directory: Path, priva
         val matches = resources.filter { !it.optBoolean("preparedWholeQa") &&
             it.getString("kind") == kind && path.endsWith(it.getString("suffix")) }
         val row = matches.singleOrNull() ?: return null
+        if(row.has("appearanceUnit"))return appearanceRead(path)
         val original = java.nio.file.Paths.get(row.getString("source"))
         if (!Files.isRegularFile(original) || Files.size(original) != row.getLong("sourceSize") || Files.getLastModifiedTime(original).toMillis() != row.getLong("sourceModified")) return null
         val key = row.getString("suffix")
@@ -562,12 +670,17 @@ internal class ModRuntime private constructor(private val directory: Path, priva
         }.getOrNull()
         fun openGeneration(directory: Path): ModRuntime {
             require(!Files.isSymbolicLink(directory)); val j = ModStore.readObject(directory.resolve("generation.json")); require(j.getInt("schema") == 1)
-            listOf("resources","texts","portraits","skins").forEach { kind -> val a = j.optJSONArray(kind) ?: if(kind=="portraits"||kind=="skins") return@forEach else error(kind); require(a.length() <= if(kind=="portraits")32 else ModStore.MAX_ENTRIES)
+            listOf("resources","texts","portraits","skins").forEach { kind -> val a = j.optJSONArray(kind) ?: if(kind=="portraits"||kind=="skins") return@forEach else error(kind); require(a.length() <= if(kind=="portraits")MAX_PORTRAIT_ROWS else ModStore.MAX_ENTRIES)
                 repeat(a.length()) { val row = a.getJSONObject(it); val file = directory.resolve(ModStore.safePath(row.getString("file")))
                     require(file.toRealPath().startsWith(directory.toRealPath()) && !Files.isSymbolicLink(file) && ModStore.digest(file) == row.getString("sha256")) { "Mod 激活文件校验失败" }
                     if(kind=="skins") {
                         if (row.has("sheet")) SkinIdle.verify(directory,row)
                         SkinBattleFrames.verify(directory,row)
+                    }
+                    if(kind=="portraits" && row.optBoolean("wardrobe")) {
+                        require(ModPortraitImage.validName.matches(row.getString("name")))
+                        val dims=SkinPixels.size(file,true)
+                        require(dims.first==row.getInt("width") && dims.second==row.getInt("height"))
                     }
                     if(kind=="portraits"&&row.has("raw")) {
                         val raw=directory.resolve(ModStore.safePath(row.getString("raw")))

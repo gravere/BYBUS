@@ -125,12 +125,12 @@ import androidx.compose.ui.text.style.TextAlign
     }
     val teams=remember(profiles){profiles.filter(CruiseTeamBinding::real)}
     // Resolve each formation once per library snapshot, not on every re-entry into the viewport.
-    val portraits=remember(teams) { teams.associate { p -> p.id to profileMembers(p).map { it.identity } } }
+    val portraits=remember(teams) { teams.associate { p -> p.id to profileRoster(p) } }
     if(tab=="我的队伍") LaunchedEffect(portraits) {
         val app=context.applicationContext
         withContext(Dispatchers.IO) {
             // Only warm local files. Never start a network request for an off-screen card.
-            for(id in portraits.values.flatten().distinct().take(96)) {
+            for(id in portraits.values.flatMap{it.activeIds}.distinct().take(96)) {
                 kotlinx.coroutines.yield()
                 if(TeamArtwork.thumbnail(id)==null)TeamArtwork.loadThumbnail(app,id,localOnly=true)
             }
@@ -159,7 +159,8 @@ import androidx.compose.ui.text.style.TextAlign
             "我的队伍"->{
                 val visible=visibleTeams
                 items(visible,key={it.id},contentType={"team"}) {profile->
-                    ProfileCard(profile,profile.id==selected,Modifier,portraits[profile.id].orEmpty(),
+                    ProfileCard(profile,profile.id==selected,Modifier,portraits[profile.id]?.activeIds.orEmpty(),
+                        reserves=portraits[profile.id]?.reserveIds.orEmpty(),
                         onSelect={if(editable)onSelect(profile)},onDelete={if(editable)onDelete(profile)},
                         onEdit={onEdit(profile)},onExport={onExport(profile)},editable=editable,onRemark={onRemark(profile)})
                 }

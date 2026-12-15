@@ -9,7 +9,8 @@ import androidx.compose.runtime.setValue
 import com.example.limbuszhcn.tracking.ParatranzRepository
 import com.example.limbuszhcn.tracking.ProjectTrackingState
 import com.example.limbuszhcn.tracking.ProjectSource
-import java.util.concurrent.Executors
+import com.example.limbuszhcn.tracking.ProjectIssue
+import com.example.limbuszhcn.tracking.ProjectRefreshWorker
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Screen facade only; the application owns work and durable state. */
@@ -19,9 +20,19 @@ internal class LauncherViewModel(application: Application) : AndroidViewModel(ap
     private val tracker = ParatranzRepository(application.filesDir.toPath().resolve("project-tracker/6860.json"))
     private val github = coordinator.github
     private val preferences = application.getSharedPreferences("project-tracker", 0)
-    private val trackerWorker = Executors.newSingleThreadExecutor { task -> Thread(task, "limbus-project-tracker") }
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private val closed = AtomicBoolean(false)
+    private val trackerWorker = ProjectRefreshWorker { source ->
+        main.post {
+            if (!closed.get()) {
+                val state = projectState
+                projectState = when (source) {
+                    ProjectSource.GitHub -> state.copy(github = state.github.copy(loading = false, issue = ProjectIssue.Network))
+                    ProjectSource.ParaTranz -> state.copy(paratranz = state.paratranz.copy(loading = false, issue = ProjectIssue.Network))
+                }
+            }
+        }
+    }
     var homeProjectSourceId by mutableStateOf(preferences.getString("home-source-id", null))
         private set
     fun selectHomeProjectSource(id: String?) {
@@ -52,7 +63,7 @@ internal class LauncherViewModel(application: Application) : AndroidViewModel(ap
     fun refreshGitHubOnOpen(opening: Long) {
         if (closed.get() || checkedOpening == opening) return
         checkedOpening = opening
-        trackerWorker.execute { github.refresh(force = true) }
+        trackerWorker.execute(ProjectSource.GitHub) { github.refresh(force = true) }
     }
     private fun refreshStatus(preserveFailure: Boolean) {
         coordinator.refresh(preserveFailure)
@@ -66,7 +77,7 @@ internal class LauncherViewModel(application: Application) : AndroidViewModel(ap
             ProjectSource.GitHub -> projectState.copy(github = projectState.github.copy(loading = true))
             ProjectSource.ParaTranz -> projectState.copy(paratranz = projectState.paratranz.copy(loading = true))
         }
-        trackerWorker.execute {
+        trackerWorker.execute(source) {
             when (source) {
                 ProjectSource.GitHub -> {
                     // The shared repository publishes in request order, including cache/cooldown
@@ -89,10 +100,10 @@ internal class LauncherViewModel(application: Application) : AndroidViewModel(ap
         refreshProject()
     }
     override fun onCleared() {
-        appUpdater.close()
         closed.set(true)
         stopObserving()
-        trackerWorker.shutdownNow()
+        trackerWorker.close()
+        appUpdater.close()
         super.onCleared()
     }
     fun updateTranslation() = coordinator.updateTranslation()

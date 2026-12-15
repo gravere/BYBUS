@@ -597,6 +597,32 @@ class ModPipelineTest {
         assertNotNull(ModRuntime.open(s.root)?.resolve(original.toString().replace('\\','/'),"bank"))
         assertArrayEquals(testBank(2),Files.readAllBytes(original))
     }
+    @Test fun coldLaunchIsolatesMissingSourcesAndDependentsOnlyAndRetriesNextTime() {
+        val s = store()
+        val root = Files.createDirectories(temporary.newFolder().toPath().resolve("Assets"))
+        val audio = s.import(ByteArrayInputStream(zip("test.bank" to testBank(1))), "audio.zip").item
+        fun content(text: String) = """{"dataList":[{"id":1,"content":"$text"}]}"""
+        val good = s.import(ByteArrayInputStream(zip("Localize/jp/JP_UI.json" to json(content("good")))), "good.zip").item
+        val manifest = """{"schema":1,"name":"dependent","dependencies":["${audio.id}"],"assets":[{"kind":"TEXT","target":"jp/JP_UI.json","file":"text.json"}]}"""
+        val linked = s.import(ByteArrayInputStream(zip("bybus-mod.json" to json(manifest),
+            "text.json" to json(content("linked")))), "linked.zip").item
+        listOf(good, audio, linked).forEach { s.select(it.id, true) }
+        val loader = ModActivation(s)
+        val roots = mapOf("assets" to root)
+        fun result() = ModRuntime.open(s.root)!!.translate("JP_UI", content("original"))!!
+        assertTrue(runCatching { loader.prepare(roots, "1") }.isFailure)
+        repeat(2) {
+            assertTrue(loader.prepareForLaunch(roots, "1"))
+            assertTrue(result().contains("good"))
+            assertEquals(2, loader.launchOmitted())
+            assertTrue(s.list().all { it.enabled })
+        }
+        Files.write(root.resolve("test.bank"), testBank(0))
+        assertTrue(loader.prepareForLaunch(roots, "1"))
+        assertEquals(0, loader.launchOmitted())
+        assertTrue(result().contains("linked"))
+    }
+
     @Test fun priorityChangesTakeEffectOnlyAfterCommit() {
         val s=store();fun add(value:String):ModStore.Package=s.import(ByteArrayInputStream(zip("Localize/jp/JP_UI.json" to json("{\"dataList\":[{\"id\":1,\"content\":\"$value\"}]}"))),"$value.zip").item
         val a=add("甲");val b=add("乙");s.select(a.id,true);s.select(b.id,true)

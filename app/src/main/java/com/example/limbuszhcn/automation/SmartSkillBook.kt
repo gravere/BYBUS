@@ -13,7 +13,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * A generation is built off the battle thread and published in one step. */
 internal object SmartSkillBook {
     data class Trait(val label:String,val applies:Int,val checks:Int,val partner:Int,val unknown:Boolean,val assists:Set<Int> = emptySet())
-    data class Book(val skills:Map<Int,Trait>,val red:Set<Int>,val black:Set<Int>,val synced:Boolean=true)
+    data class Book(val skills:Map<Int,Trait>,val red:Set<Int>,val black:Set<Int>,val synced:Boolean=true,
+                    val titles:Map<Int,String> = emptyMap())
     private val empty=Book(emptyMap(),emptySet(),emptySet(),false)
     @Volatile var current=empty
         private set
@@ -71,6 +72,7 @@ internal object SmartSkillBook {
     // Intersect levels instead of lending an Uptie IV effect to an earlier unlock.
     internal fun decode(keys:List<String>,read:(String)->JSONObject):Book {
         val names=HashMap<String,Int>()
+        val titles=HashMap<Int,String>()
         val red=mutableSetOf<Int>();val black=mutableSetOf<Int>()
         val records=HashMap<Int,Trait>()
         val ambiguous=HashSet<Int>()
@@ -81,6 +83,7 @@ internal object SmartSkillBook {
                 val title=clean(entry.optString("title"))
                 val name=clean(entry.optString("name"))
                 if(title.isEmpty()||name.isEmpty())continue
+                titles[id]=title.take(64)
                 val full=title+name
                 names[full]=if(names.containsKey(full)&&names[full]!=id)0 else id
                 if(title.startsWith("高级定制::黑派"))black.add(id)
@@ -104,7 +107,7 @@ internal object SmartSkillBook {
             }
         }
         ambiguous.forEach{records.remove(it)}
-        return Book(records,red,black)
+        return Book(records,red,black,titles=titles)
     }
 
     @Volatile private var stamp:Pair<Long,Long>?=null

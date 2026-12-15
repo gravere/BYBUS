@@ -17,6 +17,7 @@
 namespace limbus_mods {
 namespace {
 std::atomic<bool> enabled{false};
+std::atomic<bool> appearance_reads{false};
 bool initialized=false;
 std::mutex mutex;
 jmethodID bridge=nullptr;
@@ -79,7 +80,10 @@ int32_t load_bank(void *system,void *path,int32_t flags,void *bank,const void *m
     return result;
 }
 }
-void configure(bool resources) { enabled.store(resources,std::memory_order_release); }
+void configure(bool resources,bool appearances) {
+    appearance_reads.store(resources&&appearances,std::memory_order_release);
+    enabled.store(resources,std::memory_order_release);
+}
 bool active() { return enabled.load(std::memory_order_acquire); }
 
 namespace { thread_local unsigned stock_cache_read_depth=0; }
@@ -89,7 +93,9 @@ StockCacheReadScope::~StockCacheReadScope() { --stock_cache_read_depth; }
 const char *cacheReadPath(const char *path, int flags, char *output, size_t capacity) {
     // Reuse the container's file-open layer for private cosmetic sidecars.
     // No metadata, validation policy, write path, or original bytes are modified.
-    #if defined(BYBUS_LOCAL_CACHE_OVERLAY)
+    #if !defined(BYBUS_LOCAL_CACHE_OVERLAY)
+    if (!appearance_reads.load(std::memory_order_acquire)) return path;
+    #endif
     if (!enabled.load(std::memory_order_acquire) || stock_cache_read_depth || !path ||
         (flags & (O_ACCMODE | O_CREAT | O_TRUNC | O_APPEND | O_PATH)) != O_RDONLY) return path;
     static const char key[]="/files/UnityCache/Shared/";
@@ -105,7 +111,11 @@ const char *cacheReadPath(const char *path, int flags, char *output, size_t capa
         "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
     if(!method||jni.env->ExceptionCheck()) return path;
     auto src=jni.env->NewStringUTF(path);
+    #if defined(BYBUS_LOCAL_CACHE_OVERLAY)
     auto kind=jni.env->NewStringUTF("cache-read");
+    #else
+    auto kind=jni.env->NewStringUTF("appearance-cache");
+    #endif
     if(!src||!kind||jni.env->ExceptionCheck()) return path;
     auto replacement=static_cast<jstring>(jni.env->CallStaticObjectMethod(nativeEngineClass,method,src,kind));
     if(!replacement||jni.env->ExceptionCheck()) return path;
@@ -116,9 +126,6 @@ const char *cacheReadPath(const char *path, int flags, char *output, size_t capa
     memcpy(output,bytes,size+1);
     jni.env->ReleaseStringUTFChars(replacement,bytes);
     return output;
-    #else
-    return path;
-    #endif
 }
 #if defined(BYBUS_LOCAL_BATTLE_BUNDLE_TRACE)
 namespace { std::atomic<unsigned> battleOpens{0}, battleSidecars{0}; }

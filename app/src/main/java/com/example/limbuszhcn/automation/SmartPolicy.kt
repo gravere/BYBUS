@@ -55,9 +55,11 @@ internal data class SmartRule(
     val lineup:List<Int> = emptyList(),val atLeast:Int=0,val cover:Boolean=true,
     val venue:SmartVenue=SmartVenue.Any,val soloBurst:Boolean=true,
     val offices:Boolean=true,val houses:Boolean=true,val resonance:Boolean=true,val relay:Boolean=true,
-    val specificSkill:Int=0,val rabbitSprint:Boolean=false,val soloUnstable:Boolean=false
+    val specificSkill:Int=0,val rabbitSprint:Boolean=false,val soloUnstable:Boolean=false,
+    val wholeHand:Boolean=false
 ) {
     init {
+        require(!wholeHand || missing>0)
         require(!soloUnstable||family==SmartFamily.Rabbit&&soloBurst||family==SmartFamily.Solo)
         require(specificSkill==0||(family==SmartFamily.Personal&&identity!=0&&specificSkill/100==identity&&
             specificSkill%100>0&&move==SmartMove.Keep))
@@ -76,6 +78,7 @@ internal data class SmartRule(
     fun appliesTo(deployed:Set<Int>)=atLeast==0||lineup.filter{it in deployed}.distinctBy{it/100}.size>=atLeast
     fun json()=JSONObject().apply {
         if(lineup.isNotEmpty()){put("lineup",JSONArray(lineup));put("atLeast",atLeast)}
+        if(wholeHand)put("wholeHand",true)
         if(specificSkill>0)put("specificSkill",specificSkill)
         if(family==SmartFamily.Rabbit)put("rabbitSprint",rabbitSprint)
         if(soloUnstable)put("soloUnstable",true)
@@ -104,7 +107,8 @@ internal data class SmartRule(
                 List(ids.length()){ids.getInt(it)}
             } else emptyList(),o.optInt("atLeast"),o.optBoolean("cover",true),
             SmartVenue.valueOf(o.optString("venue","Any")),o.optBoolean("soloBurst",true),
-            o.optBoolean("offices",true),o.optBoolean("houses",true),o.optBoolean("resonance",true),o.optBoolean("relay",true),o.optInt("specificSkill"),o.optBoolean("rabbitSprint"),o.opt("soloUnstable")==true)
+            o.optBoolean("offices",true),o.optBoolean("houses",true),o.optBoolean("resonance",true),o.optBoolean("relay",true),o.optInt("specificSkill"),o.optBoolean("rabbitSprint"),o.opt("soloUnstable")==true,
+            if(o.has("wholeHand"))o.getBoolean("wholeHand") else false)
     }
 }
 
@@ -222,7 +226,7 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
                         val tuned=base.json()
                         val diff=row.getJSONObject("tuning")
                         for(key in diff.keys()) {
-                            require(key!="family"&&(tuned.has(key)||key=="lineup"||key=="atLeast"||key=="soloUnstable")){"无法识别的领航调整项"}
+                            require(key!="family"&&(tuned.has(key)||key=="lineup"||key=="atLeast"||key=="soloUnstable"||key=="wholeHand")){"无法识别的领航调整项"}
                             tuned.put(key,diff.get(key))
                         }
                         SmartRule.parse(tuned)

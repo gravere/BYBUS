@@ -53,6 +53,7 @@ public abstract class SettingConfig {
     public boolean isFreshLimbusSkillMerge(String scope, String merged, String released) { return false; }
 
     public boolean hasLimbusModResources() { return false; }
+    public boolean hasLimbusAppearances() { return false; }
     public String resolveLimbusModResource(String path, String kind) { return null; }
 
     public void onLimbusTextLanguage(String language) { }

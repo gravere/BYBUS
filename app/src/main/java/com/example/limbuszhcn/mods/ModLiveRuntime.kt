@@ -139,6 +139,8 @@ internal class ModLiveGuest(private val root: Path, private val pid: Int) {
     private val voice = VoiceBankLaunchPin(startup)
     fun resolveVoiceBank(path:String):String? = voice.read(path)
     private val scenes = SceneBundleLaunchPin(startup)
+    val hasAppearances get()=startup?.hasAppearances==true
+    fun resolveAppearance(path:String):String? = startup?.appearanceRead(path)
     fun resolveCacheRead(path:String):String? {
         val current = loader.selection.runtime
         return scenes.read(path, current) { battle.cacheRead(path, current) }
@@ -148,16 +150,23 @@ internal class ModLiveGuest(private val root: Path, private val pid: Int) {
     private fun allowPortraitSource(path: String, active: ModRuntime?): Boolean =
         !scenes.protects(path.replace('\\','/'), active)
 
-    private fun portraitTargets(active: ModRuntime?): String? =
-        active?.portraitTargetShapes { allowPortraitSource(it, active) }
+    private var targetOwner:ModRuntime? = null
+    private var cachedTargets:String? = null
+    @Synchronized private fun portraitTargets(active: ModRuntime?): String? {
+        if(targetOwner!==active) {
+            cachedTargets=active?.portraitTargetShapes { allowPortraitSource(it, active) }
+            targetOwner=active
+        }
+        return cachedTargets
+    }
 
     val portraitKey: String? get() = loader.selection.let {
         if (!portraitTargets(it.runtime).isNullOrEmpty()) it.key else null
     }
     fun portraitTargets(): String? = portraitTargets(current)
-    fun portrait(name: String, width: Int, height: Int, raw: Boolean): String? {
+    fun portrait(name: String, width: Int, height: Int, raw: Boolean, cachedOnly: Boolean = false): String? {
         val active = current
-        return active?.portrait(name, width, height, raw) { allowPortraitSource(it, active) }
+        return active?.portrait(name, width, height, raw, cachedOnly) { allowPortraitSource(it, active) }
     }
     private val portraitReceipt = ModPortraitReceipt()
     private var sentPortraitReport = ""

@@ -25,6 +25,7 @@ internal data class CruiseFrame(val pid: Int, val generation: Long, val elapsed:
             val width = json.optInt("width"); val height = json.optInt("height")
             if (width <= 0 || height <= 0) return null
             val source = json.optJSONArray("controls") ?: return null
+            EquippedRoster.check(json.optJSONArray("formations"))
             val controls = (0 until source.length()).mapNotNull { i ->
                 val value = source.optJSONObject(i) ?: return@mapNotNull null
                 if (!value.optBoolean("enabled") || !value.optBoolean("located") || !value.optBoolean("centered")) return@mapNotNull null

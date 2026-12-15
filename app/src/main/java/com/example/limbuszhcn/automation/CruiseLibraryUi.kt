@@ -113,7 +113,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun ProfileCard(profile:AutomationProfile,selected:Boolean,modifier:Modifier,members:List<Int> = emptyList(),
-    onSelect:()->Unit,onDelete:()->Unit,onEdit:()->Unit,onExport:()->Unit,editable:Boolean=true,onRemark:()->Unit={}) {
+    onSelect:()->Unit,onDelete:()->Unit,onEdit:()->Unit,onExport:()->Unit,editable:Boolean=true,onRemark:()->Unit={},reserves:List<Int> = emptyList()) {
     var more by remember {mutableStateOf(false)}
     val outline=if(selected)C.Accent.copy(alpha=.55f) else C.Line.copy(alpha=.45f)
     val theme=profile.kind==AalcImportKind.ThemeWeights
@@ -139,6 +139,9 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                 }
             }
             if(members.size>1)CruiseRosterStrip(members)
+            if(reserves.isNotEmpty())key(profile.id,reserves) {
+                DetailDisclosure("未出战人格 · ${reserves.size} 人") { CruiseRosterStrip(reserves) }
+            }
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 FilledTonalButton(onSelect,Modifier.weight(1f).heightIn(min=48.dp),enabled=editable,contentPadding=PaddingValues(horizontal=10.dp,vertical=8.dp)) {
                     if(selected){CruiseGlyph(CruiseIcon.Check,C.Accent,Modifier.size(17.dp));Spacer(Modifier.width(6.dp))}

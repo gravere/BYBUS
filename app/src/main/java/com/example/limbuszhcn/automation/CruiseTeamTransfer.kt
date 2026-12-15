@@ -8,7 +8,7 @@ internal object CruiseTeamTransfer {
     private const val FORMATION="MainUI.FormationUIPanel"
     private const val NAME="MainUI.FormationNameSettingsPopup"
     private const val DECK="MainUI.FormationUIDeckPanel"
-    private fun rows(f:CruiseFrame)=(f.raw.optJSONArray("formations")?:JSONArray()).let{a->(0 until a.length()).mapNotNull(a::optJSONObject)}
+    private fun rows(f:CruiseFrame)=(f.raw.optJSONArray("formations")?:JSONArray()).let{a->(0 until a.length()).mapNotNull(a::optJSONObject).filterNot{it.optString("rosterCheck")=="conflict"}}
     fun pending(profiles:List<AutomationProfile>)=profiles.filter(CruiseTeamBinding::pending)
     fun next(s:JSONObject,f:CruiseFrame,now:Long,profiles:List<AutomationProfile>,reserve:(String,Int,String)->Unit,bind:(String,JSONObject)->AutomationProfile,selectedProfileId:String?=null):CruiseBattle.Action? {
         // Scope the work, not the reservations: all other teams still own their slots.

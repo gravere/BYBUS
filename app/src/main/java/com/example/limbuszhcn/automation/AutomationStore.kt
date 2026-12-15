@@ -102,15 +102,28 @@ internal class AutomationStore(private val directory: File) {
         }
         read("snapshot.json")?.let {it.remove("formations");it.remove("formationNames");write("snapshot.json",it)}
     }
-    fun syncGameTeams(rows:org.json.JSONArray,now:Long=System.currentTimeMillis()):Int = synchronized(lock) {
+    fun syncGameTeams(rows:org.json.JSONArray,now:Long=System.currentTimeMillis(),
+                      incomplete:(List<Int>)->Unit={}):Int = synchronized(lock) {
         require(rows.length() in 1..40) {"尚未读到游戏内编队，请先进入游戏首页"}
+        EquippedRoster.check(rows)
+        val skipped=mutableListOf<Int>()
+        val seen=HashSet<Int>()
         val incoming=(0 until rows.length()).mapNotNull {i->
             val row=rows.getJSONObject(i);val slot=row.optInt("id",-1);val code=row.optString("code")
+            require(slot in 0..39 && seen.add(slot)){"游戏编队位置无效或重复"}
+            if(row.optBoolean("empty")&&!row.optBoolean("current"))return@mapNotNull null
             val formation=(FormationCode.read(code) as? FormationRead.Known)?.formation
-            if(slot !in 0..39 || formation?.usable!=true || (row.optBoolean("empty")&&(!row.optBoolean("current")||formation.active.isEmpty())))null else Triple(slot,code,
+            if(formation?.usable!=true) {
+                skipped+=slot+1
+                return@mapNotNull null
+            }
+            Triple(slot,code,
                 row.optString("name").trim().take(160))
         }
-        require(incoming.map{it.first}.distinct().size==incoming.size&&incoming.isNotEmpty()) {"游戏内没有可用的参战编队"}
+        require(incoming.isNotEmpty()) {
+            if(skipped.isEmpty())"游戏内没有可用的参战编队"
+            else "第 ${skipped.joinToString("、")} 队数据不完整，已保留原队伍"
+        }
         val all=profiles().toMutableList()
         for((slot,code) in incoming) {
             // A newly imported slot may be visible before its creator saves the binding.
@@ -146,7 +159,9 @@ internal class AutomationStore(private val directory: File) {
             }
         }
         require(all.size<=100){"队伍已满，请先删除不再使用的配置"}
-        saveProfiles(all);incoming.size
+        saveProfiles(all)
+        incomplete(skipped)
+        incoming.size
     }
     /** Supersede only this slot's pending restore. Leave other presets and their choices alone. */
     internal fun supersedeRestore(id:String,slot:Int,expected:String,current:String)=synchronized(lock) {
@@ -246,7 +261,11 @@ internal class AutomationStore(private val directory: File) {
             .put("kind", p.kind.name).put("addedAt", p.addedAt).put("configuration", p.configuration).put("warnings", JSONArray(p.warnings)) })))
     private fun teamObject(config:JSONObject,kind:AalcImportKind)=CruiseTeams.source(config,kind)
     private fun setTeamCode(config:JSONObject,kind:AalcImportKind,code:String) {
-        teamObject(config,kind).put("team_code",code).put("use_team_code",true)
+        teamObject(config,kind).apply {
+            // This is an execution-only copy, never a source of truth after a game edit.
+            remove("_requestedCode")
+            put("team_code",code).put("use_team_code",true)
+        }
     }
     fun read(name: String): JSONObject? = synchronized(lock) {
         check(name in ALLOWED)

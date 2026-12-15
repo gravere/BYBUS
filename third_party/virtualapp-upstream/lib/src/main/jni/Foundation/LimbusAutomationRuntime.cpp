@@ -638,7 +638,7 @@ void capture() {
     if(hit_target==-1) {
         std::ostringstream light;
         light<<"{\"schema\":1,\"status\":\"inventory\",\"inventory\":"<<capture_inventory()
-            <<",\"formations\":"<<capture_formations()<<",\"formationNames\":"<<formation_names<<'}';
+            <<",\"formations\":"<<capture_formations()<<",\"formationsAt\":"<<formations_sampled_at<<",\"formationNames\":"<<formation_names<<'}';
         publish(light.str());return;
     }
     const bool diagnostic=generation==0;
@@ -1140,7 +1140,7 @@ void capture() {
     const auto inventory_json=deferred?"null":capture_inventory();const auto inventory_done=millis();
     const auto formations_json=deferred?"null":capture_formations();const auto formations_done=millis();
     const auto models_json=capture_models(visible_paths);const auto models_done=millis();
-    json<<"],\"inventory\":"<<inventory_json<<",\"formations\":"<<formations_json<<",\"formationNames\":"<<(deferred?"null":formation_names)<<",\"models\":"<<models_json<<",\"totalControls\":"<<count<<",\"visited\":"<<visited
+    json<<"],\"inventory\":"<<inventory_json<<",\"formations\":"<<formations_json<<",\"formationsAt\":"<<(deferred?0:formations_sampled_at)<<",\"formationNames\":"<<(deferred?"null":formation_names)<<",\"models\":"<<models_json<<",\"totalControls\":"<<count<<",\"visited\":"<<visited
         <<",\"battle\":{\"supported\":"<<(battle_capable?"true":"false")
         <<",\"active\":"<<(battle_found?"true":"false")<<",\"selectedAll\":"<<(selected_all?"true":"false")
         <<",\"controllerCount\":"<<operation_count<<",\"liveControllers\":"<<owners
