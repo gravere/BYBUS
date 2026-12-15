@@ -588,10 +588,7 @@ internal object SmartBattle {
             // Unity reports selectedAll before sliding the portrait strip back on screen.
             // A valid model with a missing touch control is not a move that we skipped.
             if(focused&&guard&&!row.optBoolean("selectedDefense")&&stage.isEmpty()) {
-                val equipped=row.optBoolean("equipped")
-                val id=row.optInt(if(equipped)"defense" else "portrait")
-                val role=if(equipped)"battle_defense_skill" else "battle_defense_portrait"
-                if(f.controls.count{it.id==id&&it.role==role}!=1) {
+                if(FocusedGuard.control(f,row)==null) {
                     if(!m.has("controlsSince"))m.put("controlsSince",now)
                     val age=CruiseWaitClock.elapsed(s,m.getLong("controlsSince"),now)
                     if(age<3500)return wait("等待守备栏归位")

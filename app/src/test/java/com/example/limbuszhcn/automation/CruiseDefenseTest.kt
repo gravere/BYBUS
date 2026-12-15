@@ -26,6 +26,36 @@ class CruiseDefenseTest {
         assertFalse(CruiseDefense.next(state(CruiseBattleOptions()),frame(),1000).handled)
         assertFalse(CruiseDefense.next(state(CruiseBattleOptions(firstRoundDefense=true)),frame(round=2),1000).handled)
     }
+    @Test fun fixedDefenseWaitsForTheRightControlWithoutRetoggling() {
+        for (o in listOf(CruiseBattleOptions(firstRoundDefense=true),CruiseBattleOptions(soloDefenseTurns=2))) {
+            val s=state(o)
+            val f=frame()
+            val moving=f.copy(controls=f.controls.filterNot{it.id==3})
+            assertNull(CruiseBattle.next(s,moving,1000))
+            assertEquals("running",s.getString("status"))
+            val reused=f.copy(controls=f.controls.map{if(it.id==3)it.copy(role="battle_defense_target") else it})
+            assertNull(CruiseBattle.next(s,reused,1250))
+            assertEquals(3,CruiseBattle.next(s,f,1300)?.control?.id)
+            delivered(s,"battle_defense",1300)
+            val opening=frame(equipped=true)
+            assertNull(CruiseBattle.next(s,opening.copy(controls=opening.controls.filterNot{it.id==4}),1600))
+            assertEquals(4,CruiseBattle.next(s,opening,1700)?.control?.id)
+            delivered(s,"battle_defense",1700)
+            assertEquals("start",CruiseBattle.next(s,frame(defense=true,equipped=true),1850)?.purpose)
+        }
+    }
+
+    @Test fun fixedDefenseMissingControlRemainsBoundedAcrossPause() {
+        val s=state(CruiseBattleOptions(firstRoundDefense=true))
+        val f=frame().let{it.copy(controls=it.controls.filterNot{v->v.id==3})}
+        assertNull(CruiseBattle.next(s,f,1000))
+        CruiseDefense.resumed(s,9400,1)
+        assertNull(CruiseBattle.next(s,f,9700))
+        assertEquals("running",s.getString("status"))
+        assertNull(CruiseBattle.next(s,f,12910))
+        assertEquals("paused",s.getString("status"))
+    }
+
     @Test fun actualSelectedDefenseIsRequiredBeforeStart(){
         val s=state(CruiseBattleOptions(firstRoundDefense=true))
         assertEquals(3,CruiseBattle.next(s,frame(),1000)?.control?.id)

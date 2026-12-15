@@ -6,6 +6,16 @@ import kotlin.math.abs
 /** A defensive portrait, a defensive card and a target are three distinct states.
  * The current enemy slot, not its position in an earlier screenshot, owns a link. */
 internal object FocusedGuard {
+    // Some frames contain the model before its portrait/skill becomes tappable.
+    // Never accept a role from a different recycled control sharing the same id.
+    fun control(f:CruiseFrame,row:JSONObject):CruiseControl? {
+        val equipped=row.optBoolean("equipped")
+        val id=row.optInt(if(equipped)"defense" else "portrait")
+        if(id==0)return null
+        val role=if(equipped)"battle_defense_skill" else "battle_defense_portrait"
+        return f.controls.singleOrNull{it.id==id&&it.role==role}
+    }
+
     fun targets(f:CruiseFrame,b:JSONObject):List<JSONObject> {
         val rows=SmartPlanner.rows(b.optJSONArray("defenseTargets"))
         return rows.filter { t ->

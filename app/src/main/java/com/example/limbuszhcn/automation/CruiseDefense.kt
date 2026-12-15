@@ -34,7 +34,7 @@ internal object CruiseDefense {
             slots.map{it.optInt("action")}.sorted().joinToString(",")
         if(s.optString("defenseRound")!=round){
             s.put("defenseRound",round);s.remove("defenseWaiting");s.remove("defenseStarted");s.remove("defenseReadySince")
-            s.remove("defenseTargets");s.remove("defenseAim")
+            s.remove("defenseTargets");s.remove("defenseAim");s.remove("defenseControlSince")
         }
         // Establish normal target assignments once. Portrait/defense controls then replace the
         // actual selected skill; the observer must confirm every slot before starting the turn.
@@ -83,9 +83,15 @@ internal object CruiseDefense {
             }
             // Lookup the underlying control only for a new click. A pending
             // selector may cover it while the original target is still valid.
-            val target=missing.optInt(key)
-            val control=f.controls.singleOrNull{it.id==target&&it.role.startsWith("battle_defense_")}
-                ?:return pause("防御控件不可操作，已暂停")
+            val control=FocusedGuard.control(f,missing)
+            if(control==null) {
+                if(!s.has("defenseControlSince"))s.put("defenseControlSince",now)
+                if(CruiseWaitClock.elapsed(s,s.getLong("defenseControlSince"),now)>=3500)
+                    return pause("守备栏未就绪，已保留当前连线")
+                s.put("label","等待守备栏归位")
+                return Decision(true)
+            }
+            s.remove("defenseControlSince")
             if(missing.optInt("targetAction")!=0) {
                 val targets=s.optJSONObject("defenseTargets")?:JSONObject().also{s.put("defenseTargets",it)}
                 targets.put(missing.optInt("action").toString(),missing.optInt("targetAction"))
@@ -94,6 +100,7 @@ internal object CruiseDefense {
                 .put("label","选择防御 · ${slots.count{it.optBoolean("selectedDefense")}}/${slots.size}")
             return Decision(true,CruiseBattle.Action(control,"battle_defense"))
         }
+        s.remove("defenseControlSince")
         if(options.requireEvade&&slots.any{!it.optBoolean("evade")})return pause("所选防御包含非闪避技能，已暂停")
         val start=CruiseNavigation.battleControl(f,s.optString("policy","winrate"),true)
         if(start==null) {
@@ -107,6 +114,7 @@ internal object CruiseDefense {
     }
     fun resumed(s:JSONObject,now:Long,generation:Long) {
         if(s.has("defenseWaitingAt"))s.put("defenseWaitingAt",now).put("defenseWaitingGeneration",generation)
+        if(s.has("defenseControlSince"))s.put("defenseControlSince",now)
         if(s.has("defenseReadySince"))s.put("defenseReadySince",now)
     }
     fun transitioned(s:JSONObject) {
@@ -115,6 +123,6 @@ internal object CruiseDefense {
             if(s.optBoolean("defenseLimited"))s.put("soloDefenseUsed",s.optInt("soloDefenseUsed")+1)
             s.put("defenseCredited",round)
         }
-        s.remove("defenseStarted");s.remove("defenseWaiting")
+        s.remove("defenseStarted");s.remove("defenseWaiting");s.remove("defenseControlSince")
     }
 }
