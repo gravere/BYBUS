@@ -52,11 +52,12 @@ internal object TeamArtwork {
     private val keyLocks=Array(32){Any()}
     fun cached(id:Int):Bitmap?=memory.get("identity-$id")
     fun cachedTheme(image:String):Bitmap?=memory.get("theme-$image")
-    fun cachedGift(id:Int):Bitmap?=memory.get("gift-$id")
+    private fun giftKey(id:Int,image:String)="gift-$id-${image.hashCode().toUInt().toString(16)}"
+    fun cachedGift(id:Int,image:String):Bitmap?=memory.get(giftKey(id,image))
     fun loadGift(context:Context,id:Int,image:String):Bitmap? {
         if(id<=0||image.length !in 1..180||image.any{it=='/'||it=='\\'||it.code<32})return null
         val name=java.net.URLEncoder.encode(image,"UTF-8").replace("+","%20")
-        return loadAsset(context,"gift-$id","https://limbus-assets.eldritchtools.com/assets/gifts/$name.webp")
+        return loadAsset(context,giftKey(id,image),"https://limbus-assets.eldritchtools.com/assets/gifts/$name.webp")
     }
     fun loadTheme(context:Context,image:String):Bitmap? {
         if(!image.matches(Regex("[A-Za-z0-9_-]{1,100}")))return null

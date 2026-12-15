@@ -26,7 +26,10 @@ import kotlinx.coroutines.withContext
     var browsing by remember{mutableStateOf(catalogOnly)}
     var tier by remember{mutableStateOf<Int?>(null)}
     var targets by remember{mutableStateOf<List<CruiseGift>>(emptyList())}
-    LaunchedEffect(Unit) {
+    var reload by remember{mutableIntStateOf(0)}
+    LaunchedEffect(context,reload) {
+        busy=true
+        error=null
         runCatching{withContext(Dispatchers.IO){
             val registry=CruiseGiftCatalog.registry(context)
             val currentTargets=if(catalogOnly)emptyList() else CruiseGiftCatalog.targetFusionGifts(
@@ -52,11 +55,12 @@ import kotlinx.coroutines.withContext
         Box(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
             Column(Modifier.widthIn(max=1040.dp).fillMaxSize()) {
                 Box(Modifier.padding(horizontal=20.dp)){
-                    if(browsing) CruiseHeader("镜牢饰品图鉴",::exitCatalog) {
+                    if(browsing) CruiseHeader("镜像迷宫饰品图鉴",::exitCatalog) {
                         TextButton(::exitCatalog){Text(if(catalogOnly)"关闭" else "返回目标合成")}
                     }
                     else CruiseHeader("目标合成",onDismiss){TextButton({onSave(goals);onDismiss()}){Text("完成")}}
                 }
+                Box(Modifier.padding(horizontal=20.dp)){GiftCatalogToolbar(busy){reload++}}
                 LazyVerticalGrid(GridCells.Adaptive(144.dp),Modifier.weight(1f),contentPadding=PaddingValues(20.dp),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     item("mode",span={GridItemSpan(maxLineSpan)}){CruisePanel {
                         if(browsing) Text("已收录 ${catalog.size} 件。含 5 种残影、EX 和历史限时联动饰品；强化版不单列。图鉴收录不代表本轮可获得或合成。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)

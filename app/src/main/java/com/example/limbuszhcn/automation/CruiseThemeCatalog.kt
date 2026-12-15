@@ -3,9 +3,6 @@ package com.example.limbuszhcn.automation
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 
 internal data class CruiseTheme(val id:Int,val name:String,val english:String,val image:String,val overlay:String,
     val normal:Set<Int>,val hard:Set<Int>) {
@@ -23,12 +20,13 @@ internal object CruiseThemeCatalog {
             CruiseTheme(id,name,r.optString("english",name),image,overlay,floors(r.getJSONArray("normal"),false),floors(r.getJSONArray("hard"),true))
         }.also{require(it.map{r->r.id}.distinct().size==it.size)}
     }
-    internal data class Snapshot(val themes: List<CruiseTheme>, val message: String? = null, val refreshFailed: Boolean = false)
+    internal data class Snapshot(val themes: List<CruiseTheme>, val message: String? = null, val refreshFailed: Boolean = false,
+        val events:JSONObject?=null, val stages:JSONObject?=null)
     private val refreshLock = Any()
     private val sha = Regex("[0-9a-f]{40}")
-    private val readLimit = 2 * 1024 * 1024
+    private const val KEY="theme-catalog.v2"
 
-    internal fun refreshFromSource(previous: List<CruiseTheme>, fetch: (String) -> JSONObject): Pair<List<CruiseTheme>, String> {
+    internal fun refreshFromSource(previous: List<CruiseTheme>, onTables:((List<JSONObject>)->Unit)?=null, fetch: (String) -> JSONObject): Pair<List<CruiseTheme>, String> {
         val revision = fetch("https://api.github.com/repos/yeon-sim/yeon-sim.github.io/git/ref/heads/master").getJSONObject("object").getString("sha")
         require(sha.matches(revision))
         val root = "https://raw.githubusercontent.com/yeon-sim/yeon-sim.github.io/$revision/data/"
@@ -36,20 +34,9 @@ internal object CruiseThemeCatalog {
             fetch("${root}floor_data/mirrordungeon-theme-floor-$part.json")
         }
         val names = fetch("${root}lang/en/EN_MirrorDungeonTheme-1.json")
-        return CruiseThemeFloorIndex.compile(tables, names, previous) to revision
-    }
-
-    private fun read(address:String):JSONObject {
-        val c=URL(address).openConnection() as HttpURLConnection
-        try {
-            c.connectTimeout=5000;c.readTimeout=5000;c.instanceFollowRedirects=false
-            c.useCaches=false
-            c.setRequestProperty("User-Agent", "BYBUS theme catalogue")
-            require(c.responseCode==200){"卡包数据暂时不可用"}
-            val bytes=c.inputStream.use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192)
-                while(true){val n=input.read(buffer);if(n<0)break;require(out.size()+n<=readLimit);out.write(buffer,0,n)};out.toByteArray()}
-            return JSONObject(bytes.toString(Charsets.UTF_8))
-        }finally{c.disconnect()}
+        val themes=CruiseThemeFloorIndex.compile(tables,names,previous)
+        onTables?.invoke(tables)
+        return themes to revision
     }
 
     fun load(context:Context):List<CruiseTheme> = snapshot(context).themes
@@ -57,36 +44,42 @@ internal object CruiseThemeCatalog {
     fun snapshot(context:Context, refresh:Boolean=false): Snapshot = synchronized(refreshLock) {
         val bundled = context.assets.open("automation/theme-catalog.json").bufferedReader().use { parse(JSONObject(it.readText())) }
         val baseIds = bundled.mapTo(mutableSetOf(), CruiseTheme::id)
-        val cache = android.util.AtomicFile(File(context.filesDir,"automation/theme-catalog.v2.json"))
-        val saved = runCatching {
-            cache.openRead().use { f ->
-                require(f.channel.size() in 1..readLimit.toLong())
-                JSONObject(f.bufferedReader().readText())
-            }.takeIf { it.optInt("schema") == 2 && sha.matches(it.optString("revision")) }?.let(::parse)
+        val cache=CruiseCatalogSync.cached(context,KEY)
+        val saved=runCatching {
+            cache?.takeIf { it.optInt("schema")==2 && sha.matches(it.optString("revision")) }?.let(::parse)
                 ?.takeIf { rows -> CruiseThemeFloorIndex.hasAllFloors(rows) && rows.mapTo(mutableSetOf(), CruiseTheme::id).containsAll(baseIds) }
         }.getOrNull()
         var chosen = saved ?: bundled
+        val stored=cache?.takeIf { saved!=null }
+        var events=stored?.optJSONObject("events")?.takeIf { data -> runCatching {
+            val members=CruisePackEventCatalog.parseMembership(data)
+            CruisePackEventCatalog.special(data,members)
+            members.keys==chosen.map{it.id}.toSet()
+        }.getOrDefault(false) }
+        var stages=stored?.optJSONObject("stages")?.takeIf { runCatching { CruisePackEventCatalog.parseStageLinks(it) }.isSuccess }
         var notice: String? = null
         var failed = false
         if (refresh) {
             try {
-                val (rows, revision) = refreshFromSource(chosen, ::read)
-                val bytes = CruiseThemeFloorIndex.serialize(rows, revision).toString().toByteArray(Charsets.UTF_8)
-                require(bytes.size <= readLimit)
-                val stream = cache.startWrite()
-                try {
-                    stream.write(bytes)
-                    cache.finishWrite(stream)
-                } catch (e: Exception) {
-                    cache.failWrite(stream)
-                    throw e
-                }
-                val added = rows.size - chosen.size
-                chosen = rows
-                notice = if (added > 0) "目录已更新，新增 $added 个卡包" else "目录已核对，暂无新增卡包"
+                val previous=events?:CruisePackEventCatalog.loadIndex(context)
+                val oldLinks=stages?:CruisePackEventCatalog.stageData(context)
+                lateinit var updated:JSONObject
+                val (rows,revision)=refreshFromSource(chosen,{updated=CruiseEventIndex.compile(it,previous)},CruiseCatalogSync::read)
+                val edges=runCatching { CruiseEventIndex.stages(oldLinks,CruiseCatalogSync::read) }
+                val links=edges.getOrDefault(oldLinks)
+                val snapshot=CruiseThemeFloorIndex.serialize(rows,revision).put("events",updated).put("stages",links)
+                CruiseCatalogSync.save(context,KEY,snapshot)
+                val eventCount=CruisePackEventCatalog.parseMembership(updated).values.flatten().toSet().size
+                val added=rows.size-chosen.size
+                chosen=rows
+                events=updated
+                stages=links
+                failed=edges.isFailure
+                notice=(if(added>0)"新增 $added 个卡包" else "已核对 ${rows.size} 个卡包")+" · $eventCount 个事件"+
+                    if(failed)"，分支表未更新，沿用本地分支" else " · ${links.getJSONObject("links").length()} 个后续阶段入口"
             } catch (_: Exception) {
                 failed = true
-                notice = "暂时无法验证最新卡包目录，已保留可用目录"
+                notice = "卡包与事件未能完整核对，已保留可用目录"
             }
         }
         // Read only the theme-name table from an already extracted official pack. No full-package
@@ -105,6 +98,6 @@ internal object CruiseThemeCatalog {
                     if(label.isNotBlank()&&label.length<=200&&'\uFFFD' !in label)map[r.getInt("id")]=label}
             };map
         }.getOrDefault(emptyMap())
-        Snapshot(chosen.map { it.copy(name=names[it.id] ?: it.name) }, notice, failed)
+        Snapshot(chosen.map { it.copy(name=names[it.id] ?: it.name) }, notice, failed, events, stages)
     }
 }

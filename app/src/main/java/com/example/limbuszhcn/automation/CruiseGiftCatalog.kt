@@ -90,8 +90,7 @@ internal object CruiseGiftCatalog {
         catalogueRows(load(context,saved(context),includeUnobserved=true,registryOnly=true,includeObservedRegistry=true))
 
     fun load(context:Context,live:JSONObject?,includeUnobserved:Boolean=false,registryOnly:Boolean=false,includeObservedRegistry:Boolean=false):List<CruiseGift> {
-        val observed=parse(context.assets.open("automation/gift-catalog.json").bufferedReader().use{JSONObject(it.readText())})
-        val crafting=parse(context.assets.open("automation/gift-crafting-catalog.json").bufferedReader().use{JSONObject(it.readText())})
+        val (observed,crafting)=CruiseGiftIndex.load(context)
         val names=mutableMapOf<Int,String>()
         val mirrorNames=mutableMapOf<Int,String>()
         runCatching {

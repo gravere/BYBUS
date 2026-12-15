@@ -23,24 +23,21 @@ import com.example.limbuszhcn.DetailDisclosure
     if(observationPicker)CruiseObservationPicker(value,{observationPicker=false},onChange)
     var catalogPicker by remember{mutableStateOf(false)}
     OutlinedButton({catalogPicker=true},Modifier.fillMaxWidth()){
-        Text("镜牢饰品图鉴",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
+        Text("镜像迷宫饰品图鉴",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
     }
     if(catalogPicker)CruiseFusionGoalPicker(emptyList(),{catalogPicker=false},catalogOnly=true){}
     CruiseGiftLockOption(value.protectedGifts,editable){onChange(value.copy(protectedGifts=it))}
     DetailDisclosure("路线与主题卡包") {
         Text("路线偏好",style=MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            listOf(CruiseRoute.Short,CruiseRoute.Events,CruiseRoute.Battle).forEach { route->
-                FilterChip(value.travelMode==route,{onChange(value.routing(route))},enabled=editable,label={Text(route.title)})
-            }
+        val routes=listOf(CruiseRoute.Short,CruiseRoute.Events,CruiseRoute.Battle)
+        CruiseSegments(routes.map{it.title},routes.indexOf(value.travelMode),editable) {
+            onChange(value.routing(routes[it],shop=false))
         }
         Text(when(value.travelMode){
             CruiseRoute.Events->"优先经过更多事件，数量相同时避开高风险战斗。"
             CruiseRoute.Battle->"优先普通战斗，避开高风险战斗。"
             else->"优先减少战斗场次，再选风险低、节点少的路线。"
         },style=MaterialTheme.typography.bodyMedium)
-        ToggleOption("每层优先到访一次商店",value.visitShop,editable){onChange(value.routing(shop=it))}
-        if(value.visitShop)Text("已设置跳过商店的楼层除外。",style=MaterialTheme.typography.bodyMedium)
         HorizontalDivider()
         Text("主题卡包",style=MaterialTheme.typography.labelLarge)
         if(value.themeRules.isNotEmpty()||value.themeWeights.isNotEmpty()||value.floorThemes.isNotEmpty()) {

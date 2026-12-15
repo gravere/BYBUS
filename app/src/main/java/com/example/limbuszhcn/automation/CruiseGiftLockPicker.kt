@@ -38,7 +38,10 @@ internal fun CruiseGiftLockPicker(locked:Set<Int>,onDismiss:()->Unit,trigger:Boo
     var catalog by remember { mutableStateOf<List<CruiseGift>>(emptyList()) }
     var busy by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(context) {
+    var reload by remember{mutableIntStateOf(0)}
+    LaunchedEffect(context,reload) {
+        busy=true
+        failed=false
         runCatching{withContext(Dispatchers.IO){
             (CruiseGiftCatalog.registry(context)+CruiseGiftCatalog.load(context,CruiseGiftCatalog.saved(context),includeUnobserved=true))
                 .distinctBy{it.id}
@@ -66,6 +69,7 @@ internal fun CruiseGiftLockPicker(locked:Set<Int>,onDismiss:()->Unit,trigger:Boo
                             TextButton({onSave(chosen)}){Text("保存")}
                         }
                     }
+                    Box(Modifier.padding(horizontal=20.dp)){GiftCatalogToolbar(busy){reload++}}
                     CruiseGiftSelectionGrid(Modifier.weight(1f).testTag("gift-lock-grid")) {
                         item("summary", span = { GridItemSpan(maxLineSpan) }) {
                             CruisePanel {

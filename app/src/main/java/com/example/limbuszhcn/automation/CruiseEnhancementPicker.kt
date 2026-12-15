@@ -26,7 +26,10 @@ import kotlinx.coroutines.withContext
     var catalog by remember{mutableStateOf<List<CruiseGift>>(emptyList())}
     var busy by remember{mutableStateOf(true)}
     var error by remember{mutableStateOf<String?>(null)}
-    LaunchedEffect(Unit) {
+    var reload by remember{mutableIntStateOf(0)}
+    LaunchedEffect(context,reload) {
+        busy=true
+        error=null
         runCatching{withContext(Dispatchers.IO){CruiseGiftCatalog.load(context,CruiseGiftCatalog.saved(context),includeUnobserved=true)}}
             .onSuccess{catalog=it}.onFailure{error="暂时无法读取饰品目录"}
         busy=false
@@ -43,6 +46,7 @@ import kotlinx.coroutines.withContext
                     Box(Modifier.padding(horizontal=20.dp)){CruiseHeader(if(purchaseMode)"购买优先级" else "逐件强化",onDismiss){
                         TextButton({onChange(value.copy(enhancements=rules));onDismiss()}){Text("完成")}
                     }}
+                    Box(Modifier.padding(horizontal=20.dp)){GiftCatalogToolbar(busy){reload++}}
                     LazyVerticalGrid(GridCells.Adaptive(144.dp),Modifier.weight(1f),contentPadding=PaddingValues(20.dp),
                         verticalArrangement=Arrangement.spacedBy(10.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                         if(rules.isNotEmpty())item("order",span={GridItemSpan(maxLineSpan)}) {

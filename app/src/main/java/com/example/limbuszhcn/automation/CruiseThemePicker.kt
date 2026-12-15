@@ -135,7 +135,7 @@ import kotlinx.coroutines.withContext
                         item("catalog",span={GridItemSpan(maxLineSpan)}) {
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 Text(if(exactFloorAvailable)"本层卡包 · ${visible.size}" else "卡包偏好 · ${visible.size}",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
-                                TextButton({refresh++},enabled=!busy){Text("更新目录")}
+                                CruiseAction(if(busy)"读取中" else "同步卡包",CruiseIcon.Sync,busy=busy){refresh++}
                             }
                         }
                         if(!exactFloorAvailable&&!busy)item("floor-unavailable",span={GridItemSpan(maxLineSpan)}) {

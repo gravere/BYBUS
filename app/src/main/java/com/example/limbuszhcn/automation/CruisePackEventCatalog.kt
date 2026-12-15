@@ -73,10 +73,10 @@ internal object CruisePackEventCatalog {
         }
     }
 
-    fun loadStageLinks(context: Context): Map<Int, List<Int>> =
-        context.assets.open("automation/pack-event-stages.json").bufferedReader().use {
-            parseStageLinks(JSONObject(it.readText()))
-        }
+    fun stageData(context:Context):JSONObject =
+        context.assets.open("automation/pack-event-stages.json").bufferedReader().use { JSONObject(it.readText()) }
+
+    fun loadStageLinks(context: Context): Map<Int, List<Int>> = parseStageLinks(stageData(context))
 
     /**
      * Stage relationships come only from explicit game nextEventID edges. A result/coin screen

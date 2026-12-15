@@ -40,8 +40,8 @@ import kotlinx.coroutines.withContext
     impact:(T)->String,applyRules:(T)->Unit) {
     var importing by remember { mutableStateOf<Boolean?>(null) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(Modifier.weight(1f)) { CruiseDialogChoice("导入$kind", CruiseIcon.Import) { importing = true } }
-        Box(Modifier.weight(1f)) { CruiseDialogChoice("导出$kind", CruiseIcon.Export,canExport) { importing = false } }
+        CruiseAction("导入$kind",CruiseIcon.Import,Modifier.weight(1f),primary=true) { importing=true }
+        CruiseAction("导出$kind",CruiseIcon.Export,Modifier.weight(1f),enabled=canExport) { importing=false }
     }
     when (importing) {
         null -> Unit

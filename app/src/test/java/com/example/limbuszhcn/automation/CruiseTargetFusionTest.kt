@@ -43,7 +43,7 @@ class CruiseTargetFusionTest {
         val officialNames=mapOf(9910 to "未验证的名称", 29070 to "强化版显示记录")
         val registry=CruiseGiftCatalog.mergeGifts(observed,crafting,stale,cacheNames,officialNames,true,true)
         val byId=registry.associateBy{it.id}
-        assertEquals(475,byId.size)
+        assertEquals(486,byId.size)
         assertTrue((extra+vestiges).all{it in byId})
         assertTrue(extra.all{byId[it]!!.displayOnly})
         assertEquals("某种哲学",byId[9799]!!.name)
@@ -66,7 +66,7 @@ class CruiseTargetFusionTest {
         val crafting=catalog("gift-crafting-catalog")
         val rows=CruiseGiftCatalog.mergeGifts(observed,crafting,null,emptyMap(),emptyMap(),true,true)
         val byTier=rows.groupingBy{it.tierFilterKey}.eachCount()
-        assertEquals(mapOf(1 to 59,2 to 144,3 to 147,4 to 121,5 to 2,-1 to 2),byTier)
+        assertEquals(mapOf(1 to 59,2 to 144,3 to 153,4 to 126,5 to 2,-1 to 2),byTier)
         val soot=rows.single{it.id==9088}
         assertEquals("镇魂",soot.name)
         assertEquals("Soothe the Dead",soot.english)

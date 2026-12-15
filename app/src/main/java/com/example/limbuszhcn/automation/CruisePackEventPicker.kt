@@ -2,6 +2,8 @@ package com.example.limbuszhcn.automation
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,9 +29,14 @@ import kotlinx.coroutines.withContext
 
 @Composable internal fun CruisePackEventOption(value: MirrorStrategy, editable: Boolean, onChange: (MirrorStrategy) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    OutlinedButton({ open = true }, Modifier.fillMaxWidth().testTag("pack-event-open"), enabled = editable) {
-        Text("卡包事件选项", Modifier.weight(1f))
-        Text(if (value.eventChoices.isEmpty()) "默认" else "${value.eventChoices.size} 条")
+    Surface(onClick={open=true},modifier=Modifier.fillMaxWidth().testTag("pack-event-open"),enabled=editable,
+        shape=RoundedCornerShape(14.dp),color=C.AccentSoft) {
+        Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+            CruiseGlyph(CruiseIcon.Plans,C.OnAccentSoft,Modifier.size(21.dp))
+            Text("卡包事件选项",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall,color=C.OnAccentSoft)
+            Text(if(value.eventChoices.isEmpty())"默认" else "已设 ${value.eventChoices.size} 条",color=C.OnAccentSoft)
+            Text("›",color=C.OnAccentSoft,style=MaterialTheme.typography.titleLarge)
+        }
     }
     if (open) CruisePackEventPicker(value.eventChoices, { open = false }) { onChange(value.copy(eventChoices = it)) }
 }
@@ -51,18 +58,29 @@ private data class PackEventCatalogData(
     var event by remember { mutableIntStateOf(0) }
     var filter by remember { mutableIntStateOf(0) }
     var draft by remember { mutableStateOf(rules) }
-    LaunchedEffect(context) {
-        catalog = withContext(Dispatchers.IO) {
-            val index=runCatching{CruisePackEventCatalog.loadIndex(context)}.getOrDefault(org.json.JSONObject())
+    var refresh by remember { mutableIntStateOf(0) }
+    var busy by remember { mutableStateOf(true) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(context,refresh) {
+        busy=true
+        notice=null
+        val (updated,snapshot) = withContext(Dispatchers.IO) {
+            val result=runCatching { CruiseThemeCatalog.snapshot(context,refresh>0) }.getOrNull()
+            val index=result?.events?:runCatching{CruisePackEventCatalog.loadIndex(context)}.getOrDefault(org.json.JSONObject())
             val membership=runCatching{CruisePackEventCatalog.parseMembership(index)}.getOrDefault(emptyMap())
             PackEventCatalogData(
-                runCatching { CruiseThemeCatalog.load(context) }.getOrDefault(emptyList()),
+                result?.themes.orEmpty(),
                 membership,
                 runCatching { CruisePackEventCatalog.special(index,membership) }.getOrDefault(emptyMap()),
-                runCatching { CruisePackEventCatalog.loadStageLinks(context) }.getOrDefault(emptyMap()),
+                runCatching { result?.stages?.let(CruisePackEventCatalog::parseStageLinks)?:CruisePackEventCatalog.loadStageLinks(context) }.getOrDefault(emptyMap()),
                 runCatching { CruisePackEventCatalog.load(context) }.getOrDefault(emptyList()).associateBy { it.id }
-            )
+            ) to result
         }
+        if(snapshot!=null || catalog==null)catalog=updated
+        failed=snapshot==null || snapshot.refreshFailed
+        notice=if(snapshot==null)"暂时无法读取卡包目录" else snapshot.message
+        busy=false
     }
     val data = catalog
     val themes = remember(data) { data?.packs.orEmpty().associateBy { it.id } }
@@ -109,10 +127,10 @@ private data class PackEventCatalogData(
                     Box(Modifier.padding(horizontal = 20.dp)) {
                         val title = selected?.root?.title ?: if (pack == 0) "卡包事件选项" else themes[pack]?.name ?: "卡包 #$pack"
                         CruiseHeader(title, ::back) {
-                            TextButton({
+                            CruiseAction("完成",CruiseIcon.Check,Modifier.testTag("pack-event-save"),primary=true) {
                                 if (draft != rules) onChange(draft)
                                 onDismiss()
-                            }, Modifier.testTag("pack-event-save")) { Text("完成") }
+                            }
                         }
                     }
                     if (pack == 0) {
@@ -120,10 +138,17 @@ private data class PackEventCatalogData(
                             contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             item("intro", span = { GridItemSpan(maxLineSpan) }) {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("选择卡包", style = MaterialTheme.typography.titleSmall)
-                                    Text("完成后回到队伍配置保存。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                                CruisePanel {
+                                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                                            Text("选择卡包",style=MaterialTheme.typography.titleMedium)
+                                            Text(if(draft.isEmpty())"尚未指定事件" else "${counts.size} 个卡包 · 已设 ${draft.size} 条",
+                                                color=C.Muted,style=MaterialTheme.typography.bodyMedium)
+                                        }
+                                        CruiseAction(if(busy)"读取中" else "同步事件",CruiseIcon.Sync,busy=busy) { refresh++ }
+                                    }
                                     EventRuleExchange(draft){ draft=it }
+                                    notice?.let { CruiseCatalogStatus(it,failed) }
                                 }
                             }
                             if (data == null) item("load", span = { GridItemSpan(maxLineSpan) }) {
@@ -146,16 +171,12 @@ private data class PackEventCatalogData(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 if (selected == null) {
                                     item("summary") {
-                                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        CruisePanel {
                                             Text("所属事件 · ${groups.size} 个", style = MaterialTheme.typography.titleSmall)
                                             Text("按卡包和事件阶段匹配。未指定时选首个可读选项。",
                                                 style = MaterialTheme.typography.bodyMedium, color = C.Muted)
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                val labels=listOf("全部","单阶段","多阶段") + if(special.isEmpty())emptyList() else listOf("专属")
-                                                labels.forEachIndexed { i, label ->
-                                                    FilterChip(filter == i, { filter = i }, { Text(label) })
-                                                }
-                                            }
+                                            val labels=listOf("全部","单阶段","多阶段") + if(special.isEmpty())emptyList() else listOf("专属")
+                                            CruiseSegments(labels,filter){filter=it}
                                             val expected = data?.membership?.get(pack)
                                             when {
                                                 expected == null -> Text("这个卡包的事件清单尚未验证。", style = MaterialTheme.typography.bodySmall, color = C.Muted)
@@ -245,12 +266,13 @@ private data class PackEventCatalogData(
         if (selected != null && entry.options.none { CruisePackEventChoices.key(it.message) == selected }) {
             Text("已有规则：$selected", color = C.Muted, style = MaterialTheme.typography.bodySmall)
         }
-        Column(Modifier.selectableGroup()) {
+        Column(Modifier.selectableGroup(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             entry.options.forEachIndexed { i, option ->
                 val active = selected == CruisePackEventChoices.key(option.message)
                 Row(Modifier.fillMaxWidth().testTag("pack-event-choice-${entry.id}-$i")
+                    .clip(RoundedCornerShape(14.dp)).background(if(active)C.AccentSoft else C.Background)
                     .selectable(active, enabled = enabled, role = Role.RadioButton) { onChoose(option.message) }
-                    .heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 6.dp),
+                    .heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     RadioButton(active, onClick = null, enabled = enabled)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

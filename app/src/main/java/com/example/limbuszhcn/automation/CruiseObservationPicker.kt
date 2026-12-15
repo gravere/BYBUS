@@ -24,7 +24,7 @@ import kotlinx.coroutines.withContext
 
 @Composable internal fun CruiseGiftPicture(gift:CruiseGift,modifier:Modifier=Modifier) {
     val context=LocalContext.current.applicationContext
-    val bitmap by produceState(TeamArtwork.cachedGift(gift.id),gift.id,gift.image) {
+    val bitmap by produceState(TeamArtwork.cachedGift(gift.id,gift.image),gift.id,gift.image) {
         if(gift.image.isNotBlank())value=withContext(Dispatchers.IO){TeamArtwork.loadGift(context,gift.id,gift.image)}
     }
     Box(modifier,contentAlignment=Alignment.Center) {
@@ -46,7 +46,10 @@ import kotlinx.coroutines.withContext
     var live by remember{mutableStateOf<org.json.JSONObject?>(null)}
     var busy by remember{mutableStateOf(true)}
     var error by remember{mutableStateOf<String?>(null)}
-    LaunchedEffect(Unit) {
+    var reload by remember{mutableIntStateOf(0)}
+    LaunchedEffect(context,reload) {
+        busy=true
+        error=null
         runCatching{withContext(Dispatchers.IO){val saved=CruiseGiftCatalog.saved(context);saved to CruiseGiftCatalog.load(context,saved)}}
             .onSuccess{live=it.first;catalog=it.second}.onFailure{error="暂时无法读取饰品目录"}
         busy=false
@@ -89,6 +92,7 @@ import kotlinx.coroutines.withContext
                         Text(if(mode==1)"本队巡航会关闭开局饰品观测。" else "保留游戏中的观测开关；观测选择由你完成。",
                             Modifier.padding(24.dp),style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                     } else {
+                        Box(Modifier.padding(horizontal=20.dp)){GiftCatalogToolbar(busy){reload++}}
                         CruiseGiftSelectionGrid(Modifier.weight(1f).testTag("observation-grid")) {
                             item("selection",span={GridItemSpan(maxLineSpan)}) {CruisePanel {
                                 Row(verticalAlignment=Alignment.CenterVertically) {

@@ -44,15 +44,13 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                     val edit=editing
                     Box(Modifier.padding(horizontal=20.dp)){
                         CruiseHeader(if(edit==null)"战斗领航" else "选招规则",::back) {
-                            TextButton({
+                            CruiseAction(if(edit!=null)"保存规则" else "完成",CruiseIcon.Check,primary=true) {
                                 if(edit!=null) {
                                     val rules=draft.rules.toMutableList()
                                     if(index<0)rules.add(0,edit) else rules[index]=edit
                                     draft=draft.copy(rules=rules)
                                     editing=null
                                 } else {onChange(battle.copy(smart=draft));show=false}
-                            }){
-                                Text(if(edit!=null)"保存规则" else "完成")
                             }
                         }
                     }
@@ -118,15 +116,13 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun GuardSchedule(p:SmartPolicy,members:List<FormationMember>,change:(SmartPolicy)->Unit) {
-    FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        listOf(0 to "智能选招",1 to "开局守备",-1 to "全程守备").forEach{(mode,title)->
-            FilterChip(selected=p.guardTurns.coerceAtMost(1)==mode,onClick={
-                change(p.copy(enabled=true,guardTurns=if(mode==1)p.guardTurns.takeIf{it>0}?:2 else mode,
-                    guardIdentity=if(mode==0)0 else p.guardIdentity,guardFirstTurn=if(mode==1)p.guardFirstTurn else 1,
-                    guardFloor=if(mode==0)0 else p.guardFloor,guardLastFloor=if(mode==0)0 else p.guardLastFloor,
-                    guardGift=if(mode==0)0 else p.guardGift))
-            },label={Text(title)})
-        }
+    val modes=listOf(0,1,-1)
+    CruiseSegments(listOf("智能选招","分回合守备","全程守备"),modes.indexOf(p.guardTurns.coerceAtMost(1))) { index ->
+        val mode=modes[index]
+        change(p.copy(enabled=true,guardTurns=if(mode==1)p.guardTurns.takeIf{it>0}?:2 else mode,
+            guardIdentity=if(mode==0)0 else p.guardIdentity,guardFirstTurn=if(mode==1)p.guardFirstTurn else 1,
+            guardFloor=if(mode==0)0 else p.guardFloor,guardLastFloor=if(mode==0)0 else p.guardLastFloor,
+            guardGift=if(mode==0)0 else p.guardGift))
     }
     if(p.guardTurns==0) {
         Text("按实际出战、关卡和来袭逐槽选招。指定 E.G.O 优先于自动搭配。",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
@@ -168,15 +164,13 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         }
     }
     Row(verticalAlignment=Alignment.CenterVertically) {
-        OutlinedButton({pick=true},Modifier.weight(1f)) {
-            Text(if(p.guardGift==0)"按持有饰品触发" else "持有 "+name.ifBlank{"#${p.guardGift}"}+" 时守备")
-        }
+        CruiseAction(if(p.guardGift==0)"按持有饰品触发" else "持有 "+name.ifBlank{"#${p.guardGift}"}+" 时守备",
+            CruiseIcon.Fusion,Modifier.weight(1f)){pick=true}
         if(p.guardGift!=0)TextButton({change(p.copy(guardGift=0))}){Text("移除")}
     }
     if(pick)CruiseGiftLockPicker(setOfNotNull(p.guardGift.takeIf{it>0}),{pick=false},trigger=true){
         change(p.copy(guardGift=it.singleOrNull()?:0));pick=false}
-    Text(p.guardLabel()+if(p.guardTurns>0||p.guardGift!=0||p.guardFloor>0)"，条件外恢复胜率或伤害选招。" else "。",
-        color=C.Accent,style=MaterialTheme.typography.bodyMedium)
+    CruiseCatalogStatus(p.guardLabel()+if(p.guardTurns>0||p.guardGift!=0||p.guardFloor>0)"，条件外恢复胜率或伤害选招。" else "。",false)
     Text("守备回合不放 E.G.O，其他人格照常攻击。"+if(p.guardIdentity!=0&&members.none{it.identity==p.guardIdentity})"当前队伍没有指定人格。" else "",
         color=C.Muted,style=MaterialTheme.typography.bodyMedium)
 }
