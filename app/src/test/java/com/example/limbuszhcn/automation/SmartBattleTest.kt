@@ -396,4 +396,57 @@ class SmartBattleTest {
         assertFalse(CruiseBattleOptions().json().has("smart"))
         assertThrows(IllegalArgumentException::class.java){SmartPolicy.parse(p.json().put("rules",JSONArray().put(JSONObject().put("default","Invalid"))))}
     }
+
+    @Test fun scriptedAllGuardsPreemptBothFixedAndAutomaticChoices() {
+        val policy=auto.copy(guardTurns=-1)
+        val s=state().put("battleOptions",CruiseBattleOptions(firstRoundDefense=true,soloDefenseTurns=12,smart=policy).json())
+        val a=row(10101)
+        val z=row(10201,2)
+        val b=board(a,z).put("endEnabled",true).put("round",47)
+        assertFalse(CruiseDefense.next(s,frame(b),300).handled)
+        assertEquals(SmartBattle.PURPOSE,CruiseBattle.next(s,frame(b),400)?.purpose)
+        assertEquals(2,s.getJSONObject("smartHand").getJSONArray("moves").length())
+        assertFalse(SmartBattle.canSubmit(s,b))
+        a.put("selectedDefense",true)
+        assertFalse(SmartBattle.canSubmit(s,b))
+        z.put("selectedDefense",true)
+        assertEquals("start",CruiseBattle.next(s,frame(b,6),800)?.purpose)
+        assertTrue(SmartBattle.canSubmit(s,b))
+        b.put("selectedAll",false)
+        assertFalse(SmartBattle.canSubmit(s,b))
+        assertNull(CruiseBattle.next(s,frame(b,7),1400))
+    }
+
+    @Test fun spiderOpeningUsesLiveRoundThenLeavesTheHandAlone() {
+        val p=auto.copy(guardTurns=2,guardIdentity=10415)
+        val s=state(p)
+        val spider=row(10415)
+        val b=board(spider,row(10115,2)).put("endEnabled",true).put("focused",true).put("round",2)
+        assertEquals(101,CruiseBattle.next(s,frame(b),1000)?.control?.id)
+        assertEquals(1,s.getJSONObject("smartHand").getJSONArray("moves").length())
+        spider.put("selectedDefense",true)
+        assertEquals("start",CruiseBattle.next(s,frame(b,7),1300)?.purpose)
+        SmartBattle.clear(s)
+        spider.put("selectedDefense",false);b.put("round",3)
+        assertEquals("start",CruiseBattle.next(s,frame(b,8),1500)?.purpose)
+        assertFalse(s.has("smartHand"))
+        b.put("round",1)
+        assertEquals(101,CruiseBattle.next(s,frame(b,9),2000)?.control?.id)
+        assertEquals(p,SmartRuleShare.preview(SmartRuleShare.export(p),auto))
+    }
+
+    @Test fun scriptedGuardNeverSubmitsUnknownTurnOrMissingHandAsAttack() {
+        val s=state(auto.copy(guardTurns=-1)).put("phaseSince",500L)
+        val b=board(row(10101)).put("endEnabled",true).put("turnKnown",false)
+        assertNull(CruiseBattle.next(s,frame(b),600))
+        b.put("turnKnown",true).put("defenseComplete",false)
+        assertNull(CruiseBattle.next(s,frame(b,6),750))
+        assertNull(CruiseBattle.next(s,frame(b,7),4800))
+        assertFalse(s.has("smartHand"))
+        assertFalse(s.has("egoIntent"))
+        assertNull(CruiseBattle.next(s,frame(b,8),9000))
+        assertEquals("paused",s.optString("status"))
+        assertTrue(runCatching{SmartPolicy(guardTurns=31)}.isFailure)
+        assertTrue(runCatching{SmartPolicy(guardTurns=-1,guardIdentity=10100)}.isFailure)
+    }
 }

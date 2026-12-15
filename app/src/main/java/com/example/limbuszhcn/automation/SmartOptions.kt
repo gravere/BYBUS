@@ -18,12 +18,12 @@ import androidx.compose.ui.unit.dp
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 @Composable internal fun SmartOptions(value:CruiseBattleOptions,members:List<FormationMember>,
-                                     editable:Boolean=true,onChange:(CruiseBattleOptions)->Unit) {
+                                     editable:Boolean=true,teamEditor:Boolean=false,onChange:(CruiseBattleOptions)->Unit) {
     var show by remember{mutableStateOf(false)}
     val saved=value.smart
     OutlinedButton({show=true},Modifier.fillMaxWidth(),enabled=editable) {
         Text("战斗领航",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
-        Text(if(!saved.enabled&&value.fixedGuard)"仅固定防御" else if(!saved.enabled)"未启用 · 配置" else if(value.fixedGuard)"已开启 · 固定防御优先" else "已开启 · ${saved.rules.count{it.enabled}} 条")
+        Text(if(saved.scripted)saved.guardLabel() else if(!saved.enabled&&value.fixedGuard)"仅固定防御" else if(!saved.enabled)"未启用 · 配置" else if(value.fixedGuard)"已开启 · 固定防御优先" else "已开启 · ${saved.rules.count{it.enabled}} 条")
     }
     if(!show)return
     val cache=LocalContext.current.filesDir
@@ -60,11 +60,12 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                     else LazyColumn(state=list,contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
                         item{CruisePanel {
                             ToggleOption("每回合自动选招并开战",draft.enabled,true){draft=draft.copy(enabled=it)}
-                            Text("按实际出战、关卡和来袭逐槽选招。指定 E.G.O 优先于自动搭配。",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
+                            if(teamEditor)Text("开启后，这支队伍的领航设置优先于巡航任务。",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
+                            GuardSchedule(draft,members){draft=it}
                             ToggleOption("长按加速 E.G.O 动画",battle.accelerateEgo,true){battle=battle.copy(accelerateEgo=it)}
                             SmartRuleExchange(draft) { draft = it }
                         }}
-                        item{CruisePanel {
+                        if(!draft.scripted)item{CruisePanel {
                             Row(Modifier.fillMaxWidth().clickable{expand=!expand},verticalAlignment=Alignment.CenterVertically) {
                                 Text("固定防御",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
                                 val mode=buildList {
@@ -79,6 +80,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                                 CruiseDefenseOptions(battle,true){battle=it}
                             }
                         }}
+                        if(draft.guardTurns==0){
                         item{Row(verticalAlignment=Alignment.CenterVertically){
                             Text("规则顺序",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
                             TextButton({index=-1;editing=SmartRule()},enabled=draft.rules.size<64){Text("＋ 添加规则")}
@@ -106,11 +108,49 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                                 TextButton({index=i;editing=r}){Text("微调")}
                             }
                         }}
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun GuardSchedule(p:SmartPolicy,members:List<FormationMember>,change:(SmartPolicy)->Unit) {
+    FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        listOf(0 to "智能选招",1 to "开局守备",-1 to "全程守备").forEach{(mode,title)->
+            FilterChip(selected=p.guardTurns.coerceAtMost(1)==mode,onClick={
+                change(p.copy(enabled=true,guardTurns=if(mode==1)p.guardTurns.takeIf{it>0}?:2 else mode,
+                    guardIdentity=if(mode==0)0 else p.guardIdentity))
+            },label={Text(title)})
+        }
+    }
+    if(p.guardTurns==0) {
+        Text("按实际出战、关卡和来袭逐槽选招。指定 E.G.O 优先于自动搭配。",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
+        return
+    }
+    if(p.guardTurns>0)CountOption("每场守备回合",p.guardTurns,1..30,true){change(p.copy(guardTurns=it))}
+    val ids=(members.map{it.identity}+p.guardIdentity).filter{it/100 in 101..112 && it%100>0}.distinct()
+    Text("守备对象",style=MaterialTheme.typography.labelLarge)
+    LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
+        item{FilterChip(p.guardIdentity==0,{change(p.copy(guardIdentity=0))},label={Text("全队")})}
+        items(ids,key={it}){id->
+            val chosen=p.guardIdentity==id
+            Surface(onClick={change(p.copy(guardIdentity=if(chosen)0 else id))},shape=MaterialTheme.shapes.medium,
+                color=if(chosen)C.AccentSoft else C.Background) {
+                Column(Modifier.padding(6.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                    TeamPortrait(id,Modifier.size(56.dp))
+                    Text((if(chosen)"✓ " else "")+CruiseSinners.names[id/100-101],color=if(chosen)C.Accent else C.Ink,
+                        style=MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+    Text(p.guardLabel()+if(p.guardTurns>0)"，之后恢复胜率或伤害选招。" else "。",
+        color=C.Accent,style=MaterialTheme.typography.bodyMedium)
+    Text("守备回合不放 E.G.O，其他人格照常攻击。"+if(p.guardIdentity!=0&&members.none{it.identity==p.guardIdentity})"当前队伍没有指定人格。" else "",
+        color=C.Muted,style=MaterialTheme.typography.bodyMedium)
 }
 
 private fun ruleSummary(r:SmartRule)=buildList {

@@ -11,7 +11,7 @@ import com.example.limbuszhcn.DetailDisclosure
 @Composable internal fun MirrorStrategyOptions(value:MirrorStrategy,editable:Boolean,identities:List<Int> = emptyList(),onChange:(MirrorStrategy)->Unit) {
     Text("队伍体系",style=MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-        MirrorSystem.entries.forEach { system->FilterChip(if(system==MirrorSystem.Any)value.selectedSystems.isEmpty() else system in value.selectedSystems,{onChange(value.withSystem(system))},
+        MirrorSystem.entries.filterNot{it==MirrorSystem.Any}.forEach { system->FilterChip(system in value.selectedSystems,{onChange(value.withSystem(system))},
             enabled=editable,label={Text(system.title)}) }
     }
     ToggleOption("无法参战时使用队内替补",value.useAvailableSubstitutes,editable){onChange(value.copy(useAvailableSubstitutes=it))}
@@ -28,9 +28,21 @@ import com.example.limbuszhcn.DetailDisclosure
     if(catalogPicker)CruiseFusionGoalPicker(emptyList(),{catalogPicker=false},catalogOnly=true){}
     CruiseGiftLockOption(value.protectedGifts,editable){onChange(value.copy(protectedGifts=it))}
     DetailDisclosure("路线与主题卡包") {
-        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            CruiseRoute.entries.forEach { route->FilterChip(value.route==route,{onChange(value.copy(route=route))},enabled=editable,label={Text(route.title)}) }
+        Text("路线偏好",style=MaterialTheme.typography.labelLarge)
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            listOf(CruiseRoute.Short,CruiseRoute.Events,CruiseRoute.Battle).forEach { route->
+                FilterChip(value.travelMode==route,{onChange(value.routing(route))},enabled=editable,label={Text(route.title)})
+            }
         }
+        Text(when(value.travelMode){
+            CruiseRoute.Events->"优先经过更多事件，数量相同时避开高风险战斗。"
+            CruiseRoute.Battle->"优先普通战斗，避开高风险战斗。"
+            else->"优先减少战斗场次，再选风险低、节点少的路线。"
+        },style=MaterialTheme.typography.bodyMedium)
+        ToggleOption("每层优先到访一次商店",value.visitShop,editable){onChange(value.routing(shop=it))}
+        if(value.visitShop)Text("已设置跳过商店的楼层除外。",style=MaterialTheme.typography.bodyMedium)
+        HorizontalDivider()
+        Text("主题卡包",style=MaterialTheme.typography.labelLarge)
         if(value.themeRules.isNotEmpty()||value.themeWeights.isNotEmpty()||value.floorThemes.isNotEmpty()) {
             CountOption("每层最多刷新卡包",value.themeRefreshLimit,0..99,editable){onChange(value.copy(themeRefreshLimit=it))}
             if(value.themeRules.isNotEmpty()||value.themeWeights.isNotEmpty())Text("已导入 ${value.themeRules.size+value.themeWeights.size} 条卡包优先级",style=MaterialTheme.typography.bodyMedium)

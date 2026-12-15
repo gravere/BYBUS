@@ -7,7 +7,7 @@ internal object CruiseDefense {
     data class Decision(val handled:Boolean,val action:CruiseBattle.Action?=null)
     fun next(s:JSONObject,f:CruiseFrame,now:Long):Decision {
         val options=CruiseBattleOptions.parse(s.optJSONObject("battleOptions"))
-        if(!options.firstRoundDefense&&options.soloDefenseTurns==0)return Decision(false)
+        if(options.smart.scripted||!options.fixedGuard)return Decision(false)
         val b=f.raw.optJSONObject("battle")?:return Decision(false)
         if(!b.optBoolean("active")||f.controls.none{it.role=="battle_winrate"})return Decision(false)
         fun pause(text:String):Decision{s.put("status","paused").put("label",text);return Decision(true)}

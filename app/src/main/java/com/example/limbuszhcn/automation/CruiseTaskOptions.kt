@@ -18,7 +18,8 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, editable:Boolean, wide:Boolean,
     catalog:org.json.JSONObject?=null,onReadCatalog:()->Unit={},
     settlementLimit:Int=0,onLimit:((Int)->Unit)?=null,onCheckRewards:(()->Unit)?=null,
-    smartMembers:List<FormationMember> = emptyList(),
+    smartMembers:List<FormationMember> = emptyList(),teamHelm:CruiseBattleOptions?=null,
+    onEditHelm:(()->Unit)?=null,
     onChange:(CruisePlanSettings)->Unit) {
     val daily:@Composable ()->Unit={
         TaskOption(CruiseIcon.Daily,"每日采光",value.daily,editable,{onChange(value.copy(daily=it))},
@@ -144,8 +145,18 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
     item("jobs-rewards"){rewards()}
     item("jobs-smart"){CruisePanel {
         SectionTitle(CruiseIcon.Compass,"战斗策略")
-        SmartOptions(value.battleOptions,smartMembers,editable){onChange(value.copy(battleOptions=it))}
-        if(editable)CruiseEgoOptions(value.battleOptions,smartMembers){onChange(value.copy(battleOptions=it))}
+        if(teamHelm!=null) {
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("队伍领航优先",color=C.Accent,style=MaterialTheme.typography.titleSmall)
+                    Text(teamHelm.smart.guardLabel(),style=MaterialTheme.typography.bodyMedium)
+                }
+                if(onEditHelm!=null)TextButton(onEditHelm,enabled=editable){Text("编辑队伍")}
+            }
+        } else {
+            SmartOptions(value.battleOptions,smartMembers,editable){onChange(value.copy(battleOptions=it))}
+            if(editable)CruiseEgoOptions(value.battleOptions,smartMembers){onChange(value.copy(battleOptions=it))}
+        }
     }}
      item("jobs-budget") {CruisePanel {
         if(!value.daily&&!value.mirror&&!value.modules&&!value.refill&&!value.boxes&&!value.missions&&!value.pass&&!value.mail)

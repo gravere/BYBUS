@@ -145,7 +145,7 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
                         }}
                         item("battle"){CruisePanel {
                             SectionTitle(CruiseIcon.Start,"战斗策略")
-                            SmartOptions(plan.battleOptions,(FormationCode.read(CruiseTeams.displayCode(team)) as? FormationRead.Known)?.formation?.members.orEmpty()){plan=plan.copy(battleOptions=it)}
+                            SmartOptions(plan.battleOptions,(FormationCode.read(CruiseTeams.displayCode(team)) as? FormationRead.Known)?.formation?.members.orEmpty(),teamEditor=true){plan=plan.copy(battleOptions=it)}
                             CruiseEgoOptions(plan.battleOptions,(FormationCode.read(CruiseTeams.displayCode(team)) as? FormationRead.Known)?.formation?.members.orEmpty()){plan=plan.copy(battleOptions=it)}
                         }}
                         item("opening"){CruisePanel {

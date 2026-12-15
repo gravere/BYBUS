@@ -513,7 +513,7 @@ class CruiseService : Service() {
             if(!CruiseRecovery.unfinished(state)) {
                 require(expected==null && enable){"本轮任务已结束"}
                 val draft=CruisePresetSelection.load(context)
-                val options=draft.plan.battleOptions
+                val options=CruiseTeams.teamHelm(storage(context).profiles().firstOrNull{it.id==draft.profile})?:draft.plan.battleOptions
 
                 begin(context,draft.policy,soloBattle=options.copy(smart=options.smart.copy(enabled=true)))
             } else {
@@ -550,10 +550,12 @@ class CruiseService : Service() {
                 .put("checkTeamChange",!quotePreview)
                 .put("policy", policy).put("turns", 0).put("startedAt", System.currentTimeMillis()).put("label", "等待进入游戏")
             if(!quotePreview&&profile!=null&&CruiseTeamBinding.pending(profile))state.put("prepareTeams",true)
-            if(plan!=null)state.put("plan",plan.json()).put("planStep",0).put("completedInStep",0)
+            val battle=soloBattle?:profile?.takeUnless{quotePreview}?.let(CruiseTeams::teamHelm)
+                ?:plan?.battleOptions?:CruiseBattleOptions.fromAalc(team)
+            if(plan!=null)state.put("plan",plan.copy(battleOptions=battle).json()).put("planStep",0).put("completedInStep",0)
                 .put("modulesUsed",0).put("lunacyUsed",0).put("refillsUsed",0)
             if(soloBattle!=null)state.put("smartOnly",true).put("label","进入战斗后自动选招")
-            state.put("battleOptions",(soloBattle?:plan?.battleOptions?:CruiseBattleOptions.fromAalc(team)).json())
+            state.put("battleOptions",battle.json())
             storage(context).write("cruise.json", state); invalidate(context)
             context.startForegroundService(Intent(context, CruiseService::class.java))
         }

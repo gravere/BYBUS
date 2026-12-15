@@ -147,7 +147,13 @@ class AutomationActivity : ComponentActivity() {
         var draft by remember {mutableStateOf(CruisePresetSelection.load(this@AutomationActivity))}
         val selected=draft.profile
         val policy=draft.policy
-        val nextPlan=draft.plan
+        val selectedTeam=profiles.firstOrNull{it.id==selected&&it.kind!=AalcImportKind.ThemeWeights}
+        val teamHelm=remember(selectedTeam){CruiseTeams.teamHelm(selectedTeam)}
+        val nextPlan=remember(draft.plan,teamHelm){if(teamHelm==null)draft.plan else draft.plan.copy(battleOptions=teamHelm)}
+        val members=remember(selectedTeam){selectedTeam?.let{
+            val team=runCatching{CruiseTeams.resolve(it)}.getOrDefault(it.configuration)
+            (FormationCode.read(CruiseTeams.displayCode(team)) as? FormationRead.Known)?.formation?.members
+        }.orEmpty()}
         // The allowance belongs to exactly this draft, not to a saved team or a shared code.
         var settlementLimit by remember(draft) { mutableIntStateOf(0) }
         DisposableEffect(settings) {
@@ -228,7 +234,8 @@ class AutomationActivity : ComponentActivity() {
                 val team=profiles.firstOrNull{it.id==draft.profile&&CruiseTeamBinding.real(it)}
                 requireNotNull(team){"请先选择要绑定的队伍"}
                 CruiseTeams.resolve(team)
-                presets.save(name,team.id,draft.policy,draft.plan,System.currentTimeMillis())
+                val saved=presets.save(name,team.id,draft.policy,nextPlan,System.currentTimeMillis())
+                draft=CruisePresetSelection.apply(this@AutomationActivity,saved,profiles)
             }.fold({showPresets=false;notice="任务配置已单独保存";null},{it.message?:"配置未保存，请检查任务设置"})
         },{preset->
             if(!active&&!busy)runCatching{CruisePresetSelection.apply(this@AutomationActivity,preset,profiles)}.onSuccess {
@@ -437,7 +444,7 @@ class AutomationActivity : ComponentActivity() {
                                     }
                                     cruiseTaskOptions(nextPlan,!active&&!busy,wide,dailyCatalog,{if(enabled)requestDailyRead=true else error="请先启用巡航"},
                                         settlementLimit,{settlementLimit=it},{launchDraft(true)},
-                                        profiles.firstOrNull{it.id==selected&&it.kind!=AalcImportKind.ThemeWeights}?.let{(FormationCode.read(CruiseTeams.displayCode(it.configuration)) as? FormationRead.Known)?.formation?.members}.orEmpty()) {
+                                        members,teamHelm,selectedTeam?.let{team->{editTeam(team)}}) {
                                         saveDraft(draft.copy(plan=it))
                                     }
                                     item("run"){CruisePanel {
@@ -552,8 +559,10 @@ class AutomationActivity : ComponentActivity() {
             }
         }
         if(quickSetup)CruiseQuickSetup(onDismiss={quickSetup=false;clearQuickDraft()},initial=quickDraft?:nextPlan,catalog=dailyCatalog,
-            restored=quickDraft!=null,onReadCatalog=::keepQuickDraft,onApply={plan->
-            saveDraft(draft.copy(plan=plan));quickSetup=false;clearQuickDraft();error=null;notice=null
+            restored=quickDraft!=null||CruisePresetSelection.hasSaved(this@AutomationActivity),
+            members=members,teamHelm=teamHelm,onReadCatalog=::keepQuickDraft,onApply={plan->
+            saveDraft(draft.copy(plan=CruiseTeams.effective(selectedTeam,plan)))
+            quickSetup=false;clearQuickDraft();error=null;notice="已保存到下次任务"
         })
         if(chooseTaskTeam)SaveTeamTaskDialog(profiles,draft,{chooseTaskTeam=false}) {id->
             chooseTaskTeam=false

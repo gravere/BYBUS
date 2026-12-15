@@ -116,8 +116,8 @@ private data class PackEventCatalogData(
                             item("intro", span = { GridItemSpan(maxLineSpan) }) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("选择卡包", style = MaterialTheme.typography.titleSmall)
-                                    Text("点开卡包后配置所属事件，不会修改卡包优先顺序。完成后回队伍配置保存。",
-                                        style = MaterialTheme.typography.bodyMedium, color = C.Muted)
+                                    Text("完成后回到队伍配置保存。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                                    EventRuleExchange(draft){ draft=it }
                                 }
                             }
                             if (data == null) item("load", span = { GridItemSpan(maxLineSpan) }) {

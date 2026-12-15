@@ -72,7 +72,7 @@ class CruiseNormalRouteTest {
         assertNull(CruiseNormalRoute.choose(nodes+JSONObject(nodes[2].toString()),nodes.take(2),CruiseRoute.Events,false))
     }
 
-    @Test fun plannerIsAppliedOnlyForProvenNormalAndNeverClicksFutureOrUnavailableNodes() {
+    @Test fun plannerUsesVerifiedNormalAndHardGraphsAndNeverClicksFutureOrUnavailableNodes() {
         fun action(hard:Boolean?,planHard:Boolean=hard==true,canClickTwo:Boolean=true):Int? {
             val models=graph()
             val save=JSONObject().put("type","Dungeon.Mirror.MirrorDungeonUIManager").put("running",true).put("floor",2)
@@ -84,8 +84,25 @@ class CruiseNormalRouteTest {
             return CruiseMirror.next(JSONObject().put("status","running"),f,step,3000)?.control?.id
         }
         assertEquals(2,action(false))
-        assertEquals(1,action(true))
+        assertEquals(2,action(true))
         assertNull(action(null,true))
         assertEquals(1,action(false,canClickTwo=false))
+    }
+
+    @Test fun routingCombinesShopWithTheChosenGoalAndHonoursFloorExclusions(){
+        val nodes=listOf(node(1,1,"MIRROR_SHOP",3),node(2,1,"EVENT",4),
+            node(3,2,"BATTLE",5),node(4,2,"EVENT",5),node(5,3,"BOSS"))
+        val candidates=nodes.take(2)
+        assertSame(nodes[0],CruiseNormalRoute.choose(nodes,candidates,CruiseRoute.Events,false,true))
+        assertSame(nodes[1],CruiseNormalRoute.choose(nodes,candidates,CruiseRoute.Events,true,true))
+        assertSame(nodes[1],CruiseNormalRoute.choose(nodes,candidates,CruiseRoute.Short,false,false))
+        assertSame(nodes[0],CruiseNormalRoute.choose(nodes,candidates,CruiseRoute.Battle,false,false))
+        assertTrue(CruiseMirror.routePriority("EVENT",CruiseRoute.Shop,false,true)<
+            CruiseMirror.routePriority("MIRROR_SHOP",CruiseRoute.Shop,false,true))
+        val old=MirrorStrategy.parse(MirrorStrategy(route=CruiseRoute.Shop).json())
+        assertTrue(old.visitShop)
+        assertEquals(CruiseRoute.Short,old.travelMode)
+        assertTrue(old.routing(CruiseRoute.Battle).visitShop)
+        assertFalse(old.routing(shop=false).visitShop)
     }
 }

@@ -16,7 +16,7 @@ internal object SmartCombo {
     fun singleStarter(m:JSONObject,faust:JSONObject,opts:CruiseBattleOptions):Boolean {
         // GetHpRatioInt returns basis points (full HP is 10000 on b509).
         // A raw 100 is critical health, not 100%. Never guess a second unit.
-        if(!opts.smart.enabled||m.opt("hasBoss")!=false||!m.optBoolean("ordinaryNode")||
+        if(!opts.smart.enabled||opts.smart.scripted||m.opt("hasBoss")!=false||!m.optBoolean("ordinaryNode")||
             m.optInt("waveCount")!=1||faust.optInt("identity")!=10212||faust.opt("blocked")!=false||
             m.optInt("rabbitHp") !in 8500..10000||opts.egoRules.any{it.identity==10212})return false
         val r=opts.smart.rules.singleOrNull{it.family==SmartFamily.Rabbit}?:return false

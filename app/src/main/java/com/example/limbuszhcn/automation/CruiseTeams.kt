@@ -7,6 +7,16 @@ internal object CruiseTeams {
     /** Display the requested import; never substitute another identity of the same sinner. */
     fun displayCode(team:JSONObject):String = team.optString("_requestedCode").takeIf{it.isNotBlank()}
         ?:team.optString("team_code").takeIf{it.isNotBlank()}?:team.optString("_gameCode")
+    // Presets can predate a change in the team's helm. Resolve only explicitly saved
+    // team tactics here. Never bring over another itinerary, reward or spending option.
+    fun teamHelm(profile:AutomationProfile?):CruiseBattleOptions? {
+        val raw=profile?.configuration?.optJSONObject("_bybus_team_plan")?.optJSONObject("battleOptions")?:return null
+        return CruiseBattleOptions.parse(raw).takeIf{it.smart.enabled}
+    }
+    fun effective(profile:AutomationProfile?,plan:CruisePlanSettings):CruisePlanSettings {
+        val options=teamHelm(profile)?:return plan
+        return if(options==plan.battleOptions)plan else plan.copy(battleOptions=options)
+    }
     /** Selecting a team never changes tasks, spending limits, difficulty or reward choices. */
     fun selectPlan(profile: AutomationProfile, current: CruisePlanSettings): CruisePlanSettings {
         val saved = profile.configuration.optJSONObject("_bybus_team_plan")
@@ -50,11 +60,11 @@ internal object CruiseTeams {
     }
 
     fun editorPlan(profile: AutomationProfile, selected: String?, current: CruisePlanSettings): CruisePlanSettings {
-        if(profile.id==selected)return current
+        if(profile.id==selected)return effective(profile,current)
         return selectPlan(profile, current)
     }
     fun exportPlan(profile:AutomationProfile,selected:String?,current:CruisePlanSettings):CruisePlanSettings {
-        if(profile.id==selected)return current
+        if(profile.id==selected)return effective(profile,current)
         val saved=profile.configuration.optJSONObject("_bybus_plan")?.let(CruisePlanSettings::parse)
             ?:if(profile.kind==AalcImportKind.Configuration)CruisePlanSettings.fromAalc(profile)else current
         return selectPlan(profile,saved)

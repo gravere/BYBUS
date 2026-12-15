@@ -64,7 +64,7 @@ internal object CruiseBattleReceipt {
         val frames = f.raw.optLong("displayFrames")
         val drawAt = f.raw.optLong("displayLastFrameElapsed")
         val withinWindow = CruiseWaitClock.elapsed(s, p.optLong("checkedAt"), now) <= 35_000L
-        val start = if (withinWindow && sameRound && frames > 0 && drawAt > p.optLong("receiptAt") &&
+        val start = if (withinWindow && sameRound && f.raw.optJSONObject("battle")?.let{SmartBattle.canSubmit(s,it)}==true && frames > 0 && drawAt > p.optLong("receiptAt") &&
             drawAt in (now - 2_500)..now &&
             f.controls.none { it.path.contains("Popup(Clone)") || it.role == "battle_description" }) {
             CruiseNavigation.battleControl(f, s.optString("policy", "winrate"), true)

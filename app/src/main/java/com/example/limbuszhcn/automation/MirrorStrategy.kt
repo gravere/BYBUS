@@ -9,7 +9,7 @@ internal enum class MirrorSystem(val title:String,val keyword:String,val aalc:In
     Poise("呼吸","Breath",4), Charge("充能","Charge",6), Slash("斩击","Slash",7),
     Pierce("突刺","Penetrate",8), Blunt("打击","Hit",9)
 }
-internal enum class CruiseRoute(val title:String) { Events("事件优先"), Short("稳健路线"), Shop("商店优先"), Battle("战斗优先") }
+internal enum class CruiseRoute(val title:String) { Events("事件优先"), Short("少战速通"), Shop("商店优先"), Battle("普通战优先") }
 internal enum class FusionPolicy(val title:String) { Off("不合成"), Spare("合成非体系低阶饰品"), System("优先固定配方"), Fixed("仅固定配方"), Aggressive("合成低阶饰品") }
 internal data class MirrorStrategy(
     val system:MirrorSystem=MirrorSystem.Any, val route:CruiseRoute=CruiseRoute.Events,
@@ -29,8 +29,13 @@ internal data class MirrorStrategy(
     val fusionGoals:List<CruiseFusionGoal> = emptyList(),
     val eventChoices:List<CruisePackEventChoice> = emptyList(),
     val startBuffLevels:Map<Int,Int> = emptyMap(),
-    val spendStartStarlight:Boolean = false
+    val spendStartStarlight:Boolean = false,
+    val preferShop:Boolean=false
 ) {
+    // Legacy Shop meant "one shop, then a low-risk route".
+    val travelMode get()=if(route==CruiseRoute.Shop)CruiseRoute.Short else route
+    val visitShop get()=preferShop||route==CruiseRoute.Shop
+    fun routing(mode:CruiseRoute=travelMode,shop:Boolean=visitShop)=copy(route=mode,preferShop=shop)
     val selectedSystems:Set<MirrorSystem> get()=systems.ifEmpty{setOf(system)}.filterTo(linkedSetOf()){it!=MirrorSystem.Any}
     val hasAdvancedStartBuffs:Boolean get()=startBuffLevels.isNotEmpty()||spendStartStarlight
     fun toggleStartBuff(id:Int)=if(id in startBuffs)copy(startBuffs=startBuffs-id,startBuffLevels=startBuffLevels-id)
@@ -70,6 +75,7 @@ internal data class MirrorStrategy(
         .put("purchasePriority",JSONArray(purchasePriority)).put("systems",JSONArray(systems.map{it.name}))
         .put("fusionGoals",JSONArray(fusionGoals.map{it.json()}))
         .apply {
+            if(preferShop)put("preferShop",true)
             if(eventChoices.isNotEmpty())put("eventChoices",JSONArray(eventChoices.map{it.json()}))
             if(startBuffLevels.isNotEmpty())put("startBuffLevels",JSONObject().apply{startBuffLevels.forEach{(id,level)->put(id.toString(),level)}})
             if(spendStartStarlight)put("spendStartStarlight",true).put("startStarlightUncapped",true)
@@ -106,6 +112,7 @@ internal data class MirrorStrategy(
                 o.optJSONArray("purchasePriority")?.let{a->require(a.length()<=200);(0 until a.length()).map(a::getInt)}.orEmpty(),
                 o.optJSONArray("systems")?.let{a->require(a.length()<=10);(0 until a.length()).map{MirrorSystem.valueOf(a.getString(it))}.toSet()}.orEmpty(),
                 o.optJSONArray("fusionGoals")?.let{a->require(a.length()<=20);(0 until a.length()).map{CruiseFusionGoal.parse(a.getJSONObject(it))}}.orEmpty(),
+                preferShop=o.optBoolean("preferShop"),
                 eventChoices=CruisePackEventChoices.parse(o.optJSONArray("eventChoices")),
                 startBuffLevels=o.optJSONObject("startBuffLevels")?.let { levels ->
                     require(levels.length()<=10)

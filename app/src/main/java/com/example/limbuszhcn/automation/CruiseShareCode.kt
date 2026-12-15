@@ -11,15 +11,19 @@ internal object CruiseShareCode {
     private const val LEGACY_PREFIX="BYBUS1:"
     private const val JSON_PREFIX="BYBUS2:"
     private const val PREFIX="BYBUS3:"
+    private const val EVENTS_PREFIX = "BYBUS-E1:"
     private const val RULES_PREFIX = "BYBUS-P1:"
     fun encode(document:String):String = encodeBinary(document, PREFIX)
     fun encodeRules(document: String): String = encodeBinary(document, RULES_PREFIX)
 
-    fun decodeRules(text: String): String {
+    fun encodeEvents(document:String)=encodeBinary(document,EVENTS_PREFIX)
+    fun decodeEvents(text:String)=decodePart(text,EVENTS_PREFIX)
+    fun decodeRules(text:String)=decodePart(text,RULES_PREFIX)
+    private fun decodePart(text:String,prefix:String):String {
         require(text.length <= AalcImport.MAX_BYTES)
         val pasted = text.trim().removePrefix("\uFEFF").trim()
-        require(pasted.startsWith(RULES_PREFIX)) { "请使用战斗领航导出的规则码" }
-        val data = pasted.removePrefix(RULES_PREFIX).filterNot { it.isWhitespace() || it == '\u200B' || it == '\uFEFF' }
+        require(pasted.startsWith(prefix)) { "请核对分享码类型" }
+        val data = pasted.removePrefix(prefix).filterNot { it.isWhitespace() || it == '\u200B' || it == '\uFEFF' }
         return CruiseBinaryShare.decode(inflate(Base64.getDecoder().decode(data), CruiseBinaryDictionary.v3))
             .toString(Charsets.UTF_8)
     }

@@ -55,6 +55,7 @@ internal object CruisePresetSelection {
 
     fun affectsDraft(key: String?) = key in setOf(PROFILE, POLICY, PLAN, PRESET, PRESET_CONTEXT)
 
+    fun hasSaved(context:Context)=CruiseSettings(context).preferences.contains(PLAN)
     fun load(context: Context): Draft = read(CruiseSettings(context).preferences.all)
 
     internal fun read(values: Map<String, *>): Draft {
@@ -78,16 +79,16 @@ internal object CruisePresetSelection {
         CruiseTeams.resolve(profile)
         require(preset.policy in policies)
         preset.plan.plan(profile.id)
-        return Draft(profile.id, preset.policy, preset.plan, preset.id)
+        return Draft(profile.id, preset.policy, CruiseTeams.effective(profile,preset.plan), preset.id)
     }
 
-    fun isApplied(draft: Draft, preset: CruisePreset): Boolean =
+    fun isApplied(draft: Draft, preset: CruisePreset, team: AutomationProfile?=null): Boolean =
         draft.presetId == preset.id && draft.profile == preset.profile &&
-            draft.policy == preset.policy && draft.plan == preset.plan
+            draft.policy == preset.policy && draft.plan == CruiseTeams.effective(team,preset.plan)
 
     fun withTeam(draft: Draft, team: AutomationProfile): Draft {
         require(CruiseTeamBinding.real(team)) { "请选择可用队伍" }
-        if (draft.profile == team.id) { CruiseTeams.resolve(team); return draft }
+        if (draft.profile == team.id) { CruiseTeams.resolve(team); return draft.copy(plan=CruiseTeams.effective(team,draft.plan)) }
         return draft.copy(profile = team.id, plan = CruiseTeams.selectPlan(team, draft.plan), presetId = null)
     }
 

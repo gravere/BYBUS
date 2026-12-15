@@ -138,10 +138,24 @@ internal object CruiseBattle {
         if(state.has("egoIntent")) {val ego=CruiseEgo.next(state,frame,now);if(ego.handled)return ego.action}
         val defense=CruiseDefense.next(state,frame,now)
         if(defense.handled)return defense.action
-        if (phase == "selecting") {
+        val schedule=SmartBattle.schedule(state)
+        // An already-linked hand (manual input or resuming) belongs to the same turn.
+        // Do not issue P again and discard a guard the player or navigator has linked.
+        if(phase=="selecting"||schedule!=null&&active&&selected&&frame.controls.any{it.role=="battle_start"}) {
+            if(phase!="selecting")state.put("battlePhase","selecting").put("phaseSince",now)
             val smart=SmartBattle.next(state,frame,now)
             if(smart.handled)return smart.action
-            val ego=CruiseEgo.next(state,frame,now);if(ego.handled)return ego.action
+            if(schedule!=null&&(battle==null||!SmartBattle.canSubmit(state,battle))) {
+                if(!state.has("phaseSince"))state.put("phaseSince",now)
+                if(CruiseBattleWait.expired(state,frame,now,8000)) {
+                    SmartBattle.clear(state)
+                    state.put("status","paused").put("label","未确认守备与连线，已保留当前选招")
+                } else state.put("label","核对守备与连线")
+                return null
+            }
+            if(schedule?.guarding(battle?.optInt("round")?:0)!=true) {
+                val ego=CruiseEgo.next(state,frame,now);if(ego.handled)return ego.action
+            }
             val start = CruiseNavigation.battleControl(frame, state.optString("policy", "winrate"), true)
             if (start != null) {
                 state.put("label", SmartBattle.startLabel(state,frame))

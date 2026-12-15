@@ -205,16 +205,22 @@ internal object CruiseMirror {
         if(nodes.isNotEmpty()) {
             if(saved==null)return CruisePlanRunner.stop(s,"地图已读取，但无法核对当前镜像迷宫设置")
             val reachable=nodes.filter{it.optBoolean("shown")&&it.optBoolean("next")&&it.optBoolean("interactable")}
-            val candidates=reachable.sortedWith(compareBy<JSONObject>{it.optInt("sector")}.thenBy{routePriority(it.optString("encounterName"),strategy.route)}.thenBy{it.optInt("room")})
-                .filter{CruisePlanRunner.button(f,it,"enter")!=null}
-            val planned=if(!step.options.optBoolean("hard")&&savedRun?.opt("hard")==false&&savedRun.opt("running")==true&&
+            val skipShops=CruiseTeamChoices.skipShop(s.optJSONObject("teamSnapshot")?:JSONObject(),savedRun?.optInt("floor",-1)?:-1)
+            val here=reachable.map{it.optInt("nodeFloor",-1)}.distinct().singleOrNull()
+            val visitedShop=here!=null&&here>=0&&nodes.any{
+                it.optInt("nodeFloor",-1)==here&&it.optBoolean("visited")&&it.optString("encounterName")=="MIRROR_SHOP"
+            }
+            val seekShop=strategy.visitShop&&!skipShops&&!visitedShop
+            val candidates=reachable.sortedWith(compareBy<JSONObject>{it.optInt("sector")}.thenBy{
+                routePriority(it.optString("encounterName"),strategy.travelMode,seekShop,skipShops)
+            }.thenBy{it.optInt("room")}).filter{CruisePlanRunner.button(f,it,"enter")!=null}
+            val planned=if(savedRun?.opt("running")==true&&
                 candidates.size==reachable.size&&candidates.distinctBy{it.optInt("enter")}.size==candidates.size) {
-                val skipShops=CruiseTeamChoices.skipShop(s.optJSONObject("teamSnapshot")?:JSONObject(),savedRun.optInt("floor",-1))
-                CruiseNormalRoute.choose(nodes,candidates,strategy.route,skipShops)
+                CruiseNormalRoute.choose(nodes,candidates,strategy.travelMode,skipShops,seekShop)
             } else null
             val node=planned?:candidates.firstOrNull()
             if(node!=null) {
-                val action=CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,node,"enter"),if(planned!=null)"按普通整层路线前进" else "前往下一节点",now)
+                val action=CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,node,"enter"),if(planned!=null)"按整层路线前进" else "前往下一节点",now)
                 if(action!=null&&node.optString("encounterName")=="MIRROR_SHOP")
                     s.put("shopVisit","${saved.optInt("floor")}:${node.optInt("sector")}:${node.optInt("room")}:${s.optInt("completedInStep")}")
                 return action
@@ -302,17 +308,18 @@ internal object CruiseMirror {
         return CruisePlanRunner.data(f,"MirrorDungeonSelectThemeItemUI")
             .any{CruisePlanRunner.button(f,it,"select")!=null}
     }
-    internal fun routePriority(type:String,route:CruiseRoute):Int {
-        if(type in setOf("STAIRS","SAVE"))return 0
-        when(route) {
-            CruiseRoute.Shop->if(type=="MIRROR_SHOP")return 1 else if(type in setOf("EVENT","MIRROR_SELECT_EVENT"))return 2
-            CruiseRoute.Battle->if(type=="BATTLE")return 1 else if(type in setOf("EVENT","MIRROR_SELECT_EVENT"))return 4
-            CruiseRoute.Short->if(type=="MIRROR_SHOP")return 1 else if(type in setOf("EVENT","MIRROR_SELECT_EVENT"))return 2
-            else->Unit
-        }
+    internal fun routePriority(type:String,route:CruiseRoute,seekShop:Boolean=route==CruiseRoute.Shop,skipShops:Boolean=false):Int {
+        if(type=="STAIRS"||type=="SAVE")return 0
+        if(type=="MIRROR_SHOP"&&seekShop&&!skipShops)return 1
+        if(type=="BATTLE"&&route==CruiseRoute.Battle)return if(seekShop)2 else 1
         return when(type) {
-        "STAIRS","SAVE"->0;"EVENT","MIRROR_SELECT_EVENT"->1;"MIRROR_SHOP"->2
-        "BATTLE"->3;"EVENT_BATTLE"->4;"AB_BATTLE"->5;"HARD_BATTLE","HARD_AB_BATTLE"->6;else->7
+            "EVENT","MIRROR_SELECT_EVENT"->if(route==CruiseRoute.Battle)3 else if(seekShop)2 else 1
+            "MIRROR_SHOP"->if(skipShops||route==CruiseRoute.Battle)4 else 2
+            "BATTLE"->3
+            "EVENT_BATTLE"->5
+            "AB_BATTLE"->6
+            "HARD_BATTLE","HARD_AB_BATTLE"->7
+            else->8
         }
     }
     /** Choose a bounded subset for this floor, never mistake a 15-point run goal for 15 points per floor. */

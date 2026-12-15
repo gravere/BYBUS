@@ -131,13 +131,27 @@ internal val standardRules:List<SmartRule> by lazy {
     }
 }
 
-internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRule> = standardRules) {
+internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRule> = standardRules,
+    // The counter is the actual turn of this encounter, never the count of automation ticks.
+    val guardTurns:Int=0, val guardIdentity:Int=0) {
+    val scripted get()=enabled && guardTurns!=0
+    fun guarding(round:Int)=scripted && round>0 && (guardTurns<0 || round<=guardTurns)
+    fun guardLabel():String {
+        val who=if(guardIdentity==0)"全队" else CruiseSinners.names[guardIdentity/100-101]
+        return when(guardTurns) { -1->"$who 全程守备"; 0->"智能选招"; else->"$who 前 ${guardTurns} 回合守备" }
+    }
+    fun writeGuard(o:JSONObject) = o.apply {
+        if(guardTurns!=0)put("guardTurns",guardTurns)
+        if(guardIdentity!=0)put("guardIdentity",guardIdentity)
+    }
     init {
+        require(guardTurns in -1..30)
+        require(guardIdentity==0 || guardTurns!=0 && guardIdentity/100 in 101..112 && guardIdentity%100>0)
         require(rules.size<=64)
         val builtIn=rules.filter{it.family!=SmartFamily.Personal}
         require(builtIn.distinctBy{it.family}.size==builtIn.size)
     }
-    fun json()=JSONObject().put("enabled",enabled).apply {
+    fun json()=writeGuard(JSONObject().put("enabled",enabled)).apply {
         if(rules!=standardRules)put("rules",ruleRows())
     }
     fun ruleRows() = JSONArray(rules.map{r->
@@ -156,8 +170,8 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
     companion object {
         fun parse(o:JSONObject?):SmartPolicy {
             if(o==null)return SmartPolicy()
-            if(!o.has("rules"))return SmartPolicy(o.optBoolean("enabled"))
-            return SmartPolicy(o.optBoolean("enabled"), readRows(o.getJSONArray("rules"), legacyDefaults = true))
+            val rules=if(o.has("rules"))readRows(o.getJSONArray("rules"),legacyDefaults=true) else standardRules
+            return SmartPolicy(o.optBoolean("enabled"),rules,o.optInt("guardTurns"),o.optInt("guardIdentity"))
         }
 
         fun readRows(rows: JSONArray, legacyDefaults: Boolean): List<SmartRule> {

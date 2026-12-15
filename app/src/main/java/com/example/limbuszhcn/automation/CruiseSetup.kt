@@ -24,15 +24,18 @@ internal fun quickCruisePlan(mode:String)=when(mode) {
     else->CruisePlanSettings()
 }
 
+internal fun quickTemplate(name:String,current:CruisePlanSettings)=quickCruisePlan(name).copy(
+    strategy=current.strategy,battleOptions=current.battleOptions,expStage=current.expStage,threadStage=current.threadStage)
+internal fun quickDraftPlan(current:CruisePlanSettings,hasSaved:Boolean)=if(hasSaved)current else quickTemplate("每日",current)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun CruiseQuickSetup(onDismiss:()->Unit,onApply:(CruisePlanSettings)->Unit,
     initial:CruisePlanSettings=CruisePlanSettings(),catalog:org.json.JSONObject?=null,
-    imported:Boolean=false,restored:Boolean=false,onReadCatalog:(CruisePlanSettings)->Unit={}) {
-    var mode by rememberSaveable{mutableStateOf(if((restored||imported)&&initial.mirror)if(initial.hard)"困难镜像迷宫" else "普通镜像迷宫" else "每日")}
+    imported:Boolean=false,restored:Boolean=false,onReadCatalog:(CruisePlanSettings)->Unit={},
+    members:List<FormationMember> = emptyList(),teamHelm:CruiseBattleOptions?=null) {
     var draft by rememberSaveable(stateSaver=androidx.compose.runtime.saveable.Saver<CruisePlanSettings,String>(
         save={it.json().toString()},restore={CruisePlanSettings.parse(org.json.JSONObject(it))})) {
-        mutableStateOf(if(imported||restored)initial else quickCruisePlan(mode).copy(strategy=initial.strategy,battleOptions=initial.battleOptions,
-            expStage=initial.expStage,threadStage=initial.threadStage))
+        mutableStateOf(quickDraftPlan(initial,imported||restored))
     }
     var error by remember {mutableStateOf<String?>(null)}
     CruiseFullScreenDialog(onDismiss) {
@@ -46,12 +49,11 @@ internal fun quickCruisePlan(mode:String)=when(mode) {
                     LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Fixed(if(wide)2 else 1),modifier=Modifier.weight(1f),
                         contentPadding=PaddingValues(20.dp),horizontalArrangement=Arrangement.spacedBy(16.dp),verticalItemSpacing=16.dp) {
                         if(!imported)item("presets"){CruisePanel {
-                            Text("从预设开始",style=MaterialTheme.typography.titleSmall)
+                            Text("套用模板",style=MaterialTheme.typography.titleSmall)
                             FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                listOf("每日","普通镜像迷宫","困难镜像迷宫").forEach {preset->FilterChip(mode==preset,{
-                                    mode=preset;draft=quickCruisePlan(preset).copy(strategy=draft.strategy,battleOptions=draft.battleOptions,
-                                        expStage=draft.expStage,threadStage=draft.threadStage);error=null
-                                },label={Text(preset,maxLines=1,softWrap=false)})}
+                                listOf("每日","普通镜像迷宫","困难镜像迷宫").forEach {preset->OutlinedButton({
+                                    draft=quickTemplate(preset,draft);error=null
+                                }){Text(preset,maxLines=1,softWrap=false)}}
                             }
                         }}
                         item("summary"){CruisePanel {
@@ -60,7 +62,7 @@ internal fun quickCruisePlan(mode:String)=when(mode) {
                             if(imported)Text("保存后替换任务、次数及消费上限，不会立即开始。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                             error?.let{Text(it,color=C.Error,style=MaterialTheme.typography.bodyMedium)}
                         }}
-                        cruiseTaskOptions(draft,true,wide,catalog,{onReadCatalog(draft)}){draft=it;error=null}
+                        cruiseTaskOptions(draft,true,wide,catalog,{onReadCatalog(draft)},smartMembers=members,teamHelm=teamHelm){draft=it;error=null}
                     }
                 }
             }

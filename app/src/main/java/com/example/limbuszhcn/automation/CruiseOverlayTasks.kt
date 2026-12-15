@@ -103,7 +103,7 @@ internal class CruiseOverlayTasks(
     private fun teamName(id:String?)=teams.firstOrNull{it.id==id}?.displayName
     private fun beginEdit(value:CruisePreset?) {
         val next=CruisePresetSelection.load(app)
-        editing=value;draft=value?.plan?:next.plan
+        editing=value;draft=CruiseTeams.effective(teams.firstOrNull{it.id==(value?.profile?:next.profile)},value?.plan?:next.plan)
         teamId=if(value!=null)value.profile else next.profile
         policy=value?.policy?:next.policy
         expandedChoice=null;numberPage=null;mirrorOpen=false;dailyOpen=false
@@ -124,7 +124,9 @@ internal class CruiseOverlayTasks(
             val team=store.profiles().singleOrNull{it.id==id&&CruiseTeamBinding.real(it)}
                 ?:error("请先选择要一起保存的编队")
             val name=prior?.name?:("${team.displayName} · ${plan.summary()}").take(40)
-            val saved=presets.save(name,team.id,mode,plan,System.currentTimeMillis(),prior?.id)
+            val current=CruisePresetSelection.load(app)
+            val saved=presets.save(name,team.id,mode,CruiseTeams.effective(team,plan),System.currentTimeMillis(),prior?.id)
+            if(prior!=null&&current.presetId==prior.id)applyNext(saved)
             saved to snapshots()
         }){(saved,data)->editing=saved;teams=data.teams;entries=data.entries;page=Page.List;message="已保存快捷任务与编队";error=false}
     }
@@ -160,7 +162,7 @@ internal class CruiseOverlayTasks(
         val next=CruisePresetSelection.load(app)
         entries.forEach { p ->
             val item=card()
-            val applied=CruisePresetSelection.isApplied(next,p)
+            val applied=CruisePresetSelection.isApplied(next,p,teams.firstOrNull{it.id==p.profile})
             item.addView(label(if(applied)"✓  ${p.name}" else p.name,14f).apply{typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL);maxLines=2})
             item.addView(label(teamName(p.profile)?:if(p.profile==null)"未绑定编队" else "原编队已不存在",12f,muted))
             item.addView(label(p.plan.summary(),12f,muted).apply{maxLines=2;ellipsize=TextUtils.TruncateAt.END})

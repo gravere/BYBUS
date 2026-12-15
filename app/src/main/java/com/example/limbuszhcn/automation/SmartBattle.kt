@@ -103,8 +103,10 @@ internal object SmartBattle {
         }
         val visual=if(located.size==raw.size&&located.distinctBy{it.first}.size==raw.size)
             located.sortedBy{it.first}.map{it.second} else null
-        val held=reserved(s,f,b)
-        val moves=SmartPlanner.plan(b,p,visual,held).filterNot{it.action in held}
+        val held=if(p.scripted)emptySet() else reserved(s,f,b)
+        val moves=if(p.scripted) guardSlots(p,visual?:raw).filterNot{it.optBoolean("selectedDefense")}.map{
+            SmartPlanner.Pick(it.getInt("action"),it.getInt("identity"),guard=true,source=p.guardLabel())
+        } else SmartPlanner.plan(b,p,visual,held).filterNot{it.action in held}
         val slots=(visual?:raw).associateBy{it.optInt("action")}
         val plan=JSONArray()
         val desired=moves.associateBy{it.action}
@@ -223,8 +225,28 @@ internal object SmartBattle {
         }
     }
 
+    fun schedule(s:JSONObject):SmartPolicy? {
+        val o=s.optJSONObject("battleOptions")?.optJSONObject("smart")?:return null
+        if(!o.optBoolean("enabled")||o.optInt("guardTurns")==0)return null
+        return SmartPolicy(true,emptyList(),o.getInt("guardTurns"),o.optInt("guardIdentity"))
+    }
+    private fun guardSlots(p:SmartPolicy,slots:List<JSONObject>)=slots.filter {
+        (it.optBoolean("playable")||it.optBoolean("selectedDefense")) &&
+            (p.guardIdentity==0||p.guardIdentity==it.optInt("identity"))
+    }
+    // Check the final board, including retries. A successful tap is not proof that
+    // the later chain edits preserved every defense and focused target.
+    fun canSubmit(s:JSONObject,b:JSONObject):Boolean {
+        val schedule=schedule(s)?:return true
+        if(!b.optBoolean("turnKnown")||b.optInt("round")<=0)return false
+        if(!schedule.guarding(b.optInt("round")))return true
+        val slots=rows(b,"defenseSlots")
+        if(!b.optBoolean("selectedAll")||!complete(b)||slots.none{it.optBoolean("playable")||it.optBoolean("selectedDefense")})return false
+        return guardSlots(schedule,slots).all{it.optBoolean("selectedDefense")}
+    }
     fun startLabel(s:JSONObject,f:CruiseFrame):String {
         val b=f.raw.optJSONObject("battle")?:return "正在开始回合"
+        schedule(s)?.takeIf{it.guarding(b.optInt("round"))}?.let{return it.guardLabel()+" · 已确认"}
         val hand=s.optJSONObject(KEY)?.takeIf{enabled(s)&&it.optString("scope")==scope(f,b)&&it.optBoolean("logged")}
             ?:return "正在开始回合"
         val count=hand.optInt("confirmed")
@@ -247,6 +269,8 @@ internal object SmartBattle {
             s.put("label",message)
             return CruiseDefense.Decision(true)
         }
+        val schedule=schedule(s)
+        if(schedule!=null&&!schedule.guarding(b.optInt("round")))return pass
         var hand=s.optJSONObject(KEY)?.takeIf{it.optString("scope")==scope(f,b)}
         if(hand==null) {
             if(!b.optBoolean("selectedAll"))return pass
@@ -257,9 +281,11 @@ internal object SmartBattle {
                     ?:JSONObject().put("scope",turn).put("at",now).also{s.put("smartReading",it)}
                 if(now-read.optLong("at") in 0L..1599L)return wait("领航正在核对手牌")
             }
+            // Keep the start of this incomplete read until a full snapshot or a new turn.
+            if(schedule!=null&&partial)return pass
             s.remove("smartReading")
             val options=CruiseBattleOptions.parse(opts)
-            if(prepareEgos(s,b,options))return wait("核对可用 E.G.O")
+            if(schedule==null&&prepareEgos(s,b,options))return wait("核对可用 E.G.O")
             hand=queue(s,f,b,options.turnPolicy()).put("partial",partial)
         }
         val moves=hand.getJSONArray("moves")
@@ -440,6 +466,8 @@ internal object SmartBattle {
         // Repair an incomplete chain once. Retain the done cursor so that selecting
         // again cannot repeat optional gestures, or undo an E.G.O already equipped.
         if(!focused&&!b.optBoolean("selectedAll")&&!hand.optBoolean("repaired")&&!s.has("egoIntent")&&moves.length()>0) {
+            val defended=slots.filter{it.optBoolean("selectedDefense")}.mapTo(mutableSetOf()){it.optInt("action")}
+            if(schedule!=null||rows(hand,"moves").any{it.optBoolean("guard")&&it.optInt("action") in defended})return pass
             val select=CruiseNavigation.battleControl(f,s.optString("policy","winrate"),false)?:return pass
             hand.put("repaired",true)
             s.put("label","自动补齐未选行动")
