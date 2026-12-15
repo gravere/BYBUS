@@ -130,7 +130,10 @@ internal class AutomationStore(private val directory: File) {
             row.optJSONArray("nameParts")?.let {config.put("_gameNameParts",it)}
             config.put("_gameName",name)
             config.remove("_gameCreatePending")
-            val displayed=if(old!=null&&config.has(CruiseTeamChanges.RESTORE))CruiseTeams.resolve(old).getString("team_code")
+            val retained=old?.let{teamObject(config,it.kind)}
+            val displayed=if(retained!=null && (config.has(CruiseTeamChanges.RESTORE) ||
+                    !config.has(CruiseTeamChanges.SAVED)&&CruiseTeamChanges.deploymentOnly(retained,code)))
+                CruiseTeamChanges.savedCode(retained)
                 else if(old!=null&&config.has("_importTemplateCode"))CruiseInventory.merge(
                 CruiseTeams.resolve(old).optString("team_code"),config.optString("_gameCode"),code) else code
             config.put("_gameFormationId",slot).put("_gameSyncedAt",now).put("remark_name",name).put("_gameCode",code)
@@ -229,7 +232,8 @@ internal class AutomationStore(private val directory: File) {
         copy.remove("_gameCreatePending")
         copy.remove(CruiseTeamChanges.RESTORE)
         copy.remove("_gameTargetId");copy.remove("_gameTargetBeforeCode")
-        if(!copy.has("_importTemplateCode"))setTeamCode(copy,old.kind,row.getString("code"))
+        if(!copy.has("_importTemplateCode")&&!CruiseTeamChanges.deploymentOnly(CruiseTeams.resolve(old),row.getString("code")))
+            setTeamCode(copy,old.kind,row.getString("code"))
         val requested=copy.optJSONArray("_pendingGameNameParts")
         if(requested!=null&&requested.toString()==row.optJSONArray("nameParts")?.toString()) {
             copy.remove("_pendingGameNameParts");copy.remove("_pendingNameDisplay")

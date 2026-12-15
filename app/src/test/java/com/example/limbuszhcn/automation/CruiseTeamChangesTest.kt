@@ -244,4 +244,54 @@ class CruiseTeamChangesTest {
         assertEquals("done",s.optString("status"))
         assertEquals(listOf(other.id),CruiseTeamTransfer.pending(lib.profiles()).map{it.id})
     }
+
+    private val priority=listOf(9,1,2,3,11,5,7,10,0,4,6,8)
+    private fun ranked(indices:List<Int>):String {
+        val base=CruiseTeamChanges.known(CruiseTestTeams.code())!!
+        return FormationCode.write(base.copy(members=base.members.map{it.copy(order=indices.indexOf(it.sinner-1)+1)}))
+    }
+
+    @Test fun dailyDeploymentOnlyChangesTheObservedSlotAndDoesNotEatReserves()=store { lib->
+        val all=ranked(priority)
+        val slot=6
+        fun read(code:String) {
+            lib.syncGameTeams(JSONArray().put(CruiseTestTeams.row(slot,code)))
+        }
+        read(all)
+        for(explicit in listOf(false,true)) {
+            if(explicit) {
+                val p=lib.profiles().single()
+                lib.update(p.id,p.name,CruiseSinners.set(CruiseTeams.resolve(p),priority),CruisePlanSettings())
+            }
+            val frozen=CruiseTeams.resolve(lib.profiles().single())
+            for(cap in listOf(7,7,6,7,12)) {
+                val current=ranked(priority.take(cap))
+                read(current)
+                val saved=lib.profiles().single()
+                assertEquals(current,saved.configuration.getString("_gameCode"))
+                assertEquals(all,CruiseTeams.resolve(saved).getString("team_code"))
+                assertEquals(priority,profileMembers(saved).map{it.sinner-1})
+                assertFalse(saved.configuration.has(CruiseTeamChanges.SAVED))
+                val resume=task().put("teamSnapshot",frozen)
+                val f=frame(1).copy(raw=JSONObject().put("formations",JSONArray().put(CruiseTestTeams.row(slot,current))))
+                assertFalse(CruiseTeamChanges.checkTask(resume,f))
+                assertFalse(resume.has(CruiseTeamChanges.TASK))
+            }
+        }
+        val manual=ranked(priority.take(7).reversed())
+        read(manual)
+        val pending=lib.profiles().single().configuration.getJSONObject(CruiseTeamChanges.SAVED)
+        assertEquals(all,pending.getJSONObject("savedTeam").getString("team_code"))
+        assertEquals(manual,pending.getString("current"))
+    }
+
+    @Test fun aShortTeamWithChangedIdentityOrEgoIsNotJustACap() {
+        val local=CruiseSinners.set(JSONObject().put("team_code",ranked(priority)),priority)
+        val smaller=CruiseTeamChanges.known(ranked(priority.take(7)))!!
+        val reserve=smaller.members.last()
+        for(changed in listOf(reserve.copy(identity=11202),reserve.copy(egos=listOf(21201,21202,0,0,0)))) {
+            val code=FormationCode.write(smaller.copy(members=smaller.members.dropLast(1)+changed))
+            assertFalse(CruiseTeamChanges.deploymentOnly(local,code))
+        }
+    }
 }

@@ -13,6 +13,23 @@ internal object CruiseTeamChanges {
     fun row(rows:JSONArray?,slot:Int):JSONObject? = (0 until (rows?.length() ?: 0))
         .mapNotNull { rows!!.optJSONObject(it) }.singleOrNull { it.optInt("id",-1)==slot && known(it.optString("code"))!=null }
 
+    // The game serializes the most recent deployment, including stage-limited
+    // teams. An ordered prefix of our saved lineup is not a new loadout.
+    fun deploymentOnly(team:JSONObject,current:String):Boolean {
+        val saved=known(savedCode(team))?:return false
+        val observed=known(current)?:return false
+        val actual=observed.active.sortedBy{it.order}.map{it.sinner-1}
+        val explicit=CruiseSinners.order(team)
+        val priority=explicit ?: saved.active.sortedBy{it.order}.map{it.sinner-1}
+        // Preserve unranked game teams and unrelated manual edits. Only a
+        // deliberately ordered roster can define reserves.
+        if(actual.isEmpty() || actual.size>priority.size || actual!=priority.take(actual.size))return false
+        if(explicit==null && priority.size!=12)return false
+        return saved.members.zip(observed.members).all{(a,b)->
+            a.sinner==b.sinner && a.identity==b.identity && a.egos==b.egos
+        }
+    }
+
     fun capture(config:JSONObject, old:AutomationProfile?, current:String, now:Long) {
         if(old==null)return
         if(config.has(RESTORE)) {
@@ -22,11 +39,20 @@ internal object CruiseTeamChanges {
                 .put("current",current).put("at",now))
             config.remove(RESTORE);return
         }
+        val pending=config.optJSONObject(SAVED)?.optJSONObject("savedTeam")
+        if(pending!=null&&deploymentOnly(pending,current)) {
+            restoreTeam(CruiseTeams.source(config,old.kind),pending)
+            config.remove(SAVED)
+            return
+        }
         val previous=config.optString("_gameCode")
         if(known(previous)==null || CruiseTeamBinding.sameCode(previous,current))return
         // Applying this preset through BYBUS is the player's intended change.
         // Do not report that completed application as an outside edit.
-        if(!config.has(SAVED)&&CruiseTeamBinding.sameCode(CruiseTeams.resolve(old).optString("team_code"),current))return
+        if(!config.has(SAVED)) {
+            val intended=CruiseTeams.resolve(old)
+            if(CruiseTeamBinding.sameCode(intended.optString("team_code"),current)||deploymentOnly(intended,current))return
+        }
         val change=config.optJSONObject(SAVED) ?: JSONObject()
             .put("savedTeam",CruiseTeams.resolve(old)).put("previous",previous).put("at",now)
         if(CruiseTeamBinding.sameCode(change.optString("previous"),current))config.remove(SAVED)
@@ -83,7 +109,7 @@ internal object CruiseTeamChanges {
         state.remove("teamChangeWaitAt")
         val code=actual.getString("code")
         if(known(team.optString("_gameCode"))==null || CruiseTeamBinding.sameCode(team.optString("_gameCode"),code) ||
-            CruiseTeamBinding.sameCode(team.optString("team_code"),code)) {
+            CruiseTeamBinding.sameCode(team.optString("team_code"),code)||deploymentOnly(team,code)) {
             state.remove("checkTeamChange");return false
         }
         state.put(TASK,JSONObject().put("slot",actual.getInt("id")).put("current",code)

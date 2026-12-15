@@ -205,6 +205,7 @@ internal object CruiseMirror {
         if(nodes.isNotEmpty()) {
             if(saved==null)return CruisePlanRunner.stop(s,"地图已读取，但无法核对当前镜像迷宫设置")
             val reachable=nodes.filter{it.optBoolean("shown")&&it.optBoolean("next")&&it.optBoolean("interactable")}
+            if(reachable.isNotEmpty())CruiseShopServices.discardOnMap(s)
             val skipShops=CruiseTeamChoices.skipShop(s.optJSONObject("teamSnapshot")?:JSONObject(),savedRun?.optInt("floor",-1)?:-1)
             val here=reachable.map{it.optInt("nodeFloor",-1)}.distinct().singleOrNull()
             val visitedShop=here!=null&&here>=0&&nodes.any{

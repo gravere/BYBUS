@@ -17,13 +17,28 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.unit.dp
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun SmartOptions(value:CruiseBattleOptions,members:List<FormationMember>,
                                      editable:Boolean=true,teamEditor:Boolean=false,onChange:(CruiseBattleOptions)->Unit) {
     var show by remember{mutableStateOf(false)}
     val saved=value.smart
-    OutlinedButton({show=true},Modifier.fillMaxWidth(),enabled=editable) {
-        Text("战斗领航",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
-        Text(if(saved.scripted)saved.guardLabel() else if(!saved.enabled&&value.fixedGuard)"仅固定防御" else if(!saved.enabled)"未启用 · 配置" else if(value.fixedGuard)"已开启 · 固定防御优先" else "已开启 · ${saved.rules.count{it.enabled}} 条")
+    val summary=when {
+        saved.scripted -> saved.guardLabel()
+        value.fixedGuard -> if(saved.enabled)"固定防御优先" else "仅固定防御"
+        !saved.enabled -> "未启用"
+        else -> "智能选招 · ${saved.rules.count{it.enabled}} 条规则"
+    }
+    Surface(onClick={show=true},enabled=editable,modifier=Modifier.fillMaxWidth(),
+        shape=MaterialTheme.shapes.large,color=C.AccentSoft,contentColor=C.OnAccentSoft) {
+        Row(Modifier.padding(horizontal=14.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            CruiseGlyph(CruiseIcon.Compass)
+            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                Text("战斗领航",style=MaterialTheme.typography.titleSmall)
+                Text(summary,style=MaterialTheme.typography.bodyMedium)
+            }
+            if(editable)CruiseGlyph(CruiseIcon.Edit,modifier=Modifier.size(20.dp))
+        }
     }
     if(!show)return
     val cache=LocalContext.current.filesDir
@@ -57,7 +72,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                     if(edit!=null)SmartRuleForm(edit,members,battle.fixedGuard,book){editing=it}
                     else LazyColumn(state=list,contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
                         item{CruisePanel {
-                            ToggleOption("每回合自动选招并开战",draft.enabled,true){draft=draft.copy(enabled=it)}
+                            ToggleOption("自动选招并开战",draft.enabled,true){draft=draft.copy(enabled=it)}
                             if(teamEditor)Text("开启后，这支队伍的领航设置优先于巡航任务。",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
                             GuardSchedule(draft,members){draft=it}
                             ToggleOption("长按加速 E.G.O 动画",battle.accelerateEgo,true){battle=battle.copy(accelerateEgo=it)}
@@ -65,12 +80,14 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                         }}
                         if(!draft.scripted)item{CruisePanel {
                             Row(Modifier.fillMaxWidth().clickable{expand=!expand},verticalAlignment=Alignment.CenterVertically) {
-                                Text("固定防御",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
-                                val mode=buildList {
-                                    if(battle.firstRoundDefense)add("首回合")
-                                    if(battle.soloDefenseTurns>0)add("单通 "+battle.soloDefenseTurns+" 回合")
+                                Column(Modifier.weight(1f)) {
+                                    Text("固定防御",style=MaterialTheme.typography.titleSmall)
+                                    val mode=buildList {
+                                        if(battle.firstRoundDefense)add("首回合")
+                                        if(battle.soloDefenseTurns>0)add("单通 "+battle.soloDefenseTurns+" 回合")
+                                    }
+                                    Text(if(mode.isEmpty())"未指定" else mode.joinToString(" · "),color=C.Accent,style=MaterialTheme.typography.bodyMedium)
                                 }
-                                Text(if(mode.isEmpty())"未指定" else mode.joinToString(" · "),color=C.Accent)
                                 TextButton({expand=!expand}){Text(if(expand)"收起" else "设置")}
                             }
                             if(expand){
@@ -96,11 +113,10 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                                 }
                                 Switch(r.enabled,{on->draft=draft.copy(rules=draft.rules.toMutableList().apply{set(i,r.copy(enabled=on))})})
                             }
-                            Row(verticalAlignment=Alignment.CenterVertically){
+                            FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                                 fun move(to:Int){draft=draft.copy(rules=draft.rules.toMutableList().apply{add(to,removeAt(i))})}
                                 TextButton({move(i-1)},enabled=i>0){Text("上移")}
                                 TextButton({move(i+1)},enabled=i<draft.rules.lastIndex){Text("下移")}
-                                Spacer(Modifier.weight(1f))
                                 if(preset==null)TextButton({draft=draft.copy(rules=draft.rules.filterIndexed{j,_->j!=i})}){Text("删除")}
                                 else if(preset!=r)TextButton({draft=draft.copy(rules=draft.rules.toMutableList().apply{set(i,preset)})}){Text("还原")}
                                 TextButton({index=i;editing=r}){Text("微调")}
@@ -117,7 +133,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun GuardSchedule(p:SmartPolicy,members:List<FormationMember>,change:(SmartPolicy)->Unit) {
     val modes=listOf(0,1,-1)
-    CruiseSegments(listOf("智能选招","分回合守备","全程守备"),modes.indexOf(p.guardTurns.coerceAtMost(1))) { index ->
+    CruiseSegments(listOf("智能选招","回合守备","全程守备"),modes.indexOf(p.guardTurns.coerceAtMost(1))) { index ->
         val mode=modes[index]
         change(p.copy(enabled=true,guardTurns=if(mode==1)p.guardTurns.takeIf{it>0}?:2 else mode,
             guardIdentity=if(mode==0)0 else p.guardIdentity,guardFirstTurn=if(mode==1)p.guardFirstTurn else 1,
@@ -131,7 +147,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     if(p.guardTurns>0) {
         CountOption("起始回合",p.guardFirstTurn,1..30,true){
             change(p.copy(guardFirstTurn=it,guardTurns=maxOf(it,p.guardTurns)))}
-        CountOption("最后守备回合",p.guardTurns,p.guardFirstTurn..30,true){change(p.copy(guardTurns=it))}
+        CountOption("结束回合",p.guardTurns,p.guardFirstTurn..30,true){change(p.copy(guardTurns=it))}
     }
     val ids=(members.map{it.identity}+p.guardIdentity).filter{it/100 in 101..112 && it%100>0}.distinct()
     Text("守备对象",style=MaterialTheme.typography.labelLarge)
@@ -163,8 +179,9 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                 .firstOrNull{it.id==p.guardGift}?.name }.getOrNull().orEmpty()
         }
     }
+    if(p.guardGift!=0) Text("触发饰品 · "+name.ifBlank{"#${p.guardGift}"},style=MaterialTheme.typography.bodyMedium)
     Row(verticalAlignment=Alignment.CenterVertically) {
-        CruiseAction(if(p.guardGift==0)"按持有饰品触发" else "持有 "+name.ifBlank{"#${p.guardGift}"}+" 时守备",
+        CruiseAction(if(p.guardGift==0)"指定触发饰品" else "更换饰品",
             CruiseIcon.Fusion,Modifier.weight(1f)){pick=true}
         if(p.guardGift!=0)TextButton({change(p.copy(guardGift=0))}){Text("移除")}
     }
@@ -208,38 +225,39 @@ private fun ruleSummary(r:SmartRule)=buildList {
                     ToggleOption("红派与黑派",r.houses,true){update(r.copy(houses=it))}
                     ToggleOption("其他阵营共鸣与支援",r.resonance,true){update(r.copy(resonance=it))}
                     ToggleOption("同目标状态接力",r.relay,true){update(r.copy(relay=it))}
-                    CountOption("换牌后拼点胜率至少 %",r.threshold,0..100,true){update(r.copy(threshold=it))}
+                    CountOption("换牌胜率下限 %",r.threshold,0..100,true){update(r.copy(threshold=it))}
                 }
                 SmartFamily.Response->{
                     ToggleOption("集中战斗替队友接招",r.cover,true){update(r.copy(cover=it))}
-                    if(r.cover)CountOption("接招胜率至少 %",r.threshold,0..100,true){update(r.copy(threshold=it))}
+                    if(r.cover)CountOption("接招胜率下限 %",r.threshold,0..100,true){update(r.copy(threshold=it))}
                     Text("只分配空闲且速度更快的行动槽。实际效果还会受被动和关卡机制影响。",color=C.Muted)
                 }
                 SmartFamily.Rabbit->{
-                    ToggleOption("迷宫单通允许稳定超频",r.soloBurst,true){update(r.copy(soloBurst=it,soloUnstable=it&&r.soloUnstable))}
+                    ToggleOption("迷宫单通稳定超频",r.soloBurst,true){update(r.copy(soloBurst=it,soloUnstable=it&&r.soloUnstable))}
                     ToggleOption("单人允许不稳定超频",r.soloUnstable,r.soloBurst){update(r.copy(soloUnstable=it))}
                     Text("空洞优先稳定超频。场上有其他友军或助战时禁用单人超频。不稳定超频会透支罪孽资源。",color=C.Muted)
-                    ToggleOption("普通节点按资源切换单人出战",r.rabbitSprint,r.soloBurst){update(r.copy(rabbitSprint=it))}
+                    ToggleOption("普通战自动单通",r.rabbitSprint,r.soloBurst){update(r.copy(rabbitSprint=it))}
                     Text("仅迷宫。卯魁首先发、空洞已装备且状态充足时单人出战。首领、异常节点或资源不足时使用原阵容。",color=C.Muted)
                     CountOption("空洞最多使用",r.limit,1..12,true){update(r.copy(limit=it))}
                     CountOption("释放后保留理智",r.threshold,0..45,true){update(r.copy(threshold=it))}
                 }
                 SmartFamily.Middle->{
                     CountOption("完全共鸣点数",r.threshold,3..12,true){update(r.copy(threshold=it))}
-                    CountOption("每人最多反击槽位",r.limit,1..12,true){update(r.copy(limit=it))}
+                    CountOption("每人反击槽上限",r.limit,1..12,true){update(r.copy(limit=it))}
                 }
                 SmartFamily.Index,SmartFamily.Clash->{
                     if(r.family==SmartFamily.Index)ToggleOption("优先解放技能",r.release,true){update(r.copy(release=it))}
                     CountOption("拼点胜率门槛 %",r.threshold,0..100,true){update(r.copy(threshold=it))}
                 }
                 SmartFamily.Spider->{
-                    CountOption("断缘至少（0 层可开局使用）",r.threshold,0..maxOf(4,r.threshold),true){update(r.copy(threshold=it))}
-                    CountOption("每回合残像步上限",r.limit.coerceAtMost(2),1..2,true){update(r.copy(limit=it))}
+                    Text("断缘设为 0 层时，开局即可使用。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                    CountOption("断缘下限",r.threshold,0..maxOf(4,r.threshold),true){update(r.copy(threshold=it))}
+                    CountOption("每回合残像步",r.limit.coerceAtMost(2),1..2,true){update(r.copy(limit=it))}
                 }
                 SmartFamily.Solo->{
                     if(fixedGuard)Text("开局由固定防御统一安排。",color=C.Accent)
                     else CountOption("开局闪避回合",r.threshold,0..12,true){update(r.copy(threshold=it))}
-                    ToggleOption("单人超频 · 允许不稳定超频",r.soloUnstable,true){update(r.copy(soloUnstable=it))}
+                    ToggleOption("单人允许不稳定超频",r.soloUnstable,true){update(r.copy(soloUnstable=it))}
                     if(r.soloUnstable) {
                         CountOption("每场最多超频",r.limit,1..12,true){update(r.copy(limit=it))}
                         Text("从已装备的 E.G.O 中择优，稳定优先。保留闪避和空间斩·残，释放后理智至少为 0。不稳定超频可透支资源。",color=C.Muted)
@@ -323,7 +341,7 @@ private fun ruleSummary(r:SmartRule)=buildList {
             if(!rabbit){
             ChoiceChips("敌方行动",SmartThreat.values().map{it.title},r.threat.ordinal){update(r.copy(threat=SmartThreat.values()[it]))}
             if(!joint)ToggleOption("只在单通时触发",r.solo,true){update(r.copy(solo=it))}
-            CountOption("个人槽位 · 0 为全部",r.slot,0..12,true){update(r.copy(slot=it))}
+            CountOption("行动槽（0 全部）",r.slot,0..12,true){update(r.copy(slot=it))}
             }
             RangeSlider(value=r.from.toFloat()..r.to.toFloat(),onValueChange={
                 update(r.copy(from=it.start.roundToInt(),to=it.endInclusive.roundToInt()))
@@ -342,7 +360,7 @@ private fun ruleSummary(r:SmartRule)=buildList {
             ChoiceChips("罪孽",smartColors.drop(offset),r.color-offset) {
                 update(r.copy(color=it+offset,need=if(it+offset==0)0 else r.need))
             }
-            if(r.color!=0)CountOption("全队可选槽位至少",r.need,0..12,true){update(r.copy(need=it))}
+            if(r.color!=0)CountOption("全队槽位下限",r.need,0..12,true){update(r.copy(need=it))}
             Text("理智 ${r.minSanity} 至 ${r.maxSanity}")
             RangeSlider(value=r.minSanity.toFloat()..r.maxSanity.toFloat(),onValueChange={
                 update(r.copy(minSanity=it.start.toInt(),maxSanity=it.endInclusive.toInt()))

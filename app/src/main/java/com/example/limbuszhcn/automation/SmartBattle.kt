@@ -58,6 +58,18 @@ internal object SmartBattle {
         if(p.optString("purpose")!=PURPOSE||p.optString("id")!=r.optString("id")||r.optBoolean("delivered")||
             !r.has("attempted")||r.optBoolean("attempted"))return false
         val hand=s.optJSONObject(KEY)?:return false
+        // Link repair runs after the last move, so the ordinary card retry cursor
+        // cannot see it. Re-arm only this verified, never-delivered link.
+        val index=hand.optInt("linkAt",-1)
+        val link=hand.optJSONArray("links")?.optJSONObject(index)
+        val input=s.optJSONObject("smartInput")
+        if(r.optString("reason")=="occluded" && link!=null && input!=null &&
+            input.optString("stage")=="card" && input.optInt("picked",-1)==0 &&
+            listOf("action","identity","skill","control").all { link.optInt(it)!=0 && link.optInt(it)==input.optInt(it) } &&
+            hand.optInt("linkRetries")<2) {
+            hand.put("retryLink",true).put("linkRetries",hand.optInt("linkRetries")+1)
+            return true
+        }
         if(r.optString("reason")=="occluded"&&hand.optString("stage")=="card"&&
             hand.optInt("retryAt",-1)!=hand.optInt("at")) {
             // The *undelivered* center hit may coincide with the skill drawer moving.
@@ -114,7 +126,13 @@ internal object SmartBattle {
         for((i,row) in slots.values.withIndex()) {
             val action=row.getInt("action")
             val m=desired[action]?:run {
-                if(b.optBoolean("focused")||plan.length()==0||i>=last)null
+                // In ordinary fights changing slot N can clear every slot to its
+                // right, including guards that were selected before planning.
+                // Keep their intent, but only tap if the live selection disappears.
+                if(b.optBoolean("focused")||plan.length()==0||action in held)null
+                else if(row.optBoolean("selectedDefense")&&row.optBoolean("playable"))
+                    SmartPlanner.Pick(action,row.optInt("identity"),guard=true,source="恢复守备连线")
+                else if(i>=last)null
                 else rows(row,"hand").singleOrNull{it.optInt("id")==row.optInt("picked")}?.let{
                     SmartPlanner.Pick(action,row.optInt("identity"),it.optInt("skill"),source="补齐技能链",control=it.optInt("id"))
                 }
@@ -127,8 +145,11 @@ internal object SmartBattle {
         // repair a focused selection would also replace already equipped guards.
         val links=JSONArray()
         if(moves.isNotEmpty())for(row in slots.values) {
-            if(b.optBoolean("focused")&&(row.optInt("action") in held ||
-                    row.optInt("action") in desired || row.optBoolean("selectedDefense")))continue
+            val action=row.optInt("action")
+            // An attack saved before a scheduled guard is never a valid fallback
+            // for that slot. It would break the very chain we are repairing.
+            if(desired[action]?.guard==true || row.optBoolean("selectedDefense") ||
+                b.optBoolean("focused")&&(action in held || action in desired))continue
             val picked=rows(row,"hand").singleOrNull{it.optInt("id")==row.optInt("picked")}?:continue
             links.put(JSONObject().put("action",row.optInt("action")).put("identity",row.optInt("identity"))
                 .put("control",picked.getInt("id")).put("skill",picked.getInt("skill"))
@@ -412,22 +433,30 @@ internal object SmartBattle {
                     wanted!=null&&elapsed>=260)
                     send("target",wanted.optInt("control"),"battle_defense_target")?.let{return it}
                 if(elapsed<1500)return wait("核对选招和目标")
-                // Some ordinary fights expand the hand between DOWN and UP.
-                // Only retry a known unchanged attack after both a new observation
-                // and a live ownership check. Never retry a portrait or a target.
+                // A delivered touch may expand the hand or auto-link an attack
+                // instead of the equipped defense. This also happens in the
+                // middle of a broken chain, when a quick tap is not possible.
                 val prior=s.optJSONObject("smartInput")
-                if(stage=="card"&&prior?.optBoolean("quick")==true&&!m.optBoolean("corrected")&&
-                    !b.optBoolean("focused")&&b.optBoolean("selectedAll")&&!row.optBoolean("selectedDefense")&&
-                    f.generation>hand.optLong("generation")&&now-hand.optLong("since")<=4800&&
-                    prior.optInt("picked")!=0&&row.optInt("picked")==prior.optInt("picked")&&
-                    rows(row,"hand").any{it.optInt("id")==prior.optInt("picked")}&&
+                if(stage=="card"&&prior!=null&&!m.optBoolean("corrected")&&
+                    b.has("focused")&&!focused&&b.optBoolean("defenseComplete")&&!selected&&
+                    !row.optBoolean("selectedDefense")&&row.has("picked")&&
+                    prior.optInt("action")==row.optInt("action")&&prior.optInt("identity")==row.optInt("identity")&&
+                    f.generation>hand.optLong("generation")&&elapsed<=4800&&
                     f.raw.optJSONObject("lastUserInput")?.optLong("at")?.let{it>=hand.optLong("since")}!=true) {
                     val id=prior.optInt("control")
-                    m.put("corrected",true)
-                    if(guard&&row.optBoolean("equipped")&&row.optInt("defense")==id)
+                    val picked=row.optInt("picked")
+                    val initial=prior.optInt("picked")
+                    val ordinary=picked!=0&&rows(row,"hand").count{it.optInt("id")==picked&&it.optInt("skill")>0}==1
+                    if(guard&&id!=0&&row.optBoolean("equipped")&&row.optInt("defense")==id&&
+                        (initial==0||initial==picked)&&(ordinary||picked==0&&!b.optBoolean("selectedAll"))) {
+                        m.put("corrected",true)
                         send("card",id,"battle_defense_skill")?.let{return it}
-                    if(!guard&&rows(row,"hand").any{it.optInt("id")==id&&it.optInt("skill")==m.optInt("skill")})
+                    }
+                    if(!guard&&prior.optBoolean("quick")&&b.optBoolean("selectedAll")&&ordinary&&picked==initial&&
+                        rows(row,"hand").any{it.optInt("id")==id&&it.optInt("skill")==m.optInt("skill")}) {
+                        m.put("corrected",true)
                         attackRole(id)?.let{role->send("card",id,role)?.let{return it}}
+                    }
                 }
                 advance(false);continue
             }
@@ -449,18 +478,29 @@ internal object SmartBattle {
         if(!focused&&!b.optBoolean("selectedAll")&&!hand.optBoolean("repaired")) {
             val links=rows(hand,"links")
             val pending=s.optJSONObject("smartInput")
-            if(pending!=null&&!hand.optBoolean("skip")&&
+            val retry=hand.optBoolean("retryLink")
+            if(retry) {
+                val elapsed=now-hand.optLong("since")
+                if(elapsed<550||f.generation<=hand.optLong("generation")&&elapsed<1800)
+                    return wait("等待技能栏展开")
+                hand.remove("retryLink")
+                if(f.generation<=hand.optLong("generation"))hand.put("skip",true)
+            }
+            if(!retry&&pending!=null&&!hand.optBoolean("skip")&&
                 slots.any{it.optInt("action")==pending.optInt("action")&&it.optInt("picked")==0}&&
                 now-hand.optLong("since")<1100)return wait("核对技能链")
             s.remove("smartInput")
             for((index,link) in links.withIndex()) {
                 val row=slots.singleOrNull{it.optInt("action")==link.optInt("action")&&it.optInt("identity")==link.optInt("identity")}?:break
                 if(row.optInt("picked")!=0||row.optBoolean("selectedDefense"))continue
-                if(!row.optBoolean("playable")||hand.optInt("linkAt",-1)>=index||hand.optBoolean("skip"))break
+                val last=hand.optInt("linkAt",-1)
+                if(!row.optBoolean("playable")||last>index||last==index&&!retry||hand.optBoolean("skip"))break
                 val id=link.optInt("control")
                 val role=attackRole(id)?:break
                 if(rows(row,"hand").none{it.optInt("id")==id&&it.optInt("skill")==link.optInt("skill")})break
-                hand.put("linkAt",index).put("since",now)
+                if(last!=index)hand.remove("linkRetries")
+                hand.put("linkAt",index).put("since",now).put("generation",f.generation)
+                s.put("phaseSince",now)
                 s.put("smartInput",JSONObject(link.toString()).put("stage","card").put("picked",0).put("target",0))
                     .put("label","补齐技能链").put("phaseSince",now)
                 return CruiseDefense.Decision(true,CruiseBattle.Action(f.controls.single{it.id==id&&it.role==role},PURPOSE))

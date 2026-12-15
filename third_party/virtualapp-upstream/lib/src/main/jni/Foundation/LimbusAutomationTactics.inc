@@ -109,16 +109,16 @@ void tactics_mirror_guard(std::ostringstream &out,int32_t flags) {
     // Failure is unknown, never an empty inventory.
     out<<",\"guardGifts\":["<<ids.str()<<']';
 }
-void tactics_stage(std::ostringstream &out,void *stage) {
+void tactics_stage(std::ostringstream &out,void *stage,bool full,int32_t flags) {
     auto model=get_ref(stage,"get_StageModel","StageModel");
     int32_t kind=0,n=0;
     if(tactics_enum(model,"get_StageType","STAGE_TYPE",kind)) {
-        const int32_t flags=smart_observation.load();
         if((flags&24)&&enum_is(kind,"STAGE_TYPE","MIRROR_DUNGEON"))tactics_mirror_guard(out,flags);
         for(auto tag:{"MIRROR_DUNGEON","NORMAL_BATTLE","STORY_DUNGEON","STORY_MIRROR_DUNGEON",
                       "EXP_DUNGEON","THREAD_DUNGEON","RAILWAY_DUNGEON","EVENT_DAWN_OF_GREEN","PROJECT_GS","BOSS_RAID"})
             if(enum_is(kind,"STAGE_TYPE",tag)){out<<",\"stageType\":"<<quote(tag);break;}
     }
+    if(!full)return; // No threat, wave or enemy-list work for a broken chain.
     add_get_int(out,model,"GetWaveMaxCount","waves");
     add_get_int(out,stage,"GetCurrentWaveIndex","waveIndex");
     // Count enemy bodies rather than speed slots or separate boss parts.

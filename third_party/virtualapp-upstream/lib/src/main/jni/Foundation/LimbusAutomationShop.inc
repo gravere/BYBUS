@@ -90,20 +90,33 @@ void add_fusion_slot_center(std::ostringstream &s,void *slot) {
     if(position(slot,point,centered)&&centered&&api.value(screen_height,nullptr,height)&&height>0)
         s<<",\"centerX\":"<<point.x<<",\"centerY\":"<<(height-point.y);
 }
-bool shop_number(void *owner,const char *field,int32_t &value) {
+// The shop decorates sale proceeds with + and can show a negative balance
+// for an unaffordable upgrade. All other prices remain unsigned.
+enum class ShopSign { Unsigned, Proceeds, Result };
+bool parse_shop_amount(const uint16_t *chars,int n,int32_t &value,ShopSign format) {
+    if(!chars||n<1||n>20)return false;
+    int digits=0;bool sign=false,negative=false;value=0;
+    for(int i=0;i<n;++i) {
+        const auto c=chars[i];if(c==' '||c==0xa0)continue;
+        if(!digits&&!sign) {
+            if(format==ShopSign::Proceeds&&(c=='+'||c==0xff0b)){sign=true;continue;}
+            if(format==ShopSign::Result&&(c=='-'||c==0x2212||c==0xff0d)){sign=negative=true;continue;}
+        }
+        if(c==','&&digits&&i+1<n&&chars[i+1]>='0'&&chars[i+1]<='9')continue;
+        if(c<'0'||c>'9'||++digits>7)return false;value=value*10+c-'0';
+    }
+    if(!digits||value>1000000)return false;
+    if(negative)value=-value;
+    return true;
+}
+bool shop_number(void *owner,const char *field,int32_t &value,ShopSign format=ShopSign::Unsigned) {
     void *label=model_field(owner,field,"TMPro.TMP_Text");if(!label||!visible(label))return false;
     void *text=get_ref(label,"GetParsedText","System.String");if(!text)return false;
     const int n=api.string_length(text);const uint16_t *chars=api.string_chars(text);
-    if(!chars||n<1||n>20)return false;
-    int digits=0;value=0;
-    for(int i=0;i<n;++i) {
-        const auto c=chars[i];if(c==' '||c==','||c==0xa0)continue;
-        if(c<'0'||c>'9'||++digits>7)return false;value=value*10+c-'0';
-    }
-    return digits>0&&value<=1000000;
+    return parse_shop_amount(chars,n,value,format);
 }
-void add_shop_number(std::ostringstream &s,void *owner,const char *field,const char *key) {
-    int32_t v;if(shop_number(owner,field,v))s<<','<<quote(key)<<':'<<v;
+void add_shop_number(std::ostringstream &s,void *owner,const char *field,const char *key,ShopSign format=ShopSign::Unsigned) {
+    int32_t v;if(shop_number(owner,field,v,format))s<<','<<quote(key)<<':'<<v;
 }
 void add_purchase_binding(std::ostringstream &s,void *popup) {
     // The popup does not retain SetDataAndOpen's UIData argument. Its product's
@@ -280,21 +293,21 @@ void capture_shop_services(std::ostringstream &out) {
                 add_button(s,level,"_button","select");s<<'}';}s<<']';}
         }
         void *cost=model_field(o,"_costIndicator","EGOGift.CostIndicator");
-        add_shop_number(s,cost,"tmp_cost","beforeCost");add_shop_number(s,cost,"tmp_resultCost","afterCost");
+        add_shop_number(s,cost,"tmp_cost","beforeCost");add_shop_number(s,cost,"tmp_resultCost","afterCost",ShopSign::Result);
     });
     visible_models(out,"EGOGift.EgoGiftSellPanelUI",[](std::ostringstream &s,void *o){
         s<<",\"hitOwner\":"<<id_of(api.call(get_transform,o));
         add_button(s,o,"btn_close","close");add_button(s,o,"btn_sell","sell");
         void *gift=model_field(o,"_currentGiftData","Dungeon.UI.EgoGift.EgoGiftUIData");
         add_gift(s,get_ref(gift,"get_staticData","EGOGiftStaticData"));
-        add_shop_number(s,o,"tmp_informationCost","price");
+        add_shop_number(s,o,"tmp_informationCost","price",ShopSign::Proceeds);
     });
     visible_models(out,"EGOGift.EgoGiftSellSlot",[](std::ostringstream &s,void *o){
         void *gift=get_ref(o,"GetEgoGift","Dungeon.UI.EgoGift.EgoGiftUIData");
         add_gift(s,get_ref(gift,"get_staticData","EGOGiftStaticData"));add_get_int(s,gift,"get_upgradeLevel","upgrade");
         add_get_int(s,gift,"get_stack","stack");
         add_bool(s,o,"_canSell","allowed");add_bool(s,o,"_isSelected","selected");
-        add_shop_number(s,o,"tmp_cost","price");s<<",\"select\":"<<id_of(o);
+        add_shop_number(s,o,"tmp_cost","price",ShopSign::Proceeds);s<<",\"select\":"<<id_of(o);
     });
     visible_models(out,"EGOGift.EgoGiftSellConfirmUI",[](std::ostringstream &s,void *o){
         add_int(s,o,"_giftID","gift");add_button(s,o,"btn_ok","confirm");add_button(s,o,"btn_close","close");

@@ -19,13 +19,16 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,E
     std::ostringstream out;int32_t round=0;bool first=false;
     void *stage=defense_stage();Root stage_root(stage);
     const bool turn_known=stage_root.valid()&&get_int(stage,"GetCurrentRound",round)&&get_bool(stage,"IsFirstRound",first);
-    if(turn_known&&full&&smart_observation.load())tactics_stage(out,stage);
+    // A guard temporarily breaks the attack chain. Its floor and gift conditions
+    // still need a live answer until the last slot is linked again.
+    const int32_t observation=smart_observation.load();
+    if(turn_known&&observation&&(full||(observation&24)))tactics_stage(out,stage,full,observation);
     out<<",\"turnKnown\":"<<(turn_known?"true":"false")<<",\"round\":"<<round
         <<",\"firstRound\":"<<(first?"true":"false")<<",\"defenseSlots\":[";
     void *list=list_field(controller,"_sinActionSlotList","BattleUI.Operation.NewOperationSinActionSlot");
     int32_t count=0;bool complete=get_int(list,"get_Count",count)&&count>0&&count<=64;
     Method item=list?api.method(api.object_class(list),"get_Item","System.Int32","BattleUI.Operation.NewOperationSinActionSlot"):nullptr;
-    const bool tactics=smart_observation.load()!=0;
+    const bool tactics=observation!=0;
     int emitted=0;
     if(complete&&item)for(int i=0;i<count;++i) {
         void *args[]={&i};void *slot=api.call(item,list,args);if(!slot||!visible(slot))continue;

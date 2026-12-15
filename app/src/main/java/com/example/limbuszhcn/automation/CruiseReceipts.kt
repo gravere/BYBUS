@@ -152,9 +152,20 @@ internal object CruiseReceipts {
                         "selected" -> if(CruiseShopServices.handles(tx)) {
                             // An undelivered selection must not keep a provisional sale
                             // gift as though it were a committed or visible selection.
-                            if(tx.optString("kind")=="sell"&&!CruiseShop.saleMayHaveBeenSubmitted(tx)) {
+                            val kind=tx.optString("kind")
+                            if(kind in setOf("sell","enhance")&&!CruiseShop.saleMayHaveBeenSubmitted(tx)) {
+                                val gift=tx.optInt("gift")
                                 tx.remove("gift")
-                                tx.put("saleSelectionRejected",true)
+                                if(kind=="sell")tx.put("saleSelectionRejected",true)
+                                else if(gift>0) {
+                                    val failures=tx.optJSONObject("selectionFailures")?:JSONObject().also{tx.put("selectionFailures",it)}
+                                    val count=failures.optInt(gift.toString())+1
+                                    failures.put(gift.toString(),count)
+                                    if(count>=3) {
+                                        val skipped=tx.optJSONArray("skippedEnhancements")?:org.json.JSONArray().also{tx.put("skippedEnhancements",it)}
+                                        skipped.put(gift)
+                                    }
+                                }
                             }
                             tx.put("phase","select")
                         }

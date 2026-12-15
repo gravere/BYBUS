@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable internal fun SmartRuleExchange(draft:SmartPolicy,applyRules:(SmartPolicy)->Unit) {
-    RuleExchange(draft,"领航规则","规则",SmartRuleShare.MAX_LENGTH,true,
+    RuleExchange(draft,"领航规则",SmartRuleShare.MAX_LENGTH,true,
         "包含规则顺序、守备对象和回合。队伍和任务设置留在本机。",
         SmartRuleShare::export,SmartRuleShare::preview,{RuleSummary(it)},{
             if(it.rules.isEmpty()&&it.guardTurns==0)"将清空当前草稿的全部选招规则。"
@@ -29,27 +29,27 @@ import kotlinx.coroutines.withContext
 }
 
 @Composable internal fun EventRuleExchange(draft:List<CruisePackEventChoice>,apply:(List<CruisePackEventChoice>)->Unit) {
-    RuleExchange(draft,"卡包事件","事件",CruiseEventShare.MAX_LENGTH,draft.isNotEmpty(),
+    RuleExchange(draft,"事件规则",CruiseEventShare.MAX_LENGTH,draft.isNotEmpty(),
         "仅包含卡包、事件阶段和所选选项。",CruiseEventShare::export,{text,_->CruiseEventShare.preview(text)},{
             Text("${it.distinctBy{r->r.pack}.size} 个卡包 · ${it.size} 个选项",style=MaterialTheme.typography.titleSmall)
         },{"将替换当前草稿的事件选项，保留路线与卡包优先级。"},apply)
 }
 
-@Composable private fun <T:Any> RuleExchange(draft:T,name:String,kind:String,limit:Int,canExport:Boolean,
+@Composable private fun <T:Any> RuleExchange(draft:T,name:String,limit:Int,canExport:Boolean,
     hint:String,encode:(T)->String,decode:(String,T)->T,summary:@Composable (T)->Unit,
     impact:(T)->String,applyRules:(T)->Unit) {
     var importing by remember { mutableStateOf<Boolean?>(null) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        CruiseAction("导入$kind",CruiseIcon.Import,Modifier.weight(1f),primary=true) { importing=true }
-        CruiseAction("导出$kind",CruiseIcon.Export,Modifier.weight(1f),enabled=canExport) { importing=false }
+        CruiseAction("导入规则",CruiseIcon.Import,Modifier.weight(1f),primary=true) { importing=true }
+        CruiseAction("导出规则",CruiseIcon.Export,Modifier.weight(1f),enabled=canExport) { importing=false }
     }
     when (importing) {
         null -> Unit
-        true -> ImportRuleDialog(draft,name,kind,limit,decode,summary,impact,{ importing = null }) {
+        true -> ImportRuleDialog(draft,name,limit,decode,summary,impact,{ importing = null }) {
             applyRules(it)
             importing = null
         }
-        false -> ExportRuleDialog(draft,name,kind,hint,encode,summary) { importing = null }
+        false -> ExportRuleDialog(draft,name,hint,encode,summary) { importing = null }
     }
 }
 
@@ -62,7 +62,7 @@ import kotlinx.coroutines.withContext
     Text("自定义 $personal 条 · 微调 $tuned 条", color = C.Muted)
 }
 
-@Composable private fun <T:Any> ExportRuleDialog(policy:T,name:String,kind:String,hint:String,encode:(T)->String,summary:@Composable (T)->Unit,dismiss:()->Unit) {
+@Composable private fun <T:Any> ExportRuleDialog(policy:T,name:String,hint:String,encode:(T)->String,summary:@Composable (T)->Unit,dismiss:()->Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val code = remember(policy) { runCatching { encode(policy) }.getOrNull() }
@@ -85,9 +85,9 @@ import kotlinx.coroutines.withContext
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             summary(policy)
             Text(hint, color = C.Muted)
-            if (code == null) Text("无法生成${kind}码，请检查设置。", color = C.Error)
+            if (code == null) Text("无法生成规则码，请检查设置。", color = C.Error)
             error?.let { Text(it, color = C.Error) }
-            CruiseDialogChoice("复制${kind}码", CruiseIcon.Export, code != null && !writing, primary = true) {
+            CruiseDialogChoice("复制规则码", CruiseIcon.Export, code != null && !writing, primary = true) {
                 runCatching {
                     val clipboard = requireNotNull(context.getSystemService(ClipboardManager::class.java))
                     clipboard.setPrimaryClip(ClipData.newPlainText("BYBUS ${name}", requireNotNull(code)))
@@ -100,7 +100,7 @@ import kotlinx.coroutines.withContext
     }, confirmButton = { TextButton(dismiss, enabled = !writing) { Text("关闭") } })
 }
 
-@Composable private fun <T:Any> ImportRuleDialog(current:T,name:String,kind:String,limit:Int,decode:(String,T)->T,
+@Composable private fun <T:Any> ImportRuleDialog(current:T,name:String,limit:Int,decode:(String,T)->T,
     summary:@Composable (T)->Unit,impact:(T)->String,dismiss:()->Unit,confirm:(T)->Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -142,7 +142,7 @@ import kotlinx.coroutines.withContext
             OutlinedTextField(code, { value ->
                 val oversized = value.length > limit
                 code = if (oversized) "" else value
-                error = if (oversized) "${kind}码过长" else null
+                error = if (oversized) "规则码过长" else null
             }, Modifier.fillMaxWidth(), enabled = !reading, minLines = 2, maxLines = 3,
                 placeholder = { Text("粘贴 BYBUS ${name}码") }, isError = error != null)
             TextButton({
@@ -158,7 +158,7 @@ import kotlinx.coroutines.withContext
             }
         }
     }, confirmButton = {
-        CruiseActionPair("取消", "替换$kind", dismiss, { preview?.let(confirm) },
+        CruiseActionPair("取消", "替换规则", dismiss, { preview?.let(confirm) },
             enabled = preview != null && !reading && error == null)
     })
 }

@@ -46,6 +46,24 @@ internal object CruiseShopServices {
     }
     private fun send(s:JSONObject,f:CruiseFrame,m:JSONObject?,key:String,label:String,now:Long,purpose:String="plan_navigate")=
         Step(CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,m,key),label,now,purpose))
+    // A blocked quote is not a payment. Never retry or discard a sent
+    // transaction here, even if the player has since left the panel.
+    internal fun discardOnMap(s:JSONObject) {
+        val tx=s.optJSONObject("shopTransaction")?:return
+        if(tx.optString("kind") !in setOf("enhance","sell")||
+            tx.optString("phase") !in setOf("enter","select","selected","cancel","closing")||
+            s.has("pending")||CruiseShop.saleMayHaveBeenSubmitted(tx))return
+        s.remove("shopTransaction")
+        s.remove("planNavigation")
+    }
+    private fun skipEnhancement(s:JSONObject,tx:JSONObject,now:Long):Step {
+        val skipped=tx.optJSONArray("skippedEnhancements")?:JSONArray().also{tx.put("skippedEnhancements",it)}
+        val id=tx.optInt("gift")
+        if(id>0 && (0 until skipped.length()).none{skipped.optInt(it)==id})skipped.put(id)
+        tx.put("phase","select").put("at",now);tx.remove("gift")
+        s.remove("planNavigation")
+        return Step(null)
+    }
     private fun clear(s:JSONObject,label:String){s.remove("shopTransaction");s.remove("planNavigation");s.put("label",label)}
     private fun finish(s:JSONObject,f:CruiseFrame,p:JSONObject,tx:JSONObject,panel:JSONObject?,now:Long):Step {
         val kind=tx.optString("kind")
@@ -120,10 +138,7 @@ internal object CruiseShopServices {
             if(kind=="enhance"&&panel!=null) {
                 // A rejected quote is not the end of this shop. Do not revisit the same
                 // unavailable gift at the same budget; let later priorities be considered.
-                val skipped=tx.optJSONArray("skippedEnhancements")?:JSONArray().also{tx.put("skippedEnhancements",it)}
-                skipped.put(tx.getInt("gift"))
-                tx.put("phase","select").put("at",now);tx.remove("gift")
-                s.remove("planNavigation");return Step(null)
+                return skipEnhancement(s,tx,now)
             }
             return finish(s,f,p,tx,panel,now)
         }
@@ -133,12 +148,24 @@ internal object CruiseShopServices {
         if(phase=="enter"||phase=="select") {
             if(confirmation!=null)return Step(CruisePlanRunner.stop(s,"出现未核对的饰品确认，请先关闭"))
             val limit=if(kind=="enhance")p.optInt("enhanced")>=strategy.shop.maxEnhancements else p.optInt("sold")>=strategy.shop.maxSales
-            val available=items.filter{CruisePlanRunner.button(f,it,"select")!=null}
+            // A selected sale slot can hide its select handler. A price may
+            // exist only in the single-item preview. Bind both by gift ID.
+            val available=items.filter{CruisePlanRunner.button(f,it,"select")!=null ||
+                kind=="sell"&&it.optBoolean("selected")&&it.optInt("gift")==panel.optInt("gift")}
+            if(kind=="enhance"&&!affordable(strategy,0,shop.getInt("cost"),p.optInt("spent")))
+                return finish(s,f,p,tx,panel,now)
+            if(!limit&&items.isEmpty()&&CruiseWaitClock.elapsed(s,tx.optLong("at"),now)<1600)
+                return wait(s,tx,now,"正在读取饰品列表")
             val skipped=tx.optJSONArray("skippedEnhancements")
             val candidates=if(kind=="enhance"&&panel.optBoolean("upgradeViewportRequired"))items else available
             val chosen=if(limit)null else if(kind=="enhance")enhancement(candidates.filter { slot ->
                 (0 until (skipped?.length()?:0)).none{ skipped?.optInt(it)==slot.optInt("gift") }
-            },strategy) else sale(available,strategy)
+            },strategy) else sale(available.filter { item ->
+                items.count{it.optInt("gift")==item.optInt("gift")}==1
+            }.map { item ->
+                if(!item.has("price")&&item.optBoolean("selected")&&item.optInt("gift")==panel.optInt("gift")&&panel.has("price"))
+                    JSONObject(item.toString()).put("price",panel.getInt("price")) else item
+            },strategy)
             if(chosen==null)return finish(s,f,p,tx,panel,now)
             // The game can select a gift when opening the panel. Its selected slot
             // may not expose a selectable control. Require unique matching slot data
@@ -153,7 +180,12 @@ internal object CruiseShopServices {
             for(key in listOf("price","target","generation","inspectAfterRestart","saleSelectionRejected"))tx.remove(key)
             tx.put("gift",chosen.getInt("gift")).put("phase","selected").put("at",now).put("before",shop.getInt("cost"))
             s.remove("planNavigation")
-            if(alreadySelected)return send(s,f,panel,"upgrade","查看饰品确认",now)
+            if(alreadySelected) {
+                if(CruisePlanRunner.button(f,panel,"upgrade")==null)return Step(null)
+                return send(s,f,panel,"upgrade","查看饰品确认",now)
+            }
+            if(kind=="sell"&&chosen.optBoolean("selected")&&panel.optInt("gift")==chosen.getInt("gift"))
+                return send(s,f,panel,"sell","查看饰品确认",now)
             return send(s,f,chosen,"select",if(kind=="enhance")"选择强化饰品" else "选择出售饰品",now)
         }
         // A restored selection may predate the current lock set.
@@ -163,8 +195,19 @@ internal object CruiseShopServices {
             return Step(CruisePlanRunner.stop(s,"所选饰品已锁定，未出售"))
         val selected=items.singleOrNull{it.optInt("gift")==tx.optInt("gift")}
         if(selected==null)return wait(s,tx,now,"正在核对所选饰品")
+        val elapsed=CruiseWaitClock.elapsed(s,tx.optLong("at"),now)
         if(confirmation!=null) {
             if(confirmation.optInt("gift")!=tx.optInt("gift"))return Step(CruisePlanRunner.stop(s,"饰品已变化，未确认"))
+            // A disabled confirm and a missing result amount can be the
+            // actual insufficient-funds view. Never interpret it as zero cost.
+            if(kind=="enhance"&&elapsed>=2500&&confirmation.has("close")&&
+                (CruisePlanRunner.button(f,confirmation,"confirm")==null||
+                    !confirmation.has("afterCost")||!confirmation.has("beforeCost"))&&
+                (confirmation.optInt("target")==minOf(strategy.shop.enhancementTarget(selected.getInt("gift")),selected.optInt("maximum"))||
+                    array(confirmation.optJSONArray("levels")).none{CruisePlanRunner.button(f,it,"select")!=null})) {
+                tx.put("phase","cancel").put("at",now);s.remove("planNavigation")
+                return send(s,f,confirmation,"close","跳过无法报价的强化",now)
+            }
             // Verify the currently displayed quote before trying a higher level. A disabled
             // higher-level button is a game decision, not a page that is still loading.
             if(kind=="enhance"&&confirmation.has("beforeCost")&&confirmation.has("afterCost")&&
@@ -186,7 +229,7 @@ internal object CruiseShopServices {
                     val disabled=level?.let { choice -> array(f.raw.optJSONArray("controls")).singleOrNull {
                         it.optInt("id")==choice.optInt("select")&&it.has("enabled")
                     }?.let { !it.getBoolean("enabled") } }==true
-                    if(disabled) {
+                    if(disabled||elapsed>=3500) {
                         tx.put("phase","cancel").put("at",now);s.remove("planNavigation")
                         return send(s,f,confirmation,"close","跳过当前不可用的强化",now)
                     }
@@ -199,7 +242,18 @@ internal object CruiseShopServices {
                     confirmation.optInt("target") !in (selected.optInt("upgrade")+1)..minOf(strategy.shop.enhancementTarget(selected.getInt("gift")),selected.optInt("maximum")))
                     return wait(s,tx,now,"正在核对强化等级与费用")
                 confirmation.getInt("beforeCost")-confirmation.getInt("afterCost")
-            } else selected.optInt("price",-1)
+            } else {
+                val preview=panel.optInt("price",-1).takeIf{panel.optInt("gift")==tx.optInt("gift")}
+                val value=selected.optInt("price",preview?:-1)
+                val check=JSONObject(selected.toString()).put("price",value)
+                if(!strategy.shop.sellSpare||p.optInt("sold")>=strategy.shop.maxSales||
+                    sale(listOf(check),strategy)==null||preview!=null&&preview>=0&&preview!=value||
+                    shop.optInt("cost")!=tx.optInt("before",-1)) {
+                    tx.put("phase","cancel").put("at",now);s.remove("planNavigation")
+                    return send(s,f,confirmation,"close","出售条件有变，取消出售",now)
+                }
+                value
+            }
             if(price<0||kind!="sell"&&!affordable(strategy,price,shop.getInt("cost"),p.optInt("spent"))) {
                 tx.put("phase","cancel").put("at",now);s.remove("planNavigation")
                 return send(s,f,confirmation,"close","保留预算，返回商店",now)
@@ -210,6 +264,14 @@ internal object CruiseShopServices {
             return Step(CruisePlanRunner.send(s,f,button,if(kind=="enhance")"强化体系饰品" else "出售低阶副体系饰品",now,"plan_shop_service"))
         }
         if(panel.optInt("gift")!=tx.optInt("gift"))return wait(s,tx,now,"等待饰品选中")
+        if(kind=="enhance") {
+            val open=CruisePlanRunner.button(f,panel,"upgrade")
+            val prior=s.optJSONObject("planNavigation")
+            val blocked=open!=null&&prior!=null&&prior.optInt("id")==open.id&&
+                prior.optString("scene")==f.scene&&CruiseWaitClock.elapsed(s,prior.optLong("at"),now)>=5000
+            if((open==null&&elapsed>=2500||blocked)&&shop.optInt("cost")==tx.optInt("before",-1))
+                return skipEnhancement(s,tx,now)
+        }
         return send(s,f,panel,if(kind=="enhance")"upgrade" else "sell","查看饰品确认",now)
     }
     internal fun skillReceipt(tx:JSONObject,panel:JSONObject):Boolean {
@@ -331,7 +393,8 @@ internal object CruiseShopServices {
         for(kind in order) {
             val enabled=when(kind){
                 "sell"->rules.sellSpare&&p.optInt("sold")<rules.maxSales
-                "enhance"->rules.enhance&&p.optInt("enhanced")<rules.maxEnhancements
+                "enhance"->rules.enhance&&p.optInt("enhanced")<rules.maxEnhancements&&
+                    affordable(strategy,0,shop.getInt("cost"),p.optInt("spent"))
                 "skill","skillSearch"->rules.skillExchange!=SkillExchange.Off&&p.optInt("exchanged")<rules.maxExchanges
                 "keywordRefresh"->strategy.system!=MirrorSystem.Any&&p.optInt(kind)<rules.keywordRefreshLimit
                 else->p.optInt(kind)<rules.refreshLimit

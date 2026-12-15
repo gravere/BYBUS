@@ -44,6 +44,57 @@ class CruiseShopServicesTest {
     private fun confirm(target:Int=1)=model(CruiseShopServices.UPGRADE_CONFIRM).put("gift",10).put("upgrade",0)
         .put("target",target).put("beforeCost",1000).put("afterCost",950).put("confirm",3).put("close",6)
 
+    @Test fun exhaustedBudgetAndDisabledQuotesDoNotLoopOrCommit() {
+        val rule=MirrorStrategy(reserve=100,shop=CruiseShopOptions(enhance=true,targetLevel=1))
+        val entry=JSONObject().put("kind","enhance").put("clickable",true).put("instance",8).put("select",8)
+        assertNull(CruiseShopServices.begin(JSONObject(),frame(),rule,JSONObject(),shop(37),listOf(entry),1000,CruiseShopServices.Stage.Finish))
+        val tx=enhancement().put("before",37)
+        val low=confirm().put("beforeCost",37).put("afterCost",-13)
+        val p=JSONObject();val s=JSONObject()
+        assertEquals(6,CruiseShopServices.pending(s,frame(panel(),slot(),low),rule,p,shop(37),tx,2000).action?.control?.id)
+        assertEquals("cancel",tx.getString("phase"))
+        val blocked=confirm().apply{remove("afterCost");remove("confirm")}
+        val waiting=enhancement()
+        assertNull(CruiseShopServices.pending(s,frame(panel(),slot(),blocked),rule,p,shop(1000),waiting,1500).action)
+        assertEquals(6,CruiseShopServices.pending(s,frame(panel(),slot(),blocked),rule,p,shop(1000),waiting,5000).action?.control?.id)
+        val disabled=panel().apply{remove("upgrade")}
+        val selection=enhancement().put("before",1000)
+        assertNull(CruiseShopServices.pending(s,frame(disabled,slot()),rule,p,shop(1000),selection,4000).action)
+        assertFalse(selection.has("gift"))
+        assertEquals(10,selection.getJSONArray("skippedEnhancements").getInt(0))
+        assertEquals(0,p.optInt("spent"))
+    }
+
+    @Test fun discardOnlyUnsentTransactionsWhenBackOnTheMap() {
+        for(phase in listOf("select","sent","selected","enter")) {
+            val tx=enhancement().put("phase",phase).put("gift",9010).put("before",37)
+            val state=JSONObject().put("shopTransaction",tx)
+            if(phase=="selected")tx.put("generation",23)
+            CruiseShopServices.discardOnMap(state)
+            assertEquals(phase=="sent"||phase=="selected",state.has("shopTransaction"))
+        }
+    }
+
+    @Test fun selectedSaleUsesMatchingPreviewAndRequiresActualInventoryAndBalance() {
+        val rule=MirrorStrategy(system=MirrorSystem.Burn,shop=CruiseShopOptions(sellSpare=true,maxSales=1))
+        val panel=model(CruiseShopServices.SELL).put("sell",4).put("close",5).put("gift",10).put("price",40)
+        val item=model(CruiseShopServices.SELL_SLOT).put("gift",10).put("tier",1).put("allowed",true).put("selected",true)
+            .put("upgrade",0).put("stack",1).put("keyword","Charge").put("constraint",false).put("hardship",false)
+        val modal=model(CruiseShopServices.SELL_CONFIRM).put("gift",10).put("confirm",3).put("close",6)
+        val tx=JSONObject().put("kind","sell").put("phase","enter").put("at",1)
+        val s=JSONObject().put("shopTransaction",tx);val p=JSONObject()
+        assertEquals(4,CruiseShopServices.pending(s,frame(panel,item),rule,p,shop(37),tx,3000).action?.control?.id)
+        val selection=JSONObject(tx.toString())
+        assertEquals(3,CruiseShopServices.pending(s,frame(panel,item,modal),rule,p,shop(37),tx,4000).action?.control?.id)
+        assertNull(CruiseShopServices.pending(s,frame(panel,generation=5),rule,p,shop(77),tx,5000).action)
+        assertFalse(p.has("sold"))
+        val receipt=shop(77).put("inventory",JSONArray())
+        assertNull(CruiseShopServices.pending(s,frame(panel,generation=6),rule,p,receipt,tx,6000).action)
+        assertEquals(1,p.getInt("sold"))
+        item.put("price",30)
+        assertEquals(6,CruiseShopServices.pending(JSONObject(),frame(panel,item,modal),rule,JSONObject(),shop(37),selection,7000).action?.control?.id)
+    }
+
     @Test fun verifiesTwoDistinctEnhancementsInOneShopBeforeClosing() {
         val strategy=MirrorStrategy(shop=CruiseShopOptions(enhance=true,maxEnhancements=2,
             enhancements=listOf(CruiseGiftEnhancement(10,1),CruiseGiftEnhancement(9045,1)),onlySelectedEnhancements=true))

@@ -62,9 +62,20 @@ internal object CruiseDiagnostics {
         capture.put("present",frame!=null)
         if(frame?.has("receivedElapsed")==true)capture.put("ageMs",now-frame.optLong("receivedElapsed"))
         capture.put("usable",CruiseFrame.current(frame,now))
-        frame?.optJSONObject("battle")?.let { capture.put("battle",select(it,"slotCount controllerId round outro","supported active selectedAll endEnabled turnKnown tactics defenseComplete outroPlaying outroTouch")) }
+        frame?.optJSONObject("battle")?.let { battle ->
+            val summary=select(battle,"slotCount controllerId round outro guardFloorIndex",
+                "supported active selectedAll endEnabled turnKnown tactics defenseComplete outroPlaying outroTouch")
+            if(battle.optBoolean("tactics")) {
+                val slots=SmartPlanner.rows(battle.optJSONArray("defenseSlots"))
+                summary.put("equipped",slots.count{it.optBoolean("equipped")})
+                    .put("guarded",slots.count{it.optBoolean("selectedDefense")})
+                    .put("stageKnown",battle.optString("stageType").isNotBlank())
+                    .put("giftsKnown",battle.optJSONArray("guardGifts")!=null)
+            }
+            capture.put("battle",summary)
+        }
         task?.optJSONObject("smartHand")?.let { hand ->
-            out.put("helm", select(hand,"at verified skipped confirmed","logged partial repaired")
+            out.put("helm", select(hand,"at preparing verified skipped confirmed linkAt linkRetries","logged partial repaired")
                 .put("planned",hand.optJSONArray("moves")?.length()?:0))
         }
         task?.optJSONObject("themeSelection")?.let {
@@ -164,6 +175,16 @@ internal object CruiseDiagnostics {
             })))
         out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation gift price before from to currencySwitchAt",
             "","kind phase"))
+        out.put("shopProgress",select(task?.optJSONObject("shopProgress"),"spent sold enhanced exchanged bought","sellDone enhanceDone"))
+        if(frame!=null) {
+            val models=SmartPlanner.rows(frame.optJSONArray("models"))
+            val sale=models.filter{it.optString("type")==CruiseShopServices.SELL_SLOT}
+            val enhance=models.singleOrNull{it.optString("type")==CruiseShopServices.UPGRADE_CONFIRM}
+            if(sale.isNotEmpty()||enhance!=null)out.put("shopReadback",JSONObject()
+                .put("saleSlots",sale.size).put("allowed",sale.count{it.optBoolean("allowed")})
+                .put("priced",sale.count{it.has("price")}).put("selected",sale.count{it.optBoolean("selected")})
+                .put("upgradeQuote",select(enhance,"gift target upgrade beforeCost afterCost")))
+        }
         out.put("shopWatchdog",select(task?.optJSONObject(CruiseShopWatchdog.KEY),"since pausedAt idleMs"))
         task?.optJSONObject(CruiseShopOcclusion.KEY)?.let { guard ->
             val event=guard.optJSONObject("evidence")

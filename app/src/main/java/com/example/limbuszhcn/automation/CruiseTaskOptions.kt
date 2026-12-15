@@ -236,12 +236,16 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
         Switch(value,change,enabled=enabled)
     }
 }
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun CountOption(title:String,value:Int,range:IntRange,enabled:Boolean,change:(Int)->Unit) {
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        Text(title,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.weight(1f))
-        IconButton({change(value-1)},enabled=enabled&&value>range.first){Text("−",style=MaterialTheme.typography.titleLarge)}
-        Text(value.toString(),style=MaterialTheme.typography.titleSmall)
-        IconButton({change(value+1)},enabled=enabled&&value<range.last){Text("+",style=MaterialTheme.typography.titleLarge)}
+    // Keep the stepper together. A narrow screen or large font can use a second row.
+    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+        Text(title,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.align(Alignment.CenterVertically).padding(end=8.dp))
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            IconButton({change(value-1)},enabled=enabled&&value>range.first){Text("−",style=MaterialTheme.typography.titleLarge)}
+            Text(value.toString(),style=MaterialTheme.typography.titleSmall)
+            IconButton({change(value+1)},enabled=enabled&&value<range.last){Text("+",style=MaterialTheme.typography.titleLarge)}
+        }
     }
 }
 @Composable internal fun NumberOption(title:String,value:Int,range:IntRange,enabled:Boolean,change:(Int)->Unit) {

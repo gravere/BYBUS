@@ -162,10 +162,11 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
         val mode=when {
             guardTurns==0->return "智能选招"
             guardTurns<0->"全程守备"
+            guardFirstTurn==guardTurns->if(guardTurns==1)"首回合守备" else "第 $guardTurns 回合守备"
             guardFirstTurn==1->"前 ${guardTurns} 回合守备"
             else->"第 $guardFirstTurn–$guardTurns 回合守备"
         }
-        return listOfNotNull(if(guardFloor==0)null else "第 $guardFloor–$guardLastFloor 层",
+        return listOfNotNull(if(guardFloor==0)null else if(guardFloor==guardLastFloor)"第 $guardFloor 层" else "第 $guardFloor–$guardLastFloor 层",
             if(guardGift==0)null else "持有饰品后", "$who $mode").joinToString(" · ")
     }
     fun writeGuard(o:JSONObject) = o.apply {

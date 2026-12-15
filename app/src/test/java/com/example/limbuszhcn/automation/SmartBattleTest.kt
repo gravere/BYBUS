@@ -474,4 +474,122 @@ class SmartBattleTest {
         assertTrue(runCatching{SmartPolicy(guardTurns=31)}.isFailure)
         assertTrue(runCatching{SmartPolicy(guardTurns=-1,guardIdentity=10100)}.isFailure)
     }
+
+    @Test fun sevenGuardsSurviveTheChainBreakingWithBothLiveConditions() {
+        val s=state(auto.copy(guardTurns=1,guardFloor=1,guardLastFloor=1,guardGift=777))
+        val slots=(1..7).map{row(10001+it*100,it)}
+        val b=board(*slots.reversed().toTypedArray()).put("stageType","MIRROR_DUNGEON")
+            .put("guardFloorIndex",0).put("guardGifts",JSONArray().put(777))
+            .put("focused",false).put("endEnabled",true)
+        var gen=0L
+        fun step():Int? {
+            val base=frame(b,++gen)
+            val controls=base.controls.filter{it.id>=500}+(1..7).flatMap{i->
+                listOf(CruiseControl(100+i,"Battle/p$i",emptyList(),i*90.0,200.0,role="battle_defense_portrait"),
+                    CruiseControl(200+i,"Battle/d$i",emptyList(),i*90.0,150.0,role="battle_defense_skill"))
+            }
+            return SmartBattle.next(s,base.copy(controls=controls),gen*540).action?.control?.id
+        }
+        for((i,slot) in slots.withIndex()) {
+            assertEquals(101+i,step())
+            slot.put("equipped",true)
+        }
+        for((i,slot) in slots.withIndex()) {
+            assertFalse(SmartBattle.canSubmit(s,b))
+            assertEquals(201+i,step())
+            if(i==0) {
+                b.put("selectedAll",false)
+                slots.drop(1).forEach{it.put("picked",0)}
+            }
+            slot.put("selectedDefense",true)
+            if(i==1) {
+                b.remove("guardGifts")
+                assertNull(step())
+                b.put("guardGifts",JSONArray().put(777))
+            }
+        }
+        b.put("selectedAll",true)
+        assertNull(step())
+        assertTrue(SmartBattle.canSubmit(s,b))
+        assertTrue(s.getString("smartEvidence").contains("confirmed=7"))
+    }
+
+    @Test fun fixingSlotFourRebuildsOnlyTheDroppedTailOfSevenGuards() {
+        val s=state(auto.copy(guardTurns=1))
+        val slots=(1..7).map{i->row(10001+i*100,i).put("equipped",true).put("selectedDefense",i!=4)}
+        val battle=board(*slots.reversed().toTypedArray()).put("focused",false)
+        fun step(gen:Long):Int? {
+            val f=frame(battle,gen)
+            val controls=(1..7).flatMap{i->listOf(
+                CruiseControl(100+i,"Battle/p$i",emptyList(),i*90.0,200.0,role="battle_defense_portrait"),
+                CruiseControl(200+i,"Battle/d$i",emptyList(),i*90.0,150.0,role="battle_defense_skill"))}
+            return SmartBattle.next(s,f.copy(controls=controls),gen*600).action?.control?.id
+        }
+        assertEquals(204,step(1))
+        slots[3].put("selectedDefense",true)
+        slots.drop(4).forEach{it.put("picked",0).put("selectedDefense",false)}
+        battle.put("selectedAll",false)
+        assertEquals(205,step(2))
+        // Game linked the default attack despite a delivered defense tap.
+        slots[4].put("picked",51)
+        assertNull(step(3))
+        assertEquals(205,step(5))
+        assertFalse(s.getJSONObject("smartInput").optBoolean("quick"))
+        slots[4].put("selectedDefense",true)
+        assertEquals(206,step(6))
+        // Last slot has already been restored by the game. Never toggle it.
+        slots.drop(5).forEach{it.put("selectedDefense",true)}
+        battle.put("selectedAll",true)
+        assertNull(step(7))
+        assertTrue(SmartBattle.canSubmit(s,battle))
+    }
+
+    @Test fun aBrokenChainWillNotRetryAnotherCardOrFightUserInput() {
+        for(reason in listOf("changed","input","unknown","empty")) {
+            val s=state(auto.copy(guardTurns=1))
+            val r=row(10115).put("equipped",true)
+            val b=board(r).put("focused",false)
+            assertEquals(201,SmartBattle.next(s,frame(b,1),1000).action?.control?.id)
+            b.put("selectedAll",false)
+            val next=frame(b,2)
+            when(reason) {
+                "changed"->r.put("defense",202)
+                "input"->next.raw.put("lastUserInput",JSONObject().put("at",1500))
+                "unknown"->r.put("picked",90)
+                "empty"->r.remove("picked")
+            }
+            assertNull(SmartBattle.next(s,next,2700).action)
+            assertFalse(SmartBattle.canSubmit(s,b))
+        }
+    }
+
+    @Test fun anOccludedRepairRechecksTheSameLinkAndNeverReplaysTheGuard() {
+        val s=state(auto.copy(guardTurns=-1,guardIdentity=10115))
+        val left=row(10115)
+        val next=row(10212,2)
+        val b=board(left,next).put("focused",false)
+        fun step(gen:Long):Int? {
+            val f=frame(b,gen)
+            val controls=f.controls+CruiseControl(102,"Battle/right",emptyList(),300.0,200.0,role="battle_defense_portrait")+
+                CruiseControl(21,"Battle/right-card",emptyList(),300.0,150.0,role="battle_smart_skill")
+            return SmartBattle.next(s,f.copy(controls=controls),gen*600).action?.control?.id
+        }
+        assertEquals(101,step(1))
+        left.put("equipped",true).put("selectedDefense",true)
+        next.put("picked",0); b.put("selectedAll",false)
+        assertEquals(21,step(2))
+        val req=JSONObject().put("purpose",SmartBattle.PURPOSE).put("id","one")
+        val receipt=JSONObject().put("id","one").put("attempted",false).put("delivered",false).put("reason","occluded")
+        assertTrue(SmartBattle.rejected(s,req,receipt))
+        assertNull(step(2))
+        assertEquals(21,step(3))
+        assertTrue(SmartBattle.rejected(s,req,receipt))
+        assertEquals(21,step(4))
+        assertFalse(SmartBattle.rejected(s,req,receipt.put("attempted",true)))
+        assertTrue(SmartBattle.rejected(s,req,receipt.put("attempted",false)))
+        assertNull(step(5))
+        assertFalse(SmartBattle.canSubmit(s,b))
+        next.put("picked",21); b.put("selectedAll",true)
+        assertTrue(SmartBattle.canSubmit(s,b))
+    }
 }
