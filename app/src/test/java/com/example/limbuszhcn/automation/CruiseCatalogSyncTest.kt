@@ -64,6 +64,18 @@ class CruiseCatalogSyncTest {
         row.getJSONArray("mapGenSequence").getJSONObject(0).put("type","CHANGED")
         assertTrue(runCatching {CruiseEventIndex.compile(listOf(table),previous)}.isFailure)
     }
+    @Test fun selectableCatalogUsesBaseGiftIdsAndIncludesEnhancedNamesForSearchOnly() {
+        val base=CruiseGift(9060,"快感","Thrill","Thrill","Burst",4)
+        val labels=mapOf(9060 to "快感",19060 to "快感+",29060 to "快感++",2080 to "剧情道具",9900 to "新译文")
+        val rows=CruiseGiftCatalog.mergeGifts(emptyList(),listOf(base),null,labels,labels,true,false)
+        assertEquals(listOf(9060),rows.map{it.id})
+        for(key in listOf("快感","快感+","快感++","9060","19060","29060")) {
+            assertEquals(rows,CruiseGiftCatalog.visibleGifts(rows,"",key,null))
+        }
+        val collision=CruiseGiftCatalog.mergeGifts(emptyList(),listOf(base),null,labels,labels+(19060 to "其它物品"),true,false)
+        assertFalse(CruiseGiftCatalog.matchesFusionQuery(collision.single(),"其它物品"))
+        assertFalse(CruiseGiftCatalog.matchesFusionQuery(collision.single(),"19060"))
+    }
     @Test fun stagesKeepNewerBundledLinksUntilTheSourceCatchesUp() {
         fun doc(children:String)=JSONObject("""{"schema":1,"dungeon":8,"links":{"123":[$children]}}""")
         val data=doc("124,125")

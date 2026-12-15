@@ -67,7 +67,7 @@ internal object CruiseGiftCatalog {
     }
     internal fun matchesFusionQuery(gift:CruiseGift,query:String):Boolean =
         query.isBlank()||gift.name.contains(query,true)||gift.english.contains(query,true)||
-            gift.id.toString().contains(query)||gift.aliases.any{it.contains(query,true)}||
+            gift.id.toString().contains(query)||gift.aliases.any{if(it.all(Char::isDigit))it==query else it.contains(query,true)}||
             (gift.id==9070&&"明镜止水".contains(query,true))
     fun parse(o:JSONObject):List<CruiseGift> {
         val a=o.getJSONArray("gifts");require(a.length() in 1..2000)
@@ -124,11 +124,8 @@ internal object CruiseGiftCatalog {
             val g=a.optJSONObject(i)?:continue;val id=g.optInt("gift");if(id<=0)continue
             if(id !in rows&&id !in viewOnly)rows[id]=CruiseGift(id,names[id]?:"饰品 #$id","","",g.optString("keyword","None"),g.optInt("tier"))
         }}
-        // The observation catalog intentionally omits IV/V gifts. Shop settings also need
-        // their translated names, without pretending they are observable or inventing tiers.
-        if(includeUnobserved&&!registryOnly)mirrorNames.entries.filter{it.key in 1..99999}.take(2000).forEach{(id,name)->
-            if(id !in rows&&id !in viewOnly)rows[id]=CruiseGift(id,name,"","","",0)
-        }
+        // Only catalogue/base IDs and observations are selectable. Localisation files also
+        // contain story-only names and +/++ captions for the same inventory item.
         return rows.values.map{
             val name=when {
                 it.displayOnly -> mirrorNames[it.id]?:it.name
@@ -136,7 +133,21 @@ internal object CruiseGiftCatalog {
                 else -> names[it.id]?:it.name
             }
             // Keep the bundled name searchable when the selected translation has another name.
-            it.copy(name=name,aliases=if(name==it.name)it.aliases else (it.aliases+it.name).distinct())
+            val gift=it
+            val aliases=buildList {
+                addAll(gift.aliases)
+                if(gift.name!=name)add(gift.name)
+                if(includeUnobserved && !gift.displayOnly)for(level in 1..2) {
+                    val labelId=gift.id+10_000*level
+                    val label=mirrorNames[labelId]?:names[labelId]?:continue
+                    // An offset alone is not an identity match. Only expose exact name variants as search terms.
+                    if(label==name+"+".repeat(level) && labelId !in rows) {
+                        add(label)
+                        add(labelId.toString())
+                    }
+                }
+            }
+            gift.copy(name=name,aliases=aliases.distinct())
         }.sortedWith(compareBy<CruiseGift>{it.tier.takeIf{tier->tier in 1..5}?:Int.MAX_VALUE}.thenBy{it.id})
     }
     fun saved(context:Context)=AutomationStore(File(context.filesDir,"automation-runtime")).read(FILE)
