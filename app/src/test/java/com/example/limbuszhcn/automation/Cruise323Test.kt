@@ -7,6 +7,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class Cruise323Test {
+    @Test fun emptyFusionAnimationIsNotTreatedAsAMaterialShortage() {
+        val p=JSONObject()
+        val panel=JSONObject().put("maximum",3)
+        val row=JSONObject().put("allowed",true).put("gift",9100)
+        assertTrue(CruiseShop.awaitMaterials(p,"1:9060",1200,emptyList(),panel))
+        assertTrue(CruiseShop.awaitMaterials(p,"1:9060",1500,listOf(row),panel))
+        for(field in listOf("poolIds","fusionTiers","fusionScores"))panel.put(field,org.json.JSONArray().put(1))
+        assertFalse(CruiseShop.awaitMaterials(p,"1:9060",1700,listOf(row),panel))
+        assertTrue(CruiseShop.awaitMaterials(p,"2:9060",1800,emptyList(),panel))
+        assertFalse(CruiseShop.awaitMaterials(p,"2:9060",3300,emptyList(),panel))
+    }
+
     @Test fun guideOpeningFollowsTheTwoStarsWithoutBuyingPointsOrChangingTheSavedTeam() {
         val paid=MirrorGuide.Rabbit.task(160)
         assertEquals(listOf(100,102),paid.strategy.startBuffs)

@@ -120,6 +120,21 @@ internal object CruiseShop {
             CruiseFusionKeyword.next(s,f,fusion,strategy,now,keyword)?.let{return it.action}
         val goal=if(fusion!=null&&tx==null&&target!=null)CruiseTargetFusion.choose(s,fusion,owned(f),strategy,target)else null
         if(fusion!=null&&tx==null&&target!=null&&goal==null) {
+            val inventory=owned(f)
+            if(strategy.guide!=null) {
+                val key="${fusion.optInt("instance")}:${target.gift}"
+                if(awaitMaterials(progress,key,f.elapsed,inventory,fusion)) {
+                    s.put("label","正在核对合成材料");return null
+                }
+                val pool=fusion.optJSONArray("poolIds")
+                progress.put("fusionTarget",target.gift)
+                    .put("fusionPool",pool?.length()?:0)
+                    .put("fusionInPool",(0 until (pool?.length()?:0)).any{pool?.optInt(it)==target.gift})
+                    .put("fusionScores",fusion.optJSONArray("fusionScores")?.length()?:0)
+                    .put("fusionTiers",fusion.optJSONArray("fusionTiers")?.length()?:0)
+                    .put("fusionSlots",inventory.size)
+                    .put("fusionAllowed",inventory.count{it.optBoolean("allowed")&&!it.optBoolean("empty")})
+            }
             progress.put("unavailableGoals",JSONArray((excluded+target.gift).toList()));s.remove("planNavigation")
             s.put("label","当前材料不足，保留目标至下一家商店");return null
         }
@@ -360,6 +375,20 @@ internal object CruiseShop {
             if(!forbidden&&gift !in strategy.protectedGifts&&(!strategy.protectUpgraded||grade==0))possible++
         }
         return possible<2
+    }
+    // Empty model lists during the keyword transition are not a negative recipe result.
+    // Positive matches bypass this path. A fully populated miss needs one fresh snapshot.
+    internal fun awaitMaterials(p:JSONObject,key:String,elapsed:Long,rows:List<JSONObject>,panel:JSONObject):Boolean {
+        if(p.optString("fusionCheck")!=key||elapsed<p.optLong("fusionCheckAt")) {
+            p.put("fusionCheck",key).put("fusionCheckAt",elapsed)
+            return true
+        }
+        val age=elapsed-p.optLong("fusionCheckAt")
+        if(age==0L)return true
+        if(age>=1500L)return false
+        return panel.optInt("maximum") !in 2..5 || (panel.optJSONArray("poolIds")?.length()?:0)==0 ||
+            (panel.optJSONArray("fusionScores")?.length()?:0)==0 || (panel.optJSONArray("fusionTiers")?.length()?:0)==0 ||
+            rows.none{it.optBoolean("allowed")&&!it.optBoolean("empty")&&it.optInt("gift")>0}
     }
     private fun closeFusion(s:JSONObject,f:CruiseFrame,m:JSONObject,p:JSONObject,now:Long):CruiseBattle.Action? {
         p.put("fusionDone",true);return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,m,"close"),"返回商店",now)

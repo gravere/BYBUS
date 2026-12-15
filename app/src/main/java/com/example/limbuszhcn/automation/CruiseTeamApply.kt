@@ -135,8 +135,13 @@ internal object CruiseTeamApply {
         if(bound!=null&&CruiseTeamBinding.sameCode(code,bound.optString("code")))
             return CruisePlanRunner.waitOrPause(s,now,"编队已应用，等待角色信息加载")
         if(s.optString("appliedTeamCode")==code)return CruisePlanRunner.stop(s,"未核对到所选人格与 E.G.O，请检查持有情况后继续")
-        val import=CruisePlanRunner.button(f,m,"deckCode")
-            ?:return CruisePlanRunner.waitOrPause(s,now,"等待编队码按钮就绪")
+        val import=CruisePlanRunner.button(f,m,"deckCode") ?: run {
+            // The panel and its controls arrive separately on a cold open. Only a
+            // positively editable deck may wait; never infer editability from a missing button.
+            if(m.opt("showDeck")==true && m.opt("battle")==false)
+                return CruisePlanRunner.waitOrPause(s,now,"等待编队码按钮就绪")
+            return CruisePlanRunner.stop(s,"当前页面无法确认编队可编辑，未覆盖队伍")
+        }
         if(wanted.has("_gameFormationId"))s.put("verifiedGameSlot","${f.pid}:${wanted.optInt("_gameFormationId")}")
         return CruisePlanRunner.send(s,f,import,"打开编队导入",now)
     }

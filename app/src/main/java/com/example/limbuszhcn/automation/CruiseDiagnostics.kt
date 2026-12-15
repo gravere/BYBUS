@@ -196,7 +196,7 @@ internal object CruiseDiagnostics {
             })))
         out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation gift price before from to currencySwitchAt",
             "","kind phase"))
-        out.put("shopProgress",select(task?.optJSONObject("shopProgress"),"spent sold enhanced exchanged bought","sellDone enhanceDone"))
+        out.put("shopProgress",select(task?.optJSONObject("shopProgress"),"spent sold enhanced exchanged bought fusionTarget fusionPool fusionScores fusionTiers fusionSlots fusionAllowed","sellDone enhanceDone fusionDone fusionInPool"))
         if(frame!=null) {
             val models=SmartPlanner.rows(frame.optJSONArray("models"))
             val sale=models.filter{it.optString("type")==CruiseShopServices.SELL_SLOT}
