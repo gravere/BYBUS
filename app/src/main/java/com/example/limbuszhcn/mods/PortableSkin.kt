@@ -283,7 +283,65 @@ internal object PortableSkin {
                 else action to frames
             }.toMap()
     }
-    private fun redirect(base:Source,mod:Source):Pair<String, Map<Long, Set<Long>>>? {
+    // Map a point on the renderer into the coordinate system of its appearance.
+    // An enemy prefab can face the opposite way even when SpriteRenderer.flipX
+    // is false. Packing flips, Transform signs and renderer flips are independent.
+    internal data class Axes(val x:Float=1f,val y:Float=1f,val tx:Float=0f,val ty:Float=0f) {
+        fun parent(sx:Float,sy:Float,px:Float,py:Float)=Axes(x*sx,y*sy,px+tx*sx,py+ty*sy)
+        fun relativeTo(stock:Axes):Axes {
+            require(listOf(stock.x,stock.y,x,y).all { kotlin.math.abs(it) in .001f..1024f })
+            return Axes(x/stock.x,y/stock.y,(tx-stock.tx)/stock.x,(ty-stock.ty)/stock.y)
+        }
+        fun placement(w:Int,h:Int,ppu:Float,px:Float,py:Float):JSONObject? {
+            val width=x*w/ppu
+            val height=y*h/ppu
+            if(kotlin.math.abs(width) !in .01f..96f || kotlin.math.abs(height) !in .01f..96f)return null
+            val ax=px-tx/width
+            val ay=py-ty/height
+            if(ax !in -1f..2f || ay !in -1f..2f)return null
+            return JSONObject().put("width",width).put("height",height).put("x",ax).put("y",ay)
+        }
+    }
+
+    private fun Source.rendererAxes(root:Long,poses:Set<Long>):Axes? {
+        // Qualify by the controller's real pose and the actual container root.
+        // A bundle may include several other appearances with identically named sprites.
+        val renderers=table.objects.filter { it.classId==212 && it.size in 1..65536 }
+        if(renderers.size>256)return null
+        val matches=renderers.mapNotNull { render -> runCatching {
+            val (r,props)=fields(render)
+            if(r.local(props.getValue("m_Sprite").first) !in poses)return@runCatching null
+            fun sign(key:String)=if(r.get(props.getValue(key).first).toInt()==0) 1f else -1f
+            var axes=Axes(sign("m_FlipX"),sign("m_FlipY"))
+            var go=r.local(props.getValue("m_GameObject").first)
+            var transform=links(objects.getValue(go),"m_Component").first()
+            repeat(18) {
+                val obj=objects.getValue(transform)
+                require(obj.classId==4 && obj.size in 1..262144)
+                val (b,fields)=fields(obj)
+                require(b.local(fields.getValue("m_GameObject").first)==go)
+                val q=fields.getValue("m_LocalRotation").first
+                // Only flatten axis-aligned transforms. Never turn arbitrary
+                // rotation or skew into an estimated horizontal flip.
+                require((0..2).all { kotlin.math.abs(b.getFloat(q+4*it))<.0001f } &&
+                    kotlin.math.abs(kotlin.math.abs(b.getFloat(q+12))-1f)<.0001f)
+                val scale=fields.getValue("m_LocalScale").first
+                val pos=fields.getValue("m_LocalPosition").first
+                axes=axes.parent(b.getFloat(scale),b.getFloat(scale+4),b.getFloat(pos),b.getFloat(pos+4))
+                if(go==root)return@runCatching axes
+                transform=b.local(fields.getValue("m_Father").first)
+                val parent=objects.getValue(transform)
+                require(parent.classId==4 && parent.size in 1..262144)
+                val (m,f)=fields(parent)
+                go=m.local(f.getValue("m_GameObject").first)
+            }
+            null
+        }.getOrNull() }
+        return matches.singleOrNull()
+    }
+
+    private data class Redirect(val id:String,val frames:Map<Long,Set<Long>>,val axes:Axes?)
+    private fun redirect(base:Source,mod:Source):Redirect? {
         val before=base.bindings()
         if(before.isEmpty())return null
         val after=mod.bindings()
@@ -293,9 +351,10 @@ internal object PortableSkin {
             val replacement=after[path]?:return@mapNotNull null
             val old=base.controller(stock)
             val next=mod.controller(replacement)
-            if(stock==replacement && old.pathId==next.pathId)null else Triple(stock,old,next)
+            if(stock==replacement && old.pathId==next.pathId)null else Triple(stock to replacement,old,next)
         }
-        val (stock,old,next)=routes.singleOrNull()?:return null
+        val (route,old,next)=routes.singleOrNull()?:return null
+        val (stock,replacement)=route
         val clips=mod.motions(next)
         val map=linkedMapOf<Long,MutableSet<Long>>()
         for((action,source) in base.motions(old)) {
@@ -310,34 +369,110 @@ internal object PortableSkin {
                 map.getOrPut(frame){linkedSetOf()}.add(target[slot])
             }
         }
-        return stock.id to map
+        val axes=runCatching {
+            val from=base.rendererAxes(stock.root,map.keys)?:return@runCatching null
+            val to=mod.rendererAxes(replacement.root,clips.values.flatten().toSet())?:return@runCatching null
+            to.relativeTo(from)
+        }.getOrNull()
+        return Redirect(stock.id,map,axes)
     }
 
-    // Common desktop installers also patch shared particle hierarchies.
-    // Classify only matched pairs whose other objects are byte-identical.
-    // These cannot be bound to a single actor via a sprite override.
-    fun particleCompanion(root:Path, entry:InstallerBundles.Entry):Boolean {
-        val rollback=entry.reference ?: return false
+    // Follow typed, local PPtrs only. Derive scopes from the original
+    // hierarchy. No paths from the patch may choose a different prefab.
+    private fun Source.nodePath(info: ObjectInfo): String {
+        val names=ArrayDeque<String>()
+        val (component,fields)=fields(info)
+        var ref=component.local(fields.getValue("m_GameObject").first)
+        repeat(18) {
+            val go=objects.getValue(ref)
+            require(go.classId==1 && go.size <= 65536)
+            val (data,props)=fields(go)
+            val name=props.getValue("m_Name").first
+            val len=data.getInt(name)
+            require(len in 1..95)
+            val part=String(data.array(),name+4,len,Charsets.UTF_8)
+            require(part.all { c -> c in ' '..'~' && c !in "/|\\\"" })
+            names.addFirst(part)
+            val list=props.getValue("m_Component").first
+            require(data.getInt(list) in 1..512)
+            val tr=objects.getValue(data.local(list+4))
+            require(tr.classId==4 && tr.size <= 262144)
+            val (transform,values)=fields(tr)
+            val parent=transform.local(values.getValue("m_Father").first)
+            if(parent==0L)return names.joinToString("/")
+            val p=objects.getValue(parent)
+            require(p.classId==4 && p.size<=262144)
+            val (matrix,description)=fields(p)
+            ref=matrix.local(description.getValue("m_GameObject").first)
+        }
+        error("特效层级过深")
+    }
+
+    private fun companionPatch(base: Source, mod: Source, changed: List<ObjectInfo>): JSONObject {
+        val nodes=linkedMapOf<String,JSONObject>()
+        val roots=linkedSetOf<String>()
+        for(o in changed) {
+            val original=base.objects.getValue(o.pathId)
+            val path=base.nodePath(original)
+            if(path!=mod.nodePath(o) || !path.startsWith("fx_",true) || '/' !in path)continue
+            val old=base.bytes(original)
+            val nested=hashMapOf<String,IntRange>()
+            val scalars=mutableListOf<IntRange>()
+            val (data,fields)=mod.fields(o){key,range->
+                if(key=="scalar" && scalars.size<4096)scalars+=range
+                if(key=="startSize" || key=="startSizeY")nested.putIfAbsent(key,range)
+            }
+            fun differs(span:IntRange)=span.any { old[it]!=data.get(it) }
+            val patch=nodes[path] ?: JSONObject().put("path_suffix",path)
+            if(o.classId==198) {
+                val module=fields["InitialModule"]?:continue
+                for((key,span) in nested) {
+                    if(span.first !in module || !differs(span))continue
+                    val value=scalars.singleOrNull{it.first in span && it.last-it.first==3}?:continue
+                    if(!differs(value))continue
+                    val size=data.getFloat(value.first)
+                    if(size in 0.001f..64f)patch.put(if(key=="startSize")"start_size" else "start_size_y",size.toDouble())
+                }
+            } else {
+                val span=fields["m_LocalPosition"]?:continue
+                if(span.last-span.first==11 && differs(span)){
+                    val pos=List(3){data.getFloat(span.first+it*4).toDouble()}
+                    if(pos.all { it in -64.0..64.0 })patch.put("local_position",org.json.JSONArray(pos))
+                }
+            }
+            if(patch.length()>1){
+                nodes[path]=patch
+                roots+=path.substringBefore('/')+".prefab"
+            }
+        }
+        return JSONObject().put("scope_prefabs",org.json.JSONArray(roots))
+            .put("node_overrides",org.json.JSONArray(nodes.values))
+    }
+
+    // A desktop installer can include small side bundles for the same
+    // character. Accept them only after comparing both whole object tables.
+    fun particleCompanion(root:Path, entry:InstallerBundles.Entry):JSONObject? {
+        val rollback=entry.reference ?: return null
         val install=entry.path
         RandomAccessFile(root.resolve(install).toFile(),"r").use { modFile ->
             RandomAccessFile(root.resolve(rollback).toFile(),"r").use { baseFile ->
                 val mod=Source(modFile)
-                if(mod.table.platform !in setOf(5,19) || mod.table.version!=22)return false
+                if(mod.table.platform !in setOf(5,19) || mod.table.version!=22)return null
                 val base=Source(baseFile)
                 if(base.table.platform!=mod.table.platform || base.table.version!=mod.table.version ||
                     base.objects.keys!=mod.objects.keys || mod.objects.values.none { it.classId==198 } ||
-                    !mod.sameStreams(base))return false
-                var particleChange=false
+                    !mod.sameStreams(base))return null
+                val changed=mutableListOf<ObjectInfo>()
                 for(o in mod.table.objects.sortedBy { it.start }) {
                     val old=base.objects.getValue(o.pathId)
-                    if(old.classId!=o.classId || old.size!=o.size || o.size>8*1024*1024)return false
+                    if(old.classId!=o.classId || old.size!=o.size || o.size>8*1024*1024)return null
                     if(!mod.bytes(o).contentEquals(base.bytes(old)))when(o.classId) {
-                        198 -> particleChange=true
-                        4 -> Unit
-                        else -> return false
+                        198,4 -> { if(changed.size>=512)return null; changed+=o }
+                        else -> return null
                     }
                 }
-                return particleChange
+                if(changed.none{it.classId==198})return null
+                return runCatching { companionPatch(base,mod,changed) }.getOrElse { JSONObject() }
             }
         }
     }
@@ -371,7 +506,7 @@ internal object PortableSkin {
                     if (base.name(stock)!=name || mod.bytes(o).contentEquals(base.bytes(stock))) null else name to o
                 }
                 val redirected=runCatching{redirect(base,mod)}.getOrNull()
-                val id=(changed.map{it.first.substringBefore('_')} + listOfNotNull(redirected?.first))
+                val id=(changed.map{it.first.substringBefore('_')} + listOfNotNull(redirected?.id))
                     .distinct().singleOrNull() ?: return emptyList()
                 if (!unit.matches(id) || changed.map { it.first }.distinct().size!=changed.size ||
                     redirected==null && changed.none { it.first=="${id}_normal" || it.first=="${id}_gacksung" }) return emptyList()
@@ -388,7 +523,7 @@ internal object PortableSkin {
                     save(Kind.PORTRAIT,name,ModPortraitImage.png(img.data,0,img.w,img.h))
                 }
                 val styling=JSONObject()
-                val frames=collect(base,mod,id,redirected?.second.orEmpty())
+                val frames=collect(base,mod,id,redirected?.frames.orEmpty())
                 for((page,group) in frames.entries.groupBy { it.value.region.page }) {
                     val objectInfo=mod.objects[page] ?: continue
                     val texture=runCatching { mod.pixels(objectInfo,decoder) }.getOrNull() ?: continue
@@ -401,7 +536,8 @@ internal object PortableSkin {
                         }.getOrNull() ?: continue
                         val zoom=max(target.w.toDouble()/original.w,target.h.toDouble()/original.h)*original.ppu/target.ppu
                         styling.put(key,JSONObject().put("scale",zoom).put("offset_x",(original.x-target.x)*original.w)
-                            .put("offset_y",(original.y-target.y)*original.h))
+                            .put("offset_y",(original.y-target.y)*original.h)
+                            .put("placement",redirected?.axes?.placement(target.w,target.h,target.ppu,target.x,target.y)))
                         save(Kind.FRAME,"$id/$key.png",ModPortraitImage.png(pixels,0,target.w,target.h))
                     }
                 }

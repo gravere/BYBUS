@@ -107,6 +107,7 @@ struct Api {
     const void *(*field_type)(const void *);
     void (*static_value)(const void *, void *);
     void (*field_value)(void *, const void *, void *);
+    void (*set_trail_value)(void *, const void *, void *) = nullptr;
     void *(*field_object)(const void *,void *);
     std::map<std::string, void *> classes;
     std::vector<uintptr_t> entries;
@@ -1250,7 +1251,7 @@ void render(Method method) {
         if(now>=input_until.load())
             battle_bundle_trace::poll(now,limbus_mods::observedBattleOpens(),limbus_mods::observedBattleSidecars());
 #endif
-    }
+    }else skin_visual::suspend();
     if(mute!=last_mute_request||((mute||fmod_mixer.owned||unity_mixer.owned)&&now-audio_checked>=500)) {
         audio_checked=now;
         last_mute_request=mute;
@@ -1362,6 +1363,7 @@ void initialize(const limbus_runtime::Symbols &symbols) {
     LOAD(field_flags,"il2cpp_field_get_flags") LOAD(field_type,"il2cpp_field_get_type")
     LOAD(static_value,"il2cpp_field_static_get_value")
     LOAD(field_value,"il2cpp_field_get_value")
+    api.set_trail_value=symbols.resolve<decltype(api.set_trail_value)>("il2cpp_field_set_value");
     LOAD(field_object,"il2cpp_field_get_value_object")
 #undef LOAD
     // Optional key allocation for bounded, read-only localization lookups.
@@ -1382,6 +1384,11 @@ void initialize(const limbus_runtime::Symbols &symbols) {
             void *c=api.class_at(img,i);const char *name=api.class_name(c),*ns=api.class_namespace(c);
             if(!name||!ns)continue;
             api.classes.emplace((ns[0]?std::string(ns)+'.':"")+name,c);
+            if(!strcmp(name,"Particle")){
+                const auto full=api.type(api.class_type(c));
+                if(full=="UnityEngine.ParticleSystem+Particle"||full=="UnityEngine.ParticleSystem/Particle"||
+                   full=="UnityEngine.ParticleSystem.Particle")api.classes.emplace("BYBUS.UnityParticle",c);
+            }
             void *iter=nullptr;
             while(Method m=api.methods(c,&iter)) {void *p=nullptr;memcpy(&p,m,sizeof(p));if(p)api.entries.push_back(reinterpret_cast<uintptr_t>(p));}
         }

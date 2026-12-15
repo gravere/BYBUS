@@ -26,8 +26,8 @@ internal class ModStore(val root: Path) {
         val portraitHint by lazy {
             val names=assets.filter { it.kind==Kind.PORTRAIT }.map { it.target }
             when {
-                format == "Unity · 战斗动作" -> "已转换角色动作。战斗时序与共享粒子特效沿用游戏原版。"
-                format == "Unity · 外观转换" -> "已转为移动端立绘和可匹配的战斗帧。战斗时序、脚本和着色器沿用游戏原版。"
+                format == "Unity · 战斗动作" -> "已转换战斗动作，兼容的粒子参数会随对应特效生效。"
+                format == "Unity · 外观转换" -> "已转换立绘和战斗帧。桌面脚本和专用着色器不会加载。"
                 names.isEmpty() -> null
                 names.all { it.substringAfter('_').substringBefore('_')=="normal" } ->
                     "仅含一破图，同尺寸的三破立绘也会使用这套图。"
@@ -205,12 +205,21 @@ internal class ModStore(val root: Path) {
                 val parts = legacyInstall.map { entry ->
                     entry to runCatching { PortableSkin.read(raw,entry) }.getOrDefault(emptyList())
                 }
-                val hasFrames=parts.any { (_,mapped) -> mapped.any { it.kind==Kind.FRAME } }
-                for((entry,mapped) in parts) {
-                    if(mapped.isNotEmpty()) mapped.forEach { add(it.kind,it.target,it.source) }
-                    else if(!hasFrames || !runCatching { PortableSkin.particleCompanion(raw,entry) }.getOrDefault(false))
-                        add(Kind.BUNDLE,entry.target,raw.resolve(entry.path))
+                val mapped=parts.flatMap { it.second }
+                val style=mapped.singleOrNull { it.kind==Kind.STYLE }
+                val withFrames=style!=null && mapped.any { it.kind==Kind.FRAME }
+                val companions=JSONArray()
+                for((entry,converted) in parts) {
+                    if(converted.isNotEmpty())continue
+                    val patch=if(withFrames) runCatching { PortableSkin.particleCompanion(raw,entry) }.getOrNull() else null
+                    if(patch!=null)companions.put(patch)
+                    else add(Kind.BUNDLE,entry.target,raw.resolve(entry.path))
                 }
+                if(style!=null && companions.length()>0) {
+                    val spec=readObject(style.source).put("shared_bundle_patches",companions)
+                    writeJson(style.source,spec)
+                }
+                mapped.forEach { add(it.kind,it.target,it.source) }
             } else entries.sorted().forEach { path ->
                 val name = path.substringAfterLast('/'); val lower = path.lowercase(); val parts = path.split('/')
                 val objectMatch = Regex("(-?\\d+)\\.(\\d+)").matchEntire(name)

@@ -18,6 +18,17 @@ int main() {
     assert(!layeredBody("idle_f2_l2_b") && !layeredBody("skill1_f1_l2_b"));
     assert(near(heightFit(1.226f,.768f),1.226f/.768f));
     Metrics original{}, reduced{};
+    float sx=0,sy=0;
+    for(auto w : {647,323}) {
+        int h=w==647?1007:504;
+        assert(placement(-6.47f,10.07f,.537561f,.065769f,w,h,original,sx,sy));
+        assert(near(w*sx/original.ppu,-6.47f) && near(h*sy/original.ppu,10.07f));
+        assert(near(original.x,.537561f) && near(original.y,.065769f));
+    }
+    assert(placement(3.f,-4.f,-.1f,1.2f,300,400,reduced,sx,sy));
+    assert(near(reduced.localX,.3f) && near(reduced.localY,.8f));
+    assert(!placement(0,3,.3f,.2f,30,40,reduced,sx,sy));
+    assert(!placement(4,3,std::numeric_limits<float>::quiet_NaN(),0,30,40,reduced,sx,sy));
     for (const float zoom : {.837f, 1.f, 1.229f}) {
         for (const int h : {768, 1536}) {
             assert(metrics(300,300,150,120,100,1536,h,-45,47,zoom,1536,h,original));
@@ -40,6 +51,17 @@ int main() {
     assert(metrics(512,512,512,512,100,512,512,-32,-16,1,512,512,reduced));
     assert(near(reduced.localX,-.32f)&&near(reduced.localY,-.16f));
     assert(!metrics(512,512,12,17,100,512,512,NAN,0,1,512,512,reduced));
+    StandingScale first,second;
+    assert(!first.observe("skill1_1",1.f,5.f) && !first.measured);
+    assert(!first.observe("idle",NAN,2.f) && !first.observe("idle",1.f,0.f));
+    assert(first.observe("idle",1.395f,2.5175f));
+    const float locked=first.factor;
+    assert(near(locked*2.5175f,1.395f*4.f/3.f));
+    assert(!first.observe("move",1.f,8.f) && !first.observe("idle",1.f,2.f) && first.factor==locked);
+    assert(second.observe("idle_f1_l1_b",1.31f,3.52f) && second.factor<locked);
+    assert(-6.47f*locked<0.f && near((10.65f*locked)/(10.07f*locked),10.65f/10.07f));
+    StandingScale third;
+    assert(third.observe("Default",1.f,1.12f) && third.factor==1.f);
     assert(heightFit(1,1.1f)==1.f && heightFit(0,2)==1.f && near(heightFit(1,4),.25f));
     assert(near(heightFit(1,.25f),4.f) && near(heightFit(1,.4f),2.5f));
     assert(heightFit(1,.7f)==1.f && heightFit(1,0)==1.f && heightFit(1,.1f)==4.f);

@@ -206,6 +206,22 @@ class SkinPackTest {
         assertEquals(name,p.assets.single().target)
     }
 
+    @Test fun rendererAxesAreRelativeToTheBoundPrefab() {
+        val base=PortableSkin.Axes().parent(.5f,.5f,0f,0f)
+        val authored=PortableSkin.Axes().parent(-1f,1f,0f,0f).parent(.5f,.5f,0f,0f)
+        val pos=authored.relativeTo(base).placement(647,1007,100f,.537561f,.065769f)!!
+        assertEquals(-6.47,pos.getDouble("width"),.001)
+        assertEquals(10.07,pos.getDouble("height"),.001)
+        assertEquals(.537561,pos.getDouble("x"),.0001)
+        assertEquals(.065769,pos.getDouble("y"),.0001)
+        val both=authored.relativeTo(authored).placement(200,300,100f,.4f,.5f)!!
+        assertEquals(2.0,both.getDouble("width"),.001)
+        val shift=PortableSkin.Axes(-1f,1f,.2f,-.3f).placement(200,300,100f,.4f,.5f)!!
+        assertEquals(.5,shift.getDouble("x"),.001)
+        assertEquals(.6,shift.getDouble("y"),.001)
+        assertNull(PortableSkin.Axes(Float.NaN,1f).placement(100,200,100f,.1f,.5f))
+    }
+
     @Test fun redirectedAppearanceAndSharedEffects() {
         val archive=System.getenv("BYBUS_PORTABLE_PACK")?.let(::File)
         Assume.assumeTrue(archive?.isFile==true)
@@ -224,6 +240,12 @@ class SkinPackTest {
         val runtime=ModRuntime.open(store.root)!!.skins
         val unit=frames.first().target.substringBefore('/')
         assertEquals(unit,runtime.request("skin-units",""))
+        val effectNodes=runtime.request("skin-fx-index",unit)?.lines().orEmpty()
+        println("portable particle nodes="+effectNodes.size)
+        for (line in effectNodes) {
+            assertTrue(line.startsWith("S|"))
+            assertNotNull(runtime.request("skin-fx-spec",unit+"/"+line.split('|')[1]))
+        }
         for(frame in frames) {
             val key=frame.target.removeSuffix(".png")
             val spec=runtime.request("skin-frame",key)!!

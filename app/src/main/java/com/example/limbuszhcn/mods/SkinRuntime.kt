@@ -38,6 +38,9 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
     private val styles by lazy { index.filterKeys { it.first==Kind.STYLE }.entries.associate {
         it.key.second.substringBefore('/') to ModStore.readObject(it.value)
     } }
+    private val effects by lazy { styles.mapValues { (id,style) ->
+        SkinEffects(style,id) { key -> index[Kind.FX to "$id/$key"]?.toString() }
+    } }
     private val loops=buildMap<String,String> {
         for(i in 0 until rows.length()){
             val row=rows.getJSONObject(i)
@@ -189,6 +192,17 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
                 val size=frameSources[target]?.takeUnless { style?.optBoolean("portableVisuals")==true }
                 val frame=listOf(image,num("scale",1.0,8.0).coerceAtLeast(.05),num("offset_x",0.0,2048.0),
                     num("offset_y",0.0,2048.0)).joinToString("|")
+                // Converted prefabs carry signed logical dimensions from the
+                // bound renderer. A low-resolution upload must not resize the actor.
+                if (style?.optBoolean("portableVisuals")==true && target !in loops) {
+                    val p=spec?.optJSONObject("placement")
+                    if(p!=null) {
+                        val dims=listOf("width","height","x","y").map { p.optDouble(it,Double.NaN) }
+                        if(dims.take(2).all { kotlin.math.abs(it) in .01..96.0 } &&
+                           dims.drop(2).all { it in -1.0..2.0 })
+                            return "$frame|G"+dims.joinToString(",")
+                    }
+                }
                 val wire=loops[target]?.let { "$frame|$it" }?:frame
                 if (size==null) wire else "$wire|${size.first}x${size.second}"
             }
@@ -205,33 +219,10 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
                 }?:return null
                 index[Kind.FX to (id+"/"+row.optString("file"))]?.toString()
             }
-            "skin-effect" -> effect(input)
+            "skin-effect" -> effects[input.substringBefore('/')]?.material(input.substringAfter('/').removeSuffix(" (Instance)"))
+            "skin-fx-index" -> effects[input]?.paths()
+            "skin-fx-spec" -> input.substringAfter('/').toIntOrNull()?.let { effects[input.substringBefore('/')]?.spec(it) }
             else -> null
         }
-    }
-    private fun effect(input:String):String? {
-        val id=input.substringBefore('/')
-        val material=input.substringAfter('/').removeSuffix(" (Instance)")
-        val style=styles[id]?:return null
-        val list=style.optJSONArray("local_materials")?:return null
-        val spec=(0 until list.length()).mapNotNull(list::optJSONObject).singleOrNull { it.optString("name")==material }?:return null
-        val result=mutableListOf<String>()
-        for(group in listOf("color_overrides","float_overrides","texture_overrides")) {
-            val props=spec.optJSONObject(group)?:continue
-            for(key in props.keys()) {
-                if(!key.matches(Regex("_[A-Za-z0-9_]{1,60}")))continue
-                if(group=="texture_overrides") {
-                    val name=props.optString(key)
-                    val file=index[Kind.FX to "$id/$name"]?:continue
-                    result.add("t,$key,$file")
-                } else {
-                    val values=if(group=="float_overrides") listOf(props.optDouble(key)) else
-                        props.optJSONArray(key)?.takeIf{it.length()==4}?.let{v->List(4){v.optDouble(it)}}?:continue
-                    if(values.all { it.isFinite()&&it in -256.0..256.0 })result.add((if(values.size==4)"c" else "f")+",$key,"+values.joinToString(","))
-                }
-                if(result.size>=10)break
-            }
-        }
-        return result.joinToString("|").takeIf { it.length in 1..1000 }
     }
 }

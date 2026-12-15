@@ -37,6 +37,10 @@ struct Lease {
     float localX,localY;
     bool flipped;
     bool layered;
+    std::vector<Ref> materialImages;
+    float axisX,axisY;
+    bool importedGeometry;
+
 };
 struct Api {
     Method sprite=find(renderer,"get_sprite","",sprite_type),setSprite=find(renderer,"set_sprite",sprite_type,"System.Void");
@@ -60,6 +64,7 @@ struct Api {
     Method color=find(material,"SetColor","System.String,UnityEngine.Color","System.Void");
     Method scalar=find(material,"SetFloat","System.String,System.Single","System.Void");
     Method originalImage=find(material,"get_mainTexture","","UnityEngine.Texture");
+    Method setTexture=find(material,"SetTexture","System.String,UnityEngine.Texture","System.Void");
     Method setImage=find(material,"set_mainTexture","UnityEngine.Texture","System.Void");
     void dispose(const Ref &v){
         if(!v||!destroy)return;
@@ -269,21 +274,33 @@ struct Api {
     Method setScale=find("UnityEngine.Transform","set_localScale","UnityEngine.Vector3","System.Void");
     Method position=find("UnityEngine.Transform","get_position","","UnityEngine.Vector3");
     Method setPosition=find("UnityEngine.Transform","set_position","UnityEngine.Vector3","System.Void");
-    bool fit(const Lease &l,void *node) {
+    std::map<std::string,limbus_skin::StandingScale> standing;
+    bool fit(const Lease &l,void *node,const std::string &unit) {
         auto scaleTo=[&](float k){
-            Vector v{k,k,k};void *args[]={&v};
-            return k==1.f||(setScale&&api.perform(setScale,node,args));
+            Vector v{k*l.axisX,k*l.axisY,k};void *args[]={&v};
+            return (!l.importedGeometry && v.x==1.f && v.y==1.f && k==1.f)||(setScale&&api.perform(setScale,node,args));
         };
         // Some Unity builds only expose Create(Texture2D,Rect,Vector2), whose
         // default PPU ignores our fourth argument. Correct the child, never the actor.
-        if(!scaleTo(l.unitScale))return false;
+        Bounds base{},drawn{};
+        float factor=1.f;
+        if(l.importedGeometry){
+            auto &calibration=standing[unit];
+            if(!calibration.measured && l.mesh && bounds && setScale && scaleTo(l.unitScale) &&
+               api.value(bounds,l.mesh->get(),base) && api.value(bounds,l.display->get(),drawn) &&
+               calibration.observe(nameOf(l.original),base.extent.y,drawn.extent.y)){
+                __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-standing ref=%.3f raw=%.3f scale=%.3f",
+                                    base.extent.y,drawn.extent.y,calibration.factor);
+            }
+            factor=calibration.factor;
+        }
+        if(!scaleTo(l.unitScale*factor))return false;
         if(l.localX!=0||l.localY!=0) {
-            Vector offset{l.localX,l.localY,0};
+            Vector offset{l.localX*factor,l.localY*factor,0};
             void *args[]={&offset};
             if(!setLocalPosition||!api.perform(setLocalPosition,node,args))return false;
         }
-        if(!l.mesh||!bounds||!setScale)return true;
-        Bounds base{},drawn{};
+        if(l.importedGeometry||!l.mesh||!bounds||!setScale)return true;
         if(!api.value(bounds,l.mesh->get(),base)||!api.value(bounds,l.display->get(),drawn))return true;
         const float k=limbus_skin::heightFit(base.extent.y,drawn.extent.y);
         if(k!=1.f){
@@ -305,7 +322,7 @@ struct Api {
         }
         return true;
     }
-    bool attach(Lease &l) {
+    bool attach(Lease &l,const std::string &unit) {
         if(!(gameCtor||emptyCtor)||!add||!parent||!transform||!enabled||!setEnabled||!layer||!setLayer)return false;
         auto src=l.component->get();
         bool initial=false;
@@ -335,7 +352,7 @@ struct Api {
             }
             void *arg[]={l.replacement->get()};
             if(!api.perform(setSprite,dst,arg)||api.call(sprite,dst)!=l.replacement->get()||
-                !show(dst,true)||!onScreen||!tint||!fit(l,node->get()))return false;
+                !show(dst,true)||!onScreen||!tint||!fit(l,node->get(),unit))return false;
             return follow(l);
         };
         if(configure()){l.child=go;return true;}
@@ -372,6 +389,7 @@ struct Api {
         return spec[0]+"|"+spec[1]+"|"+spec[2]+"|"+spec[3]+(canvas.empty()?"":"|"+canvas);
     }
     void discard(const Lease &l) {
+        for(const auto &v:l.materialImages)dispose(v);
         if(l.loop.empty())dispose(l.replacement);
         else for(auto &f:l.loop)dispose(f);
         dispose(l.image);
@@ -404,7 +422,7 @@ struct Api {
     void release(std::vector<Lease> &leases,bool clear) {
         if(clear){
             for(auto &entry:idle)discard(entry);
-            idle.clear();idleBytes=0;hits=loads=0;
+            idle.clear();standing.clear();idleBytes=0;hits=loads=0;
         }
         for(auto it=leases.begin();it!=leases.end();) {
             void *object=it->component->get();
@@ -439,7 +457,7 @@ struct Api {
             if(api.perform(l.write,obj,args)&&api.call(l.read,obj)==next->get())l.replacement=next;
         }
     }
-    bool frame(std::vector<Lease> &leases,const Ref &obj,const Ref &src,const std::string &wire,int64_t now) {
+    bool frame(std::vector<Lease> &leases,const Ref &obj,const Ref &src,const std::string &wire,int64_t now,const std::string &unit) {
         stage="geometry";
         auto spec=split(wire);
         if(!rect||!pivot||!ppu||(!full&&!extended&&!create&&!shorter)||!setSprite)return false;
@@ -448,6 +466,12 @@ struct Api {
            !(r.w>0&&r.h>0&&units>0&&units<=10000))return false;
         float canvasW=r.w,canvasH=r.h;
         std::string canvas;
+        std::vector<std::string> placement;
+        if(spec.size()==5 && spec.back().compare(0,1,"G")==0){
+            placement=split(spec.back().substr(1),',');
+            if(placement.size()!=4)return false;
+            spec.pop_back();
+        }
         if(spec.size()==5||spec.size()==7){
             canvas=spec.back();spec.pop_back();
             const auto size=split(canvas,'x');
@@ -458,7 +482,7 @@ struct Api {
         if(spec.size()!=4&&spec.size()!=6)return false;
         const bool animated=spec.size()==6;
         const int cycle=animated?atoi(spec[5].c_str()):0;
-        Lease l{obj,src,{},{},sprite,setSprite,{},now,cycle,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false};
+        Lease l{obj,src,{},{},sprite,setSprite,{},now,cycle,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false};
         bool visibleBody=false;
         if(!api.value(enabled,obj->get(),visibleBody))return false;
         stage="await-renderer";
@@ -484,6 +508,7 @@ struct Api {
             l.loop=std::move(cached->loop);
             l.replacement=l.loop.empty()?std::move(cached->replacement):l.loop.front();
             l.unitScale=cached->unitScale;l.bytes=cached->bytes;
+            l.axisX=cached->axisX;l.axisY=cached->axisY;l.importedGeometry=cached->importedGeometry;
             l.localX=cached->localX;l.localY=cached->localY;
             idle.erase(cached);
             if(++hits<=4)__android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-reuse hits=%d poolKiB=%d",hits,int(idleBytes/1024));
@@ -494,15 +519,20 @@ struct Api {
             l.image=decode(animated?spec[4]:spec[0],w,h,true);
             if(animated&&(!l.image||w%4||h%4||w>1280||h>1280||cycle<200||cycle>60000)){
                 dispose(l.image);
-                return frame(leases,obj,src,staticWire(spec,canvas),now);
+                return frame(leases,obj,src,staticWire(spec,canvas),now,unit);
             }
             if(!l.image)return false;
             l.bytes=size_t(w)*h*4;
             if(animated){w/=4;h/=4;}
             stage="pivot";
             limbus_skin::Metrics shape{};
-            if(!limbus_skin::metrics(r.w,r.h,v.x,v.y,units,canvasW,canvasH,strtof(spec[2].c_str(),nullptr),
-                                      strtof(spec[3].c_str(),nullptr),strtof(spec[1].c_str(),nullptr),w,h,shape)){
+            l.importedGeometry=!placement.empty();
+            const bool valid=l.importedGeometry ? limbus_skin::placement(
+                    strtof(placement[0].c_str(),nullptr),strtof(placement[1].c_str(),nullptr),
+                    strtof(placement[2].c_str(),nullptr),strtof(placement[3].c_str(),nullptr),w,h,shape,l.axisX,l.axisY)
+                : limbus_skin::metrics(r.w,r.h,v.x,v.y,units,canvasW,canvasH,strtof(spec[2].c_str(),nullptr),
+                                      strtof(spec[3].c_str(),nullptr),strtof(spec[1].c_str(),nullptr),w,h,shape);
+            if(!valid){
                 if(diagnosticFrames<16)__android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-pivot wh=%.1fx%.1f xy=%.2f/%.2f normalized=%.3f/%.3f",r.w,r.h,v.x,v.y,shape.x,shape.y);
                 dispose(l.image);return false;
             }
@@ -526,32 +556,36 @@ struct Api {
                     discard(l);return false;
                 }
                 l.unitScale=actual/units;
+                if(l.importedGeometry && loads<12)__android_log_print(ANDROID_LOG_INFO,"BybusMods",
+                    "skin-geometry w=%.3f h=%.3f x=%.3f y=%.3f",w*l.axisX/units,h*l.axisY/units,v.x,v.y);
                 if(++loads<=5)__android_log_print(ANDROID_LOG_INFO,"BybusMods",
                     "skin-upload %dx%d ms=%lld ppuScale=%.3f",w,h,(long long)(millis()-started),l.unitScale);
             }
         }
         if(l.replacement&&(!animated||l.loop.size()==16)){
             stage="attach";
-            const bool child=attach(l);
-            if(child||(visibleBody&&l.unitScale==1.f&&l.localX==0&&l.localY==0&&set(l,false))){leases.push_back(std::move(l));return true;}
+            const bool child=attach(l,unit);
+            if(child||(!l.importedGeometry&&visibleBody&&l.axisX==1.f&&l.axisY==1.f&&l.unitScale==1.f&&l.localX==0&&l.localY==0&&set(l,false))){leases.push_back(std::move(l));return true;}
         }
         discard(l);
-        if(animated)return frame(leases,obj,src,staticWire(spec,canvas),now);
+        if(animated)return frame(leases,obj,src,staticWire(spec,canvas),now,unit);
         return false;
     }
-    bool effect(std::vector<Lease> &leases,const Ref &obj,const std::string &id) {
+    bool effect(std::vector<Lease> &leases,const Ref &obj,const std::string &id,const std::string &overrideImage={},const std::string &slots={},const Ref &cachedImage={}) {
         if(!shared||!bind||!copy||!prop||!destroy)return false;
         auto base=keep(api.call(shared,obj->get()));
         const auto name=nameOf(base);
         if(name.empty())return false;
-        const auto wire=ask(id+"/"+name,"skin-effect");
+        auto wire=ask(id+"/"+name,"skin-effect");
+        if(!slots.empty()){if(!wire.empty())wire+='|';wire+=slots;}
         auto oldTex=originalImage?keep(api.call(originalImage,base->get())):Ref{};
-        const auto asset=oldTex?ask(id+"/"+nameOf(oldTex),"skin-texture"):std::string();
+        const auto asset=!overrideImage.empty()?overrideImage:oldTex?ask(id+"/"+nameOf(oldTex),"skin-texture"):std::string();
         if(wire.empty()&&asset.empty())return false;
         auto clone=keep(api.object_new(api.klass(material)));
         void *copyArgs[]={base->get()};
         if(!clone||!api.perform(copy,clone->get(),copyArgs))return false;
         bool changed=false;
+        std::vector<Ref> images;
         for(const auto &line:split(wire)){
             const auto parts=split(line,',');
             if(parts.size()!=3&&parts.size()!=6)continue;
@@ -559,22 +593,37 @@ struct Api {
             bool exists=false;float value[4]={};
             void *args[]={key->get(),value};
             if(!api.value(prop,clone->get(),exists,args)||!exists)continue;
+            if(parts[0]=="t"){
+                if(setTexture&&images.size()<4&&(parts[1]!="_MainTex"||asset.empty())){
+                    int w=0,h=0;
+                    auto img=decode(parts[2],w,h);
+                    if(img){
+                        void *setArgs[]={key->get(),img->get()};
+                        if(api.perform(setTexture,clone->get(),setArgs)){images.push_back(img);changed=true;}
+                        else dispose(img);
+                    }
+                }
+                continue;
+            }
             for(size_t i=2;i<parts.size();++i)value[i-2]=strtof(parts[i].c_str(),nullptr);
             if(parts[0]=="c"&&color&&parts.size()==6)changed|=api.perform(color,clone->get(),args);
             if(parts[0]=="f"&&scalar&&parts.size()==3)changed|=api.perform(scalar,clone->get(),args);
         }
         Ref img;
         if(setImage&&!asset.empty()){
-            int w=0,h=0;img=decode(asset,w,h);
+            int w=0,h=0;img=cachedImage?cachedImage:decode(asset,w,h);
             if(img){void *arg[]={img->get()};changed|=api.perform(setImage,clone->get(),arg);}
         }
-        Lease l{obj,base,clone,img,shared,bind,{},0,0,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false};
+        Lease l{obj,base,clone,cachedImage?Ref{}:img,shared,bind,{},0,0,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false};
+        l.materialImages=std::move(images);
         if(changed&&set(l,false)){leases.push_back(l);return true;}
-        dispose(clone);dispose(img);return false;
+        discard(l);return false;
     }
 };
+#include "LimbusSkinFx.inc"
 struct View {
     Api a;
+    SkinFx fx;
     std::string generation;
     std::vector<std::string> ids;
     int64_t scan=0,check=0;
@@ -621,11 +670,12 @@ struct View {
             auto appearance=keep(element(list,i));
             if(!appearance||!live(appearance->get()))continue;
             auto body=keep(ref_field(appearance->get(),"sprenderer_charactermotion",renderer));
+            auto id=appearanceId(appearance);
+            if(id.empty())continue;
+            fx.attach(a,id,appearance,body);
             if(body&&std::any_of(actors.begin(),actors.end(),[&](const Actor &a){
                 return a.sprite->get()==body->get();
             }))continue;
-            auto id=appearanceId(appearance);
-            if(id.empty())continue;
             bool activeBody=body&&live(body->get());
             auto src=activeBody?keep(api.call(a.sprite,body->get())):Ref{};
             if(diagnostic<3&&logged++<12){
@@ -642,10 +692,10 @@ struct View {
             check=now+1000;
             const auto key=ask("","skin-generation");
             if(key!=generation) {
-                a.release(leases,true);actors.clear();last.clear();frames.clear();retry.clear();reported=false;diagnostic=0;
+                fx.reset(a);a.release(leases,true);actors.clear();last.clear();frames.clear();retry.clear();reported=false;diagnostic=0;
                 noBattleSince=0;
                 generation=key;ids=key.empty()?std::vector<std::string>{}:split(ask("","skin-units"));
-                scan=0;
+                fx.load(ids);scan=0;
             }
         }
         if(!ids.empty()&&diagnostic==0){
@@ -671,7 +721,7 @@ struct View {
                 if(actors.empty()||(now-noBattleSince>1800&&std::none_of(actors.begin(),actors.end(),[](const Actor &p){
                     return p.sprite&&p.sprite->get()&&live(p.sprite->get());
                 }))){
-                    a.release(leases,true);actors.clear();last.clear();retry.clear();return;
+                    fx.reset(a);a.release(leases,true);actors.clear();last.clear();retry.clear();return;
                 }
                 scan=now+300;
             }else noBattleSince=0;
@@ -708,6 +758,7 @@ struct View {
                 ++diagnostic;
             }
         }
+        fx.tick(a,now);
         for(auto &actor:actors){
             if(!live(actor.sprite->get())||leases.size()>=24)continue;
             if(std::any_of(leases.begin(),leases.end(),[&](const Lease &l){
@@ -745,7 +796,7 @@ struct View {
                 frames.emplace(key,value);
             }
             auto it=frames.find(key);
-            if(it!=frames.end()&&!it->second.empty()&&a.frame(leases,actor.sprite,src,it->second,now)){
+            if(it!=frames.end()&&!it->second.empty()&&a.frame(leases,actor.sprite,src,it->second,now,actor.id)){
                 a.pose(name,leases.back().mesh?"spine":leases.back().localY!=0||leases.back().localX!=0?"offset":leases.back().child?"child":"direct");
                 if(!reported){
                     auto &bound=leases.back();
@@ -769,5 +820,15 @@ struct View {
         }
     }
 };
-void poll(int64_t now) {static View view;view.tick(now);}
+// The off path never initializes a renderer for translation-only users.
+static View *currentView=nullptr;
+void poll(int64_t now) {static View view;currentView=&view;view.tick(now);}
+void suspend(){
+    if(!currentView)return;
+    auto &view=*currentView;
+    view.fx.reset(view.a);view.fx.tables.clear();
+    view.a.release(view.leases,true);view.actors.clear();view.last.clear();
+    view.retry.clear();view.frames.clear();view.generation.clear();view.ids.clear();
+    view.check=0;currentView=nullptr;
+}
 }

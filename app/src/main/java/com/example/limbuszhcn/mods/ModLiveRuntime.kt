@@ -176,6 +176,11 @@ internal class ModLiveGuest(private val root: Path, private val pid: Int) {
     fun detailPortrait(): String? = current?.detailPortrait()
     fun portraitReceiptToken(): String = loader.selection.portraitReceiptToken
     fun reportPortrait(wire: String) = portraitReceipt.record(wire, portraitReceiptToken())
+    @Volatile private var effects: Pair<String,String>? = null
+    fun reportEffects(wire: String) {
+        if (wire.length > 64 || !wire.matches(Regex("""[0-9]{1,8}(,[0-9]{1,8}){5}"""))) return
+        effects = portraitReceiptToken() to wire
+    }
     private var reported: ModLiveGeneration.Selection? = null
     private var lastReceipt = 0L
 
@@ -192,6 +197,7 @@ internal class ModLiveGuest(private val root: Path, private val pid: Int) {
             ModStore.writeJson(root.resolve(RECEIPT), JSONObject().put("schema", 2)
                 .put("pid", pid).put("key", state.key).put("revision", state.revision)
                 .put("accepted", state.accepted).put("portrait",report)
+                .put("effects",effects?.takeIf { it.first == state.portraitReceiptToken }?.second)
                 .apply { if (LocalModQaFlags.voice) {
                     put("voiceQaSelected", state.runtime?.voiceSampleQa() != null)
                     put("voiceQa", voiceQa)
@@ -235,6 +241,7 @@ internal data class ModLiveState(val syncing: Boolean, val message: String)
 
 /** The launcher and overlay publish through the same transactional compiler. */
 internal class ModLiveControls(context: Context) {
+    private var lastEffects=""
     private val app = context.applicationContext
     private val store = ModStore(app.filesDir.toPath().resolve("mods"))
     private val runtime by lazy { AndroidContainerRuntimeFactory.create(app,app.filesDir.toPath().resolve("container-workspace")) }
@@ -275,6 +282,11 @@ internal class ModLiveControls(context: Context) {
         if (LocalModQaFlags.battleSidecar && receipt.optBoolean("sidecarSelected")) {
             val sidecar = receipt.optString("sidecarQa").ifEmpty { "no-native-poll" }
             return ModLiveState(false, "游戏已同步；隔离包诊断：$sidecar")
+        }
+        val fx=receipt.optString("effects")
+        if(fx.isNotEmpty() && fx.length <= 64 && fx.matches(Regex("""[0-9]{1,8}(,[0-9]{1,8}){5}""")) && fx!=lastEffects){
+            lastEffects=fx
+            android.util.Log.i("BybusMods","fx owners,matched,bound,gradients,textures,drawn=$fx")
         }
         val info=receipt.optString("portrait")
         if(key!="off"&&info.startsWith("diag:"))return ModLiveState(false,"立绘诊断："+info.removePrefix("diag:"))

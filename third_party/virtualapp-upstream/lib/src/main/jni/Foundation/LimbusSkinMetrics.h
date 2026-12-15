@@ -39,6 +39,36 @@ inline bool metrics(float stockW, float stockH, float pivotX, float pivotY, floa
     out={px,py,density,(px-x)*w/density,(py-y)*h/density};
     return std::isfinite(out.localX) && std::isfinite(out.localY);
 }
+// Width and height include the imported renderer's signed transform relative
+// to the stock one. Use logical units so trimming and resampling cannot change
+// size or turn the pose around. Keep pivots outside a crop as local offsets.
+inline bool placement(float width,float height,float x,float y,int w,int h,
+                      Metrics &out,float &sx,float &sy) {
+    if(!(w>0 && h>0 && std::abs(width)>=.01f && std::abs(width)<=96.f &&
+         std::abs(height)>=.01f && std::abs(height)<=96.f &&
+         x>=-1.f && x<=2.f && y>=-1.f && y<=2.f))return false;
+    const float px=std::max(0.f,std::min(1.f,x)),py=std::max(0.f,std::min(1.f,y));
+    const float density=std::max(1.f,std::min(10000.f,w/std::abs(width)));
+    sx=width*density/w;sy=height*density/h;
+    out={px,py,density,(px-x)*width,(py-y)*height};
+    return true;
+}
+// Calibrate once against the actual standing mesh. A redirected enemy can
+// occupy several player slots. Allow headroom for costume and props, but
+// never refit an attack, weapon trail or hit reaction to that same height.
+struct StandingScale {
+    float factor=1.f;
+    bool measured=false;
+    bool observe(const std::string &pose,float stockHalf,float modHalf) {
+        if(measured || (pose!="idle" && pose!="Default" && pose!="default" && !layeredBody(pose)) ||
+           !std::isfinite(stockHalf) || !std::isfinite(modHalf) || stockHalf<=.001f || modHalf<=.001f)return false;
+        const float ratio=stockHalf/modHalf;
+        if(!std::isfinite(ratio) || ratio<.05f || ratio>20.f)return false;
+        factor=std::min(1.f,ratio*(4.f/3.f));
+        measured=true;
+        return true;
+    }
+};
 inline float heightFit(float source, float child) {
     if (!(std::isfinite(source) && std::isfinite(child) && source>0.001f && child>0.001f))return 1.f;
     // A hidden, tightly trimmed motion sprite can be a small fraction of
