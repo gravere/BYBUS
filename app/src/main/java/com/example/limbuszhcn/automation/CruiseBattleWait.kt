@@ -18,7 +18,8 @@ internal object CruiseBattleWait {
             .put("after", maxOf(sent, receipt.optLong("at")))
             .put("controller", pending.optInt("battleController"))
             .put("round", pending.optInt("battleRound", -1))
-            .put("start", pending.optString("purpose") == "start"))
+            .put("start", pending.optString("purpose") == "start")
+            .put("guardStart",pending.has("guardChain")))
         if(pending.optString("purpose")=="start"&&pending.has("guardChain")&&!pending.optBoolean("guardStartRetry")){
             val guard=JSONObject()
             for(k in listOf("pid","createdAt","battleController","battleRound","displayEpoch","control","path","guardChain"))
@@ -44,7 +45,9 @@ internal object CruiseBattleWait {
         val check=state.optJSONObject(KEY) ?: return changed
         val battle=frame.raw.optJSONObject("battle")
         // Old guests did not report which controls could be read.
-        if(battle==null||!battle.has("barRead"))return changed
+        // A proven full guard hand also needs two observations if one
+        // snapshot loses the operation-bar field during the transition.
+        if(battle==null||!battle.has("barRead")&&!check.optBoolean("guardStart"))return changed
         if(!changed || check.optInt("pid")!=frame.pid || frame.raw.optBoolean("displayTransition") ||
             frame.raw.optBoolean("truncated") || (battle.optBoolean("active") &&
                 check.optInt("controller")!=0 && check.optInt("controller")!=battle.optInt("controllerId"))) {

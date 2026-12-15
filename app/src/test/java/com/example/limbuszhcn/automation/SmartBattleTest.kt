@@ -763,7 +763,7 @@ class SmartBattleTest {
     }
 
     @Test fun ordinaryStartUsesFreshUnchangedGuardsOnceAndDoesNotCountTwice() {
-        for(case in listOf("stable","manual","removed","slot","popup","frozen","private","epoch","button","animation","sameFrame")){
+        for(case in listOf("stable","manual","removed","slot","popup","frozen","private","epoch","button","animation","oldAnimation","sameFrame")){
             val s=state(auto.copy(guardTurns=-1)).put("status","running")
             val slots=(1..7).map{i->row(10001+i*100,i).put("selectedDefense",true)}
             val battle=board(*slots.toTypedArray()).put("focused",false).put("endEnabled",true)
@@ -779,6 +779,7 @@ class SmartBattleTest {
             delivered(false)
             fun step(n:Long):String? {
                 val at=n*600
+                if(case!="oldAnimation")battle.put("barRead",if(case=="animation"&&n==3L)1 else 7)
                 val f=frame(battle,if(case=="sameFrame")2 else n)
                 f.raw.put("focused",true).put("displayEpoch",if(case=="epoch")2 else 1).put("capturedElapsed",at)
                 if(case=="manual")f.raw.put("lastUserInput",JSONObject().put("at",1100))
@@ -789,7 +790,7 @@ class SmartBattleTest {
                 val controls=when(case){
                     "popup"->f.controls+CruiseControl(310,"UI/Popup(Clone)",emptyList(),5.0,7.0)
                     "button"->f.controls.map{if(it.id==500)it.copy(id=519) else it}
-                    "animation"->if(n==3L)emptyList() else f.controls
+                    "animation","oldAnimation"->if(n==3L)emptyList() else f.controls
                     else->f.controls
                 }
                 return CruiseBattle.next(s,f.copy(elapsed=at,controls=controls),at).also{
