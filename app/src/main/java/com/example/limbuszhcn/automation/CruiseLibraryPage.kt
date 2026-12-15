@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.staggeredgrid.*
 import androidx.compose.material3.*
@@ -182,7 +183,7 @@ import androidx.compose.ui.text.style.TextAlign
                 items(visible,key={it.id},contentType={"community"}) {team->
                         CruisePanel(Modifier) {
                             CommunityTeamArt(team)
-                            Text(team.title,Modifier.fillMaxWidth().cruisePress{details(team.source)},style=MaterialTheme.typography.titleSmall)
+                            Text(team.title,Modifier.fillMaxWidth().rowPress{details(team.source)},style=MaterialTheme.typography.titleSmall)
                             Text("${team.author} · ${team.likes} 赞 · ${team.comments} 条讨论",style=MaterialTheme.typography.bodySmall,color=C.Muted)
                             val reading=importing?.id==team.id
                             val error=failed?.takeIf{it.first==team.id}?.second

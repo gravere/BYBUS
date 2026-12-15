@@ -98,6 +98,11 @@ public final class LimbusEgoInput {
             (allowFriendlyFire||(mode.optBoolean("friendlyFireKnown",mode.optBoolean("known"))&&
                 Boolean.FALSE.equals(mode.opt("friendlyFire"))));
     }
+    public static boolean ordinaryPreview(JSONObject choice) {
+        return choice!=null&&Boolean.TRUE.equals(choice.opt("equipReady"))&&
+            Boolean.FALSE.equals(choice.opt("previewOverclock"))&&
+            ("Awakening".equals(choice.optString("mode"))||"Unknown".equals(choice.optString("mode")));
+    }
     public static boolean previewMatches(JSONObject choice,String mode) {
         if(choice==null||!choice.optBoolean("equipReady"))return false;
         String actual=choice.optString("mode");
@@ -136,6 +141,30 @@ public final class LimbusEgoInput {
         }
         return found;
     }
+    // Some clients expose a generic corrosion type after equipping. Require a confirmed
+    // preview and the distinct live skill ids. A delivered hold or id suffix is not proof.
+    private static boolean provenForm(JSONObject intent,JSONObject slot,JSONObject rule,JSONObject card,String actual) {
+        if(card==null||!card.optBoolean("equippedKnown")||!card.optBoolean("equipped")||
+           !intent.optBoolean("confirmDelivered")||!actual.equals(intent.optString("confirmedPreview"))||
+           !("confirming".equals(intent.optString("phase"))||"chaining".equals(intent.optString("phase")))||
+           slot.optInt("identity")!=rule.optInt("identity")||slot.optInt("action")!=intent.optInt("action")||
+           card.optInt("id")!=rule.optInt("ego")||card.optInt("equippedSlot")==0)return false;
+        int awake=card.optInt("awakeId"),erosion=card.optInt("erosionId"),skill=card.optInt("equippedSkill");
+        if(awake<=0||erosion<=0||awake==erosion||skill<=0)return false;
+        if(!actual.equals(card.optString("equippedMode"))&&!"Unknown".equals(card.optString("equippedMode")))return false;
+        if(slot.optInt("selected")!=0&&(slot.optInt("selected")!=rule.optInt("ego")||
+           slot.optInt("selectedSkill")!=skill||(!actual.equals(slot.optString("mode"))&&!"Unknown".equals(slot.optString("mode")))))return false;
+        return actual.equals("Awakening")?skill==awake:
+            (actual.equals("StableOverclock")||actual.equals("UnstableOverclock"))&&skill==erosion;
+    }
+    public static boolean selectedAsRequested(JSONObject intent,JSONObject slot,JSONObject rule) {
+        if(intent==null||slot==null||rule==null||slot.optInt("selected")!=rule.optInt("ego"))return false;
+        String actual=requested(intent,rule);
+        if(actual.isEmpty())return false;
+        if(actual.equals(slot.optString("mode")))return true;
+        JSONObject card=single(slot.optJSONArray("candidates"),"id",rule.optInt("ego"));
+        return provenForm(intent,slot,rule,card,actual);
+    }
     /** The next live slot in the original ordinary-battle chain, with only the requested E.G.O replaced. */
     public static int nextSlot(JSONObject intent,JSONObject ego,JSONObject rule) {
         if(intent==null||ego==null||rule==null||ego.optBoolean("open"))return 0;
@@ -147,8 +176,8 @@ public final class LimbusEgoInput {
         boolean restoring=phase.equals("restoring");
         JSONObject candidate=single(slot.optJSONArray("candidates"),"id",rule.optInt("ego"));
         if(!restoring&&(candidate==null||!candidate.optBoolean("equippedKnown")||!candidate.optBoolean("equipped")||
-            !candidate.optString("equippedMode").equals(actual)))return 0;
-        boolean selected=slot.optInt("selected")==rule.optInt("ego")&&slot.optString("mode").equals(actual);
+            !(candidate.optString("equippedMode").equals(actual)||provenForm(intent,slot,rule,candidate,actual))))return 0;
+        boolean selected=selectedAsRequested(intent,slot,rule);
         if(!restoring&&!selected&&!actual.equals(resolveMode(candidate,rule))) {
             // Confirming an E.G.O can reserve its affinity resources before
             // the now-equipped skill is linked. The remaining stock is a
@@ -230,6 +259,7 @@ public final class LimbusEgoInput {
             JSONObject choice=single(ego.optJSONArray("choices"),"control",control);
             return !forced&&ego.optBoolean("open")&&choice!=null&&choice.optInt("action")==intent.optInt("action")&&
                 choice.optInt("ego")==rule.optInt("ego")&&actual.equals(resolveMode(choice,rule))&&
+                 (!intent.optBoolean("repeatHold")||ordinaryPreview(choice))&&
                 (!actual.equals("Awakening")?hold>=200&&hold==choice.optInt("holdMs"):hold==0);
         }
         if(purpose.equals("battle_ego_restore"))return control==intent.optInt("restore")&&hold==0&&intent.optString("phase").equals("restoring");

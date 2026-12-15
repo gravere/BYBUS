@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
@@ -61,9 +62,9 @@ internal class CruiseSettings(private val context: Context) {
     val enabled = rememberCruiseEnabled()
     var confirm by remember { mutableStateOf(false) }
     DetailActionSection("巡航") {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).cruisePress { context.startActivity(Intent(context, AutomationActivity::class.java)) }
-                .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 8.dp),
+        Row(Modifier.fillMaxWidth().rowPress { context.startActivity(Intent(context, AutomationActivity::class.java)) }
+            .heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 IconTile(Glyph.Cruise)
                 Text("任务与队伍", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))

@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -48,7 +49,7 @@ internal fun SmartOverrideNotice(p: SmartPolicy, opts: CruiseBattleOptions, clea
 
 @Composable
 internal fun RuleDisclosure(icon: CruiseIcon, title: String, hint: String, open: Boolean, click: () -> Unit) {
-    Row(Modifier.fillMaxWidth().cruisePress(panelRow = true, onClick = click).heightIn(min = 48.dp),
+    Row(Modifier.fillMaxWidth().rowPress(panelRow = true, onClick = click).heightIn(min = 48.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         CruiseGlyph(icon, modifier = Modifier.size(21.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -125,7 +126,7 @@ internal fun SmartRuleCard(index: Int, r: SmartRule, p: SmartPolicy, book: Smart
     fun replace(next: SmartRule) = change(p.rules.toMutableList().apply { set(index, next) })
     fun move(to: Int) = change(p.rules.toMutableList().apply { add(to, removeAt(index)) })
     Surface(shape = RoundedCornerShape(20.dp), color = C.Panel) {
-        Column(Modifier.fillMaxWidth().cruisePress(onClickLabel = "编辑规则") { edit(index, r) }
+        Column(Modifier.fillMaxWidth().rowPress(onClickLabel = "编辑规则") { edit(index, r) }
             .padding(horizontal = 14.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).heightIn(min = 48.dp),

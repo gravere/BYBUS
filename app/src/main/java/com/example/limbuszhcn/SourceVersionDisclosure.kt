@@ -1,9 +1,9 @@
 package com.example.limbuszhcn
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,7 +24,7 @@ internal fun SourceVersionDisclosure(id: String, title: String, source: Translat
     var expanded by rememberSaveable(id) { mutableStateOf(false) }
     val angle by animateFloatAsState(if (expanded) 270f else 90f, tween(160), label = "source versions")
     Column {
-        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }
+        Row(Modifier.fillMaxWidth().rowPress(role = Role.Button) { expanded = !expanded }
             .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
             .heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -38,7 +38,7 @@ internal fun SourceVersionDisclosure(id: String, title: String, source: Translat
 
 @Composable
 internal fun SourceSelectionRow(source: TranslationSource, state: LauncherUiState, onProject: () -> Unit, onSelect: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(enabled = !state.busy, role = Role.Button,
+    Row(Modifier.fillMaxWidth().rowPress(enabled = !state.busy, role = Role.Button,
         onClick = if (source.isOfficial && source.id == state.sources.selectedId) onProject else onSelect).heightIn(min = 64.dp)
         .padding(start = if (source.kind == "ai") 28.dp else 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

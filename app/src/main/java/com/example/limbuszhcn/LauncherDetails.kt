@@ -1,6 +1,6 @@
 package com.example.limbuszhcn
 
-import androidx.compose.foundation.clickable
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -93,7 +93,7 @@ internal fun SheetAction(icon: Glyph, title: String, enabled: Boolean = true, su
     val opacity by androidx.compose.animation.core.animateFloatAsState(if (enabled) 1f else .4f,
         androidx.compose.animation.core.tween(140), label = "row enabled")
     // The containing group owns the rounded outline; the entire row owns its feedback.
-    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+    Row(Modifier.fillMaxWidth().rowPress(enabled = enabled, role = Role.Button, onClick = onClick)
         .semantics { if (showUpdate) stateDescription = "有 BYBUS 新版本" }
         .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp).graphicsLayer { alpha = opacity },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -124,7 +124,7 @@ internal fun DetailDisclosure(title: String, content: @Composable ColumnScope.()
     Surface(color = C.Background, shape = RoundedCornerShape(20.dp)) {
         Column(Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth()
-                .clickable(role = Role.Button) { expanded = !expanded }
+                .rowPress(role = Role.Button) { expanded = !expanded }
                 .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
                 .heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

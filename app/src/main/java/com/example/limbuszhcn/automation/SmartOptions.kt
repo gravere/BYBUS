@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -364,7 +365,7 @@ internal fun ruleSummary(r:SmartRule)=buildList {
             LazyRow(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 items(pool){id->
                     val chosen=id in r.lineup
-                    Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.cruisePress(enabled=chosen||r.lineup.size<12){
+                    Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.rowPress(enabled=chosen||r.lineup.size<12){
                         val next=if(chosen)r.lineup-id else r.lineup+id
                         val n=next.distinctBy{it/100}.size
                         update(r.copy(lineup=next,atLeast=if(n==0)0 else r.atLeast.coerceIn(1,n)))

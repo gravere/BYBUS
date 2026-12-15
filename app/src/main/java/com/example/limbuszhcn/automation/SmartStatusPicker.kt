@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,7 +19,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 ) {
     var open by remember { mutableStateOf(false) }
     val selected = entries[rule.effect]
-    Row(Modifier.fillMaxWidth().cruisePress(panelRow = true) { open = true }.heightIn(min = 52.dp),
+    Row(Modifier.fillMaxWidth().rowPress(panelRow = true) { open = true }.heightIn(min = 52.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         CruiseGlyph(CruiseIcon.Search, C.Accent)
         Column(Modifier.weight(1f)) {
@@ -81,7 +82,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 @Composable private fun StatusChoice(title: String, info: String, active: Boolean, select: () -> Unit) {
     Surface(color = if (active) C.AccentSoft else C.Panel, shape = MaterialTheme.shapes.large) {
-        Row(Modifier.fillMaxWidth().cruisePress(role = Role.RadioButton, checked = active, onClick = select)
+        Row(Modifier.fillMaxWidth().rowPress(role = Role.RadioButton, checked = active, onClick = select)
             .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {

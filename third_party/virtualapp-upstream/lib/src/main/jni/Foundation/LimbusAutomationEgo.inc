@@ -199,7 +199,14 @@ template<typename Emit> std::string capture_ego(void *controller,Emit emit,void 
             get_int(equipped_sin,"get_SkillID",equipped_skill);
             void *equipped_model=get_ref(equipped_sin,"GetSkill","SkillModel");
             const bool equipped_type_known=equipped_model&&api.value(api.method(api.object_class(equipped_model),"GetSkillEgoType","","SKILL_TYPE",false,true),equipped_model,equipped_type);
-            if(e++)out<<',';out<<"{\"id\":"<<id<<",\"equippedKnown\":"<<(equipped_known?"true":"false")
+            // The inventory SkillModel can report a generic erosion type. Read this E.G.O's
+            // actual two skill ids so the host can verify a confirmed preview without guessing.
+            int32_t awake_id=0,erosion_id=0;
+            if(equipped_known&&equipped&&equipped_skill>0) {
+                get_int(get_ref(ego,"get_AwakeningSkillModel","SkillModel"),"GetID",awake_id);
+                get_int(get_ref(ego,"get_CorrosionSkillModel","SkillModel"),"GetID",erosion_id);
+            }
+            if(e++)out<<',';out<<"{\"id\":"<<id<<",\"awakeId\":"<<awake_id<<",\"erosionId\":"<<erosion_id<<",\"equippedKnown\":"<<(equipped_known?"true":"false")
                 <<",\"equipped\":"<<(equipped?"true":"false")<<",\"equippedSlot\":"<<id_of(equipped_slot)<<",\"equippedSkill\":"<<equipped_skill
                 <<",\"equippedMode\":"<<quote(equipped_type_known&&enum_is(equipped_type,"SKILL_TYPE","EGO_AWAKEN")?"Awakening":
                     equipped_type_known&&enum_is(equipped_type,"SKILL_TYPE","EGO_EROSION_STABLE")?"StableOverclock":
@@ -262,7 +269,7 @@ template<typename Emit> std::string capture_ego(void *controller,Emit emit,void 
                 void *rect=ref_field(slot,"_egoSprite","UnityEngine.UI.Image");
                 if(!rect||!owned_by(rect,slot))continue;
                 if(choices++)out<<',';out<<"{\"action\":"<<action_id<<",\"ego\":"<<ego_id<<",\"control\":"<<(enabled?id_of(slot):0)
-                    <<",\"holdMs\":"<<ego_hold_millis(slot,"TOUCHDOWN_EGOSELECT_LONGCLICK_TIME");
+                    <<",\"holdMs\":"<<ego_hold_millis(slot,"TOUCHDOWN_EGOSELECT_LONGCLICK_TIME",1000);
                 bool ready=false;int32_t state=0,type=0;
                 if(bool_field(slot,"_isEquipReady",ready))out<<",\"equipReady\":"<<(ready?"true":"false");
                 bool overclock=false;

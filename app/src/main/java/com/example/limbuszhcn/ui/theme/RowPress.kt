@@ -1,4 +1,4 @@
-package com.example.limbuszhcn.automation
+package com.example.limbuszhcn.ui.theme
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -26,7 +26,7 @@ internal val LocalPanelInset = staticCompositionLocalOf { 0.dp }
 
 /** The pressed region and tap target share the row bounds, including the panel gutters.
  * Keep the original content alignment. Nested switches and menus consume their own taps. */
-internal fun Modifier.cruisePress(
+internal fun Modifier.rowPress(
     enabled: Boolean = true, panelRow: Boolean = false, role: Role = Role.Button,
     checked: Boolean? = null, onClickLabel: String? = null, onClick: () -> Unit
 ): Modifier = composed {

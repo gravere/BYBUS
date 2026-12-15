@@ -1,10 +1,10 @@
 package com.example.limbuszhcn
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
@@ -172,7 +172,7 @@ internal fun AiTranslationPane(state: LauncherUiState, actions: TranslationActio
                         if (matches.isEmpty()) Text("没有匹配的模型，仍可手动填写", color = C.Muted, style = MaterialTheme.typography.bodySmall)
                         else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp).clip(RoundedCornerShape(14.dp)).background(C.Panel)) {
                             items(matches, key = { it }) { id ->
-                                Row(Modifier.fillMaxWidth().clickable(enabled = enabled) {
+                                Row(Modifier.fillMaxWidth().rowPress(enabled = enabled) {
                                     model = id; showModels = false; finishEditing()
                                 }.padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(id, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
@@ -277,10 +277,10 @@ internal fun AiTranslationPane(state: LauncherUiState, actions: TranslationActio
                 HorizontalDivider(color = C.Line)
                 SourceVersionDisclosure(family.id, "${family.name} · ${versions.size} 个版本", family.base) {
                 versions.sortedByDescending { it.updatedAtMillis }.forEach { source ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                Row(Modifier.fillMaxWidth().rowPress(enabled = !state.busy) { onEntries(source.id) }, verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     TranslationSourceIcon(source, Modifier.size(32.dp))
-                    Column(Modifier.weight(1f).clickable(enabled = !state.busy) { onEntries(source.id) }.padding(vertical = 6.dp)) {
+                    Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
                         Text(source.name, style = MaterialTheme.typography.bodyMedium)
                         Text(listOfNotNull(source.language?.let { com.example.limbuszhcn.gamefs.GameTextLanguage.fromCode(it)?.displayName },
                             source.aiEntryCount?.let { "AI 已译 $it 条" } ?: "查看已译条目").joinToString(" · "), color = C.Muted, style = MaterialTheme.typography.bodySmall)
@@ -418,7 +418,7 @@ internal fun AiTaskCard(state: LauncherUiState, onPause: () -> Unit, onResume: (
                 colors = ButtonDefaults.textButtonColors(contentColor = C.Error)) { Text("取消任务") }
         }
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-            .clickable(role = androidx.compose.ui.semantics.Role.Button) { expanded = !expanded }
+            .rowPress(role = androidx.compose.ui.semantics.Role.Button) { expanded = !expanded }
             .semantics { stateDescription = if (expanded) "已展开" else "已收起" }.heightIn(min = 36.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text("任务详情", color = C.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))

@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.mods
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import android.graphics.BitmapFactory
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -229,11 +230,12 @@ private val modThumbnails = object : android.util.LruCache<String, ImageBitmap>(
     val stroke=if(p.enabled)C.Accent else C.Line.copy(alpha=.46f)
     Surface(shape=RoundedCornerShape(20.dp),color=C.Panel,border=BorderStroke(1.dp,stroke)) {
         Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth().rowPress(onClick=onExpand),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 val tile=Modifier.size(56.dp).clip(RoundedCornerShape(15.dp)).background(group.ink)
                 if(cover!=null)Artwork(store,p,cover,tile)
                 else CategoryArt(group,tile.padding(5.dp))
-                Column(Modifier.weight(1f).clickable(onClick=onExpand),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                     Text(p.name,style=MaterialTheme.typography.titleMedium,maxLines=if(expanded)6 else 2,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.SemiBold)
                     Text(when {
                         p.font!=null -> p.format+"  ·  "+when(p.fontRoles) {
@@ -249,12 +251,13 @@ private val modThumbnails = object : android.util.LruCache<String, ImageBitmap>(
                 }
                 ModCardSwitch(p,!busy && (!libraryOnly || p.enabled),onSwitch)
             }
-            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth().rowPress(onClick=onExpand),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 if(p.enabled)LauncherGlyph(Glyph.Check,C.Accent,Modifier.size(17.dp),"已启用")
                 Text(ModCategory.entries.drop(1).filter{it.includes(p)}.joinToString("  ·  "){it.caption},
                     Modifier.weight(1f),color=if(p.enabled)C.Accent else C.Muted,style=MaterialTheme.typography.labelLarge)
                 Box(Modifier.heightIn(min=48.dp).widthIn(min=58.dp).clip(RoundedCornerShape(16.dp))
-                    .clickable(role=Role.Button,onClick=onExpand).padding(horizontal=8.dp),contentAlignment=Alignment.Center) {
+                    .padding(horizontal=8.dp),contentAlignment=Alignment.Center) {
                     Text(if(expanded)"收起" else "查看与管理",style=MaterialTheme.typography.labelLarge,color=C.Accent)
                 }
             }

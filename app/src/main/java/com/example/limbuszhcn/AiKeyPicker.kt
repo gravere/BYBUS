@@ -1,7 +1,7 @@
 package com.example.limbuszhcn
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
@@ -54,7 +54,7 @@ internal fun AiKeyPicker(keys: List<AiKeyChoice>, active: String?, enabled: Bool
                         color = if (moving) C.AccentSoft else androidx.compose.ui.graphics.Color.Transparent,
                         shadowElevation = if (moving) 4.dp else 0.dp) {
                         Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f).clickable(enabled = enabled && dragging == null) { actions.selectKey(choice.id); onDismiss() }
+                            Column(Modifier.weight(1f).rowPress(enabled = enabled && dragging == null) { actions.selectKey(choice.id); onDismiss() }
                                 .padding(vertical = 10.dp, horizontal = 2.dp)) {
                                 Text(choice.name, color = if (choice.id == active) C.Accent else C.Ink, style = MaterialTheme.typography.bodyMedium)
                                 Text(if (choice.id == active) "当前使用" else choice.endpoint.removePrefix("https://"), color = C.Muted,

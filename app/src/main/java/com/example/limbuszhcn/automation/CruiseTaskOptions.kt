@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridScope
@@ -221,7 +222,7 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
     }
 }
 @Composable internal fun ToggleOption(title:String,value:Boolean,enabled:Boolean,change:(Boolean)->Unit) {
-    Row(Modifier.fillMaxWidth().cruisePress(enabled, panelRow = true,
+    Row(Modifier.fillMaxWidth().rowPress(enabled, panelRow = true,
             role = androidx.compose.ui.semantics.Role.Switch, checked = value) { change(!value) }
             .heightIn(min=42.dp),verticalAlignment=Alignment.CenterVertically,
         horizontalArrangement=Arrangement.spacedBy(12.dp)) {

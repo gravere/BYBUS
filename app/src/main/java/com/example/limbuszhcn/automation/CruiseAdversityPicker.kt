@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -42,7 +43,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                             val checked=choice.id in selected
                             Surface(shape=RoundedCornerShape(18.dp),color=if(checked)C.AccentSoft else C.Panel,
                                 border=BorderStroke(1.dp,if(checked)C.Accent else C.Line)) {
-                                Column(Modifier.cruisePress{set(if(checked)selected-choice.id else selected+choice.id)}.padding(16.dp),
+                                Column(Modifier.rowPress{set(if(checked)selected-choice.id else selected+choice.id)}.padding(16.dp),
                                     verticalArrangement=Arrangement.spacedBy(10.dp)) {
                                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                         Text(choice.name,Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)

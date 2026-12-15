@@ -1,7 +1,7 @@
 package com.example.limbuszhcn
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -46,7 +46,7 @@ internal fun AiPricePicker(model: String, state: AiPricingState?, enabled: Boole
                 items(matches, key = { it.id }) { option ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                         .background(if (choice?.id == option.id) C.AccentSoft else C.Background)
-                        .clickable(enabled = enabled) { selected = option }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        .rowPress(enabled = enabled) { selected = option }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(option.name, style = MaterialTheme.typography.bodyMedium)
                             Text("${option.provider} · ${option.model}", color = C.Muted, style = MaterialTheme.typography.labelSmall)

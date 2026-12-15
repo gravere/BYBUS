@@ -44,6 +44,8 @@ internal object CruiseEgo {
             .put("selectedMode",slot?.optString("mode")?.takeIf{it in setOf("Awakening","StableOverclock","UnstableOverclock","Unknown")})
             .put("confirmDelivered",intent.optBoolean("confirmDelivered")).put("chainSent",intent.optInt("chainSent")).put("linkRetries",intent.optInt("linkRetries"))
             .put("observedSlot",rows(ego?.optJSONArray("chain")).singleOrNull{it.optInt("action")==action}?.optInt("selectedControl"))
+            .put("awakeId",number(candidate,"awakeId")).put("erosionId",number(candidate,"erosionId"))
+            .put("repeatHold",intent.optBoolean("repeatHold"))
             .put("equippedKnown",flag(candidate,"equippedKnown")).put("equipped",flag(candidate,"equipped"))
             .put("equippedSlot",number(candidate,"equippedSlot")).put("equippedSkill",number(candidate,"equippedSkill"))
             .put("equippedMode",candidate?.optString("equippedMode")?.takeIf{it in setOf("Awakening","StableOverclock","UnstableOverclock","Unknown")})
@@ -134,7 +136,7 @@ internal object CruiseEgo {
             }
             if(intent.optInt("rejectedInputs")>=6)return examinedPause("inputsRejected","E.G.O 操作持续受阻，已暂停")
             val slot=slots.singleOrNull{it.optInt("action")==intent.optInt("action")}
-            val selected=slot?.optInt("selected")==rule.ego&&slot.optString("mode")==intent.optString("mode",rule.mode.name)
+            val selected=LimbusEgoInput.selectedAsRequested(intent,slot,rule.json())
             if(selected&&!ego.optBoolean("open")&&battle.optBoolean("selectedAll")&&battle.optBoolean("endEnabled")) {
                 deferred.remove(i.toString());done.put(i.toString(),"selected");s.remove("egoIntent")
                 return wait("E.G.O 已确认")
@@ -242,8 +244,18 @@ internal object CruiseEgo {
                     intent.put("phase","restoring").put("sentAt",now).put("restoreSent",false)
                     s.put("egoSkipReason","E.G.O 预览条件已变化，恢复普通技能")
                 }
+                // On a newly opened card the first hold can land as a tap. Only retry once,
+                // after a fresh frame positively shows the ordinary preview for the same action.
+                if(phase=="selecting" && age>=1350 && !intent.optBoolean("repeatHold") &&
+                    actual in setOf("StableOverclock","UnstableOverclock") && live==actual && control!=null &&
+                    ready!=null && LimbusEgoInput.ordinaryPreview(ready) && ready.optInt("holdMs") in 200..1100 &&
+                    slot?.optInt("selected")==0 && slot.optInt("identity")==rule.identity) {
+                    intent.put("repeatHold",true)
+                    s.put("label","已显示觉醒，重新长按切换超频")
+                    return act(control,"battle_ego_select",ready.optInt("holdMs"))
+                }
                 if(LimbusEgoInput.previewMatches(ready,actual)&&live==actual&&control!=null) {
-                    intent.put("phase","confirming");s.put("label","确认指定 E.G.O")
+                    intent.put("phase","confirming").put("confirmedPreview",actual);s.put("label","确认指定 E.G.O")
                     return act(control,"battle_ego_confirm")
                 }
             }

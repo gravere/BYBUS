@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.mods
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import android.content.Intent
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -9,7 +10,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.pager.*
@@ -80,10 +80,10 @@ internal fun changeExtension(context:android.content.Context, gate:ExtensionGate
     val context = LocalContext.current
     DetailActionSection("扩展") {
         ExtensionGate.entries.forEach { gate ->
-            Row(Modifier.fillMaxWidth().heightIn(min=64.dp),verticalAlignment=Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).clickable {
-                    context.startActivity(Intent(context,ModsActivity::class.java).putExtra("music",gate==ExtensionGate.MUSIC))
-                }.padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically,
+            Row(Modifier.fillMaxWidth().rowPress {
+                context.startActivity(Intent(context,ModsActivity::class.java).putExtra("music",gate==ExtensionGate.MUSIC))
+            }.heightIn(min=64.dp),verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically,
                     horizontalArrangement=Arrangement.spacedBy(14.dp)) {
                     IconTile(if(gate==ExtensionGate.MODS)Glyph.Apps else Glyph.Music)
                     Text(gate.label,style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))

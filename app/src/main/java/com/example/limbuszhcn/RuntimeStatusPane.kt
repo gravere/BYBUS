@@ -1,6 +1,6 @@
 package com.example.limbuszhcn
 
-import androidx.compose.foundation.clickable
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,7 +20,7 @@ internal fun RuntimeStatusPane(state: LauncherUiState, onGameUpdates: () -> Unit
         }
         DetailSection("游戏与汉化", contentPadding = PaddingValues(0.dp)) {
             Row(Modifier.fillMaxWidth()
-                .clickable(role = Role.Button, onClickLabel = "游戏更新与安装", onClick = onGameUpdates)
+                .rowPress(role = Role.Button, onClickLabel = "游戏更新与安装", onClick = onGameUpdates)
                 .semantics { contentDescription = "游戏更新与安装" }
                 .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -43,7 +43,7 @@ internal fun RuntimeStatusPane(state: LauncherUiState, onGameUpdates: () -> Unit
                 state.nativeCompatibilityIssue?.let { Text(it, color = C.Error, style = MaterialTheme.typography.bodySmall) }
             }
             DetailActionDivider()
-            Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "汉化源与更新", onClick = onTranslation)
+            Row(Modifier.fillMaxWidth().rowPress(role = Role.Button, onClickLabel = "汉化源与更新", onClick = onTranslation)
                 .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 DetailRow("本地汉化", if (state.sources.selected.isOfficial) state.translation?.version ?: "未准备"

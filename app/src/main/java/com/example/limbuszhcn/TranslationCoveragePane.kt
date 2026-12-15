@@ -1,6 +1,6 @@
 package com.example.limbuszhcn
 
-import androidx.compose.foundation.clickable
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,7 +23,7 @@ internal fun CoverageSummary(state: LauncherUiState, onOpen: () -> Unit, onCheck
     val resultLabel = if (coverage.stale || coverage.error != null || coverage.loading) "上次结果" else "查看结果"
     DetailCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val openResult = if (report == null) Modifier else Modifier.clickable(
+            val openResult = if (report == null) Modifier else Modifier.rowPress(
                 role = Role.Button, onClickLabel = resultLabel, onClick = onOpen)
             Column(Modifier.weight(1f).then(openResult).heightIn(min = 48.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {

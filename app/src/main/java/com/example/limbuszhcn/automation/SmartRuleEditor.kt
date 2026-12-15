@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -107,7 +108,7 @@ internal fun MissingSkillOptions(r: SmartRule, change: (SmartRule) -> Unit) {
 @Composable
 internal fun RuleActor(r: SmartRule, actors: List<Int>, book: SmartSkillBook.Book, change: (SmartRule) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().cruisePress(panelRow = true) { open = true }.heightIn(min = 50.dp),
+    Row(Modifier.fillMaxWidth().rowPress(panelRow = true) { open = true }.heightIn(min = 50.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         if (r.identity != 0) TeamPortrait(r.identity, Modifier.size(44.dp)) else CruiseGlyph(CruiseIcon.Crew)
         Column(Modifier.weight(1f)) {

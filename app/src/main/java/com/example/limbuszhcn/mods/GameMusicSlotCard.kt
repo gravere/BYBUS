@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.mods
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.provider.OpenableColumns
@@ -9,7 +10,6 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -219,7 +219,7 @@ internal enum class GameMusicSlot(val label: String, val description: String, va
                     val playing=room.playing==t.file
                     val shade by animateColorAsState(if(selected)C.AccentSoft else Color.Transparent,label="当前曲目")
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(shade)
-                        .clickable(enabled=!busy&&!editMode){update{store.choose(t)}}.padding(start=10.dp,end=4.dp),
+                        .rowPress(enabled=!busy&&!editMode){update{store.choose(t)}}.padding(start=10.dp,end=4.dp),
                         verticalAlignment=Alignment.CenterVertically){
                         if(selected)LauncherGlyph(Glyph.Check,C.OnAccentSoft,Modifier.size(20.dp),"已选用")
                         else Text("${i+1}".padStart(2,'0'),Modifier.width(20.dp),color=C.Muted,style=MaterialTheme.typography.labelMedium)

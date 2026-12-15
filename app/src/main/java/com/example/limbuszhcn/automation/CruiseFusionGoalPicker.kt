@@ -1,5 +1,8 @@
 @file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.example.limbuszhcn.automation
+
+import com.example.limbuszhcn.ui.theme.rowPress
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.basicMarquee
@@ -97,7 +100,7 @@ import kotlinx.coroutines.withContext
                     items(visible,key={it.id}){gift->
                         val selected=!browsing&&goals.any{it.gift==gift.id}
                         Surface(shape=RoundedCornerShape(18.dp),color=if(selected)C.AccentSoft else C.Panel,border=BorderStroke(1.dp,if(selected)C.Accent else C.Line)) {
-                            val card=if(browsing)Modifier else Modifier.cruisePress(enabled=selected||goals.size<20){
+                            val card=if(browsing)Modifier else Modifier.rowPress(enabled=selected||goals.size<20){
                                 goals=if(selected)goals.filterNot{it.gift==gift.id}else goals+CruiseFusionGoal(gift.id,gift.tier,gift.keyword)
                             }
                             Column(card.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {

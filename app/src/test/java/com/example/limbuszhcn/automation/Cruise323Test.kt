@@ -55,4 +55,27 @@ class Cruise323Test {
         over.put("confirmedSolo",true).put("unstableAvailable",true)
         assertEquals("UnstableOverclock",resolve())
     }
+    @Test fun committedOverclockNeedsMatchingLiveSkillsAndPreviewWhenGameReturnsGenericType() {
+        val rule = MirrorGuide.Rabbit.battle().egoRules.single().json()
+        val intent = JSONObject().put("phase","confirming").put("mode","StableOverclock").put("action",1)
+            .put("confirmDelivered",true).put("confirmedPreview","StableOverclock")
+        val card=JSONObject().put("id",20211).put("equippedKnown",true).put("equipped",true)
+            .put("equippedSlot",1555490).put("equippedSkill",2021121).put("equippedMode","Unknown")
+            .put("awakeId",2021111).put("erosionId",2021121)
+        val slot=JSONObject().put("action",1).put("identity",10212).put("selected",20211)
+            .put("selectedSkill",2021121).put("mode","Unknown").put("candidates",org.json.JSONArray().put(card))
+        fun matched()=LimbusEgoInput.selectedAsRequested(intent,slot,rule)
+        assertTrue(matched())
+        intent.put("confirmDelivered",false);assertFalse(matched())
+        intent.put("confirmDelivered",true).put("confirmedPreview","Awakening");assertFalse(matched())
+        intent.put("confirmedPreview","StableOverclock")
+        card.put("erosionId",2021111);assertFalse(matched())
+        card.put("erosionId",2021121)
+        slot.put("selectedSkill",2021111);assertFalse(matched())
+        slot.put("selectedSkill",2021121).put("mode","Awakening");assertFalse(matched())
+        val preview=JSONObject().put("equipReady",true).put("mode","Unknown")
+        assertFalse(LimbusEgoInput.ordinaryPreview(preview))
+        assertTrue(LimbusEgoInput.ordinaryPreview(preview.put("previewOverclock",false)))
+        assertFalse(LimbusEgoInput.ordinaryPreview(preview.put("previewOverclock",true)))
+    }
 }

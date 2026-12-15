@@ -1,5 +1,6 @@
 package com.example.limbuszhcn
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -7,7 +8,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -204,7 +204,7 @@ private fun DesktopImageGrid(images: List<DesktopImage>, selected: String?, mana
                         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                                 .border(if (active) 2.dp else 1.dp, if (active) C.Accent else C.Line, RoundedCornerShape(16.dp))
-                                .semantics { this.selected = active }.clickable(enabled = enabled, role = Role.RadioButton) { onSelect(item) },
+                                .semantics { this.selected = active }.rowPress(enabled = enabled, role = Role.RadioButton) { onSelect(item) },
                                 color = if (active) C.AccentSoft else C.Background) {
                                 Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -248,7 +248,7 @@ private fun DesktopIconGrid(styles: List<DesktopIconStyle>, selected: DesktopIco
                         Surface(Modifier.weight(1f).clip(RoundedCornerShape(20.dp))
                             .border(if (active) 2.dp else 1.dp, if (active) C.Accent else C.Line, RoundedCornerShape(20.dp))
                             .semantics { this.selected = active }
-                            .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(style) }, color = color) {
+                            .rowPress(enabled = enabled, role = Role.RadioButton) { onSelect(style) }, color = color) {
                             Column(Modifier.padding(horizontal = 10.dp, vertical = 14.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)) {

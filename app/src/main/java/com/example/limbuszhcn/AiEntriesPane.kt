@@ -1,7 +1,7 @@
 package com.example.limbuszhcn
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -109,8 +109,8 @@ internal fun AiEntriesPane(state: LauncherUiState, actions: TranslationActions, 
             if (!reading && visible?.total == 0) Text("此范围暂无条目", style = MaterialTheme.typography.bodyMedium, color = C.Muted)
             visible?.rows?.forEach { row ->
                 HorizontalDivider(color = C.Line)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).clickable { expanded = if (expanded == row.id) null else row.id }.padding(vertical = 6.dp)) {
+                Row(Modifier.fillMaxWidth().rowPress { expanded = if (expanded == row.id) null else row.id }, verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
                         Text("#${row.number} · ${row.category}", color = C.Accent, style = MaterialTheme.typography.labelSmall)
                         Text(row.translation ?: row.original, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }

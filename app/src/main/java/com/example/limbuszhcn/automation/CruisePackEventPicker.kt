@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -190,7 +191,7 @@ private data class PackEventCatalogData(
                                         val applied = group.stages.count { it.event.id in configured }
                                         Surface(shape = RoundedCornerShape(18.dp), color = C.Panel, border = BorderStroke(1.dp, C.Line)) {
                                             Row(Modifier.fillMaxWidth().testTag("pack-event-event-${group.root.id}")
-                                                .cruisePress(role = Role.Button) { event = group.root.id }
+                                                .rowPress(role = Role.Button) { event = group.root.id }
                                                 .padding(horizontal = 16.dp, vertical = 13.dp),
                                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {

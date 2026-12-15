@@ -1,6 +1,6 @@
 package com.example.limbuszhcn
 
-import androidx.compose.foundation.clickable
+import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -61,8 +61,8 @@ internal fun AiBaseUpdatePane(state: LauncherUiState, actions: TranslationAction
                 readError?.let{Text(it,color=C.Error)}
                 result?.takeIf { loaded == (kind to page) }?.rows?.forEach { row ->
                     HorizontalDivider(color=C.Line)
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        Column(Modifier.weight(1f).clickable{expanded=if(expanded==row.id)null else row.id}.padding(vertical=8.dp)){
+                    Row(Modifier.fillMaxWidth().rowPress{expanded=if(expanded==row.id)null else row.id},verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f).padding(vertical=8.dp)){
                             Text(if(row.current==row.updated) "文字相同，采用原包译文" else row.kind.label,color=C.Accent,style=MaterialTheme.typography.labelSmall)
                             Text(row.updated,style=MaterialTheme.typography.bodyMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
                         }
