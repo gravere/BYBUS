@@ -123,5 +123,6 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
     }
     out<<']';
     if(tactics)out<<",\"tactics\":true,\"focused\":"<<(abnormal?"true":"false");
+    if(tactics&&abnormal&&!full)add_bool(out,controller,"_isDrawing","guardDrawing");
     return out.str();
 }

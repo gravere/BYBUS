@@ -125,7 +125,17 @@ void tactics_stage(std::ostringstream &out,void *stage,bool full,int32_t flags) 
     bool include=true;void *args[]={&include};
     auto list=tactics_units("GetAliveEnemyExceptAbnormalityPart","System.Boolean",args);
     Root hold(list);
-    if(hold.valid()&&get_int(list,"get_Count",n)&&n>0&&n<=64)out<<",\"enemyCount\":"<<n;
+    if(!hold.valid()||!get_int(list,"get_Count",n)||n<1||n>64)return;
+    out<<",\"enemyCount\":"<<n;
+    // The fairy, its roots and the main body have different HP bars. The
+    // already captured non-part list is the only progress measure used here.
+    if(n==1&&(flags&8)) {
+        void *body=formation_item(list,0,"BattleUnitModel");
+        add_get_int(out,body,"GetUnitID","enemyCoreType");
+        add_get_int(out,body,"get_InstanceID","enemyCore");
+        add_get_int(out,body,"get_Hp","enemyCoreHp");
+        add_get_int(out,body,"get_MaxHp","enemyCoreMax");
+    }
 }
 
 void tactics_coins(std::ostringstream &out,void *skill) {

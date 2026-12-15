@@ -42,7 +42,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             else {
                 guide.warning(members)?.let{Text(it,color=MaterialTheme.colorScheme.error)}
                 Text(if(guide==MirrorGuide.Rabbit)"镜牢只派兔浮，其他人格留在后备。" else
-                    "优先非反击初始人格。拿到快感才全队守备。",color=C.Ink,style=MaterialTheme.typography.bodyMedium)
+                    "快感到手后全队守备。遇精灵提灯或单体久攻不下时改用胜率。",color=C.Ink,style=MaterialTheme.typography.bodyMedium)
                 RuleDisclosure(CruiseIcon.Maze,"调整本轮选招","仅覆盖本轮镜牢，其他任务沿用队伍领航",expanded){expanded=!expanded}
                 if(expanded) {
                     val local=plan.strategy.guideBattle?:guide.battle()
@@ -79,7 +79,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                     note("优先强化弹带","保留核心饰品。用多余材料尝试合成明镜止水、蚕食残片、美感与骄慢残片。")
                 }else{
                     note("破裂开局 · 零观测","建议编队免费星芒达到 90。选起始之星、倾落的流星雨和全面的可能性，优先荆棘套索。")
-                    note("拿到快感再守备","合成前按游戏胜率选招。第二层优先地狱鸡。商店凑齐两件三级、一件二级，预留 480 经费强化套索和快感。")
+                    note("拿到快感再守备","合成前按游戏胜率选招。第二层优先地狱鸡。商店凑齐两件三级、一件二级，预留 480 经费强化套索和快感。集中战遇精灵提灯直接进攻，其他单体敌人三回合掉血不足 3% 时改用两回合胜率。")
                     note("普通三层 · 提前结束","打完第三层，在第四层入口停下。要像教程一样提前结算，请关闭「保留奖励，不结算」。")
                 }
                 variant.warning(members)?.let{ Text(it,color=MaterialTheme.colorScheme.error) }

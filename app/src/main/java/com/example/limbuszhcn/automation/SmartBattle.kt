@@ -22,6 +22,7 @@ internal object SmartBattle {
     }
     fun finished(s:JSONObject) {
         clear(s)
+        s.remove(ThrillTempo.KEY)
         if(s.has("smartGenerated")) {
             s.put("battleOptions",explicit(s).json())
             s.remove("smartGenerated")
@@ -318,10 +319,12 @@ internal object SmartBattle {
         }
         val slots=rows(b,"defenseSlots")
         if(!b.optBoolean("selectedAll")||!complete(b)||slots.none{it.optBoolean("playable")||it.optBoolean("selectedDefense")})return false
+        if(ThrillTempo.attack(s,b))return true
         return guardSlots(schedule,slots).all{it.optBoolean("selectedDefense")}
     }
     fun startLabel(s:JSONObject,f:CruiseFrame):String {
         val b=f.raw.optJSONObject("battle")?:return "正在开始回合"
+        if(ThrillTempo.attack(s,b))return "快感 · 改用胜率进攻"
         schedule(s)?.takeIf{it.guardThisTurn(b)==true}?.let{return it.guardLabel()+" · 已确认"}
         val hand=s.optJSONObject(KEY)?.takeIf{enabled(s)&&it.optString("scope")==scope(f,b)&&it.optBoolean("logged")}
             ?:return "正在开始回合"
@@ -363,11 +366,16 @@ internal object SmartBattle {
             if(schedule!=null&&partial)return pass
             s.remove("smartReading")
             val options=CruiseBattleOptions.parse(opts)
+            if(schedule!=null&&!partial&&pending==null&&!reconnect) {
+                ThrillTempo.read(s,f,b,options)
+                if(ThrillTempo.attack(s,b))return pass
+            }
             if(schedule==null&&prepareEgos(s,b,options))return wait("核对可用 E.G.O")
             hand=queue(s,f,b,options.turnPolicy()).put("partial",partial)
             if(pending!=null) {
                 // On resume, resolve the one open reticle before touching another portrait.
                 val sequence=rows(hand,"moves").sortedBy{it.optInt("action")!=pending.optInt("action")}
+                sequence.firstOrNull{it.optInt("action")==pending.optInt("action")}?.put("guardControl",pending.optInt("defense"))
                 hand.put("moves",JSONArray(sequence)).put("stage","card").put("since",now)
                     .put("generation",f.generation)
                 return wait("恢复当前守备目标")
@@ -521,6 +529,7 @@ internal object SmartBattle {
             }
             fun send(kind:String,id:Int,role:String):CruiseDefense.Decision? {
                 val control=f.controls.singleOrNull{it.id==id&&it.role==role}?:return null
+                if(focused&&guard&&kind=="card"&&!m.has("guardControl"))m.put("guardControl",id)
                 hand.put("stage",kind).put("since",now).put("generation",f.generation)
                 val quick=kind=="card"&&b.has("focused")&&!b.optBoolean("focused")&&b.optBoolean("selectedAll")&&
                     row.optInt("picked")!=0&&!m.optBoolean("corrected")
@@ -543,6 +552,23 @@ internal object SmartBattle {
                         (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:-1)<hand.optLong("since")
                     if(own&&m.optInt("retargets")<2) {
                         if(elapsed<450 || moving&&elapsed<1300)return wait("等待目标位置稳定")
+                        // The game can return to the idle bar with the guard equipped
+                        // but no active picker. Enemy taps alone cannot recreate it.
+                        if(m.optInt("retargets")==1 && !m.optBoolean("rearmed") &&
+                            b.opt("guardDrawing")==false && !moving && !f.raw.optBoolean("touchActive") &&
+                            row.optInt("defense")!=0 && row.optInt("defense")==m.optInt("guardControl") &&
+                            f.generation>hand.optLong("generation")+1) {
+                            val card=FocusedGuard.control(f,row)
+                            if(card!=null) {
+                                m.put("rearmed",true)
+                                val action=send("card",card.id,card.role)!!
+                                s.getJSONObject("smartInput").put("rearm",true)
+                                s.put("label","重新选中当前守备牌")
+                                runCatching{com.example.limbuszhcn.PersistentDiagnosticLog.info("BybusCruise",
+                                    "GuardQueue rearm turn="+b.optInt("round")+" index="+hand.optInt("at"))}
+                                return action
+                            }
+                        }
                         m.put("retargets",m.optInt("retargets")+1)
                         return send("target",enemyControl.id,enemyControl.role)!!
                     }

@@ -72,8 +72,8 @@ internal object CruiseDiagnostics {
         if(frame?.has("receivedElapsed")==true)capture.put("ageMs",now-frame.optLong("receivedElapsed"))
         capture.put("usable",CruiseFrame.current(frame,now))
         frame?.optJSONObject("battle")?.let { battle ->
-            val summary=select(battle,"slotCount controllerId controllerCount liveControllers barRead round outro guardFloorIndex listedSlots unusableSlots inactiveSlots staggeredSlots",
-                "supported active selectedAll endEnabled turnKnown tactics defenseComplete outroPlaying outroTouch")
+            val summary=select(battle,"slotCount controllerId controllerCount liveControllers barRead round outro guardFloorIndex enemyCoreHp enemyCoreMax listedSlots unusableSlots inactiveSlots staggeredSlots",
+                "supported active selectedAll endEnabled turnKnown tactics defenseComplete guardDrawing focused outroPlaying outroTouch")
             if(battle.optBoolean("tactics")) {
                 val slots=SmartPlanner.rows(battle.optJSONArray("defenseSlots"))
                 summary.put("readSlots",slots.size)
@@ -90,6 +90,9 @@ internal object CruiseDiagnostics {
         task?.optJSONObject("smartHand")?.let { hand ->
             out.put("helm", select(hand,"at preparing verified skipped confirmed linkAt linkRetries","logged partial repaired boardReady usedAlternate")
                 .put("planned",hand.optJSONArray("moves")?.length()?:0))
+        }
+        task?.optJSONObject(ThrillTempo.KEY)?.let {
+            out.put("thrill",select(it,"round since through","lure"))
         }
         task?.optJSONObject("themeSelection")?.let {
             out.put("themeGesture",select(it,"pid control generation theme at receiptAt attempts"))
@@ -144,6 +147,8 @@ internal object CruiseDiagnostics {
         out.put("entryCheck",select(task?.optJSONObject("expectedBattleEntry"),
             "at retryAt retries freeStage generation seenGeneration seenAt","delivered recheck",""))
         task?.optJSONObject("smartHand")?.let { hand ->
+            val current=hand.optJSONArray("moves")?.optJSONObject(hand.optInt("at",-1))
+            out.put("aimCheck",select(current,"retargets","rearmed guard"))
             out.put("handCheck",select(hand,"at preparing generation linkAt linkRetries waitingSince",
                 "retry retryLink repaired prepared").put("step",when(hand.optString("stage")) {
                     "open" -> 1

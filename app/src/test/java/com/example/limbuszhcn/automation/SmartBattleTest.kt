@@ -378,6 +378,101 @@ class SmartBattleTest {
         assertNull(SmartBattle.pendingGuard(b,auto.copy(guardTurns=-1,guardIdentity=10315)))
     }
 
+    @Test fun idleFocusedPickerRearmsOnlyItsUnlinkedGuardOnce() {
+        val r=row(10415).put("targetAction",52)
+        val locked=row(10101,2).put("playable",false).put("picked",0)
+        val finished=row(10315,3).put("equipped",true).put("selectedDefense",true).put("picked",203)
+        val b=board(r,locked,finished).put("focused",true).put("defenseTargets",JSONArray()
+            .put(JSONObject().put("action",52).put("control",402)))
+        val s=state(auto.copy(guardTurns=-1,rules=emptyList()))
+        fun step(gen:Long,ms:Long)=SmartBattle.next(s,frame(b,gen),ms).action?.control?.id
+        assertEquals(101,step(5,1000))
+        r.put("equipped",true).put("picked",0).put("targetAction",0)
+        b.put("selectedAll",false).put("guardDrawing",false)
+        assertEquals(201,step(6,1150))
+        assertEquals(402,step(7,1450))
+        assertEquals(402,step(8,2000))
+        assertNull(step(9,2200))
+        assertEquals(201,step(10,2500))
+        assertTrue(s.getJSONObject("smartInput").getBoolean("rearm"))
+        assertFalse(SmartBattle.canSubmit(s,b))
+        assertEquals(402,step(11,2850))
+        assertEquals(402,step(12,3390))
+        assertNull(step(15,4090))
+        r.put("selectedDefense",true).put("picked",201).put("targetAction",52)
+        b.put("selectedAll",true)
+        assertNull(step(16,4200))
+        assertTrue(SmartBattle.canSubmit(s,b))
+        assertTrue(finished.getBoolean("selectedDefense"))
+    }
+
+    @Test fun activePickerChangedCardAndManualTouchCannotRearm() {
+        for (condition in listOf("drawing","changed","user","unknown")) {
+            val r=row(10415).put("targetAction",52)
+            val b=board(r).put("focused",true).put("defenseTargets",JSONArray()
+                .put(JSONObject().put("action",52).put("control",402)))
+            val s=state(auto.copy(guardTurns=-1,rules=emptyList()))
+            SmartBattle.next(s,frame(b),1000)
+            r.put("equipped",true).put("picked",0).put("targetAction",0)
+            b.put("selectedAll",false)
+            SmartBattle.next(s,frame(b,6),1200)
+            SmartBattle.next(s,frame(b,7),1550)
+            SmartBattle.next(s,frame(b,8),2100)
+            if(condition!="unknown")b.put("guardDrawing",condition=="drawing")
+            if(condition=="changed")r.put("defense",202)
+            val f=frame(b,11)
+            if(condition=="user")f.raw.put("lastUserInput",JSONObject().put("at",2400))
+            assertNotEquals(201,SmartBattle.next(s,f,2850).action?.control?.id)
+            assertFalse(s.optJSONObject("smartInput")?.optBoolean("rearm")==true)
+        }
+    }
+
+    private fun focusedThrill()=board(row(10101)).put("endEnabled",true).put("focused",true).put("stageType","MIRROR_DUNGEON")
+        .put("guardGifts",JSONArray().put(9060)).put("waveIndex",0).put("enemyCount",1)
+        .put("enemyCore",785).put("enemyCoreMax",1200).put("enemyCoreHp",1200)
+    @Test fun onlyUneditedThrillCanUseAttacksAgainstHealingLure() {
+        for (variant in listOf("guide","custom","team","floor","ordinary","missing","broken")) {
+            val b=focusedThrill().put("enemyCoreType",1357)
+            val policy=MirrorGuide.Thrill.battle().smart
+            val s=state(if(variant=="custom")policy.copy(guardIdentity=10101) else policy)
+            if(variant!="team")s.put("mirrorGuide","Thrill")
+            if(variant=="floor")s.put("helmBase",policy.json())
+            if(variant=="ordinary")b.put("focused",false)
+            if(variant=="missing")b.remove("guardGifts")
+            if(variant=="broken")b.put("selectedAll",false)
+            val a=SmartBattle.next(s,frame(b),1500)
+            assertEquals(variant,variant=="guide",SmartBattle.canSubmit(s,b))
+            if(variant=="guide") {
+                assertNull(a.action)
+                assertEquals(500,CruiseBattle.next(s,frame(b,6),1600)?.control?.id)
+                assertTrue(s.getString("label").contains("进攻"))
+                SmartBattle.finished(s)
+                assertFalse(s.has(ThrillTempo.KEY))
+            }
+        }
+    }
+
+    @Test fun progressUsesCoreHealthAndActualTurnsNotPollsOrNewWaves() {
+        val b=focusedThrill()
+        val opts=MirrorGuide.Thrill.battle()
+        val s=state(opts.smart).put("mirrorGuide","Thrill")
+        fun sample(round:Int,hp:Int):Boolean {
+            b.put("round",round).put("enemyCoreHp",hp)
+            ThrillTempo.read(s,frame(b),b,opts)
+            return SmartBattle.canSubmit(s,b)
+        }
+        repeat(10){assertFalse(sample(1,1200))}
+        assertFalse(sample(2,1180));assertFalse(sample(3,1190))
+        assertTrue(sample(4,1198));assertTrue(sample(5,970));assertFalse(sample(6,810))
+        assertFalse(sample(7,800));assertFalse(sample(8,790));assertFalse(sample(9,700))
+        b.put("waveIndex",1)
+        assertFalse(sample(10,1200))
+        b.put("enemyCore",786)
+        assertFalse(sample(11,1198));assertFalse(sample(12,1197));assertFalse(sample(13,1195))
+        b.put("enemyCount",2)
+        assertFalse(sample(14,1194))
+    }
+
     @Test fun focusedTargetAndStaleReceipt() {
         val b=board(row(10415)).put("focused",true).put("defenseTargets",JSONArray()
             .put(JSONObject().put("action",52).put("control",402).put("hp",42)))

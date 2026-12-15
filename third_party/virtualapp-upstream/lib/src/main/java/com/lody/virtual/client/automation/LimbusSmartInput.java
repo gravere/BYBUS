@@ -59,6 +59,7 @@ public final class LimbusSmartInput {
             battle.optJSONObject("ego")!=null && battle.optJSONObject("ego").optBoolean("open")) return false;
         String stage=input.optString("stage"), role=hit.optString("role");
         if (!stage.equals(desired.optString("stage")) || desired.optBoolean("quick")!=input.optBoolean("quick")) return false;
+        if (desired.optBoolean("rearm")!=input.optBoolean("rearm")) return false;
         if (input.optBoolean("quick") && (!stage.equals("card") || !battle.has("focused") ||
             battle.optBoolean("focused"))) return false;
         if (input.optBoolean("quick") && (battle.optBoolean("selectedAll")
@@ -82,6 +83,20 @@ public final class LimbusSmartInput {
         if (stage.equals("open")) return input.optInt("skill")==0 && role.equals("battle_defense_portrait")
             && id==row.optInt("portrait") && !row.optBoolean("equipped");
         if (!stage.equals("card")) return false;
+        if (input.optBoolean("rearm")) {
+            JSONArray slots=battle.optJSONArray("defenseSlots");
+            if (input.optInt("skill",-1)!=0 || !battle.optBoolean("focused") ||
+                    battle.optBoolean("selectedAll",true) || !Boolean.FALSE.equals(battle.opt("guardDrawing")) ||
+                    row.optInt("picked",-1)!=0 || row.optInt("targetAction",-1)!=0 ||
+                    frame.optBoolean("touchActive") || slots==null || slots.length()!=battle.optInt("slotCount") ||
+                    unique(battle,"defenseTargets","action",input.optInt("target"))==null) return false;
+            for(int i=0;i<slots.length();i++) {
+                JSONObject other=slots.optJSONObject(i);
+                if (other==null || unique(battle,"defenseSlots","action",other.optInt("action"))!=other ||
+                        other!=row && other.optBoolean("playable",true) &&
+                        !other.optBoolean("selectedDefense") && other.optInt("picked")==0) return false;
+            }
+        }
         if (input.optInt("skill")==0) return role.equals("battle_defense_skill") &&
             id==row.optInt("defense") && row.optBoolean("equipped");
         JSONObject card=unique(row,"hand","id",id);
