@@ -41,7 +41,7 @@ internal object CruiseBattleReceipt {
                 s.put("battleStartEvidence",JSONObject().put("input",p.optString("id"))
                     .put("pid",f.pid).put("generation",f.generation)
                     .put("result",if(ended)"battle_ended" else if(nextRound)"next_round" else "battle_animation"))
-                s.put("turns",s.optInt("turns")+1).put("selected",false).put("battlePhase","ready")
+                s.put("turns",s.optInt("turns")+if(p.optBoolean("guardStartRetry"))0 else 1).put("selected",false).put("battlePhase","ready")
                     .put("phaseSince",now).put("label","回合状态已确认")
                 CruiseDefense.transitioned(s)
                 CruiseEgo.transitioned(s);SmartBattle.clear(s)
@@ -56,6 +56,39 @@ internal object CruiseBattleReceipt {
         if(CruiseWaitClock.elapsed(s,p.optLong("checkedAt"),now)>recoveredFrameWindow)pause()
         else s.put("label","正在核对回合状态")
         return null
+    }
+
+    /** A delivered Start can be swallowed by the final card transition. Re-plan
+     * once only if the game is still showing precisely that full guard chain. */
+    fun linkedStart(s:JSONObject,f:CruiseFrame,now:Long,changed:Boolean):CruiseBattle.Action? {
+        val check=s.optJSONObject(CruiseBattleWait.KEY)?:return null
+        val p=check.optJSONObject("linkedStart")?:return null
+        fun discard():CruiseBattle.Action? {check.remove("linkedStart");return null}
+        val b=f.raw.optJSONObject("battle")?:return discard()
+        if(changed||!sameContext(p,f)||f.raw.optBoolean("truncated")||!b.optBoolean("turnKnown")||
+            p.optInt("battleController")==0||p.optInt("battleController")!=b.optInt("controllerId")||
+            p.optInt("battleRound",-1)!=b.optInt("round")||s.has("egoIntent")||
+            b.optJSONObject("ego")?.optBoolean("open")==true||
+            f.controls.any{it.path.contains("Popup(Clone)")||it.role=="battle_description"}||
+            OrdinaryGuard.startKey(s,b)!=p.optString("guardChain"))return discard()
+        val start=CruiseNavigation.battleControl(f,s.optString("policy","winrate"),true)
+            ?.takeIf{it.id==p.optInt("control")&&it.path==p.optString("path")}?:return discard()
+        val key=listOf(f.pid,p.optInt("battleController"),p.optInt("battleRound")).joinToString(":")
+        if(s.optString("battleStartReplannedRound")==key)return discard()
+        val sample=f.raw.optLong("capturedElapsed",f.elapsed)
+        if(f.generation<=check.optLong("generation")||sample<=check.optLong("after")||
+            now-sample !in 0..1500||now-check.optLong("after")>8000)return null
+        val draws=f.raw.optLong("displayFrames")
+        if(f.raw.optBoolean("privateDisplay")&&(draws<=p.optLong("draws")||
+            f.raw.optLong("displayLastFrameElapsed")<=p.optLong("last",check.optLong("after"))))return null
+        if(sample<=p.optLong("last"))return null
+        if(sample-p.optLong("last")>1600||!p.has("first"))p.put("first",sample).put("samples",0)
+        p.put("last",sample).put("draws",draws).put("samples",p.optInt("samples")+1)
+        if(p.optInt("samples")<3||sample-p.optLong("first")<900||sample-check.optLong("after")<1500)return null
+        check.remove("linkedStart")
+        s.put("battleStartReplannedRound",key).put("label","已核对守备，再次开始回合")
+        runCatching{com.example.limbuszhcn.PersistentDiagnosticLog.info("BybusCruise","GuardQueue start-recheck")}
+        return CruiseBattle.Action(start,"start")
     }
 
     // Do not replay the interrupted touch. Only replan on two fresh renders

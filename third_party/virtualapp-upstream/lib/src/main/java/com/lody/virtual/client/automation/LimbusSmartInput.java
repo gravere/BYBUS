@@ -4,7 +4,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Recheck the live hand before DOWN. Pooled slots reuse the same view and path. */
-final class LimbusSmartInput {
+public final class LimbusSmartInput {
     private LimbusSmartInput() {}
 
     private static JSONObject unique(JSONObject parent, String list, String key, int id) {
@@ -19,6 +19,25 @@ final class LimbusSmartInput {
             }
         }
         return match;
+    }
+
+    /** A fresh proof of the exact, fully linked ordinary guard chain. */
+    public static String guardChain(JSONObject battle) {
+        if (battle == null || battle.optBoolean("focused", true) ||
+                !battle.optBoolean("defenseComplete") || !battle.optBoolean("tactics") ||
+                !battle.optBoolean("selectedAll") || !battle.optBoolean("endEnabled")) return null;
+        JSONArray slots = battle.optJSONArray("defenseSlots");
+        if (slots == null || slots.length() < 2 || slots.length() != battle.optInt("slotCount")) return null;
+        StringBuilder key = new StringBuilder();
+        for (int i=0; i<slots.length(); i++) {
+            JSONObject row = slots.optJSONObject(i);
+            if (row == null || !row.optBoolean("selectedDefense") || row.optInt("identity") <= 0 ||
+                    !row.has("picked") || unique(battle, "defenseSlots", "action", row.optInt("action")) != row)
+                return null;
+            key.append(row.optInt("action")).append('/').append(row.optInt("identity")).append('/')
+               .append(row.optInt("picked")).append(';');
+        }
+        return key.toString();
     }
 
     static boolean matches(JSONObject task, JSONObject frame, JSONObject request, JSONObject hit) {

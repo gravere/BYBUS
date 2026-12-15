@@ -19,6 +19,12 @@ internal object CruiseBattleWait {
             .put("controller", pending.optInt("battleController"))
             .put("round", pending.optInt("battleRound", -1))
             .put("start", pending.optString("purpose") == "start"))
+        if(pending.optString("purpose")=="start"&&pending.has("guardChain")&&!pending.optBoolean("guardStartRetry")){
+            val guard=JSONObject()
+            for(k in listOf("pid","createdAt","battleController","battleRound","displayEpoch","control","path","guardChain"))
+                guard.put(k,pending.opt(k))
+            state.getJSONObject(KEY).put("linkedStart",guard)
+        }
     }
 
     fun nextRound(state: JSONObject, frame: CruiseFrame, afterStart: Boolean = true): Boolean {

@@ -16,6 +16,12 @@ internal object OrdinaryGuard {
             slots.any{it.optBoolean("playable")&&!it.optBoolean("selectedDefense")}
     }
 
+    fun startKey(s:JSONObject,b:JSONObject):String? {
+        val schedule=SmartBattle.schedule(s)?:return null
+        if(schedule.guardIdentity!=0||schedule.guardThisTurn(b)!=true||!SmartBattle.canSubmit(s,b))return null
+        return com.lody.virtual.client.automation.LimbusSmartInput.guardChain(b)
+    }
+
     fun rejected(hand:JSONObject,input:JSONObject?,transient:Boolean):Boolean {
         val cursor=hand.optJSONObject("ordinaryCursor")?:return false
         if(input==null||!listOf("action","identity","control").all{cursor.optInt(it)==input.optInt(it)})return false
@@ -61,6 +67,9 @@ internal object OrdinaryGuard {
         }
         if(row==null){
             if(!b.optBoolean("selectedAll"))return wait("核对最后一条连线")
+            // selectedAll can be set while the last card is still sliding in.
+            // A Start touch during that animation is delivered but ignored.
+            if(last!=null&&now-hand.optLong("since")<390)return wait("等待开始按钮就绪")
             hand.remove("ordinaryCursor");hand.remove("guardWait");s.remove("smartInput")
             hand.put("at",hand.getJSONArray("moves").length())
             return null

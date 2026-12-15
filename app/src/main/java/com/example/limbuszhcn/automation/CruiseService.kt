@@ -453,6 +453,10 @@ class CruiseService : Service() {
             request.has("battleRound") && request.optInt("battleController")!=0) {
             require(purpose == "start" && request.has("battleRound") && request.optInt("battleController") != 0)
             request.put("battleStartReplan", true)
+            val linked=OrdinaryGuard.startKey(state,frame.raw.getJSONObject("battle"))
+            if(linked!=null)request.put("guardChain",linked)
+            if(state.optString("battlePhase")=="await_transition"&&linked!=null)
+                request.put("guardStartRetry",true)
         }
         if(holdMs>0){require(holdMs in 200..1100&&dragX==0.0&&dragY==0.0&&purpose in setOf("battle_ego_open","battle_ego_select","battle_ego_speed"));request.put("holdMs",holdMs)}
         if(dragY!=0.0) {

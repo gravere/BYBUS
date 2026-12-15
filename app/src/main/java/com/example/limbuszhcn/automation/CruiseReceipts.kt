@@ -96,7 +96,7 @@ internal object CruiseReceipts {
             "plan_start_buffs_confirm" -> CruiseRewardStarlight.openingDelivered(state,pending)
             "select" -> state.put("selected", true).put("battlePhase", "selecting")
                 .put("phaseSince", pending.optLong("createdAt"))
-            "start" -> state.put("selected", false).put("turns", state.optInt("turns") + 1)
+            "start" -> state.put("selected", false).put("turns", state.optInt("turns") + if(pending.optBoolean("guardStartRetry"))0 else 1)
                 .put("battlePhase", "await_transition").put("phaseSince", pending.optLong("createdAt"))
         }
         if (!receipt.optBoolean("delivered") && receipt.has("attempted") && !receipt.optBoolean("attempted") &&

@@ -737,6 +737,8 @@ class SmartBattleTest {
         assertEquals(207,step(2600))
         slots[6].put("selectedDefense",true)
         battle.put("selectedAll",true)
+        assertNull(step(2750))
+        assertFalse(s.has("smartEvidence"))
         assertNull(step(3000))
         assertTrue(SmartBattle.canSubmit(s,battle))
     }
@@ -758,6 +760,50 @@ class SmartBattleTest {
         assertNull(step(3,2000))
         assertNull(step(3,2100))
         assertEquals(202,step(4,2200))
+    }
+
+    @Test fun ordinaryStartUsesFreshUnchangedGuardsOnceAndDoesNotCountTwice() {
+        for(case in listOf("stable","manual","removed","slot","popup","frozen","private","epoch","button","animation","sameFrame")){
+            val s=state(auto.copy(guardTurns=-1)).put("status","running")
+            val slots=(1..7).map{i->row(10001+i*100,i).put("selectedDefense",true)}
+            val battle=board(*slots.toTypedArray()).put("focused",false).put("endEnabled",true)
+            val key=OrdinaryGuard.startKey(s,battle)!!
+            fun delivered(retry:Boolean){
+                s.put("pending",JSONObject().put("id","c").put("purpose","start").put("createdAt",if(retry)3100 else 900)
+                    .put("control",500).put("path","Battle/500").put("displayEpoch",1).put("pid",12)
+                    .put("generation",if(retry)5 else 1).put("battleController",54).put("battleRound",1)
+                    .put("guardChain",key).put("guardStartRetry",retry))
+                assertTrue(CruiseReceipts.settle(s,JSONObject().put("id","c").put("delivered",true).put("at",if(retry)3200 else 1000)))
+                assertEquals(1,s.optInt("turns"))
+            }
+            delivered(false)
+            fun step(n:Long):String? {
+                val at=n*600
+                val f=frame(battle,if(case=="sameFrame")2 else n)
+                f.raw.put("focused",true).put("displayEpoch",if(case=="epoch")2 else 1).put("capturedElapsed",at)
+                if(case=="manual")f.raw.put("lastUserInput",JSONObject().put("at",1100))
+                if(case=="slot")slots.last().put("action",94)
+                if(case=="removed")slots.last().put("selectedDefense",false)
+                if(case=="private"||case=="frozen")f.raw.put("privateDisplay",true)
+                    .put("displayFrames",if(case=="private")n else 10).put("displayLastFrameElapsed",at-30)
+                val controls=when(case){
+                    "popup"->f.controls+CruiseControl(310,"UI/Popup(Clone)",emptyList(),5.0,7.0)
+                    "button"->f.controls.map{if(it.id==500)it.copy(id=519) else it}
+                    "animation"->if(n==3L)emptyList() else f.controls
+                    else->f.controls
+                }
+                return CruiseBattle.next(s,f.copy(elapsed=at,controls=controls),at).also{
+                    if(it!=null)assertEquals(500,it.control.id)
+                }?.purpose
+            }
+            for(n in 2L..4L)assertNull(case,step(n))
+            if(case in listOf("stable","private")){
+                assertEquals(case,"start",step(5))
+                delivered(true)
+            }else assertNull(case,step(5))
+            for(n in 6L..11L)assertNull(case,step(n))
+            assertEquals(case,1,s.getInt("turns"))
+        }
     }
 
     @Test fun fixingSlotFourRebuildsOnlyTheDroppedTailOfSevenGuards() {

@@ -118,18 +118,22 @@ internal object CruiseBattle {
             return it
         }
         if (phase == "await_transition") {
-            // Never send another start just because the delivered touch has a receipt.
+            // A receipt alone is never a reason to send another Start.
             val operationBarVisible = frame.controls.any { it.role in setOf("battle_start","battle_winrate","battle_damage") }
             // The controller keeps its selection flags during combat animations. Its operation
             // bar has already closed then; a retained flag is not a failed start.
-            if (CruiseBattleWait.transitioned(state,frame,!active || !selected || !endEnabled || !operationBarVisible)) {
+            val changed=!active || !selected || !endEnabled || !operationBarVisible
+            if (CruiseBattleWait.transitioned(state,frame,changed)) {
                 state.remove(CruiseBattleWait.KEY)
                 CruiseDefense.transitioned(state)
                 CruiseEgo.transitioned(state);SmartBattle.clear(state)
                 state.put("battlePhase", "ready").put("label", "等待下个回合")
-            } else if (CruiseBattleWait.expired(state, frame, now, 8000)) {
-                state.put("status", "paused").put("label", "战斗尚未开始，请确认画面后继续")
-            } else state.put("label", "等待战斗开始")
+            } else {
+                CruiseBattleReceipt.linkedStart(state,frame,now,changed)?.let{return it}
+                if (CruiseBattleWait.expired(state, frame, now, 8000))
+                    state.put("status", "paused").put("label", "战斗尚未开始，请确认画面后继续")
+                else state.put("label", "等待战斗开始")
+            }
             return null
         }
         // Resolve the real round before starting a strategy. P can be visible

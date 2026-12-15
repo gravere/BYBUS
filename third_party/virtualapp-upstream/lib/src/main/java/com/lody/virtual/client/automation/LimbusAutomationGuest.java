@@ -489,6 +489,8 @@ public final class LimbusAutomationGuest {
                             !battle.optBoolean("turnKnown") || !battle.optBoolean("selectedAll") || !battle.optBoolean("endEnabled") ||
                             battle.optInt("controllerId") != request.optInt("battleController") ||
                             battle.optInt("round", -1) != request.optInt("battleRound")) return;
+                    if (request.optBoolean("guardStartRetry") &&
+                            !request.optString("guardChain").equals(LimbusSmartInput.guardChain(battle))) return;
                 }
                 if(codeInput) {
                     rejection="team_code_target_mismatch";
