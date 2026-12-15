@@ -13,7 +13,7 @@ internal enum class MirrorGuide(val title:String) {
         val boost=if(rabbit)listOf(9145,9070,9065,9126,9131) else listOf(9047,9060)
         val core=if(rabbit)boost+listOf(9068,9705) else boost
         return MirrorStrategy(
-            guide=this, guideBattle=battle(),
+            guide=this, guideBattle=battle(), rabbitReserve=rabbit,
             system=if(rabbit) MirrorSystem.Pierce else MirrorSystem.Rupture,
             route=CruiseRoute.Events, preferShop=true, buy=true, reserve=0,
             spendLimit=10000, maxPurchases=if(rabbit)6 else 3,
@@ -41,7 +41,7 @@ internal enum class MirrorGuide(val title:String) {
 
     fun battle()=when(this){
         Rabbit -> CruiseBattleOptions(accelerateEgo=true,egoRules=listOf(
-            CruiseEgoRule(10212,20211,mode=CruiseEgoMode.StableOverclock,soloUnstable=true,
+            CruiseEgoRule(10212,20211,toTurn=4,maxUses=3,mode=CruiseEgoMode.StableOverclock,soloUnstable=true,
                 ignoreSanityThreshold=true,shortage=CruiseEgoShortage.Retry)))
         Thrill -> CruiseBattleOptions(smart=SmartPolicy(enabled=true,rules=emptyList(),guardTurns=-1,guardGift=9060))
     }
@@ -68,6 +68,15 @@ internal enum class MirrorGuide(val title:String) {
         return (order+ready).distinct().filter{it in ready}.sortedBy {
             when(it){10701,10901,11001->2;else->if(it%100==1)0 else 1}
         }.take(limit)
+    }
+
+    fun deployment(order:List<Int>,visible:List<Int>,limit:Int,formation:JSONObject,reserve:Boolean):List<Int> {
+        val normal=line(order,visible,limit)
+        if(this!=Rabbit||!reserve||normal.isEmpty()||formation.opt("eliteBattle")!=true||
+            formation.opt("hasBoss")!=false||formation.optInt("activeMaximum") !in 2 until limit||
+            limit !in 3..12||formation.opt("battle")!=true||formation.opt("mirrorFormation")!=true||
+            formation.opt("showDeck")!=false)return normal
+        return (normal+order+visible).distinct().filter{it in visible}.take(limit)
     }
 
     fun wantsTier(tier:Int)=if(this==Thrill)tier in 2..3 else tier==3

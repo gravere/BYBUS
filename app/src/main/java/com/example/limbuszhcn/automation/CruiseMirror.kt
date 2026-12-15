@@ -221,7 +221,8 @@ internal object CruiseMirror {
             }.thenBy{it.optInt("room")}).filter{CruisePlanRunner.button(f,it,"enter")!=null}
             val planned=if(savedRun?.opt("running")==true&&
                 candidates.size==reachable.size&&candidates.distinctBy{it.optInt("enter")}.size==candidates.size) {
-                CruiseNormalRoute.choose(nodes,candidates,strategy.travelMode,skipShops,seekShop)
+                CruiseNormalRoute.choose(nodes,candidates,strategy.travelMode,skipShops,seekShop,
+                    avoidChains=strategy.guide==MirrorGuide.Rabbit&&strategy.travelMode==CruiseRoute.Events)
             } else null
             val node=planned?:candidates.firstOrNull()
             if(node!=null) {

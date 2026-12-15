@@ -11,6 +11,13 @@ class CruiseNormalRouteTest {
         .put("room",id).put("encounterName",kind).put("shown",shown).put("nodeFloor",floor)
         .put("routeNext",JSONArray(next.toList()))
 
+    @Test fun soloAvoidsEliteChainEvenWhenItLeadsToAnExtraEvent() {
+        val nodes=listOf(node(1,1,"HARD_BATTLE",3),node(2,1,"BATTLE",4),
+            node(3,2,"EVENT",4),node(4,3,"MIRROR_SHOP",5),node(5,4,"BOSS"))
+        assertSame(nodes[0],CruiseNormalRoute.choose(nodes,nodes.take(2),CruiseRoute.Events,false,true))
+        assertSame(nodes[1],CruiseNormalRoute.choose(nodes,nodes.take(2),CruiseRoute.Events,false,true,true))
+        assertNull(CruiseNormalRoute.choose(nodes.dropLast(1),nodes.take(2),CruiseRoute.Events,false,true,true))
+    }
     private fun graph()=listOf(node(1,1,"EVENT",3),node(2,1,"BATTLE",4),node(3,2,"HARD_BATTLE",6),
         node(4,2,"EVENT",5),node(5,3,"MIRROR_SELECT_EVENT",6),node(6,4,"BOSS"))
 

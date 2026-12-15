@@ -4,7 +4,7 @@ import org.json.JSONObject
 
 /** Ranks complete, visible routes; a partial/ambiguous graph never changes a click. */
 internal object CruiseNormalRoute {
-    private data class Score(val shop:Int=0,val battles:Int=0,val preferred:Int=0,val risk:Int=0,val rooms:Int=0,val skippedShops:Int=0)
+    private data class Score(val shop:Int=0,val battles:Int=0,val preferred:Int=0,val risk:Int=0,val rooms:Int=0,val skippedShops:Int=0,val chainRisks:Int=0)
     private val events=setOf("EVENT","MIRROR_SELECT_EVENT")
     private val heavyBattles=setOf("HARD_BATTLE","AB_BATTLE","HARD_AB_BATTLE","EVENT_HARD_BATTLE","EVENT_AB_BATTLE","HIDDEN_BATTLE")
     private val lightBattles=setOf("BATTLE","EVENT_BATTLE")
@@ -18,7 +18,7 @@ internal object CruiseNormalRoute {
     }
 
     /** [candidates] already passed the current visible/interactable/control check and legacy tie order. */
-    fun choose(nodes:List<JSONObject>,candidates:List<JSONObject>,route:CruiseRoute,skipShops:Boolean,preferShop:Boolean=false):JSONObject? {
+    fun choose(nodes:List<JSONObject>,candidates:List<JSONObject>,route:CruiseRoute,skipShops:Boolean,preferShop:Boolean=false,avoidChains:Boolean=false):JSONObject? {
         if(candidates.size<2||nodes.size>160)return null
         val floor=int(candidates.first().opt("nodeFloor"))?.takeIf{it>=0}?:return null
         if(candidates.any{int(it.opt("nodeFloor"))!=floor})return null
@@ -30,7 +30,9 @@ internal object CruiseNormalRoute {
         }
         val mode=if(route==CruiseRoute.Shop)CruiseRoute.Short else route
         val shopFirst=!skipShops&&(preferShop||route==CruiseRoute.Shop)
-        val preference=compareByDescending<Score>{it.shop}.thenByDescending{it.preferred}
+        // Do not take an elite reinforcement encounter for one extra event.
+        val preference=compareBy<Score>{if(avoidChains)it.chainRisks else 0}
+            .thenByDescending{it.shop}.thenByDescending{it.preferred}
             .thenBy{if(mode==CruiseRoute.Short)it.battles else 0}
             .thenBy{it.risk}.thenBy{it.rooms}.thenBy{it.skippedShops}
         val memo=mutableMapOf<Pair<Int,Boolean>,Score>()
@@ -68,6 +70,7 @@ internal object CruiseNormalRoute {
             return Score(shop=if(shopFirst&&isShop&&!shopSeen)1 else rest.shop,
                 battles=rest.battles+if(risk>0)1 else 0,preferred=rest.preferred+if(preferred)1 else 0,
                 risk=rest.risk+risk,rooms=rest.rooms+1,
+                chainRisks=rest.chainRisks+if(kind=="HARD_BATTLE"||kind=="EVENT_HARD_BATTLE")1 else 0,
                 skippedShops=rest.skippedShops+if(skipShops&&kind=="MIRROR_SHOP")1 else 0).also{memo[key]=it}
         }
         val nextSector=candidates.minOf{int(it.opt("sector"))?:return null}

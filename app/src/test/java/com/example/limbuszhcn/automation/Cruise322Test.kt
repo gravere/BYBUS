@@ -6,6 +6,39 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class Cruise322Test {
+    @Test fun onlyConfirmedNonBossEliteReinforcementsCanTemporarilyUseReserves() {
+        val party=listOf(10106,10212,10301,10401,10501,10601,10701,10801,10901,11001,11101,11201)
+        val guide=MirrorGuide.Rabbit
+        val screen=JSONObject().put("eliteBattle",true).put("hasBoss",false).put("battle",true)
+            .put("mirrorFormation",true).put("showDeck",false).put("activeMaximum",7)
+        fun line(f:JSONObject=screen,reserve:Boolean=true)=guide.deployment(party,party,12,f,reserve)
+        assertEquals(12,line().distinct().size)
+        assertEquals(10212,line().first())
+        assertEquals(listOf(10212),line(reserve=false))
+        for(k in screen.keys())assertEquals(listOf(10212),line(JSONObject(screen.toString()).apply{remove(k)}))
+        assertEquals(listOf(10212),line(JSONObject(screen.toString()).put("hasBoss",true)))
+        assertEquals(listOf(10212),line(JSONObject(screen.toString()).put("activeMaximum",12)))
+        assertTrue(guide.deployment(party,party-10212,12,screen,true).isEmpty())
+        val old=guide.strategy().json().apply{remove("rabbitReserve")}
+        assertFalse(MirrorStrategy.parse(old).rabbitReserve)
+        assertTrue(MirrorStrategy.parse(guide.strategy().json()).rabbitReserve)
+    }
+    @Test fun onlyDefaultRabbitRechecksLiveEnemyCountForFollowups() {
+        val guide=MirrorGuide.Rabbit
+        val state=JSONObject().put("mirrorGuide",guide.name)
+        val opts=guide.battle().freeze()
+        val rule=opts.egoRules.single()
+        assertEquals(3,rule.maxUses)
+        assertTrue(rule.matches(3,null,true))
+        assertFalse(rule.matches(5,null,true))
+        val battle=JSONObject()
+        assertFalse(CruiseEgo.skipSoloRepeat(state,battle,opts,0))
+        assertTrue(CruiseEgo.skipSoloRepeat(state,battle,opts,1))
+        assertTrue(CruiseEgo.skipSoloRepeat(state,battle.put("enemyCount",1),opts,1))
+        assertFalse(CruiseEgo.skipSoloRepeat(state,battle.put("enemyCount",4),opts,1))
+        assertFalse(CruiseEgo.skipSoloRepeat(state,battle.put("enemyCount",1),opts.copy(egoRules=listOf(rule.copy(maxUses=2))),1))
+        assertFalse(CruiseEgo.skipSoloRepeat(JSONObject(),battle,opts,1))
+    }
     private val plain=SmartPolicy(enabled=true,rules=emptyList())
     private val defend=plain.copy(guardTurns=-1)
     private val segmented=plain.copy(floors=mapOf(1 to defend,2 to defend,15 to plain.copy(guardTurns=2)))

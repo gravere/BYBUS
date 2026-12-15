@@ -15,7 +15,7 @@ void *defense_stage() {
     }
     return nullptr;
 }
-template<typename Emit> std::string capture_defense(void *controller,bool full,int32_t reported,Emit emit) {
+template<typename Emit> std::string capture_defense(void *controller,bool full,int32_t reported,Emit emit,bool checkEgoTargets) {
     std::ostringstream out;int32_t round=0;bool first=false;
     void *stage=defense_stage();Root stage_root(stage);
     const bool turn_known=stage_root.valid()&&get_int(stage,"GetCurrentRound",round)&&get_bool(stage,"IsFirstRound",first);
@@ -23,6 +23,13 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
     // still need a live answer until the last slot is linked again.
     const int32_t observation=smart_observation.load();
     if(turn_known&&observation&&(full||(observation&24)))tactics_stage(out,stage,full,observation);
+    else if(turn_known&&round>1&&full&&checkEgoTargets) {
+        // An E.G.O-only plan doesn't need the full smart tactics scan.
+        bool include=true;void *args[]={&include};int32_t enemies=0;
+        auto alive=tactics_units("GetAliveEnemyExceptAbnormalityPart","System.Boolean",args);Root hold(alive);
+        if(hold.valid()&&get_int(alive,"get_Count",enemies)&&enemies>0&&enemies<=64)
+            out<<",\"enemyCount\":"<<enemies;
+    }
     out<<",\"turnKnown\":"<<(turn_known?"true":"false")<<",\"round\":"<<round
         <<",\"firstRound\":"<<(first?"true":"false")<<",\"defenseSlots\":[";
     void *list=list_field(controller,"_sinActionSlotList","BattleUI.Operation.NewOperationSinActionSlot");

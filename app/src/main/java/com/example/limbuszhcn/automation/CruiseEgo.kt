@@ -68,6 +68,11 @@ internal object CruiseEgo {
         s.put("label","播放 E.G.O · 长按加速")
         return CruiseBattle.Action(control,"battle_ego_speed",holdMs=900)
     }
+    private val rabbitDefault by lazy { MirrorGuide.Rabbit.battle().freeze() }
+    internal fun skipSoloRepeat(s:JSONObject,battle:JSONObject,options:CruiseBattleOptions,used:Int):Boolean =
+        used>0&&MirrorGuide.active(s)==MirrorGuide.Rabbit&&options==rabbitDefault&&
+            battle.optInt("enemyCount") !in 2..64
+
     fun next(s:JSONObject,f:CruiseFrame,now:Long):Decision {
         val options=CruiseBattleOptions.parse(s.optJSONObject("battleOptions"))
         val rules=options.egoRules
@@ -316,6 +321,7 @@ internal object CruiseEgo {
             val auto=if(i>=firstAuto){recommendation?.takeIf{it.index==i}?:continue} else null
             val rule=auto?.rule?:configured
             if(done.has(key)||uses.optInt(key)>=rule.maxUses||!rule.matches(round,theme,focused,deferred.optBoolean(key)))continue
+            if(skipSoloRepeat(s,battle,options,uses.optInt(key)))continue
             // One E.G.O per identity per round. Defense has priority in explicitly defensive turns.
             val options=slots.filter{it.optInt("identity")==rule.identity&&(auto==null||auto.action==it.optInt("action"))}
             if(options.any{it.optInt("selected")!=0}){done.put(key,"occupied");continue}

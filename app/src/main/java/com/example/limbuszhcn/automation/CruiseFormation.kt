@@ -68,7 +68,8 @@ internal object CruiseFormation {
             items.size==12 && items.all{it.has("blocked")} && items.mapNotNull{CruiseSinners.index(it.optInt("identity"))}.toSet().size==12) {
             val visible=items.filterNot{it.getBoolean("blocked")}.map{it.getInt("identity")}
             if(formation.optBoolean("battle") && formation.opt("showDeck")==false)
-                return guide.line(saved.orEmpty(),visible,maximum)
+                return guide.deployment(saved.orEmpty(),visible,maximum,formation,
+                    step.optJSONObject("options")?.optJSONObject("strategy")?.opt("rabbitReserve")==true)
             if(!formation.optBoolean("battle"))return (saved.orEmpty()+visible).distinct().filter{it in visible}.take(maximum)
         }
         val wanted=saved?:return null

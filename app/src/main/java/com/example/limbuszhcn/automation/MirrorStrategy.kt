@@ -31,7 +31,8 @@ internal data class MirrorStrategy(
     val startBuffLevels:Map<Int,Int> = emptyMap(),
     val spendStartStarlight:Boolean = false,
     val preferShop:Boolean=false,
-    val guide:MirrorGuide?=null, val guideBattle:CruiseBattleOptions?=null
+    val guide:MirrorGuide?=null, val guideBattle:CruiseBattleOptions?=null,
+    val rabbitReserve:Boolean=false
 ) {
     // Legacy Shop meant "one shop, then a low-risk route".
     val travelMode get()=if(route==CruiseRoute.Shop)CruiseRoute.Short else route
@@ -79,6 +80,7 @@ internal data class MirrorStrategy(
         .apply {
             guide?.let{put("guide",it.name)}
             guideBattle?.let{put("guideBattle",it.json())}
+            if(guide==MirrorGuide.Rabbit&&rabbitReserve)put("rabbitReserve",true)
             if(preferShop)put("preferShop",true)
             if(eventChoices.isNotEmpty())put("eventChoices",JSONArray(eventChoices.map{it.json()}))
             if(startBuffLevels.isNotEmpty())put("startBuffLevels",JSONObject().apply{startBuffLevels.forEach{(id,level)->put(id.toString(),level)}})
@@ -119,6 +121,7 @@ internal data class MirrorStrategy(
                 preferShop=o.optBoolean("preferShop"),
                 guide=if(o.has("guide"))MirrorGuide.valueOf(o.getString("guide")) else null,
                 guideBattle=o.optJSONObject("guideBattle")?.let(CruiseBattleOptions::parse),
+                rabbitReserve=o.optString("guide")==MirrorGuide.Rabbit.name&&o.opt("rabbitReserve")==true,
                 eventChoices=CruisePackEventChoices.parse(o.optJSONArray("eventChoices")),
                 startBuffLevels=o.optJSONObject("startBuffLevels")?.let { levels ->
                     require(levels.length()<=10)

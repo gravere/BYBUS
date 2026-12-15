@@ -914,6 +914,8 @@ std::string capture_models(const std::string &paths) {
                 __android_log_print(ANDROID_LOG_INFO,"BybusCruise","Mirror lineup current=%d encounter=%d boss=%d",
                     current!=nullptr,node_known?encounter:-1,include_boss);
             }
+            if(node_known&&(enum_is(encounter,"Dungeon.Map.ENCOUNTER","HARD_BATTLE")||
+                enum_is(encounter,"Dungeon.Map.ENCOUNTER","EVENT_HARD_BATTLE")))s<<",\"eliteBattle\":true";
             if(node_known&&enum_is(encounter,"Dungeon.Map.ENCOUNTER","BATTLE")) {
                 s<<",\"ordinaryNode\":true";
                 int32_t id=10212,actual=0;void *args[]={&id};
