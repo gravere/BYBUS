@@ -14,12 +14,41 @@ internal object SmartStatusIndex {
     private val table = Regex("""Bufs(?:[-_][A-Za-z0-9_-]+)?\.json""", RegexOption.IGNORE_CASE)
     private val tags = Regex("""<[^<>]{1,120}>|\[TabExplain]""")
     private val spaces = Regex("""\s+""")
+    // The editor has no live potency/count. Never render template slots as real values.
+    private val hints = mapOf(
+        "Charge" to "施放特定技能所需的资源",
+        "Breath" to "攻击命中时提高暴击率",
+        "Burst" to "受击时额外受到固定伤害",
+        "Sinking" to "受击时额外受到理智伤害，无理智值时改为忧郁伤害",
+        "Combustion" to "回合结束时受到固定伤害",
+        "Laceration" to "掷出攻击技能硬币时受到固定伤害",
+        "Vibration" to "引爆时使混乱阈值前移",
+        "Enhancement" to "提高攻击技能的最终威力",
+        "Agility" to "提高速度值",
+        "Protection" to "减少受到的伤害",
+        "Paralysis" to "使部分硬币的变动值固定为零",
+        "PlusCoinValueUp" to "提高加算硬币威力",
+        "ChargeForceField" to "获得护盾，回合结束时按剩余力场层数获得充能"
+    )
     val common = linkedMapOf(
         "Charge" to "充能", "Breath" to "呼吸法", "Burst" to "破裂", "Sinking" to "沉沦",
         "Combustion" to "烧伤", "Laceration" to "流血", "Vibration" to "震颤",
         "Enhancement" to "强壮", "Agility" to "迅捷", "Protection" to "守护", "Paralysis" to "麻痹",
         "PlusCoinValueUp" to "加算硬币强化", "ChargeForceField" to "充能力场"
-    ).mapValues { Entry(it.key, it.value) }
+    ).mapValues { Entry(it.key, it.value, hints.getValue(it.key)) }
+
+    internal fun description(key: String, item: JSONObject): String {
+        hints[key]?.let { return it }
+        for (field in listOf("summary", "desc")) {
+            val text = item.optString(field).take(600)
+            val slot = text.indexOfAny(charArrayOf('{', '}'))
+            // Only show a self-contained prefix. Skipping a dynamic condition could reverse its meaning.
+            val end = if (slot < 0) text.length else text.lastIndexOfAny(charArrayOf('。', '\n', '！'), slot) + 1
+            val hint = clean(text.take(end)).take(120)
+            if (hint.isNotBlank()) return hint
+        }
+        return ""
+    }
     private fun clean(text: String) = text.take(600).replace(tags, "").replace(spaces, " ").trim().removePrefix("- ")
 
     fun read(cache: Path): Map<String, Entry> = runCatching {
@@ -43,7 +72,7 @@ internal object SmartStatusIndex {
                 val key = item.optString("id")
                 val title = clean(item.optString("name")).take(96)
                 if (!identifier.matches(key) || title.isBlank()) continue
-                val detail = clean(item.optString("summary").ifBlank { item.optString("desc") }).take(120)
+                val detail = description(key, item)
                 rows[key] = Entry(key, title, detail)
             }
             require(rows.size <= 16384)

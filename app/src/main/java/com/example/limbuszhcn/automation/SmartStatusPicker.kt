@@ -70,7 +70,8 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                             }
                         }
                         items(matched, key = { it.key }) { entry ->
-                            val hint = if (entry.duplicate) entry.key + "  ·  " + entry.detail else entry.detail
+                            val hint = if (entry.duplicate) listOf(entry.detail, entry.key)
+                                .filter { it.isNotBlank() }.joinToString("  ·  ") else entry.detail
                             StatusChoice(entry.name, hint, rule.effect == entry.key) { choose(entry.key) }
                         }
                     }

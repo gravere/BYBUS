@@ -16,7 +16,15 @@ class Cruise323Test {
         assertEquals("Combustion", SmartStatusIndex.search(index, "灼烧").first().key)
         val duplicate = index.values.first { it.duplicate }
         assertTrue(SmartStatusIndex.search(index, duplicate.name).count { it.name == duplicate.name } > 1)
-        assertTrue(index.values.none { it.name.contains("<s>") })
+        assertTrue(index.values.none { it.name.contains("<s>") || '{' in it.detail || '}' in it.detail })
+    }
+    @Test fun statusPickerAvoidsUnresolvedPlaceholdersAndDetachedConditionalEffects() {
+        val row = JSONObject().put("summary", "{0}点伤害").put("desc", "特殊充能\n累计消耗层数：{2}")
+        assertEquals("特殊充能", SmartStatusIndex.description("FutureBuff", row))
+        assertEquals("受击时额外受到固定伤害", SmartStatusIndex.description("Burst", row))
+        row.put("desc", "若充能不低于{0}层。此时提高威力。")
+        assertEquals("", SmartStatusIndex.description("FutureBuff", row))
+        assertTrue(SmartStatusIndex.common.values.all { it.detail.isNotBlank() })
     }
     @Test fun selectByNamePreservesIdentityAndClearsThresholdsOnlyOnChange() {
         val book = SmartSkillBook.current
