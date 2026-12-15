@@ -153,7 +153,7 @@ internal object CruiseBattle {
                 } else state.put("label","核对守备与连线")
                 return null
             }
-            if(schedule?.guarding(battle?.optInt("round")?:0)!=true) {
+            if(schedule==null||battle!=null&&schedule.guardThisTurn(battle)==false) {
                 val ego=CruiseEgo.next(state,frame,now);if(ego.handled)return ego.action
             }
             val start = CruiseNavigation.battleControl(frame, state.optString("policy", "winrate"), true)

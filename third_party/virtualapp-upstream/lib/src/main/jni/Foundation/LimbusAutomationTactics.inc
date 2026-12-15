@@ -75,10 +75,46 @@ bool tactics_alone(void *unit) {
     return hold.valid()&&get_int(list,"get_Count",n)&&n==1&&formation_item(list,0,"BattleUnitModel")==unit;
 }
 
+// Called only on a selectable mirror turn with a conditional guard rule.
+void tactics_mirror_guard(std::ostringstream &out,int32_t flags) {
+    void *save=get_ref(initialized_user_data(),"get_MirrorDungeonSaveData","UserMirrorDungeonSaveData");
+    bool running=false,ended=true;
+    if(!get_bool(save,"IsRunnginMirrorDungeon",running)||!running||
+       !get_bool(save,"get_IsEndDungeon",ended)||ended)return;
+    auto current=ref_field(save,"currentInfo","MirrorDungeonCurrentInfo");
+    if(!current)return;
+    if(flags&16)add_get_int(out,current,"GetCurrentFloorIndex","guardFloorIndex");
+    if(!(flags&8))return;
+    // Use the live run inventory, not an attempted recipe or an old shop snapshot.
+    const char *type="DungeonMapEgoGift";
+    void *list=formation_list(current,"GetEgoGifts",type);
+    const bool mapGift=list!=nullptr;
+    if(!list){type="Dungeon.UI.EgoGift.EgoGiftUIData";list=formation_list(current,"GetEgoGifts",type);}
+    Root hold(list);
+    int32_t count=0;
+    if(!hold.valid()||!get_int(list,"get_Count",count)||count<0||count>300)return;
+    auto item=api.method(api.object_class(list),"get_Item","System.Int32",type);
+    if(!item)return;
+    std::ostringstream ids;
+    for(int32_t i=0;i<count;++i) {
+        void *args[]={&i};
+        auto gift=api.call(item,list,args);
+        if(!gift)return;
+        auto data=get_ref(gift,mapGift?"get_StaticData":"get_staticData","EGOGiftStaticData");
+        int32_t id=0;
+        if(!data||!get_int(data,"get_ID",id)||id<=0)return;
+        if(i)ids<<',';
+        ids<<id;
+    }
+    // Failure is unknown, never an empty inventory.
+    out<<",\"guardGifts\":["<<ids.str()<<']';
+}
 void tactics_stage(std::ostringstream &out,void *stage) {
     auto model=get_ref(stage,"get_StageModel","StageModel");
     int32_t kind=0,n=0;
     if(tactics_enum(model,"get_StageType","STAGE_TYPE",kind)) {
+        const int32_t flags=smart_observation.load();
+        if((flags&24)&&enum_is(kind,"STAGE_TYPE","MIRROR_DUNGEON"))tactics_mirror_guard(out,flags);
         for(auto tag:{"MIRROR_DUNGEON","NORMAL_BATTLE","STORY_DUNGEON","STORY_MIRROR_DUNGEON",
                       "EXP_DUNGEON","THREAD_DUNGEON","RAILWAY_DUNGEON","EVENT_DAWN_OF_GREEN","PROJECT_GS","BOSS_RAID"})
             if(enum_is(kind,"STAGE_TYPE",tag)){out<<",\"stageType\":"<<quote(tag);break;}

@@ -122,7 +122,9 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         listOf(0 to "智能选招",1 to "开局守备",-1 to "全程守备").forEach{(mode,title)->
             FilterChip(selected=p.guardTurns.coerceAtMost(1)==mode,onClick={
                 change(p.copy(enabled=true,guardTurns=if(mode==1)p.guardTurns.takeIf{it>0}?:2 else mode,
-                    guardIdentity=if(mode==0)0 else p.guardIdentity))
+                    guardIdentity=if(mode==0)0 else p.guardIdentity,guardFirstTurn=if(mode==1)p.guardFirstTurn else 1,
+                    guardFloor=if(mode==0)0 else p.guardFloor,guardLastFloor=if(mode==0)0 else p.guardLastFloor,
+                    guardGift=if(mode==0)0 else p.guardGift))
             },label={Text(title)})
         }
     }
@@ -130,7 +132,11 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         Text("按实际出战、关卡和来袭逐槽选招。指定 E.G.O 优先于自动搭配。",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
         return
     }
-    if(p.guardTurns>0)CountOption("每场守备回合",p.guardTurns,1..30,true){change(p.copy(guardTurns=it))}
+    if(p.guardTurns>0) {
+        CountOption("起始回合",p.guardFirstTurn,1..30,true){
+            change(p.copy(guardFirstTurn=it,guardTurns=maxOf(it,p.guardTurns)))}
+        CountOption("最后守备回合",p.guardTurns,p.guardFirstTurn..30,true){change(p.copy(guardTurns=it))}
+    }
     val ids=(members.map{it.identity}+p.guardIdentity).filter{it/100 in 101..112 && it%100>0}.distinct()
     Text("守备对象",style=MaterialTheme.typography.labelLarge)
     LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
@@ -147,7 +153,29 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             }
         }
     }
-    Text(p.guardLabel()+if(p.guardTurns>0)"，之后恢复胜率或伤害选招。" else "。",
+    ToggleOption("限定镜像迷宫楼层",p.guardFloor>0,true){
+        change(p.copy(guardFloor=if(it)1 else 0,guardLastFloor=if(it)5 else 0))}
+    if(p.guardFloor>0) {
+        CountOption("起始楼层",p.guardFloor,1..15,true){change(p.copy(guardFloor=it,guardLastFloor=maxOf(it,p.guardLastFloor)))}
+        CountOption("结束楼层",p.guardLastFloor,p.guardFloor..15,true){change(p.copy(guardLastFloor=it))}
+    }
+    val context=LocalContext.current.applicationContext
+    var pick by remember { mutableStateOf(false) }
+    val name by produceState("",p.guardGift) {
+        value=if(p.guardGift==0)"" else withContext(Dispatchers.IO) {
+            runCatching { CruiseGiftCatalog.load(context,CruiseGiftCatalog.saved(context),includeUnobserved=true)
+                .firstOrNull{it.id==p.guardGift}?.name }.getOrNull().orEmpty()
+        }
+    }
+    Row(verticalAlignment=Alignment.CenterVertically) {
+        OutlinedButton({pick=true},Modifier.weight(1f)) {
+            Text(if(p.guardGift==0)"按持有饰品触发" else "持有 "+name.ifBlank{"#${p.guardGift}"}+" 时守备")
+        }
+        if(p.guardGift!=0)TextButton({change(p.copy(guardGift=0))}){Text("移除")}
+    }
+    if(pick)CruiseGiftLockPicker(setOfNotNull(p.guardGift.takeIf{it>0}),{pick=false},trigger=true){
+        change(p.copy(guardGift=it.singleOrNull()?:0));pick=false}
+    Text(p.guardLabel()+if(p.guardTurns>0||p.guardGift!=0||p.guardFloor>0)"，条件外恢复胜率或伤害选招。" else "。",
         color=C.Accent,style=MaterialTheme.typography.bodyMedium)
     Text("守备回合不放 E.G.O，其他人格照常攻击。"+if(p.guardIdentity!=0&&members.none{it.identity==p.guardIdentity})"当前队伍没有指定人格。" else "",
         color=C.Muted,style=MaterialTheme.typography.bodyMedium)

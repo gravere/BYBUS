@@ -38,7 +38,7 @@ class Cruise185Test {
     }
     @Test fun onlyThisSessionsReadOnlyTaskReturnsAndItDoesNotReplay() {
         val s=JSONObject().put("status","done").put("hostSession","same").put("syncOnly",true)
-        assertTrue(CruiseCompletion.shouldReturn(s,"same"));assertFalse(CruiseCompletion.shouldReturn(s,"other"))
+        assertEquals(1,CruiseCompletion.returnTab(s));assertTrue(CruiseCompletion.shouldReturn(s,"same"));assertFalse(CruiseCompletion.shouldReturn(s,"other"))
         s.put("returnClaimed",true);assertFalse(CruiseCompletion.shouldReturn(s,"same"))
         s.remove("returnClaimed");s.remove("syncOnly");assertFalse(CruiseCompletion.shouldReturn(s,"same"))
         s.put("catalogOnly",true);assertTrue(CruiseCompletion.shouldReturn(s,"same"))

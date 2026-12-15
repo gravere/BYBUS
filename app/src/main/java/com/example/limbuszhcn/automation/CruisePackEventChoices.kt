@@ -99,6 +99,18 @@ internal object CruisePackEventChoices {
         (0 until p.length()).joinToString("/") { p.optString(it) }
     }.orEmpty()
 
+    // Exclude lingering buttons from a prior panel, blank hints and hidden choices.
+    fun fallback(controller:JSONObject,choices:List<Pair<JSONObject,CruiseControl>>):CruiseControl? {
+        val path=root(controller)
+        val available=choices.filter{(model,button)->
+            val caption=model.optString("text")
+            (path.isEmpty()||button.path.startsWith("$path/")) && usable(caption) &&
+                model.optInt("index",-1)>=0 && (button.labels.isEmpty()||button.labels.any{key(it)==key(caption)})
+        }
+        val index=available.minOfOrNull{it.first.optInt("index")}?:return null
+        return available.singleOrNull{it.first.optInt("index")==index}?.second
+    }
+
     fun resolve(
         rules: List<CruisePackEventChoice>, controller: JSONObject,
         choices: List<Pair<JSONObject, CruiseControl>>
@@ -117,7 +129,7 @@ internal object CruisePackEventChoices {
         val matching = choices.filter { (model, button) ->
             button.path.startsWith("$root/") && model.has("index") && model.optInt("index", -1) >= 0 &&
                 model.optString("text").let { it.length < 160 && usable(it) && key(it) == label } &&
-                button.labels.firstOrNull()?.let { usable(it) && key(it) == label } == true
+                button.labels.any { usable(it) && key(it) == label }
         }.singleOrNull() ?: return Decision.Unavailable
         return Decision.Select(matching.second)
     }

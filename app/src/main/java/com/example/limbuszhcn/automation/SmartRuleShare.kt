@@ -19,7 +19,7 @@ internal object SmartRuleShare {
         val root = JSONObject(raw)
         require(root.getString("type") == "bybus.helm.rules")
         val rules = SmartPolicy.readRows(root.getJSONArray("rules"), legacyDefaults = false)
-        val result = current.copy(rules = rules, guardTurns = root.optInt("guardTurns"), guardIdentity = root.optInt("guardIdentity"))
+        val result = SmartPolicy.readSchedule(root,rules,current.enabled)
         // JSONObject can coerce strings/fractions to numeric values. Reject lossy imports,
         // unknown fields and incomplete rows instead of quietly changing a condition.
         require(CruiseJsonImport(document(result)).read() == CruiseJsonImport(raw).read())

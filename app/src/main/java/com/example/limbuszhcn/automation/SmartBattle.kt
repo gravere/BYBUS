@@ -228,7 +228,7 @@ internal object SmartBattle {
     fun schedule(s:JSONObject):SmartPolicy? {
         val o=s.optJSONObject("battleOptions")?.optJSONObject("smart")?:return null
         if(!o.optBoolean("enabled")||o.optInt("guardTurns")==0)return null
-        return SmartPolicy(true,emptyList(),o.getInt("guardTurns"),o.optInt("guardIdentity"))
+        return SmartPolicy.readSchedule(o,emptyList())
     }
     private fun guardSlots(p:SmartPolicy,slots:List<JSONObject>)=slots.filter {
         (it.optBoolean("playable")||it.optBoolean("selectedDefense")) &&
@@ -238,15 +238,18 @@ internal object SmartBattle {
     // the later chain edits preserved every defense and focused target.
     fun canSubmit(s:JSONObject,b:JSONObject):Boolean {
         val schedule=schedule(s)?:return true
-        if(!b.optBoolean("turnKnown")||b.optInt("round")<=0)return false
-        if(!schedule.guarding(b.optInt("round")))return true
+        when(schedule.guardThisTurn(b)) {
+            null -> return false
+            false -> return true
+            true -> Unit
+        }
         val slots=rows(b,"defenseSlots")
         if(!b.optBoolean("selectedAll")||!complete(b)||slots.none{it.optBoolean("playable")||it.optBoolean("selectedDefense")})return false
         return guardSlots(schedule,slots).all{it.optBoolean("selectedDefense")}
     }
     fun startLabel(s:JSONObject,f:CruiseFrame):String {
         val b=f.raw.optJSONObject("battle")?:return "正在开始回合"
-        schedule(s)?.takeIf{it.guarding(b.optInt("round"))}?.let{return it.guardLabel()+" · 已确认"}
+        schedule(s)?.takeIf{it.guardThisTurn(b)==true}?.let{return it.guardLabel()+" · 已确认"}
         val hand=s.optJSONObject(KEY)?.takeIf{enabled(s)&&it.optString("scope")==scope(f,b)&&it.optBoolean("logged")}
             ?:return "正在开始回合"
         val count=hand.optInt("confirmed")
@@ -270,7 +273,7 @@ internal object SmartBattle {
             return CruiseDefense.Decision(true)
         }
         val schedule=schedule(s)
-        if(schedule!=null&&!schedule.guarding(b.optInt("round")))return pass
+        if(schedule!=null&&schedule.guardThisTurn(b)!=true)return pass
         var hand=s.optJSONObject(KEY)?.takeIf{it.optString("scope")==scope(f,b)}
         if(hand==null) {
             if(!b.optBoolean("selectedAll"))return pass

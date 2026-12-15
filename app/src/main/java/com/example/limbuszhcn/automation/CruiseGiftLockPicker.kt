@@ -29,7 +29,7 @@ internal fun CruiseGiftLockOption(locked:Set<Int>,editable:Boolean,onChange:(Set
 private const val LOCK_LIMIT=200 // MirrorStrategy's existing persisted protectedGifts limit.
 
 @Composable
-internal fun CruiseGiftLockPicker(locked:Set<Int>,onDismiss:()->Unit,onSave:(Set<Int>)->Unit) {
+internal fun CruiseGiftLockPicker(locked:Set<Int>,onDismiss:()->Unit,trigger:Boolean=false,onSave:(Set<Int>)->Unit) {
     val context=LocalContext.current
     var chosen by remember { mutableStateOf(locked) }
     var query by remember { mutableStateOf("") }
@@ -54,6 +54,7 @@ internal fun CruiseGiftLockPicker(locked:Set<Int>,onDismiss:()->Unit,onSave:(Set
     }
     fun toggle(id:Int) {
         if(id in chosen)chosen=chosen-id
+        else if(trigger)chosen=setOf(id)
         else if(chosen.size<LOCK_LIMIT)chosen=chosen+id
     }
     CruiseFullScreenDialog(onDismiss) {
@@ -61,17 +62,17 @@ internal fun CruiseGiftLockPicker(locked:Set<Int>,onDismiss:()->Unit,onSave:(Set
             Box(Modifier.fillMaxSize().safeDrawingPadding()) {
                 Column(Modifier.widthIn(max=1040.dp).fillMaxSize().align(Alignment.TopCenter)) {
                     Box(Modifier.padding(horizontal=20.dp)) {
-                        CruiseHeader("E.G.O 饰品锁定",onDismiss) {
+                        CruiseHeader(if(trigger)"守备触发饰品" else "E.G.O 饰品锁定",onDismiss) {
                             TextButton({onSave(chosen)}){Text("保存")}
                         }
                     }
                     CruiseGiftSelectionGrid(Modifier.weight(1f).testTag("gift-lock-grid")) {
                         item("summary", span = { GridItemSpan(maxLineSpan) }) {
                             CruisePanel {
-                                Text("下次启动该队伍的巡航时生效。已锁定的饰品不会被用作合成材料或出售，仍可强化。",
+                                Text(if(trigger)"选择一件饰品，持有期间才守备。再次点选可取消。" else "下次启动该队伍的巡航时生效。已锁定的饰品不会被用作合成材料或出售，仍可强化。",
                                     style = MaterialTheme.typography.bodyMedium)
                                 FilterChip(onlyLocked, { onlyLocked = !onlyLocked },
-                                    label = { Text("只看已锁定 · ${chosen.size}") })
+                                    label = { Text(if(trigger)"只看已选" else "只看已锁定 · ${chosen.size}") })
                             }
                         }
                         item("search", span = { GridItemSpan(maxLineSpan) }) {
@@ -88,14 +89,14 @@ internal fun CruiseGiftLockPicker(locked:Set<Int>,onDismiss:()->Unit,onSave:(Set
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                         }
                         if (failed) item("failed", span = { GridItemSpan(maxLineSpan) }) {
-                            Text("暂时无法加载饰品目录，已保存的锁定仍有效。", color = C.Error)
+                            Text("暂时无法加载饰品目录，已保存的选择仍有效。", color = C.Error)
                         }
                         if (!busy && visible.isEmpty()) item("empty", span = { GridItemSpan(maxLineSpan) }) {
                             Text("没有符合条件的饰品", color = C.Muted)
                         }
                         items(visible, key = { it.id }) { gift ->
                             val selected = gift.id in chosen
-                            CruiseSelectableGiftCard(gift, selected, selected || chosen.size < LOCK_LIMIT, "已锁定",
+                            CruiseSelectableGiftCard(gift, selected, trigger || selected || chosen.size < LOCK_LIMIT, if(trigger)"已选" else "已锁定",
                                 onClick = { toggle(gift.id) }, modifier = Modifier.testTag("gift-lock-card-${gift.id}"))
                         }
                     }

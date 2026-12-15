@@ -264,7 +264,8 @@ class CruisePlanTest {
         }
         if(choices) {
             models.put(JSONObject().put("type","ActionChoiceButton").put("select",3).put("index",0).put("text","点头。"))
-            controls.add(CruiseControl(3,"Event/Option",emptyList(),900.0,300.0))
+            // An action option belongs to the same active controller as its skip button.
+            controls.add(CruiseControl(3,"[Script]UIFrontCanvas/[Script]ChoiceEventController/active/Option",emptyList(),900.0,300.0))
         }
         if(skip)controls.add(CruiseControl(4,"[Script]UIFrontCanvas/[Script]ChoiceEventController/active/[Script]SkipButton/[Button]ButtonPanel",emptyList(),1100.0,700.0))
         return frame().copy(scene="event",controls=controls,raw=JSONObject().put("models",models))

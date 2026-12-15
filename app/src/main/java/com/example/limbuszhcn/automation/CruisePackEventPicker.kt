@@ -37,6 +37,7 @@ import kotlinx.coroutines.withContext
 private data class PackEventCatalogData(
     val packs: List<CruiseTheme>,
     val membership: Map<Int, List<Int>>,
+    val special: Map<Int, Set<Int>>,
     val links: Map<Int, List<Int>>,
     val events: Map<Int, CruisePackEventCatalog.Event>
 )
@@ -52,9 +53,12 @@ private data class PackEventCatalogData(
     var draft by remember { mutableStateOf(rules) }
     LaunchedEffect(context) {
         catalog = withContext(Dispatchers.IO) {
+            val index=runCatching{CruisePackEventCatalog.loadIndex(context)}.getOrDefault(org.json.JSONObject())
+            val membership=runCatching{CruisePackEventCatalog.parseMembership(index)}.getOrDefault(emptyMap())
             PackEventCatalogData(
                 runCatching { CruiseThemeCatalog.load(context) }.getOrDefault(emptyList()),
-                runCatching { CruisePackEventCatalog.loadMembership(context) }.getOrDefault(emptyMap()),
+                membership,
+                runCatching { CruisePackEventCatalog.special(index,membership) }.getOrDefault(emptyMap()),
                 runCatching { CruisePackEventCatalog.loadStageLinks(context) }.getOrDefault(emptyMap()),
                 runCatching { CruisePackEventCatalog.load(context) }.getOrDefault(emptyList()).associateBy { it.id }
             )
@@ -76,10 +80,12 @@ private data class PackEventCatalogData(
     val configured = remember(pack, draft) { draft.filter { it.pack == pack }.associateBy { it.event } }
     val known = remember(groups) { groups.flatMap { g -> g.stages.map { it.event.id } }.toSet() }
     val legacy = remember(configured, known) { configured.values.filter { it.event !in known } }
+    val special=data?.special?.get(pack).orEmpty()
     val groupList = when (filter) {
         1 -> groups.filterNot { it.isMultiStage }
         2 -> groups.filter { it.isMultiStage }
-        else -> groups
+        3 -> groups.filter { it.root.id in special }
+        else -> groups.sortedByDescending { it.root.id in special }
     }
     fun remove(id: Int) { draft = draft.filterNot { it.pack == pack && it.event == id } }
     fun choose(id: Int, caption: String) {
@@ -142,10 +148,11 @@ private data class PackEventCatalogData(
                                     item("summary") {
                                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                             Text("所属事件 · ${groups.size} 个", style = MaterialTheme.typography.titleSmall)
-                                            Text("只在此卡包遇到对应事件时生效。未指定的阶段沿用默认。",
+                                            Text("按卡包和事件阶段匹配。未指定时选首个可读选项。",
                                                 style = MaterialTheme.typography.bodyMedium, color = C.Muted)
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                listOf("全部", "单阶段", "多阶段").forEachIndexed { i, label ->
+                                                val labels=listOf("全部","单阶段","多阶段") + if(special.isEmpty())emptyList() else listOf("专属")
+                                                labels.forEachIndexed { i, label ->
                                                     FilterChip(filter == i, { filter = i }, { Text(label) })
                                                 }
                                             }
@@ -167,7 +174,7 @@ private data class PackEventCatalogData(
                                                 .padding(horizontal = 16.dp, vertical = 13.dp),
                                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                    Text(group.root.title, style = MaterialTheme.typography.titleSmall)
+                                                    Text((if(group.root.id in special)"专属 · " else "")+group.root.title, style = MaterialTheme.typography.titleSmall)
                                                     Text(if (group.isMultiStage) "多阶段 · ${group.stages.size} 个可配置阶段/分支" else "单阶段",
                                                         style = MaterialTheme.typography.labelMedium, color = C.Muted)
                                                 }

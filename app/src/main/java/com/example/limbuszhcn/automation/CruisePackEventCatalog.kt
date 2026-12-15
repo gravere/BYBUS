@@ -36,9 +36,21 @@ internal object CruisePackEventCatalog {
         }
     }
 
-    fun loadMembership(context: Context): Map<Int, List<Int>> =
+    fun special(data:JSONObject, membership:Map<Int,List<Int>>): Map<Int,Set<Int>> {
+        val rows=data.optJSONObject("special")?:return emptyMap()
+        return rows.keys().asSequence().associate { key ->
+            val id=key.toInt()
+            val array=rows.getJSONArray(key)
+            require(array.length()<=128)
+            val ids=List(array.length()){array.getInt(it)}.toSet()
+            require(membership.getValue(id).containsAll(ids))
+            id to ids
+        }
+    }
+
+    fun loadIndex(context: Context): JSONObject =
         context.assets.open("automation/pack-event-catalog.json").bufferedReader().use {
-            parseMembership(JSONObject(it.readText()))
+            JSONObject(it.readText())
         }
 
     data class Stage(val event: Event, val depth: Int)

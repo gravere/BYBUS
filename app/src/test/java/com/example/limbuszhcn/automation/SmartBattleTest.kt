@@ -435,6 +435,31 @@ class SmartBattleTest {
         assertEquals(p,SmartRuleShare.preview(SmartRuleShare.export(p),auto))
     }
 
+    @Test fun conditionalDefenseUsesCurrentRunGiftFloorAndRound() {
+        val trigger=auto.copy(guardTurns=3,guardFirstTurn=2,guardGift=9060,guardFloor=2,guardLastFloor=4)
+        val s=state(trigger)
+        val battle=board(row(10101)).put("round",2).put("stageType","MIRROR_DUNGEON")
+        assertFalse(SmartBattle.canSubmit(s,battle))
+        battle.put("guardFloorIndex",1)
+        assertNull(trigger.guardThisTurn(battle))
+        battle.put("guardGifts",JSONArray(listOf(9059)))
+        assertTrue(SmartBattle.canSubmit(s,battle))
+        battle.put("guardGifts",JSONArray(listOf(9059,9060)))
+        assertFalse(SmartBattle.canSubmit(s,battle))
+        assertTrue(trigger.guardThisTurn(battle)==true)
+        assertFalse(trigger.guardThisTurn(battle.put("round",4))!!)
+        assertFalse(trigger.guardThisTurn(battle.put("round",1))!!)
+        assertFalse(trigger.guardThisTurn(battle.put("round",2).put("guardFloorIndex",4))!!)
+        assertFalse(trigger.guardThisTurn(battle.put("guardFloorIndex",0))!!)
+        assertFalse(trigger.guardThisTurn(battle.put("guardFloorIndex",2).put("stageType","NORMAL_BATTLE"))!!)
+        assertTrue(trigger.guardThisTurn(battle.put("stageType","MIRROR_DUNGEON"))!!)
+        assertFalse(trigger.guardThisTurn(battle.put("guardGifts",JSONArray()))!!)
+        assertEquals(trigger,SmartRuleShare.preview(SmartRuleShare.export(trigger),auto))
+        assertEquals(trigger,SmartPolicy.parse(trigger.json()))
+        assertTrue(runCatching{trigger.copy(guardLastFloor=1)}.isFailure)
+        assertTrue(runCatching{trigger.copy(guardFirstTurn=4)}.isFailure)
+    }
+
     @Test fun scriptedGuardNeverSubmitsUnknownTurnOrMissingHandAsAttack() {
         val s=state(auto.copy(guardTurns=-1)).put("phaseSince",500L)
         val b=board(row(10101)).put("endEnabled",true).put("turnKnown",false)

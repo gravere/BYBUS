@@ -42,6 +42,18 @@ class CruisePackEventChoicesTest {
         assertEquals(21, next(frame(), emptyList())?.control?.id)
     }
 
+    @Test fun chickenIgnoresOrderAndUnownedOrHiddenButtonsNeverWin() {
+        val caption="鸡胸，肯定的，纯净无瑕。"
+        val entries=listOf("鸡肉就是鸡肉喽。" to 0,caption to 2,"绝对是鸡腿，满满的汁液。" to 1)
+        val rules=listOf(CruisePackEventChoice(1101,971001,caption))
+        assertEquals(21,next(frame(1101,971001,entries),rules)?.control?.id)
+        assertEquals(22,next(frame(1101,971001,listOf(entries[2],entries[0],entries[1])),rules)
+            ?.control?.id)
+        assertNull(next(frame(1101,971001,entries.dropLast(2)),rules))
+        assertNull(next(frame(owned=false),emptyList()))
+        assertEquals(21,next(frame(visible=listOf("  " to 0,"选项" to 2,"???" to 1)),emptyList())?.control?.id)
+    }
+
     @Test fun configuredChoiceWillNotSelectAReplacementOrAnUnownedButton() {
         assertNull(next(frame(visible = listOf("???" to 1, "步入浓雾。" to 0))))
         assertNull(next(frame(visible = listOf("凝视浓雾。" to 1, "凝视浓雾。" to 0))))

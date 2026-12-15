@@ -133,19 +133,53 @@ internal val standardRules:List<SmartRule> by lazy {
 
 internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRule> = standardRules,
     // The counter is the actual turn of this encounter, never the count of automation ticks.
-    val guardTurns:Int=0, val guardIdentity:Int=0) {
+    val guardTurns:Int=0, val guardIdentity:Int=0,
+    val guardFloor:Int=0,val guardLastFloor:Int=0,val guardGift:Int=0,val guardFirstTurn:Int=1) {
     val scripted get()=enabled && guardTurns!=0
-    fun guarding(round:Int)=scripted && round>0 && (guardTurns<0 || round<=guardTurns)
+    fun guarding(round:Int)=scripted && round>=guardFirstTurn && (guardTurns<0 || round<=guardTurns)
+
+    // null means that the current hand cannot yet prove whether to defend.
+    fun guardThisTurn(b:JSONObject):Boolean? {
+        if(!scripted)return false
+        if(!b.optBoolean("turnKnown")||b.optInt("round")<1)return null
+        if(!guarding(b.getInt("round")))return false
+        if(guardFloor==0&&guardGift==0)return true
+        val stage=b.optString("stageType")
+        if(stage.isBlank())return null
+        if(stage!="MIRROR_DUNGEON")return false
+        if(guardFloor>0) {
+            val floor=b.optInt("guardFloorIndex",-1)
+            if(floor !in 0..14)return null
+            if(floor+1 !in guardFloor..guardLastFloor)return false
+        }
+        if(guardGift==0)return true
+        val ids=b.optJSONArray("guardGifts")?:return null
+        if(ids.length()>300||(0 until ids.length()).any{ids.optInt(it)<=0})return null
+        return (0 until ids.length()).any{ids.optInt(it)==guardGift}
+    }
     fun guardLabel():String {
         val who=if(guardIdentity==0)"全队" else CruiseSinners.names[guardIdentity/100-101]
-        return when(guardTurns) { -1->"$who 全程守备"; 0->"智能选招"; else->"$who 前 ${guardTurns} 回合守备" }
+        val mode=when {
+            guardTurns==0->return "智能选招"
+            guardTurns<0->"全程守备"
+            guardFirstTurn==1->"前 ${guardTurns} 回合守备"
+            else->"第 $guardFirstTurn–$guardTurns 回合守备"
+        }
+        return listOfNotNull(if(guardFloor==0)null else "第 $guardFloor–$guardLastFloor 层",
+            if(guardGift==0)null else "持有饰品后", "$who $mode").joinToString(" · ")
     }
     fun writeGuard(o:JSONObject) = o.apply {
         if(guardTurns!=0)put("guardTurns",guardTurns)
         if(guardIdentity!=0)put("guardIdentity",guardIdentity)
+        if(guardFloor>0)put("guardFloor",guardFloor).put("guardLastFloor",guardLastFloor)
+        if(guardGift>0)put("guardGift",guardGift)
+        if(guardFirstTurn>1)put("guardFirstTurn",guardFirstTurn)
     }
     init {
         require(guardTurns in -1..30)
+        require(guardFloor==0&&guardLastFloor==0 || guardTurns!=0&&guardFloor in 1..15&&guardLastFloor in guardFloor..15)
+        require(guardGift in 0..9999999 && (guardGift==0 || guardTurns!=0))
+        require(guardFirstTurn==1 || guardFirstTurn in 2..guardTurns)
         require(guardIdentity==0 || guardTurns!=0 && guardIdentity/100 in 101..112 && guardIdentity%100>0)
         require(rules.size<=64)
         val builtIn=rules.filter{it.family!=SmartFamily.Personal}
@@ -168,10 +202,13 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
             }
         })
     companion object {
+        fun readSchedule(o:JSONObject,rules:List<SmartRule>,enabled:Boolean=o.optBoolean("enabled"))=
+            SmartPolicy(enabled,rules,o.optInt("guardTurns"),o.optInt("guardIdentity"),
+                o.optInt("guardFloor"),o.optInt("guardLastFloor"),o.optInt("guardGift"),o.optInt("guardFirstTurn",1))
         fun parse(o:JSONObject?):SmartPolicy {
             if(o==null)return SmartPolicy()
             val rules=if(o.has("rules"))readRows(o.getJSONArray("rules"),legacyDefaults=true) else standardRules
-            return SmartPolicy(o.optBoolean("enabled"),rules,o.optInt("guardTurns"),o.optInt("guardIdentity"))
+            return readSchedule(o,rules)
         }
 
         fun readRows(rows: JSONArray, legacyDefaults: Boolean): List<SmartRule> {

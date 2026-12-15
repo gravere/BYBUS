@@ -377,18 +377,12 @@ class CruiseService : Service() {
         invalidate(this)
         state.put("returnClaimed",true);data.write("cruise.json",state)
         main.post {
-            // Bring our task page forward while the game/overlay is still visible. A sync-only
-            // request is an explicit round trip, not a background launch for ordinary jobs.
-            runCatching {startActivity(Intent(this,AutomationActivity::class.java).putExtra("tab",0)
+            // A read-only task owns an observation lease, never the game process.
+            // The same PID may have been playing long before sync was requested.
+            runCatching {startActivity(Intent(this,AutomationActivity::class.java)
+                .putExtra("tab",CruiseCompletion.returnTab(state))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))}
-            scope.launch {
-                runCatching {
-                    val raw=data.read("snapshot.json")
-                    if(raw?.optInt("pid")==state.optInt("completionPid")&&state.optInt("completionPid")>0)
-                        com.example.limbuszhcn.container.AndroidContainerRuntimeFactory.create(this@CruiseService,filesDir.toPath().resolve("container-workspace")).stopGame()
-                }
-                finishObservation()
-            }
+            scope.launch { finishObservation() }
         }
     }
 

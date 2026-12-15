@@ -127,8 +127,11 @@ internal object CruiseMirrorScenes {
             CruisePackEventChoices.Decision.Default -> Unit
         }
         // Skip unrevealed choices and prefer the first known option; do not infer hidden rewards.
-        val choice=options.firstOrNull{!it.optString("text").contains(Regex("[?？]{2,}"))}
-        if(choice!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,choice,"select"),"选择事件选项",now)
+        if(options.isNotEmpty()) {
+            val button=CruisePackEventChoices.fallback(controller,available)
+                ?:return CruisePlanRunner.waitOrPause(s,now,"等待当前事件的可读选项")
+            return CruisePlanRunner.send(s,f,button,"选择首个可读事件选项",now)
+        }
         // Portraits remain alive and clickable during dialogue. They are not judgement choices then.
         if(options.isEmpty() && controller.optString("eventType")=="COIN_EVENT" &&
             controller.optBoolean("judgementVisible")) {

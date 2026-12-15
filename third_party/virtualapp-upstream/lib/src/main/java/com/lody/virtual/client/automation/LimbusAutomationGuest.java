@@ -241,9 +241,18 @@ public final class LimbusAutomationGuest {
             int[] selectedEgos=new int[egoRules==null?0:Math.min(24,egoRules.length())*2];
             for(int i=0;i<selectedEgos.length/2;i++){JSONObject rule=egoRules.optJSONObject(i);
                 if(rule!=null){selectedEgos[2*i]=rule.optInt("identity");selectedEgos[2*i+1]=rule.optInt("ego");}}
+            JSONObject helm=battleOptions==null?null:battleOptions.optJSONObject("smart");
+            int tactics=0;
+            if(helm!=null&&helm.optBoolean("enabled")) {
+                tactics=4;
+                if(helm.optInt("guardTurns")!=0) {
+                    if(helm.optInt("guardGift")>0)tactics|=8;
+                    if(helm.optInt("guardFloor")>0)tactics|=16;
+                }
+            }
             NativeEngine.nativeLimbusBattleFeatures(running&&battleOptions!=null?
                 ((egoRules!=null&&egoRules.length()>0?1:0)|(battleOptions.optBoolean("accelerateEgo")?2:0)|
-                (battleOptions.optJSONObject("smart")!=null&&battleOptions.optJSONObject("smart").optBoolean("enabled")?4:0)):0,selectedEgos);
+                tactics):0,selectedEgos);
             if(!requested) {
                 synchronized (LimbusAutomationGuest.class) { nextPollAt=SystemClock.elapsedRealtime()+2500; }
             }

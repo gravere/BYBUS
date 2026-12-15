@@ -309,7 +309,7 @@ class AutomationActivity : ComponentActivity() {
             confirmButton={TextButton({requestDailyRead=false;startActivity(CruiseLaunch.catalogIntent(this@AutomationActivity))}){Text("开始读取")}},
             dismissButton={TextButton(::cancelDailyRead){Text("取消")}})
         if(requestTeamRefresh) BybusDialog(onDismissRequest={requestTeamRefresh=false},
-            title={Text("读取游戏编队")},text={Text("进入游戏读取现有编队与名称，完成后自动返回。")},
+            title={Text("读取游戏编队")},text={Text("读取游戏编队与名称后返回队伍页，游戏保留在后台。")},
             confirmButton={TextButton({requestTeamRefresh=false;startActivity(CruiseLaunch.syncIntent(this@AutomationActivity))}){Text("开始同步")}},
             dismissButton={TextButton({requestTeamRefresh=false}){Text("取消")}})
         LaunchedEffect(resumed) {
