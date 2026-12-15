@@ -112,7 +112,7 @@ internal object CruiseBattle {
             val operationBarVisible = frame.controls.any { it.role in setOf("battle_start","battle_winrate","battle_damage") }
             // The controller keeps its selection flags during combat animations. Its operation
             // bar has already closed then; a retained flag is not a failed start.
-            if (!active || !selected || !endEnabled || !operationBarVisible || CruiseBattleWait.nextRound(state, frame)) {
+            if (CruiseBattleWait.transitioned(state,frame,!active || !selected || !endEnabled || !operationBarVisible)) {
                 state.remove(CruiseBattleWait.KEY)
                 CruiseDefense.transitioned(state)
                 CruiseEgo.transitioned(state);SmartBattle.clear(state)
@@ -122,6 +122,19 @@ internal object CruiseBattle {
             } else state.put("label", "等待战斗开始")
             return null
         }
+        // Resolve the real round before starting a strategy. P can be visible
+        // earlier than StageController, including after a display handoff.
+        if(active && battle?.has("barRead")==true && !battle.optBoolean("turnKnown") &&
+            (SmartBattle.enabled(state)||state.has("egoIntent")||phase=="selecting")) {
+            val since=state.optLong("roundUnreadSince",now)
+            if(!state.has("roundUnreadSince"))state.put("roundUnreadSince",now)
+            if(CruiseWaitClock.elapsed(state,since,now)>35_000) {
+                state.remove("roundUnreadSince")
+                state.put("status","paused").put("label","未读到当前回合，已保留选招")
+            } else state.put("label","正在核对当前回合")
+            return null
+        }
+        state.remove("roundUnreadSince")
         // A manually played turn (including while paused) invalidates only that
         // hand. It is not a BYBUS start receipt and cannot credit an E.G.O use.
         if(phase=="selecting"&&active&&battle?.optBoolean("turnKnown")==true&&

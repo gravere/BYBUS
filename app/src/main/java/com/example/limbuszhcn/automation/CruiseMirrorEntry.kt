@@ -43,6 +43,27 @@ internal object CruiseMirrorEntry {
         return form
     }
 
+    // An interrupted observer may first see the result, missing all active
+    // turns. Keep the ordinary result handler in charge. A map in the
+    // background is not evidence of a completed fight.
+    fun resultReached(s:JSONObject,f:CruiseFrame,tx:JSONObject):Boolean {
+        val stage=tx.optInt("freeStage")
+        if(stage<=0 || tx.optInt("pid")!=f.pid || !tx.optBoolean("delivered") ||
+            f.generation<=tx.optLong("generation") ||
+            f.raw.optLong("capturedElapsed",f.elapsed)<=tx.optLong("retryAt",tx.optLong("at")) ||
+            s.has("pending") || s.has("planTransaction") || f.raw.optBoolean("truncated") ||
+            f.raw.optBoolean("touchActive") || f.raw.optBoolean("displayTransition") ||
+            f.raw.optJSONObject("battle")?.optBoolean("active")==true ||
+            CruisePlanRunner.data(f,"MainUI.FormationUIPanel").isNotEmpty())return false
+        val result=CruisePlanRunner.data(f,"MainUI.BattleResultUIPanel").singleOrNull()?:return false
+        if(result.optInt("stage")!=stage || result.opt("victory")!=true || result.opt("defeat")!=false ||
+            CruisePlanRunner.button(f,result,"confirm")?.path?.startsWith(
+                "[Canvas]MirrorDungeonPanels/BattleResultPanel_renewal/")!=true)return false
+        s.remove(KEY);s.remove("entryRepair");s.remove("formationRefresh");s.remove("planNavigation")
+        s.put("seenBattle",true)
+        return true
+    }
+
     fun resume(s:JSONObject,f:CruiseFrame,now:Long) {
         val tx=s.optJSONObject(KEY)?:return
         if(current(s,f,tx)==null)return
@@ -64,15 +85,22 @@ internal object CruiseMirrorEntry {
             tx.remove("seen");return null
         }
         val start=CruisePlanRunner.button(f,form,"start")
-        val key=listOf(f.scene,form.optInt("instance"),form.optInt("start"),form.optBoolean("canStart"),start!=null,
+        // A tooltip or animated counter behind the formation changes the scene
+        // hash. Compare only this typed panel, its real button and ordered slots.
+        val captured=f.raw.optLong("capturedElapsed",f.elapsed)
+        if(captured<=tx.optLong("retryAt",tx.optLong("at")) || captured>now || f.raw.optBoolean("touchActive")){
+            tx.remove("seen");return null
+        }
+        val key=listOf(f.raw.optLong("displayEpoch"),form.optInt("stage"),form.optInt("formationId",-1),
+            form.optInt("instance"),form.optInt("start"),form.optBoolean("canStart"),start?.path,
             form.optInt("maximum"),form.optInt("activeMaximum"),f.raw.optJSONObject("lastUserInput")?.optLong("at"),
             items.sortedBy{it.optInt("identity")}.map{listOf(it.optInt("identity"),it.optBoolean("blocked"),
                 it.optBoolean("selected"),it.optInt("order"))}).joinToString("/")
-        if(tx.optString("seen")!=key || now-tx.optLong("seenAt")>5000L) {
-            tx.put("seen",key).put("seenAt",now).put("seenGeneration",f.generation)
+        if(tx.optString("seen")!=key || captured-tx.optLong("seenAt")>5000L) {
+            tx.put("seen",key).put("seenAt",captured).put("seenGeneration",f.generation)
             return null
         }
-        if(now-tx.getLong("seenAt")<800L||f.generation<=tx.getLong("seenGeneration"))return null
+        if(captured-tx.getLong("seenAt")<800L||f.generation<=tx.getLong("seenGeneration"))return null
         val count=tx.optInt("retries")+1
         if(!CruiseFormation.ready(s,f,form)) {
             // Return control to ordered selection. Blocked members, opt-in reserves

@@ -31,6 +31,30 @@ internal object CruiseBattleWait {
             frame.raw.optLong("capturedElapsed", frame.elapsed) > check.optLong("after")
     }
 
+    /** One unbound operation bar during a rebuild cannot prove an animation.
+     * A real round change or two different captures with the bar gone can. */
+    fun transitioned(state: JSONObject, frame: CruiseFrame, changed: Boolean): Boolean {
+        if(nextRound(state,frame))return true
+        val check=state.optJSONObject(KEY) ?: return changed
+        val battle=frame.raw.optJSONObject("battle")
+        // Old guests did not report which controls could be read.
+        if(battle==null||!battle.has("barRead"))return changed
+        if(!changed || check.optInt("pid")!=frame.pid || frame.raw.optBoolean("displayTransition") ||
+            frame.raw.optBoolean("truncated") || (battle.optBoolean("active") &&
+                check.optInt("controller")!=0 && check.optInt("controller")!=battle.optInt("controllerId"))) {
+            check.remove("closedGeneration")
+            return false
+        }
+        val captured=frame.raw.optLong("capturedElapsed",frame.elapsed)
+        if(frame.generation<=check.optLong("generation") || captured<=check.optLong("after"))return false
+        if(!check.has("closedGeneration")||check.optLong("closedEpoch")!=frame.raw.optLong("displayEpoch")){
+            check.put("closedGeneration",frame.generation).put("closedAt",captured)
+                .put("closedEpoch",frame.raw.optLong("displayEpoch"))
+            return false
+        }
+        return frame.generation>check.optLong("closedGeneration") && captured>check.optLong("closedAt")
+    }
+
     fun expired(state: JSONObject, frame: CruiseFrame, now: Long, budget: Long): Boolean {
         val since = state.optLong("phaseSince", now)
         val wall = CruiseWaitClock.elapsed(state, since, now)
@@ -40,6 +64,11 @@ internal object CruiseBattleWait {
             return true
         }
         if (check.optInt("pid") != frame.pid || frame.generation <= check.optLong("generation")) return false
+        val battle=frame.raw.optJSONObject("battle")
+        if(check.optInt("controller")!=0 && (battle==null || !battle.optBoolean("active") ||
+            check.optInt("controller")!=battle.optInt("controllerId") ||
+            check.optInt("round",-1)>=0 && (!battle.optBoolean("turnKnown") ||
+                battle.optInt("round",-1)!=check.optInt("round"))))return false
         val at = frame.raw.optLong("capturedElapsed", frame.elapsed)
         val old = maxOf(since, check.optLong("after"), check.optLong("sample"))
         if (at <= old || at > now || frame.raw.optBoolean("truncated")) return false

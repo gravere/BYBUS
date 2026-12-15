@@ -123,6 +123,12 @@ internal object CruisePlanRunner {
             s.remove("planWait")
             if(step.job !in setOf(AutomationJob.Experience,AutomationJob.Thread,AutomationJob.Mirror,AutomationJob.Battle))
                 return pause(s,"当前正在战斗，请先结束战斗后继续任务")
+            if(s.has("expectedBattleEntry")||s.optJSONObject("planTransaction")?.optString("kind")=="daily_entry") {
+                // An especially short fight can go straight from Start to
+                // results. The next confirmed entry cannot own its old phase.
+                s.remove(CruiseBattleWait.KEY);s.remove("battlePhase");s.remove("roundUnreadSince")
+                SmartBattle.clear(s)
+            }
             s.put("seenBattle",true)
             s.remove("expectedBattleEntry");s.remove("entryRepair")
             s.remove("formationRefresh")
@@ -142,6 +148,8 @@ internal object CruisePlanRunner {
             s.put("seenBattle",true).put("modulesUsed",s.optInt("modulesUsed")+dailyEntry.getInt("cost"))
             s.remove("planTransaction")
         }
+        if(dailyEntry==null && step.job==AutomationJob.Mirror)
+            s.optJSONObject("expectedBattleEntry")?.let{CruiseMirrorEntry.resultReached(s,f,it)}
         val entry=s.optJSONObject("planTransaction")?.takeIf{it.optString("kind")=="daily_entry"}
             ?:s.optJSONObject("expectedBattleEntry")
         if(entry!=null) {
@@ -268,7 +276,8 @@ internal object CruisePlanRunner {
         if(start!=null||formation!=null) {
             val cost=s.optInt("selectedCost",-1)
             if(cost<=0||s.optInt("modulesUsed").toLong()+cost>budget.maxModules)return pause(s,"无法确认模块消耗或已达到本次上限")
-            if(formation==null||!dailyCostMatches(formation,f,s.optInt("selectedStage",0),cost,exp,s.optInt("selectedBatch",1),s,now))
+            if(formation==null || !formation.has("stage"))return waitOrPause(s,now,"正在读取采光编队与消耗")
+            if(!dailyCostMatches(formation,f,s.optInt("selectedStage",0),cost,exp,s.optInt("selectedBatch",1),s,now))
                 return pause(s,"当前采光关卡或消耗与计划不符，未开始战斗")
             if(s.optInt("selectedPid")!=f.pid||(f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0)>s.optLong("selectedAt"))
                 return pause(s,"采光设置已改变，请返回关卡选择后继续")

@@ -729,18 +729,21 @@ void capture() {
     std::string defense_json;
     int32_t active_slots=0,controller_id=0;
     void *controller=nullptr;
-    if(hold_operations.valid()) {
-        const int n=length(operations);
-        if(n<=4)for(int i=0;i<n;++i) {
+    // Resolve one live controller first. Cached instances can outnumber the live
+    // ones during a scene change. Never use array order to break an ambiguity.
+    const int operation_count=hold_operations.valid()?length(operations):-1;
+    int owners=0,bar_read=0;
+    if(operation_count>0&&operation_count<=32) {
+        for(int i=0;i<operation_count;++i) {
             void *candidate=element(operations,i);bool enabled=false;
             if(candidate&&(ego_action?ego_controller_owns(candidate,ego_action):
                 visible(candidate)&&api.value(behaviour_enabled,candidate,enabled)&&enabled)) {
-                if(controller){controller=nullptr;break;} // Ambiguous scenes never acquire battle roles.
+                if(++owners>1){controller=nullptr;break;}
                 controller=candidate;
             }
         }
     }
-    if(controller&&ego_action&&ego_controller_owns(controller,ego_action)) {
+    if(controller&&ego_action) {
         battle_found=api.value(instance_id,controller,controller_id)&&controller_id!=0;
         get_int(list_field(controller,"_sinActionSlotList","BattleUI.Operation.NewOperationSinActionSlot"),"get_Count",active_slots);
         api.value(operation_selected,controller,selected_all);
@@ -755,18 +758,24 @@ void capture() {
         if(manager&&api.assignable(api.klass("BattleUI.Operation.NewOperationAutoSelectManager"),api.object_class(manager))) {
             api.field_value(manager,win_toggle_field,&win);api.field_value(manager,damage_toggle_field,&damage);
         }
+        // The two automatic selectors and Start bind independently. A missing
+        // secondary selector must not erase the other controls or the whole hand.
         bool win_enabled=false,damage_enabled=false,trigger_enabled=false;
         void *toggle_class=api.klass("UnityEngine.UI.Toggle");
-        if(win&&damage&&end&&api.assignable(toggle_class,api.object_class(win))&&
-           api.assignable(toggle_class,api.object_class(damage))&&
-           api.assignable(api.klass("UnityEngine.EventSystems.EventTrigger"),api.object_class(end))&&
-           api.value(selectable_enabled,win,win_enabled)&&api.value(selectable_enabled,damage,damage_enabled)&&
-           api.value(behaviour_enabled,end,trigger_enabled)) {
-            battle_found=api.value(instance_id,controller,controller_id)&&controller_id!=0;
-            if(!battle_found)controller_id=0;
-            emit(win,win_enabled,"battle_winrate");emit(damage,damage_enabled,"battle_damage");
-            can_start=end_enabled&&trigger_enabled&&selected_all;
-            emit(end,can_start,"battle_start");
+        const auto readable=[&](void *toggle,bool &enabled) {
+            return toggle && toggle_class && api.assignable(toggle_class,api.object_class(toggle)) &&
+                   api.value(selectable_enabled,toggle,enabled);
+        };
+        if(readable(win,win_enabled))bar_read|=1;
+        if(readable(damage,damage_enabled))bar_read|=2;
+        if(end&&api.assignable(api.klass("UnityEngine.EventSystems.EventTrigger"),api.object_class(end))&&
+           api.value(behaviour_enabled,end,trigger_enabled))bar_read|=4;
+        if(bar_read&&api.value(instance_id,controller,controller_id)&&controller_id!=0){
+            battle_found=true;
+            if(bar_read&1)emit(win,win_enabled,"battle_winrate");
+            if(bar_read&2)emit(damage,damage_enabled,"battle_damage");
+            can_start=(bar_read&4)&&end_enabled&&trigger_enabled&&selected_all;
+            if(bar_read&4)emit(end,can_start,"battle_start");
         }
     }
     defense_json+=capture_ego_animation(emit);
@@ -1134,7 +1143,8 @@ void capture() {
     json<<"],\"inventory\":"<<inventory_json<<",\"formations\":"<<formations_json<<",\"formationNames\":"<<(deferred?"null":formation_names)<<",\"models\":"<<models_json<<",\"totalControls\":"<<count<<",\"visited\":"<<visited
         <<",\"battle\":{\"supported\":"<<(battle_capable?"true":"false")
         <<",\"active\":"<<(battle_found?"true":"false")<<",\"selectedAll\":"<<(selected_all?"true":"false")
-        <<",\"controllerId\":"<<controller_id
+        <<",\"controllerCount\":"<<operation_count<<",\"liveControllers\":"<<owners
+        <<",\"barRead\":"<<bar_read<<",\"controllerId\":"<<controller_id
         <<",\"endEnabled\":"<<(end_enabled?"true":"false")<<",\"slotCount\":"<<active_slots<<defense_json<<'}'
         <<",\"truncated\":"<<(truncated?"true":"false")<<",\"queryMs\":"<<(walking_started-started)
         <<",\"walkBudgetMs\":"<<walk_allowance<<",\"walkMs\":"<<walk_elapsed

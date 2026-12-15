@@ -63,11 +63,13 @@ internal object CruiseDiagnostics {
         if(frame?.has("receivedElapsed")==true)capture.put("ageMs",now-frame.optLong("receivedElapsed"))
         capture.put("usable",CruiseFrame.current(frame,now))
         frame?.optJSONObject("battle")?.let { battle ->
-            val summary=select(battle,"slotCount controllerId round outro guardFloorIndex",
+            val summary=select(battle,"slotCount controllerId controllerCount liveControllers barRead round outro guardFloorIndex",
                 "supported active selectedAll endEnabled turnKnown tactics defenseComplete outroPlaying outroTouch")
             if(battle.optBoolean("tactics")) {
                 val slots=SmartPlanner.rows(battle.optJSONArray("defenseSlots"))
-                summary.put("equipped",slots.count{it.optBoolean("equipped")})
+                summary.put("readSlots",slots.size)
+                    .put("uniqueSlots",slots.map{it.optInt("action")}.filter{it!=0}.distinct().size)
+                    .put("equipped",slots.count{it.optBoolean("equipped")})
                     .put("guarded",slots.count{it.optBoolean("selectedDefense")})
                     .put("stageKnown",battle.optString("stageType").isNotBlank())
                     .put("giftsKnown",battle.optJSONArray("guardGifts")!=null)
@@ -128,7 +130,17 @@ internal object CruiseDiagnostics {
             "selectedCount wantedCount maximum cost remaining quotedBalance inventoryBalance availableBalance tableCost",
             "fresh canObserve starlightReadable costReadable remainingReadable"))
         out.put("observationTransaction",select(task?.optJSONObject("observationTx"),"pid at cost before ledgerBefore","acquired","phase"))
-        out.put("entryCheck",select(task?.optJSONObject("expectedBattleEntry"),"at retryAt retries freeStage","delivered recheck",""))
+        out.put("entryCheck",select(task?.optJSONObject("expectedBattleEntry"),
+            "at retryAt retries freeStage generation seenGeneration seenAt","delivered recheck",""))
+        task?.optJSONObject("smartHand")?.let { hand ->
+            out.put("handCheck",select(hand,"at preparing generation linkAt linkRetries waitingSince",
+                "retry retryLink repaired prepared").put("step",when(hand.optString("stage")) {
+                    "open" -> 1
+                    "card" -> 2
+                    "target" -> 3
+                    else -> 0
+                }))
+        }
         out.put("formation",select(task?.optJSONObject("formationCheck"),"maximum activeMaximum selected dataSelected displaySelected blocked visible wanted","","dailyKind"))
         out.put("existingExploration",select(task?.optJSONObject("existingMirrorTx"),"pid at sentAt modulesBefore","hard","mode phase"))
         out.put("existingExplorationChecked",task?.optBoolean("existingMirrorChecked")==true)
@@ -287,6 +299,8 @@ internal object CruiseDiagnostics {
     @Synchronized fun record(task:JSONObject,frame:JSONObject?,window:JSONObject?,now:Long,binding:JSONObject?=null) {
         val event=listOf(task.optString("status"),task.optInt("planStep"),task.optInt("mirrorFloor"),
             frame?.optInt("pid"),frame?.optString("status"),frame?.optBoolean("truncated"),
+            frame?.optJSONObject("battle")?.optBoolean("active"),frame?.optJSONObject("battle")?.optInt("barRead"),
+            task.optJSONObject("smartHand")?.has("waitingSince"),
             task.optJSONObject("lastInput")?.optLong("at"),binding?.optString("state"),binding?.optInt("pid"),
             binding?.optInt("importance"),frame?.optString("displayState"),frame?.optJSONObject("battle")?.optBoolean("outroTouch"),frame?.optBoolean("audioMuteRequested"),
             frame?.optBoolean("audioMuteKnown"),frame?.optBoolean("audioMuted")).joinToString(":")

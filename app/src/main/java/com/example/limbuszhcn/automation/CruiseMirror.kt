@@ -189,18 +189,22 @@ internal object CruiseMirror {
         }
         // The selected node opens an overlay while all map models remain alive underneath it.
         // Advance the overlay before consulting reachable nodes again; a second map click is occluded.
+        // The formation is in front of StageInfo, which in turn covers the map.
+        // During pooling, Start can exist a frame before its FormationUIPanel.
+        val panels=CruisePlanRunner.data(f,"MainUI.FormationUIPanel")
+        val formation=panels.singleOrNull()?.takeIf{it.optBoolean("battle")}
+        val starts=f.controls.filter{it.path.endsWith("/[Button]StartBattle")}
+        if(formation!=null) {
+            if(!CruiseFormation.ready(s,f,formation))return CruiseFormation.select(s,f,formation,now)
+            val start=if(formation.has("start"))CruisePlanRunner.button(f,formation,"start") else starts.singleOrNull()
+            if(start==null)return CruisePlanRunner.waitOrPause(s,now,"等待编队确认")
+            return CruiseMirrorEntry.begin(s,f,formation,start,now)
+        }
+        if(starts.isNotEmpty() || panels.size>1 || panels.any{!it.has("battle")})
+            return CruisePlanRunner.waitOrPause(s,now,"正在读取出战编队")
         val enter=f.controls.filter{it.path.startsWith("[Script]UIFrontCanvas/[UIPanel]StageInfoUI/") &&
             it.path.endsWith("/[Button]EnterButton")}.singleOrNull()
         if(enter!=null)return CruisePlanRunner.send(s,f,enter,"进入已选节点",now)
-        val formation=CruisePlanRunner.data(f,"MainUI.FormationUIPanel").singleOrNull()?.takeIf{it.optBoolean("battle")}
-        val start=if(formation?.has("start")==true)CruisePlanRunner.button(f,formation,"start")
-            else f.controls.filter{it.path.endsWith("/[Button]StartBattle")}.singleOrNull()
-        if(formation!=null&&!CruiseFormation.ready(s,f,formation))return CruiseFormation.select(s,f,formation,now)
-        if(start!=null) {
-            if(formation==null)return CruisePlanRunner.stop(s,"尚未核对当前战斗编队")
-            return CruiseMirrorEntry.begin(s,f,formation,start,now)
-        }
-        if(formation!=null)return CruisePlanRunner.waitOrPause(s,now,"等待编队确认")
         val nodes=CruisePlanRunner.data(f,"Dungeon.Mirror.Map.UI.MirrorDungeonNodeUI")
         if(nodes.isNotEmpty()) {
             if(saved==null)return CruisePlanRunner.stop(s,"地图已读取，但无法核对当前镜像迷宫设置")

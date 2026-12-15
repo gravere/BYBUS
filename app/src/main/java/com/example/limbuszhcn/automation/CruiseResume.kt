@@ -62,6 +62,8 @@ internal object CruiseResume {
             .put("resumeStartedAt", now).put("inputEpochStartedAt", now).put("recoverySteps", 0).put("nextActionAt", now)
             .put("resumeTouchAt", f.raw.optJSONObject("lastUserInput")?.optLong("at") ?: 0L)
             .put("phaseSince", now)
+        s.remove("roundUnreadSince")
+        s.optJSONObject("smartHand")?.remove("waitingSince")
         if (previousPid != f.pid) {
             CruiseMirrorRewards.restartUnsubmittedReview(s,f.pid)
             for (key in listOf(CruiseBattleWait.KEY, "battlePhase", "selected", "descriptionBattle", "descriptionCount",

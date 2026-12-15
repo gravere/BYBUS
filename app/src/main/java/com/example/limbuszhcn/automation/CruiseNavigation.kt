@@ -16,6 +16,8 @@ internal data class CruiseFrame(val pid: Int, val generation: Long, val elapsed:
     companion object {
         fun current(json:JSONObject?,now:Long):Boolean = json!=null&&json.optString("status")=="observing"&&
             !json.optBoolean("truncated")&&now-json.optLong("receivedElapsed",-1) in 0..2500&&
+            (!json.has("capturedElapsed") || json.optLong("capturedElapsed")>0 &&
+                now-json.optLong("capturedElapsed") in 0..2500) &&
             json.optInt("pid")>0&&json.optLong("generation")>0
         fun read(json: JSONObject?, now: Long): CruiseFrame? {
             if (!current(json,now)) return null

@@ -231,7 +231,7 @@ class CruiseService : Service() {
                     state.put("lastInput",JSONObject().put("purpose",pending.optString("purpose"))
                         .put("reason",result.optString("reason")).put("attempted",result.optBoolean("attempted"))
                         .put("delivered",result.optBoolean("delivered")).put("generation",pending.optLong("generation"))
-                        .put("at",result.optLong("at",now)).put("pid",frame.pid)
+                        .put("at",result.optLong("at",now)).put("pid",pending.optInt("pid",frame.pid))
                         .put("epoch",state.optLong("inputEpochStartedAt",state.optLong("startedElapsed"))))
                     val checkBattle=CruiseBattleReceipt.begin(state,frame,result,now)
                     val retryNavigation=CruiseThemes.receipt(state,pending,result)||checkBattle||pending.optString("purpose")=="battle_outro"||SmartBattle.rejected(state,pending,result)||CruiseEgo.receipt(state,result)||CruisePopups.deferInterruptedInput(state,frame,result,now)||CruisePopups.retry(state,frame,result,now)||CruiseResume.retry(state,result,now)||CruiseReceipts.retryHandoff(state,frame,result,now)||

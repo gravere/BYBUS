@@ -114,4 +114,47 @@ class CruiseBenchEntryTest {
         reject(frame(11100).copy(pid=9))
         s.put("pending",JSONObject());reject(frame(11100))
     }
+
+    @Test fun aForegroundFormationOwnsInputEvenIfTheUnderlyingNodeStillExists() {
+        val info=CruiseControl(22,"[Script]UIFrontCanvas/[UIPanel]StageInfoUI/X/[Button]EnterButton",emptyList(),100.0,100.0)
+        val controls=listOf(info,start.copy(path="UI/Formation/[Button]StartBattle"))
+        val step=CruisePlanSettings(mirror=true).plan().steps.single()
+        val initial=frame(2600).copy(controls=controls,raw=JSONObject())
+        assertNull(CruiseMirror.next(s,initial,step,2600))
+        assertEquals("running",s.getString("status"))
+        assertFalse(s.has("planNavigation"))
+        assertEquals(51,CruiseMirror.next(s,frame(3700).copy(controls=controls),step,3700)?.control?.id)
+    }
+
+    @Test fun matchTheFormationAndTwoRealSampleTimesNotTheUnrelatedSceneHash() {
+        val tx=sent()
+        fun read(gen:Long,at:Long,scene:String)=
+            CruiseMirrorEntry.retry(s,frame(at).copy(generation=gen,scene=scene),tx,gen)
+        assertNull(read(11100,11000,"tip"))
+        assertNull(read(12100,11000,"changed"))
+        assertNull(read(12200,11400,"more"))
+        assertEquals(51,read(13000,12500,"clear")?.control?.id)
+        assertEquals(1,tx.getInt("retries"))
+    }
+
+    @Test fun missedActiveFramesRequireTheExactFreeStageAndVisibleVictoryResult() {
+        val tx=sent()
+        val outcome=JSONObject().put("type","MainUI.BattleResultUIPanel").put("stage",1001)
+            .put("victory",true).put("defeat",false).put("confirm",51)
+        val result=frame(3500).copy(raw=JSONObject().put("models",JSONArray().put(outcome)),
+            controls=listOf(start.copy(path="[Canvas]MirrorDungeonPanels/BattleResultPanel_renewal/ok")))
+        assertFalse(CruiseMirrorEntry.resultReached(s,frame(3000),tx))
+        assertFalse(CruiseMirrorEntry.resultReached(s,result.copy(pid=44),tx))
+        assertFalse(CruiseMirrorEntry.resultReached(s,result.copy(controls=listOf(start)),tx))
+        outcome.put("stage",1002)
+        assertFalse(CruiseMirrorEntry.resultReached(s,result,tx))
+        outcome.put("stage",1001).put("defeat",true)
+        assertFalse(CruiseMirrorEntry.resultReached(s,result,tx))
+        assertTrue(s.has("expectedBattleEntry"))
+        outcome.put("defeat",false)
+        assertTrue(CruiseMirrorEntry.resultReached(s,result,tx))
+        assertFalse(s.has("expectedBattleEntry"))
+        assertFalse(s.has("modulesUsed"))
+        assertFalse(s.has("completedInStep"))
+    }
 }

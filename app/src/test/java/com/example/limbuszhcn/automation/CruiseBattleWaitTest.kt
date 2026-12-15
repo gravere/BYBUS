@@ -76,4 +76,34 @@ class CruiseBattleWaitTest {
         assertFalse(evidence.getJSONObject("battleResponse").has("limit"))
         assertFalse(evidence.toString().contains("PRIVATE_TEXT"))
     }
+
+    @Test fun singleUnboundBarOrDuplicateDoesNotFinishTheSameTurn() {
+        val s=state()
+        fun poll(gen:Long,offset:Long,gone:Boolean) {
+            val f=frame(gen,sent+offset,gen)
+            f.raw.getJSONObject("battle").put("barRead",if(gone)1 else 7)
+            assertNull(CruiseBattle.next(s,if(gone)f.copy(controls=emptyList()) else f,sent+offset))
+        }
+        poll(3631,350,true)
+        poll(3631,550,true)
+        assertEquals("await_transition",s.getString("battlePhase"))
+        poll(3632,780,false)
+        poll(3633,1360,true)
+        assertEquals("await_transition",s.getString("battlePhase"))
+        poll(3634,1930,true)
+        assertEquals("ready",s.getString("battlePhase"))
+        assertEquals(1,s.getInt("turns"))
+    }
+
+    @Test fun retryMustSeeANewCaptureTakenAfterTheRejection() {
+        val s=state().put("lastInput",JSONObject().put("purpose","battle_smart").put("attempted",false)
+            .put("pid",30824).put("at",sent).put("generation",3630))
+        assertFalse(CruisePacing.fresh(s,frame(3630,sent+300,12)))
+        assertFalse(CruisePacing.fresh(s,frame(3631,sent-1,13)))
+        assertTrue(CruisePacing.fresh(s,frame(3631,sent+1,13)))
+        val stale=JSONObject().put("pid",30824).put("generation",4).put("status","observing")
+            .put("capturedElapsed",sent-4200).put("receivedElapsed",sent-1)
+        assertFalse(CruiseFrame.current(stale,sent))
+        assertTrue(CruiseFrame.current(stale.put("capturedElapsed",sent-700),sent))
+    }
 }

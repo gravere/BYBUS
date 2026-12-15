@@ -592,4 +592,45 @@ class SmartBattleTest {
         next.put("picked",21); b.put("selectedAll",true)
         assertTrue(SmartBattle.canSubmit(s,b))
     }
+
+    @Test fun incompleteOrdinaryHandMustNotDropQueuedGuardsOrRetoggleTheFirst() {
+        val s=state(auto.copy(guardTurns=-1))
+        val first=row(10415)
+        val second=row(10716,2)
+        val battle=board(first,second).put("focused",false)
+        fun poll(gen:Long,at:Long):Int? {
+            val f=frame(battle,gen)
+            val controls=f.controls+CruiseControl(102,"Battle/right",emptyList(),300.0,200.0,role="battle_defense_portrait")
+            return SmartBattle.next(s,f.copy(controls=controls),at).action?.control?.id
+        }
+        assertEquals(101,poll(5,1000))
+        battle.put("defenseSlots",JSONArray().put(second))
+        assertNull(poll(6,1400))
+        assertNull(poll(9,5400))
+        assertEquals(0,s.getJSONObject("smartHand").getInt("preparing"))
+        battle.put("defenseSlots",JSONArray().put(second).put(second))
+        assertNull(poll(10,6400))
+        first.put("equipped",true)
+        battle.put("defenseSlots",JSONArray().put(second).put(first))
+        assertEquals(102,poll(11,7210))
+        assertFalse(s.getJSONObject("smartHand").has("waitingSince"))
+    }
+
+    @Test fun missingGuardTargetBeforeDownCanRebindOnlyInTheSameLiveSlot() {
+        val s=state(auto.copy(guardTurns=-1))
+        val r=row(10415)
+        val battle=board(r).put("focused",false)
+        assertEquals(101,SmartBattle.next(s,frame(battle),1000).action?.control?.id)
+        r.put("equipped",true)
+        assertEquals(201,SmartBattle.next(s,frame(battle,6),1400).action?.control?.id)
+        val req=JSONObject().put("purpose",SmartBattle.PURPOSE).put("id","one")
+        val receipt=JSONObject().put("id","one").put("attempted",false).put("delivered",false).put("reason","target_missing")
+        assertTrue(SmartBattle.rejected(s,req,receipt))
+        assertNull(SmartBattle.next(s,frame(battle,6),2100).action)
+        r.put("defense",301)
+        val fresh=frame(battle,7)
+        val live=fresh.copy(controls=fresh.controls+CruiseControl(301,"Battle/new",emptyList(),30.0,25.0,role="battle_defense_skill"))
+        assertEquals(301,SmartBattle.next(s,live,2200).action?.control?.id)
+        assertFalse(SmartBattle.rejected(s,req,receipt.put("attempted",true)))
+    }
 }

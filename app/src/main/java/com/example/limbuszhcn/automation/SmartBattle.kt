@@ -63,17 +63,35 @@ internal object SmartBattle {
         val index=hand.optInt("linkAt",-1)
         val link=hand.optJSONArray("links")?.optJSONObject(index)
         val input=s.optJSONObject("smartInput")
-        if(r.optString("reason")=="occluded" && link!=null && input!=null &&
+        val transient=r.optString("reason") in setOf("occluded","target_missing","target_unlocated",
+            "target_disabled","battle_hand_changed","hit_test_pending","capture_incomplete")
+        if(transient && link!=null && input!=null &&
             input.optString("stage")=="card" && input.optInt("picked",-1)==0 &&
             listOf("action","identity","skill","control").all { link.optInt(it)!=0 && link.optInt(it)==input.optInt(it) } &&
             hand.optInt("linkRetries")<2) {
             hand.put("retryLink",true).put("linkRetries",hand.optInt("linkRetries")+1)
             return true
         }
-        if(r.optString("reason")=="occluded"&&hand.optString("stage")=="card"&&
+        // A card drawer can replace its target before DOWN. Only re-resolve
+        // an unattempted step, once, and require the same live action below.
+        if(transient && input?.optString("stage")=="open" && hand.has("preparing")) {
+            val step=hand.optJSONArray("moves")?.optJSONObject(hand.optInt("preparing",-1))
+            if(step!=null && step.optInt("action")==input.optInt("action") &&
+                step.optInt("identity")==input.optInt("identity") && !step.optBoolean("openRetried")) {
+                step.remove("opened")
+                step.put("openRetried",true)
+                hand.put("skip",true)
+                return true
+            }
+        }
+        if(transient && hand.optString("stage") in setOf("card","open","target") &&
             hand.optInt("retryAt",-1)!=hand.optInt("at")) {
             // The *undelivered* center hit may coincide with the skill drawer moving.
             // Only try a fresh hit on the same slot, never replay an attempted touch.
+            // Leave a pending target linked to the existing defense. Reopening
+            // that portrait could undo the guard while its enemy is rebinding.
+            if(hand.optString("stage")=="open")
+                hand.optJSONArray("moves")?.optJSONObject(hand.optInt("at"))?.remove("opened")
             hand.put("retryAt",hand.optInt("at")).put("retry",true)
         } else hand.put("skip",true)
         return true
@@ -315,6 +333,29 @@ internal object SmartBattle {
         val moves=hand.getJSONArray("moves")
         val slots=rows(b,"defenseSlots")
         val focused=hand.optBoolean("focused")||b.optBoolean("focused")
+        // During an ordinary guard change IsPossiblePointerCommon can be
+        // temporarily false. Native then emits fewer rows than the controller
+        // reports, even with defenseComplete=true. Never advance the move cursor
+        // or abandon a link on that observation.
+        val incomplete = !b.optBoolean("defenseComplete") || !b.optBoolean("tactics") ||
+            slots.size!=b.optInt("slotCount") || slots.any{it.optInt("action")==0} ||
+            slots.distinctBy{it.optInt("action")}.size!=slots.size
+        if(!hand.optBoolean("partial") && moves.length()>0 && incomplete) {
+            if(!hand.has("waitingSince"))hand.put("waitingSince",now)
+            if(CruiseWaitClock.elapsed(s,hand.getLong("waitingSince"),now)>35_000) {
+                s.put("status","paused").put("label","未读全本回合行动槽，已保留当前选招")
+                return CruiseDefense.Decision(true)
+            }
+            return wait("正在重新读取行动槽")
+        }
+        if(hand.has("waitingSince")) {
+            // Preserve the outstanding gesture, including its retry count. Time
+            // without a readable hand is not evidence that the gesture failed.
+            val gap=CruiseWaitClock.elapsed(s,hand.getLong("waitingSince"),now)
+            if(hand.has("since"))hand.put("since",minOf(now,hand.optLong("since")+gap))
+            hand.remove("waitingSince")
+            s.put("phaseSince",now)
+        }
         val targets=rows(b,"defenseTargets").filter{t->
             t.optInt("action")!=0&&t.optInt("control")!=0&&
                 f.controls.count{it.id==t.optInt("control")&&it.role=="battle_defense_target"}==1
@@ -382,8 +423,17 @@ internal object SmartBattle {
                 (row==null||!row.optBoolean("playable")||!b.optBoolean("defenseComplete")))return wait("核对行动槽")
             if(row==null||!row.optBoolean("playable")||hand.optBoolean("skip")){advance(false);continue}
             if(hand.optBoolean("retry")) {
-                if(elapsed<450||f.generation<=hand.optLong("generation")&&elapsed<1800)return wait("等待技能栏展开")
-                hand.remove("stage");hand.remove("retry");s.remove("smartInput")
+                if(elapsed<450||f.generation<=hand.optLong("generation"))return wait("等待技能栏展开")
+                if(hand.optString("stage")=="target") {
+                    // Re-resolve only the target, never select the card again.
+                    if(!focused||b.optBoolean("selectedAll")||row.optInt("targetAction")!=0) {
+                        hand.remove("retry")
+                    } else {
+                        hand.put("stage","card");hand.remove("retry")
+                    }
+                } else {
+                    hand.remove("stage");hand.remove("retry");s.remove("smartInput")
+                }
             }
             val stage=hand.optString("stage")
             val guard=m.optBoolean("guard")
