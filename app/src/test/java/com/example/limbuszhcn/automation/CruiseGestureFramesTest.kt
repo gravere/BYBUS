@@ -7,6 +7,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CruiseGestureFramesTest {
+    @Test fun speedHoldStaysDownOnlyOnOneLiveAnimationWithNewFrames() {
+        val g=LimbusGestureFrames(100,0,false,900)
+        for(i in 0..61) {
+            val time=100+i*200L
+            assertEquals(LimbusGestureFrames.WAIT,g.nextAnimation(time,i.toLong(),-8,-8))
+            assertEquals(i>0&&i%5==0,g.renewAnimation(time))
+        }
+        assertEquals(LimbusGestureFrames.CANCEL,g.nextAnimation(12400,62,-8,0))
+        assertFalse(g.renewAnimation(13400))
+        assertEquals(LimbusGestureFrames.CANCEL,g.nextAnimation(12450,63,-8,-8))
+        fun held()=LimbusGestureFrames(0,7,false,900)
+        for(other in listOf(0,8))assertEquals(LimbusGestureFrames.CANCEL,held().nextAnimation(50,8,7,other))
+        assertEquals(LimbusGestureFrames.CANCEL,held().nextAnimation(20,6,7,7))
+        assertEquals(LimbusGestureFrames.CANCEL,held().nextAnimation(1600,7,7,7))
+        val capped=held()
+        for(i in 1..14)assertEquals(LimbusGestureFrames.WAIT,capped.nextAnimation(i*1000L,i+7L,7,7))
+        assertEquals(LimbusGestureFrames.UP,capped.nextAnimation(15000,22,7,7))
+        assertFalse(LimbusGestureFrames.receiptExpired(0,2500,14700,false,"battle_ego_speed"))
+        assertTrue(LimbusGestureFrames.receiptExpired(0,2500,18501,false,"battle_ego_speed"))
+        assertTrue(LimbusGestureFrames.receiptExpired(0,2500,5101,false,"battle_ego_open"))
+        assertTrue(LimbusGestureFrames.receiptExpired(0,2500,5101,false,"battle_ego_select"))
+    }
     @Test fun guardPortraitReleasesInSameDispatchEvenAtFiveFps() {
         for (purpose in listOf("battle_defense","battle_smart")) {
             assertTrue(LimbusGestureFrames.guardTap(purpose,"battle_defense_portrait",0,0.0,0.0))

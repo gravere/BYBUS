@@ -4,6 +4,32 @@ package com.lody.virtual.client.automation;
 public final class LimbusGestureFrames {
     public static final int WAIT = 0, MOVE = 1, UP = 2, CANCEL = 3;
     public static final int TIMEOUT_MS = 1600;
+    // Only the live E.G.O cutscene can extend a press. Portrait / card holds
+    // and the deadline for starting any input keep their existing limits.
+    public static final int ANIMATION_LIMIT_MS = 15000;
+    private long animationLeaseAt;
+    public int nextAnimation(long now,long currentFrame,int expected,int live) {
+        if(finished||dragging||holdMillis<=0||expected==0||live!=expected||
+                now<at||frame<0||currentFrame<frame||now-at>=TIMEOUT_MS) {
+            finished=true;
+            return CANCEL;
+        }
+        if(currentFrame>frame){frame=currentFrame;at=now;}
+        if(now-started<ANIMATION_LIMIT_MS)return WAIT;
+        finished=true;
+        return UP;
+    }
+    // Refresh only a bounded frame observation, never the task / foreground lease.
+    public boolean renewAnimation(long now) {
+        if(finished||now-Math.max(started,animationLeaseAt)<1000||now-at>=500)return false;
+        animationLeaseAt=now;
+        return true;
+    }
+    public static boolean receiptExpired(long created,long expires,long now,boolean dragging,String purpose) {
+        if(!dragging&&"battle_ego_speed".equals(purpose))
+            return now>Math.min(expires,created+START_WINDOW_MS)+ANIMATION_LIMIT_MS+RECEIPT_GRACE_MS;
+        return receiptExpired(created,expires,now,dragging);
+    }
     // At the background CPU cap Unity produces just five frames per second.
     // A drag needs a pressed frame, actual motion and a release. Keep taps short.
     public static final int DRAG_TIMEOUT_MS = 3000;

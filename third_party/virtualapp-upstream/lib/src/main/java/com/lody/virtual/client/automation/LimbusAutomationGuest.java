@@ -681,14 +681,21 @@ public final class LimbusAutomationGuest {
                             currentLocation[0]==location[0]&&currentLocation[1]==location[1]&&
                             inputPowerReady(activity);
                         gameFrame=NativeEngine.nativeLimbusAutomationInputFrame(-1);
-                        if(egoSpeed&&NativeEngine.nativeLimbusAutomationInputFrame(-2)!=egoAnimationTarget)valid=false;
+                        final long clock=SystemClock.uptimeMillis();
+                        final int liveAnimation=egoSpeed?(int)NativeEngine.nativeLimbusAutomationInputFrame(-2):0;
                         // A blocked main thread must not turn a delayed guard into a deliberate hold.
                         if (guardTap && SystemClock.uptimeMillis() - downAt >= 180) valid = false;
                         int action=valid&&downAccepted?
-                            (quickCard&&gameFrame>=firstFrame?LimbusGestureFrames.UP:pacing.next(SystemClock.uptimeMillis(),gameFrame)):
+                            (egoSpeed?pacing.nextAnimation(clock,gameFrame,egoAnimationTarget,liveAnimation):
+                                quickCard&&gameFrame>=firstFrame?LimbusGestureFrames.UP:pacing.next(clock,gameFrame)):
                             LimbusGestureFrames.CANCEL;
-                        if(action==LimbusGestureFrames.WAIT) {finished=!main.postDelayed(this,16);return;}
-                        if(action==LimbusGestureFrames.CANCEL&&valid&&downAccepted)reason="game_frames_stalled";
+                        if(action==LimbusGestureFrames.WAIT) {
+                            if(egoSpeed&&pacing.renewAnimation(clock))NativeEngine.nativeLimbusAutomationInputFrame(2000);
+                            finished=!main.postDelayed(this,egoSpeed?32:16);
+                            return;
+                        }
+                        if(action==LimbusGestureFrames.CANCEL&&valid&&downAccepted)
+                            reason=egoSpeed&&liveAnimation!=egoAnimationTarget?"animation_ended":"game_frames_stalled";
                         final boolean moving=action==LimbusGestureFrames.MOVE;
                         if(dragging&&action!=LimbusGestureFrames.CANCEL) {
                             currentY=y+(endY-y)*pacing.fraction();
