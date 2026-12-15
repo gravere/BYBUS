@@ -29,8 +29,10 @@ internal enum class MirrorGuide(val title:String) {
             shop=CruiseShopOptions(enhance=true,maxEnhancements=boost.size*2,
                 enhancements=boost.map{CruiseGiftEnhancement(it,2)}, onlySelectedEnhancements=true,
                 heal=rabbit,refreshLimit=if(rabbit)2 else 1,freeRefreshOnly=true),
-            startBuffs=if(rabbit)listOf(100,103) else listOf(100,103,109),
-            skipGiftObservation=!rabbit, observedGifts=if(rabbit)listOf(9068,9705) else emptyList(),
+            startBuffs=if(rabbit)listOf(100,102) else listOf(100,103,109),
+            // Convert the team's remaining free allowance. Never buy more points.
+            convertRemainingPoints=rabbit, spendStartStarlight=false,
+            skipGiftObservation=!rabbit||observation==0, observedGifts=if(rabbit&&observation>0)listOf(9068,9705) else emptyList(),
             observationBudget=if(rabbit)observation else 0, themeRefreshLimit=if(rabbit)3 else 1,
             floorThemes=if(rabbit)mapOf("normal:1" to listOf(1003),"normal:2" to listOf(1101),
                 "normal:3" to listOf(1306),"normal:4" to listOf(1119),"hard:5" to listOf(1109))
@@ -99,7 +101,7 @@ internal enum class MirrorGuide(val title:String) {
             val guide=strategy.guide?:return
             val team=s.optJSONObject("teamSnapshot")?:JSONObject()
             val local=JSONObject(team.toString()).put("opening_items",false)
-                .put("reward_cards",true).put("reward_cards_select",if(guide==Rabbit)0 else 3)
+                .put("reward_cards",true).put("reward_cards_select",3)
             local.remove("ignore_shop")
             s.put("beforeGuideBattle",s.optJSONObject("battleOptions")?:JSONObject())
                 .put("beforeGuidePolicy",s.optString("policy","winrate")).put("policy","winrate")

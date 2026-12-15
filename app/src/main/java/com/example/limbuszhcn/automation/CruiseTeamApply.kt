@@ -136,7 +136,7 @@ internal object CruiseTeamApply {
             return CruisePlanRunner.waitOrPause(s,now,"编队已应用，等待角色信息加载")
         if(s.optString("appliedTeamCode")==code)return CruisePlanRunner.stop(s,"未核对到所选人格与 E.G.O，请检查持有情况后继续")
         val import=CruisePlanRunner.button(f,m,"deckCode")
-            ?:return CruisePlanRunner.stop(s,"当前探索已锁定队伍，与所选配置不同；请使用本轮队伍配置")
+            ?:return CruisePlanRunner.waitOrPause(s,now,"等待编队码按钮就绪")
         if(wanted.has("_gameFormationId"))s.put("verifiedGameSlot","${f.pid}:${wanted.optInt("_gameFormationId")}")
         return CruisePlanRunner.send(s,f,import,"打开编队导入",now)
     }

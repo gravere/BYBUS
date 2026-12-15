@@ -362,6 +362,10 @@ internal object CruiseEgo {
                 continue
             }
             val liveSlot=slot?:continue
+            if(MirrorGuide.active(s)==MirrorGuide.Rabbit && rule.ego==20211)runCatching {
+                val over=candidate?.optJSONObject("overclock")
+                PersistentDiagnosticLog.info("BybusCruise","RabbitCast round=$round mode=$resolved solo=${over?.optBoolean("confirmedSolo")} resource=${over?.optBoolean("resourceAvailable")}")
+            }
             if(auto!=null&&rule!=configured) {
                 // Keep the same ledger index across awakening and stable
                 // overclock. Restore the explicit config at battle exit.

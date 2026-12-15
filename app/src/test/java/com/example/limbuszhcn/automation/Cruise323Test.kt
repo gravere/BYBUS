@@ -7,6 +7,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class Cruise323Test {
+    @Test fun guideOpeningFollowsTheTwoStarsWithoutBuyingPointsOrChangingTheSavedTeam() {
+        val paid=MirrorGuide.Rabbit.task(160)
+        assertEquals(listOf(100,102),paid.strategy.startBuffs)
+        assertTrue(paid.strategy.convertRemainingPoints)
+        assertFalse(paid.strategy.spendStartStarlight)
+        assertEquals(listOf(9068,9705),paid.strategy.observedGifts)
+        val free=MirrorGuide.Rabbit.task(0)
+        assertTrue(free.strategy.skipGiftObservation)
+        assertTrue(free.strategy.observedGifts.isEmpty())
+        assertEquals(0,free.strategy.observationBudget)
+        assertFalse(MirrorGuide.Thrill.task(0).strategy.convertRemainingPoints)
+        val old=JSONObject().put("reward_cards_select",0)
+        val s=JSONObject().put("teamSnapshot",old).put("plan",free.plan().json())
+        MirrorGuide.update(s,1)
+        assertEquals(3,s.getJSONObject("teamSnapshot").getInt("reward_cards_select"))
+        assertEquals(0,old.getInt("reward_cards_select"))
+    }
+    @Test fun deckControlsMayArriveAfterTheFormationPanel() {
+        val s=JSONObject().put("teamSnapshot",JSONObject().put("team_code","ABC")).put("status","running")
+        val panel=JSONObject().put("battle",false).put("showDeck",true).put("deckCode",7)
+        val frame=CruiseFrame(12,4,3000,1200,800,emptyList(),"deck",JSONObject().put("focused",true))
+        assertNull(CruiseTeamApply.next(s,frame,panel,3000))
+        assertEquals("running",s.getString("status"))
+        assertFalse(s.has("appliedTeamCode"))
+        val ready=frame.copy(controls=listOf(CruiseControl(7,"Deck/Code",emptyList(),500.0,600.0)))
+        assertNotNull(CruiseTeamApply.next(s,ready,panel,3150))
+        assertFalse(s.has("appliedTeamCode"))
+    }
     @Test fun openingTeamSheetStaysOpenOnlyForItsOwnRejectedPasteAndHasABound() {
         val model = JSONObject().put("type","LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup")
             .put("instance",88).put("paste",7).put("code","")

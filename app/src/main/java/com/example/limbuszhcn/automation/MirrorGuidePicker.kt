@@ -58,7 +58,8 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     }
     preview?.let { variant->
         val rabbit=variant==MirrorGuide.Rabbit
-        val budget=if(rabbit)quote?:0 else 0
+        var observe by remember(variant){mutableStateOf(rabbit&&quote!=null)}
+        val budget=if(observe)quote?:0 else 0
         BybusDialog(onDismissRequest={preview=null},title={Text(variant.title+" · 一轮预设")},
             text={Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
                 @Composable fun note(title:String,body:String) {
@@ -67,8 +68,13 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                 }
                 if(rabbit){
                     note("兔浮单人 · 空洞","空洞建议解析 IV。首轮尝试超频并长按加速，单人可用不稳定超频，资源可能透支。不可用时先普通选招。")
-                    note("弹带 · 双观测", "突刺开局，观测盛情款待和锐利的针与线。"+
-                        if(quote!=null)"按已读报价，观测上限 $budget 星芒。" else "未读取报价，预算为零。启动前请在饰品观测中核价，或关闭观测。")
+                    note("突刺开局 · 撕裂的弹带","起始之星、星际旅行。剩余免费点数换经费，不额外购买点数。")
+                    ToggleOption("观测两件饰品",observe&&quote!=null,quote!=null){observe=it}
+                    Text(when {
+                        quote==null -> "暂未读到报价，本轮不观测。"
+                        observe -> "盛情款待、锐利的针与线，最多消耗 $budget 星芒。"
+                        else -> "不消耗观测星芒。缺少开局资源时先普通选招，有资源后补放。"
+                    },style=MaterialTheme.typography.bodyMedium)
                     note("前四层普通 · 第五层困难","赌徒 → 地狱鸡 → 因情感困惑者 → 憎恶与绝望 → 2 号线。没刷到指定卡包时按可用路线继续。")
                     note("优先强化弹带","保留核心饰品。用多余材料尝试合成明镜止水、蚕食残片、美感与骄慢残片。")
                 }else{
