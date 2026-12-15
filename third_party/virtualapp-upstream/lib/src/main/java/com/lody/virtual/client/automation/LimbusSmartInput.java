@@ -29,15 +29,21 @@ public final class LimbusSmartInput {
         JSONArray slots = battle.optJSONArray("defenseSlots");
         if (slots == null || slots.length() < 2 || slots.length() != battle.optInt("slotCount")) return null;
         StringBuilder key = new StringBuilder();
+        int linked = 0;
         for (int i=0; i<slots.length(); i++) {
             JSONObject row = slots.optJSONObject(i);
-            if (row == null || !row.optBoolean("selectedDefense") || row.optInt("identity") <= 0 ||
+            if (row == null || row.optInt("identity") <= 0 ||
                     !row.has("picked") || unique(battle, "defenseSlots", "action", row.optInt("action")) != row)
                 return null;
+            if (row.optBoolean("unableToAct")) {
+                if (row.optBoolean("playable", true) || row.optBoolean("selectedDefense") || row.optInt("picked") != 0) return null;
+                key.append('x');
+            } else if (row.optBoolean("selectedDefense")) linked++;
+            else return null;
             key.append(row.optInt("action")).append('/').append(row.optInt("identity")).append('/')
                .append(row.optInt("picked")).append(';');
         }
-        return key.toString();
+        return linked > 0 ? key.toString() : null;
     }
 
     static boolean matches(JSONObject task, JSONObject frame, JSONObject request, JSONObject hit) {

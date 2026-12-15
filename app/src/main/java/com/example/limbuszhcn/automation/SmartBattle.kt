@@ -145,8 +145,11 @@ internal object SmartBattle {
         val located=raw.mapNotNull{slot->
             portraits[slot.optInt("portrait")]?.singleOrNull()?.x?.let{it to slot}
         }
-        val visual=if(located.size==raw.size&&located.distinctBy{it.first}.size==raw.size)
-            located.sortedBy{it.first}.map{it.second} else null
+        // Proven inactive slots have no portrait control. They still belong to
+        // the deployment, but cannot affect the live left-to-right input order.
+        val inactive=raw.filter{it.optBoolean("unableToAct")}
+        val visual=if(located.size+inactive.size==raw.size&&located.distinctBy{it.first}.size==located.size)
+            located.sortedBy{it.first}.map{it.second}+inactive else null
         val held=if(p.scripted)emptySet() else reserved(s,f,b)
         val moves=if(p.scripted) guardSlots(p,visual?:raw).filterNot{it.optBoolean("selectedDefense")}.map{
             SmartPlanner.Pick(it.getInt("action"),it.getInt("identity"),guard=true,source=p.guardLabel())

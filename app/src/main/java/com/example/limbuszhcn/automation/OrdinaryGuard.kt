@@ -48,7 +48,8 @@ internal object OrdinaryGuard {
             slots.singleOrNull{row->row.optInt("action")==link.optInt("action")&&
                 row.optInt("identity")==link.optInt("identity")}?:return wait("核对守备顺序")
         }
-        if(ordered.size!=slots.size||ordered.isEmpty())return wait("核对行动槽")
+        if(ordered.size!=slots.count{!it.optBoolean("unableToAct")}||ordered.isEmpty())
+            return wait("核对行动槽")
         val gap=ordered.indexOfFirst{it.optBoolean("playable")&&!it.optBoolean("selectedDefense")}
         val row=ordered.getOrNull(gap)
         val live=row?.let{FocusedGuard.control(f,it)}

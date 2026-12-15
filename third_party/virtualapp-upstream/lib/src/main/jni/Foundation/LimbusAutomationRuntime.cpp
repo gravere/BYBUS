@@ -819,7 +819,7 @@ void capture() {
         }
     }
     if(battle_found) {
-        defense_json+=capture_defense(controller,selected_all,emit);
+        defense_json+=capture_defense(controller,selected_all,active_slots,emit);
         defense_json+=capture_ego(controller,emit,ego_action);
         auto announcers=objects(api.klass("BattleUI.Announcer.AnnouncerUIController"));Root hold_announcers(announcers);
         if(hold_announcers.valid()&&length(announcers)<=2)for(int i=0;i<length(announcers);++i) {

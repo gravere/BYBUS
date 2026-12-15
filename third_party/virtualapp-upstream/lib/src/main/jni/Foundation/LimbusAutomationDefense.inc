@@ -15,7 +15,7 @@ void *defense_stage() {
     }
     return nullptr;
 }
-template<typename Emit> std::string capture_defense(void *controller,bool full,Emit emit) {
+template<typename Emit> std::string capture_defense(void *controller,bool full,int32_t reported,Emit emit) {
     std::ostringstream out;int32_t round=0;bool first=false;
     void *stage=defense_stage();Root stage_root(stage);
     const bool turn_known=stage_root.valid()&&get_int(stage,"GetCurrentRound",round)&&get_bool(stage,"IsFirstRound",first);
@@ -29,13 +29,34 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,E
     int32_t count=0;bool complete=get_int(list,"get_Count",count)&&count>0&&count<=64;
     Method item=list?api.method(api.object_class(list),"get_Item","System.Int32","BattleUI.Operation.NewOperationSinActionSlot"):nullptr;
     const bool tactics=observation!=0;
-    int emitted=0;
+    int emitted=0,unusable=0,blocked=0,staggered=0;
+    std::ostringstream inactive;
     if(complete&&item)for(int i=0;i<count;++i) {
         void *args[]={&i};void *slot=api.call(item,list,args);if(!slot||!visible(slot))continue;
         bool usable=false;
         if(!get_bool(slot,"IsPossiblePointerCommon",usable)){complete=false;break;}
-        if(!usable)continue;
         void *action=get_ref(slot,"get_SinAction","SinActionModel");
+        if(!usable){
+            // A moving card and a staggered actor both reject pointer input.
+            // Only positive combat-model evidence accounts for an inactive
+            // action. Never infer this from a missing control or elapsed time.
+            ++unusable;
+            if(!tactics||!turn_known||!action)continue;
+            void *unit=get_ref(action,"get_UnitModel","BattleUnitModel");
+            int32_t aid=0,uid=0,identity=0,hp=0;
+            if(!unit||!get_int(action,"get_InstanceID",aid)||!aid||
+               !get_int(unit,"get_InstanceID",uid)||!uid||!get_int(unit,"GetUnitID",identity)||identity<=0)continue;
+            bool value=false;
+            const bool broken=get_bool(unit,"IsBreak",value)&&value;
+            if(!broken&&!(get_bool(unit,"IsUncontrollable",value)&&value)&&
+               !(get_bool(unit,"IsErodedThisTurn",value)&&value)&&!(get_int(unit,"get_Hp",hp)&&hp==0))continue;
+            if(broken)++staggered;
+            if(blocked++)inactive<<',';
+            inactive<<"{\"action\":"<<aid<<",\"unit\":"<<uid<<",\"identity\":"<<identity
+                    <<",\"unableToAct\":true,\"staggered\":"<<(broken?"true":"false")
+                    <<",\"playable\":false,\"picked\":0,\"selectedDefense\":false,\"hand\":[]}";
+            continue;
+        }
         void *portrait=get_ref(slot,"get_PortraitSlot","BattleUI.Operation.NewOperationPortraitSlot");
         void *def=get_ref(slot,"GetDefSlot","BattleUI.Operation.NewOperationSinSlot");
         bool equipped=false;int32_t action_id=0;
@@ -66,7 +87,15 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,E
             emit(portrait,true,"battle_defense_portrait");
         if(def&&visible(def))emit(def,true,"battle_defense_skill");
     }
-    out<<"],\"defenseComplete\":"<<(complete&&item&&emitted>0?"true":"false")<<",\"defenseTargets\":[";
+    // Some modes already exclude inactive slots from the controller count.
+    // Only supplement an exact deficit, leaving partial reads incomplete.
+    if(complete&&blocked>0&&emitted+blocked==reported) {
+        if(emitted)out<<',';
+        out<<inactive.str();
+    }
+    out<<"],\"unusableSlots\":"<<unusable<<",\"inactiveSlots\":"<<blocked
+       <<",\"staggeredSlots\":"<<staggered<<",\"listedSlots\":"<<count
+       <<",\"defenseComplete\":"<<(complete&&item&&emitted>0?"true":"false")<<",\"defenseTargets\":[";
     bool abnormal=false;int targets=0;
     if(get_bool(controller,"IsAbnormalityBattle",abnormal)&&abnormal) {
         auto array=objects(api.klass("BattleUI.Abnormality.AbnormalityTargetActionSlot"));Root hold(array);

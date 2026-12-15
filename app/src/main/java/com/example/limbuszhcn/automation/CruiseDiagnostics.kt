@@ -72,7 +72,7 @@ internal object CruiseDiagnostics {
         if(frame?.has("receivedElapsed")==true)capture.put("ageMs",now-frame.optLong("receivedElapsed"))
         capture.put("usable",CruiseFrame.current(frame,now))
         frame?.optJSONObject("battle")?.let { battle ->
-            val summary=select(battle,"slotCount controllerId controllerCount liveControllers barRead round outro guardFloorIndex",
+            val summary=select(battle,"slotCount controllerId controllerCount liveControllers barRead round outro guardFloorIndex listedSlots unusableSlots inactiveSlots staggeredSlots",
                 "supported active selectedAll endEnabled turnKnown tactics defenseComplete outroPlaying outroTouch")
             if(battle.optBoolean("tactics")) {
                 val slots=SmartPlanner.rows(battle.optJSONArray("defenseSlots"))

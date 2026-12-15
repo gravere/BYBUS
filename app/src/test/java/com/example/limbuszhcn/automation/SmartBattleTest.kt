@@ -807,6 +807,37 @@ class SmartBattleTest {
         }
     }
 
+    @Test fun staggerOccupiesOneOfEightSlotsButOnlySevenCanGuard() {
+        val s=state(auto.copy(guardTurns=-1))
+        val live=(1..7).map{i->row(10001+i*100,i).put("equipped",true)}
+        val inactive=JSONObject().put("identity",10201).put("action",8).put("unit",2)
+            .put("playable",false).put("unableToAct",true).put("staggered",true).put("picked",0)
+        val b=board(*live.reversed().toTypedArray(),inactive).put("focused",false).put("endEnabled",true)
+        fun step(gen:Long):Int? {
+            val f=frame(b,gen)
+            val controls=(1..7).flatMap{i->listOf(
+                CruiseControl(100+i,"Battle/p$i",emptyList(),i*90.0,200.0,role="battle_defense_portrait"),
+                CruiseControl(200+i,"Battle/d$i",emptyList(),i*90.0,150.0,role="battle_defense_skill"))}
+            return CruiseBattle.next(s,f.copy(controls=controls+f.controls.filter{it.id>=500}),gen*500)?.control?.id
+        }
+        for((i,row) in live.withIndex()){
+            assertEquals(201+i,step(i+1L))
+            row.put("selectedDefense",true)
+            live.drop(i+1).forEach{it.put("picked",0)}
+            b.put("selectedAll",i==6)
+        }
+        assertEquals(500,step(8))
+        assertTrue(s.getString("smartEvidence").contains("confirmed=7 skipped=0"))
+        assertNotNull(OrdinaryGuard.startKey(s,b))
+        inactive.put("playable",true)
+        assertFalse(SmartBattle.canSubmit(s,b))
+        assertNull(OrdinaryGuard.startKey(s,b))
+        b.getJSONArray("defenseSlots").remove(7)
+        assertFalse(SmartBattle.canSubmit(s,b))
+        assertNull(OrdinaryGuard.startKey(s,b))
+        assertNull(step(9))
+    }
+
     @Test fun fixingSlotFourRebuildsOnlyTheDroppedTailOfSevenGuards() {
         val s=state(auto.copy(guardTurns=1))
         val slots=(1..7).map{i->row(10001+i*100,i).put("equipped",true).put("selectedDefense",i!=4)}
