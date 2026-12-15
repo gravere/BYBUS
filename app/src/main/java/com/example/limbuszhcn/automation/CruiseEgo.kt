@@ -355,9 +355,10 @@ internal object CruiseEgo {
                 runCatching {
                     val over = candidate?.optJSONObject("overclock")
                     val evidence = if (rule.mode != CruiseEgoMode.StableOverclock || over == null) "" else
-                        listOf("resourceAvailable","canEquip","stable","unstableAvailable","confirmedSolo","friendlyFire")
+                        listOf("resourceAvailable","canEquip","stable","unstableAvailable","confirmedSolo","friendlyFire","forecastOk","predictedUnstable")
                             .joinToString(" ",prefix=" ") { "$it=${over.opt(it) as? Boolean ?: "-"}" }
-                    PersistentDiagnosticLog.info("BybusCruise","EgoRule round=$round rule=$key reason=$resolved$evidence")
+                    val base=candidate?.optJSONObject("awakening")
+                    PersistentDiagnosticLog.info("BybusCruise","EgoRule round=$round rule=$key reason=$resolved$evidence base=${base?.opt("available")}/${base?.opt("canEquip")}/${base?.opt("resourceAvailable")}")
                 }
                 continue
             }

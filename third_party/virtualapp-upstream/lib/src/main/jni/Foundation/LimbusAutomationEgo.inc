@@ -68,7 +68,7 @@ int ego_hold_millis(void *owner,const char *name,int minimum=0) {
     return std::isfinite(seconds)&&seconds>=.1f&&seconds<=1.f?std::max(minimum,int(seconds*1000)+100):0;
 }
 void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,bool overclock) {
-    bool available=false,equip=false,stable=!overclock,unstable=false;int32_t changed=0,mp=0,cost=0,expected=0;
+    bool available=false,equip=false,stable=!overclock,unstable=false,predicted_unstable=false,forecast_ok=false;int32_t changed=-1,mp=0,cost=0,expected=0;
     bool erode=overclock;
     void *availability_args[]={&overclock,&erode};void *equip_args[]={ego,&overclock,&erode};
     bool availability_known=
@@ -106,7 +106,9 @@ void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,boo
         bool stable_known=api.value(api.method(api.object_class(ego),"GetExpectedOverClockStateIfOverClock","SinActionModel,SKILL_TYPE&","System.Boolean",false,true),ego,possible,args);
         availability_known=availability_known&&stable_known;
         stable=stable_known&&possible&&enum_is(changed,"SKILL_TYPE","EGO_EROSION_STABLE");
-        unstable=stable_known&&possible&&enum_is(changed,"SKILL_TYPE","EGO_EROSION_UNSTABLE");
+        forecast_ok=stable_known&&possible;
+        predicted_unstable=stable_known&&enum_is(changed,"SKILL_TYPE","EGO_EROSION_UNSTABLE");
+        unstable=forecast_ok&&predicted_unstable;
         bool team_kill=true;void *current=get_ref(action,"get_CurrentBattleAction","BattleActionModel");void *kill_args[]={current};
         friendly_known=friendly_known&&current&&api.value(api.method(api.object_class(skill),"CanTeamKillOnStableOverclock","BattleActionModel","System.Boolean",false,true),skill,team_kill,kill_args);
         friendly=unstable||friendly||team_kill;
@@ -118,10 +120,14 @@ void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,boo
         <<",\"unstableAvailable\":"<<(availability_known&&skill&&equip&&unstable?"true":"false")
         <<",\"stable\":"<<(stable?"true":"false")
         <<",\"sanityKnown\":"<<(sanity_known?"true":"false")<<",\"friendlyFireKnown\":"<<(friendly_known?"true":"false");
+    // Manual overclock borrows the delta above the awakening cost. On b509
+    // CanEquipEgo(true,true) alone may reject a selectable unstable card.
+    // Keep the direct probe intact and report the independent prediction.
+    if(overclock)out<<",\"forecastOk\":"<<(forecast_ok?"true":"false")
+        <<",\"predictedUnstable\":"<<(predicted_unstable&&skill?"true":"false");
     if(sanity_known)out<<",\"sanityAfter\":"<<(mp-(overclock?std::max(cost,expected):cost));
     if(friendly_known)out<<",\"friendlyFire\":"<<(friendly?"true":"false");
-    // Unstable overclock can borrow affinities. Only the game's positive prediction
-    // AND CanEquipEgo authorize it. Solo proof is needed even without Helm enabled.
+    // Unstable overclock can borrow affinities. The host also checks the ordinary cost for solo borrowing. Solo proof is needed even without Helm enabled.
     // Report the same live solo evidence for indiscriminate stable overclocks.
     if(overclock&&skill&&(unstable||friendly||!friendly_known||smart_observation.load())&&tactics_alone(unit))out<<",\"confirmedSolo\":true";
     if(smart_observation.load()&&skill) {

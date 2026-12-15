@@ -38,7 +38,19 @@ public final class LimbusEgoInput {
             !rule.optBoolean("allowUnstableOverclock")&&!rule.optBoolean("ignoreSanityThreshold")&&
             rule.optInt("minSanityAfter",-1)>=0;
     }
-    private static String check(JSONObject mode,JSONObject rule,String wanted) {
+    // Never infer a loan from a negative resource test alone. The same sin
+    // action must be able to equip the base form and the game must predict
+    // unstable corrosion. An enabled card and matching preview are still
+    // checked by the input dispatcher, including a fresh solo observation.
+    private static boolean canBorrowSolo(JSONObject candidate,JSONObject over,JSONObject rule) {
+        JSONObject normal=candidate.optJSONObject("awakening");
+        return Boolean.TRUE.equals(rule.opt("soloUnstable"))&&soloReady(over,rule)&&
+            Boolean.TRUE.equals(over.opt("predictedUnstable"))&&Boolean.FALSE.equals(over.opt("stable"))&&
+            Boolean.FALSE.equals(over.opt("resourceAvailable"))&&known(normal)&&
+            Boolean.TRUE.equals(normal.opt("resourceAvailable"))&&Boolean.TRUE.equals(normal.opt("canEquip"))&&
+            Boolean.TRUE.equals(normal.opt("available"));
+    }
+    private static String check(JSONObject mode,JSONObject rule,String wanted,boolean borrowed) {
         if(!known(mode))return "Unknown";
         boolean sanity=rule.optBoolean("ignoreSanityThreshold"),friendly=rule.optBoolean("allowFriendlyFire");
         if(needsSolo(rule,wanted,mode)) {
@@ -46,7 +58,7 @@ public final class LimbusEgoInput {
             if("StableOverclock".equals(wanted)) {
                 if(!Boolean.TRUE.equals(mode.opt("stable")))return "Policy";
             } else if(!"UnstableOverclock".equals(wanted)||!Boolean.TRUE.equals(rule.opt("soloUnstable"))||
-                !Boolean.TRUE.equals(mode.opt("unstableAvailable")))return "Policy";
+                (!borrowed&&!Boolean.TRUE.equals(mode.opt("unstableAvailable"))))return "Policy";
             friendly=true; // count including assistants was exactly one
         }
         if(!sanity&&(!mode.optBoolean("sanityKnown",mode.optBoolean("known"))||!(mode.opt("sanityAfter") instanceof Number)) ||
@@ -59,18 +71,19 @@ public final class LimbusEgoInput {
         if("StableOverclock".equals(rule.optString("mode"))) {
             JSONObject over=candidate.optJSONObject("overclock");
             if(!known(over))return "Unknown";
-            if(over.optBoolean("available"))return check(over,rule,"StableOverclock");
+            if(over.optBoolean("available"))return check(over,rule,"StableOverclock",false);
+            if(canBorrowSolo(candidate,over,rule))return check(over,rule,"UnstableOverclock",true);
             if(Boolean.TRUE.equals(over.opt("unstableAvailable"))&&
                 (Boolean.TRUE.equals(rule.opt("soloUnstable"))&&soloReady(over,rule)||
                  !rule.optBoolean("soloUnstable")&&rule.optBoolean("allowUnstableOverclock")&&rule.optBoolean("allowFriendlyFire")))
-                return check(over,rule,"UnstableOverclock");
+                return check(over,rule,"UnstableOverclock",false);
             if(!over.optBoolean("unstableAvailable")&&!Boolean.FALSE.equals(over.opt("resourceAvailable")))return "Unavailable";
             if(!"Awakening".equals(rule.optString("shortage")))return "Shortage";
         } else if(!"Awakening".equals(rule.optString("mode","Awakening")))return "Unavailable";
         JSONObject awake=candidate.optJSONObject("awakening");
         if(!known(awake))return "Unknown";
         if(!awake.optBoolean("available"))return Boolean.FALSE.equals(awake.opt("resourceAvailable"))?"Shortage":"Unavailable";
-        return check(awake,rule,"Awakening");
+        return check(awake,rule,"Awakening",false);
     }
     public static boolean playable(String mode) {
         return "StableOverclock".equals(mode)||"UnstableOverclock".equals(mode)||"Awakening".equals(mode);

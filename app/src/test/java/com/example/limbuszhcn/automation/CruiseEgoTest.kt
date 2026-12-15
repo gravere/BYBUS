@@ -6,6 +6,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CruiseEgoTest {
+    @Test fun manualSoloOverclockUsesBaseEligibilityAndLiveGamePredictionTogether() {
+        val opt=MirrorGuide.Rabbit.battle().egoRules.single()
+        for(mask in 0 until 128){
+            fun on(bit:Int)=mask and (1 shl bit)!=0
+            val over=JSONObject().put("availabilityKnown",true).put("available",false).put("stable",false)
+                .put("predictedUnstable",on(0)).put("confirmedSolo",on(1)).put("resourceAvailable",false)
+                .put("canEquip",false).put("unstableAvailable",false)
+            val awake=JSONObject().put("availabilityKnown",on(2)).put("available",on(3))
+                .put("canEquip",on(4)).put("resourceAvailable",on(5))
+            val candidate=JSONObject().put("overclock",over).put("awakening",awake)
+            val rule=opt.copy(soloUnstable=on(6)).json()
+            fun mode()=com.lody.virtual.client.automation.LimbusEgoInput.resolveMode(candidate,rule)
+            assertEquals("mask=$mask",mask==127,mode()=="UnstableOverclock")
+            over.remove("predictedUnstable")
+            assertNotEquals("UnstableOverclock",mode())
+        }
+    }
     @Test fun unchangedGeometryWithFreshCaptureCanConfirmFocusedTarget() {
         val s=state();CruiseBattle.next(s,frame(),1000)
         s.getJSONObject("egoIntent").put("phase","chaining").put("chainSent",12)
