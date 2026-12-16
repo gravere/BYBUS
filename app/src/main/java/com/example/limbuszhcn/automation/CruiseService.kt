@@ -279,13 +279,16 @@ class CruiseService : Service() {
                         CruiseReceipts.retryNavigation(state,frame,result,now)||CruiseReceipts.retryBattle(state,frame,result,now)
                     val shopOcclusionAlarm = CruiseShopOcclusion.rejected(state,frame,pending,result,now)
                     CruiseReceipts.settle(state, result)
+                    val recheckMirror=state.optJSONObject("mirrorRejected")?.optString("id")==pending.optString("id")
                     // A frame and receipt can be committed in the same scheduler turn.
                     if(!state.has("pending"))observationsReady.trySend(Unit)
-                    if(retryNavigation && pending.optString("purpose")=="plan_team_paste")state.remove("blockedNavigation")
+                    if(recheckMirror||retryNavigation && pending.optString("purpose")=="plan_team_paste")state.remove("blockedNavigation")
                     else if(result.optString("reason")=="occluded"&&!result.optBoolean("attempted")&&!result.optBoolean("delivered"))
                         state.put("blockedNavigation",JSONObject().put("pid",frame.pid).put("scene",frame.scene).put("path",pending.optString("path")).put("at",now))
                     else if(result.optBoolean("delivered"))state.remove("blockedNavigation")
-                    if (shopOcclusionAlarm) {
+                    if(recheckMirror) {
+                        if(state.optString("status")=="running")state.put("label","重新核对当前选项").put("nextActionAt",now+350)
+                    } else if (shopOcclusionAlarm) {
                         // The current exact request was rejected before DOWN and already settled.
                         // No second dispatch; keep the journal and existing pause alert path.
                         invalidate(this)

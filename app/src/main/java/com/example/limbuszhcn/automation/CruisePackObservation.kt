@@ -28,6 +28,7 @@ internal object CruisePackObservation {
         return CruisePlanRunner.send(s,f,button,"开启主题观测",now)?.also {
             s.put(KEY,JSONObject().put("pid",f.pid).put("visit",visit).put("panel",panel.optInt("instance"))
                 .put("at",now).put("generation",f.generation).put("order",JSONArray(ids)).put("phase","opening"))
+            MirrorDispatch.mark(s.getJSONObject(KEY),f,it,"begin")
         }
     }
     fun next(s:JSONObject,f:CruiseFrame,panel:JSONObject?,cards:List<JSONObject>,visit:String?,limit:Int,now:Long):CruiseBattle.Action? {
@@ -44,6 +45,7 @@ internal object CruisePackObservation {
         fun send(owner:JSONObject?,key:String,label:String,next:String):CruiseBattle.Action? {
             val button=CruisePlanRunner.button(f,owner,key)?:return wait()
             return CruisePlanRunner.send(s,f,button,label,now)?.also{
+                MirrorDispatch.mark(tx,f,it,phase)
                 tx.put("phase",next).put("generation",f.generation).put("at",now)
             }
         }

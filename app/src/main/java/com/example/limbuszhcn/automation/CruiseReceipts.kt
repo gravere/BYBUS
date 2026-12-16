@@ -84,6 +84,8 @@ internal object CruiseReceipts {
     fun settle(state: JSONObject, receipt: JSONObject?): Boolean {
         val pending = state.optJSONObject("pending") ?: return true
         if (receipt?.optString("id") != pending.optString("id")) return false
+        if(receipt.optBoolean("delivered"))state.remove("mirrorRejected")
+        MirrorDispatch.settle(state,pending,receipt)
         CruisePopups.receipt(state,pending,receipt)
         CruisePackEventChoices.receipt(state,pending,receipt)
         if(receipt.optBoolean("delivered")&&pending.optString("purpose")=="plan_battle_entry")

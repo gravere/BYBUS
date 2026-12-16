@@ -44,6 +44,7 @@ internal object CruiseDefeat {
             if(panel.optString("selection")!="Exit")
                 return CruisePlanRunner.send(s,f,button("exit"),"准备返回地图重开",now,"plan_retry_select")
             return CruisePlanRunner.send(s,f,button("confirm"),"返回地图，不领取失败奖励",now,"plan_retry_confirm")?.also{
+                MirrorDispatch.mark(retry,f,it,"exit")
                 retry.put("sent",true).put("at",now)
                 s.put("failedMirror",JSONObject().put("pid",f.pid).put("floor",s.getInt("mirrorFloor"))
                     .put("step",s.optInt("planStep")).put("at",now))
@@ -52,9 +53,11 @@ internal object CruiseDefeat {
         if(panel.optString("selection")!="Retry")
             return CruisePlanRunner.send(s,f,button("retry"),"准备重试本场战斗",now,"plan_retry_select")
         val confirm=button("confirm")?:return CruisePlanRunner.waitOrPause(s,now,"等待重试确认")
-        retry.put("sent",true).put("at",now)
-        s.put("battleRetries",s.optInt("battleRetries")+1)
-        s.remove("battlePhase");s.remove("selected");s.remove("planNavigation")
-        return CruisePlanRunner.send(s,f,confirm,"重新挑战本场战斗",now,"plan_retry_confirm")
+        return CruisePlanRunner.send(s,f,confirm,"重新挑战本场战斗",now,"plan_retry_confirm")?.also {
+            MirrorDispatch.mark(retry,f,it,"retry")
+            retry.put("sent",true).put("at",now)
+            s.put("battleRetries",s.optInt("battleRetries")+1)
+            s.remove("battlePhase");s.remove("selected")
+        }
     }
 }

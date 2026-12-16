@@ -115,8 +115,12 @@ internal object CruiseExistingMirror {
                 if(confirm!=null) {
                     val control=CruisePlanRunner.button(f,confirm,"receive")
                         ?:return CruisePlanRunner.waitOrPause(s,now,"等待放弃奖励确认")
-                    tx.put("phase","discardSent").put("sentAt",now)
-                    return CruisePlanRunner.send(s,f,control,"确认不领奖，结束旧探索",now,"plan_existing_discard")
+                    if(tx.has("confirmControl")&&tx.optInt("confirmControl")!=control.id)
+                        return CruisePlanRunner.stop(s,"旧探索确认窗口已变化，未重复确认")
+                    return CruisePlanRunner.send(s,f,control,"确认不领奖，结束旧探索",now,"plan_existing_discard")?.also {
+                        MirrorDispatch.mark(tx,f,it,"discardReview")
+                        tx.put("phase","discardSent").put("sentAt",now).put("confirmControl",control.id)
+                    }
                 }
                 // The reward panel can become hidden while its confirmation remains visible.
                 if(saved?.has("running")==true&&!saved.optBoolean("running")&&reward==null) {
@@ -132,9 +136,13 @@ internal object CruiseExistingMirror {
             // btn_close only returns to the entrance and leaves rewards pending.
             // btn_cancel opens the reward owner's explicit discard confirmation.
             val discard=CruisePlanRunner.button(f,reward,"cancel")?:return CruisePlanRunner.waitOrPause(s,now,"等待不领奖选项")
-            tx.put("phase","discardReview").put("rewardOwner",reward.optInt("instance"))
-                .put("modulesBefore",resources.getInt("modules"))
-            return CruisePlanRunner.send(s,f,discard,"不领奖，结束旧探索",now,"plan_existing_discard_review")
+            val owner=reward.optInt("instance")
+            if(owner==0||tx.has("rewardOwner")&&tx.optInt("rewardOwner")!=owner)
+                return CruisePlanRunner.stop(s,"结算窗口已变化，未放弃奖励")
+            return CruisePlanRunner.send(s,f,discard,"不领奖，结束旧探索",now,"plan_existing_discard_review")?.also {
+                MirrorDispatch.mark(tx,f,it,"navigate")
+                tx.put("phase","discardReview").put("rewardOwner",owner).put("modulesBefore",resources.getInt("modules"))
+            }
         }
         // Giving up an exploration first shows the game's defeat result, even
         // when no battle was active. Its confirmation only opens the summary;
