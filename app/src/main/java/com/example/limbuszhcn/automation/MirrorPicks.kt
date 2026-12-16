@@ -1,0 +1,132 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** One-based floors. Per-floor switches only narrow the configured shop actions. */
+internal data class MirrorPicks(
+    val shops:Map<Int,Int> = emptyMap(),
+    val opening:List<MirrorSystem> = emptyList(),
+    val gifts:List<MirrorSystem> = emptyList(),
+    val hardships:List<Hardship> = emptyList(),
+    val common:List<Int> = emptyList(),
+    val packBudget:Int=0,
+    val restartLimit:Int=0
+) {
+    init {
+        require(shops.all{it.key in 1..15&&it.value in 0..ALL})
+        require(listOf(opening,gifts).all{it.distinct()==it&&MirrorSystem.Any !in it})
+        require(hardships.distinct()==hardships)
+        require(common.size<=200&&common.distinct()==common&&common.all{it in 1..1_000_000})
+        require(packBudget in 0..100000&&restartLimit in 0..10)
+    }
+    fun mask(floor:Int)=shops[floor]?:ALL
+    fun set(floor:Int,mask:Int)=copy(shops=if(mask==ALL)shops-floor else shops+(floor to mask))
+    fun restrict(base:MirrorStrategy,index:Int,skip:Boolean):MirrorStrategy {
+        val mask=when {
+            skip->0
+            index in 0..14->mask(index+1)
+            shops.isEmpty()->ALL
+            else->0
+        }
+        if(mask==ALL)return base
+        val buy=mask and BUY!=0
+        val fuse=mask and FUSE!=0
+        val options=base.shop
+        return base.copy(buy=base.buy&&buy,
+            fusion=if(fuse)base.fusion else FusionPolicy.Off,
+            fusionGoals=if(fuse)base.fusionGoals else emptyList(),
+            shop=options.copy(
+                enhance=options.enhance&&(mask and ENHANCE!=0),
+                refreshLimit=if(buy)options.refreshLimit else 0,
+                keywordRefreshLimit=if(buy)options.keywordRefreshLimit else 0,
+                heal=options.heal&&(mask and OTHER!=0),sellSpare=options.sellSpare&&(mask and OTHER!=0),
+                skillExchange=if(mask and OTHER==0)SkillExchange.Off else options.skillExchange))
+    }
+    fun firstCategory(panel:JSONObject):MirrorSystem? {
+        val list=panel.optJSONArray("categories")?:return opening.firstOrNull()
+        val offers=(0 until list.length()).mapNotNull{list.optJSONObject(it)?.optString("keyword")}.toSet()
+        return opening.firstOrNull{it.keyword in offers}?:opening.firstOrNull()
+    }
+    fun giftRank(item:JSONObject):Int {
+        val rank=gifts.indexOfFirst{it.keyword==CruiseGiftCatalog.fusionKeyword(item.optString("keyword"))}
+        return if(rank<0)Int.MAX_VALUE else rank
+    }
+    fun json()=JSONObject().apply {
+        if(shops.isNotEmpty())put("shops",JSONObject().apply{shops.toSortedMap().forEach{(k,v)->put(k.toString(),v)}})
+        if(opening.isNotEmpty())put("opening",JSONArray(opening.map{it.name}))
+        if(gifts.isNotEmpty())put("gifts",JSONArray(gifts.map{it.name}))
+        if(hardships.isNotEmpty())put("hardships",JSONArray(hardships.map{it.name}))
+        if(common.isNotEmpty())put("common",JSONArray(common))
+        if(packBudget>0)put("packBudget",packBudget)
+        if(restartLimit>0)put("restartLimit",restartLimit)
+    }
+    companion object {
+        const val BUY=1
+        const val FUSE=2
+        const val ENHANCE=4
+        const val OTHER=8
+        const val ALL=15
+        val staged=mapOf(1 to BUY,2 to BUY,3 to (FUSE or ENHANCE),4 to (FUSE or ENHANCE))
+        fun parse(raw:JSONObject?):MirrorPicks {
+            if(raw==null)return MirrorPicks()
+            fun <T> list(key:String,max:Int,read:(JSONArray,Int)->T):List<T> {
+                if(!raw.has(key))return emptyList()
+                val rows=raw.getJSONArray(key)
+                require(rows.length()<=max)
+                return (0 until rows.length()).map{read(rows,it)}
+            }
+            val shop=raw.optJSONObject("shops")
+            return MirrorPicks(shop?.let{obj->require(obj.length()<=15);obj.keys().asSequence().associate{
+                require(it==it.toInt().toString());it.toInt() to obj.getInt(it)
+            }}.orEmpty(),list("opening",10){r,i->MirrorSystem.valueOf(r.getString(i))},
+                list("gifts",10){r,i->MirrorSystem.valueOf(r.getString(i))},
+                list("hardships",Hardship.entries.size){r,i->Hardship.valueOf(r.getString(i))},
+                list("common",200){r,i->r.getInt(i)},raw.optInt("packBudget"),raw.optInt("restartLimit"))
+        }
+    }
+}
+
+// MD8, b509 MirrorDungeonEnemyBuffDesc. One choice can raise several attributes.
+// Keep actual HP separate from damage reduction and avoid counting negative defense.
+internal enum class Hardship(val title:String, private val ids:Set<Int>) {
+    Hp("生命上限",setOf(
+        992016,992033,992035,992036,992037,992038,992039,992040,992041,992042,992045,992046,
+        992047,992048,992050,992104,992112,992121,992123,992124,992125,992131,992132,992133,
+        992134,992135,992153,992154,992161,992162,992163,992165,992172,992175,992176,992177,
+        992181,992182,992183,992184,992185,992187,992203,992204,992212,992213,992214,992215,
+        992216,992221,992222,992223,992224,992225,992226,992227,992228,992231,992232,992233,
+        992234,992235,992236,992237,992241,992242,992243,992244,992245,992246,992247,992251,
+        992252,992253,992254,992255,992256,992257,992261,992262,992263,992264,992265,992266,
+        992267,992271,992272,992273,992274,992275,992276,992277,992281,992282,992283,992284,
+        992285,992286,992287)),
+    Power("技能威力",setOf(
+        992023,992024,992032,992036,992037,992039,992040,992041,992042,992045,992046,992048,
+        992102,992113,992114,992115,992124,992125,992126,992127,992133,992134,992137,992152,
+        992163,992164,992173,992174,992175,992177,992183,992184,992187,992205,992226,992227,
+        992228,992235,992236,992237,992245,992246,992247,992255,992256,992257,992265,992266,
+        992267,992275,992276,992277,992285,992286,992287)),
+    Coin("硬币威力",setOf(
+        992043,992047,992136,992137,992186,992238,992248,992258,992268,992278,992288)),
+    Attack("攻击等级",setOf(
+        992022,992035,992044,992049,992103,992111,992112,992121,992122,992131,992132,992151,
+        992161,992162,992171,992172,992181,992182,992201,992211,992212,992213,992221,992222,
+        992231,992232,992233,992241,992242,992243,992244,992245,992246,992247,992251,992252,
+        992253,992254,992255,992256,992257,992261,992262,992263,992264,992265,992266,992267,
+        992271,992272,992273,992274,992275,992276,992277,992281,992282,992283,992284,992285,
+        992286,992287)),
+    Defense("防御等级",setOf(
+        992031,992045,992048,992050,992101,992121,992122,992131,992133,992135,992136,992151,
+        992152,992153,992161,992164,992165,992171,992173,992174,992181,992182,992185,992202,
+        992203,992212,992214,992215,992223,992224,992232,992233,992242,992243,992252,992253,
+        992262,992263,992272,992273,992282,992283)),
+    Damage("造成伤害",setOf(
+        992006,992007,992008,992038,992051,992116,992138,992166,992188,992217,992239,992241,
+        992242,992243,992244,992245,992246,992247,992248,992251,992252,992253,992254,992255,
+        992256,992257,992258,992261,992262,992263,992264,992265,992266,992267,992268,992271,
+        992272,992273,992274,992275,992276,992277,992278,992281,992282,992283,992284,992285,
+        992286,992287,992288)),
+    Speed("速度",setOf(
+        992019));
+    fun matches(id:Int)=id in ids
+}

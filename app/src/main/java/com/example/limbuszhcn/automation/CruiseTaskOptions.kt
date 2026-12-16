@@ -51,6 +51,10 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
         TaskOption(CruiseIcon.Maze,"镜像迷宫",value.mirror,editable,{onChange(value.copy(mirror=it))},
             if(value.mirror)"${if(value.hardFromFloor>0)value.difficultyLabel()+" · ${value.endFloor} 层" else CruiseAdversity.label(value.hard,value.endFloor,value.constraintTarget())} · ${if(value.unlimitedMirror())"持续运行" else "${value.mirrorRuns} 轮"}" else "难度、层数与轮次") {
             MirrorGuidePicker(value,smartMembers,editable,onChange)
+            MirrorPickOptions(value.strategy,editable,CruiseFloorThemes.maximum(value.hard)){onChange(value.copy(strategy=it))}
+            var themePicker by remember { mutableStateOf(false) }
+            OutlinedButton({themePicker=true},Modifier.fillMaxWidth(),enabled=editable){Text("逐层卡包与通用备选")}
+            if(themePicker)CruiseThemePicker(value.strategy,{themePicker=false}){onChange(value.copy(strategy=it))}
             SourceTabs(listOf(false,true),value.hard,{if(it)"困难" else "普通"},"镜像迷宫难度",{if(editable)onChange(value.withMirrorFloors(hard=it))})
             CountOption("结束层数",value.endFloor,1..CruiseFloorThemes.maximum(value.hard),editable){onChange(value.withMirrorFloors(endFloor=it))}
             if(!value.hard&&value.endFloor>=2) {

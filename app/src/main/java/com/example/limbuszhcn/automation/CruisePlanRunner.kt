@@ -69,14 +69,21 @@ internal object CruisePlanRunner {
         s.remove("planWait")
         s.put("label","${step.job.title}已完成")
         if(step.job==AutomationJob.Mirror) {
+            clearRound(s)
+            s.remove("failedRestarts")
+            s.put("mirrorRoundsDone",s.optInt("mirrorRoundsDone")+count)
+        }
+    }
+    internal fun clearRound(s:JSONObject) {
+            for(key in listOf("packSpent","packDraw","packFallback",CruisePackObservation.KEY,
+                "themeRefreshClosed","battleRetry","battleRetries","openingSelection","openingCheck","battlePhase",
+                "seenBattle","selectedStage","shopTransaction","expectedBattleEntry","egoLedger","egoIntent"))s.remove(key)
             s.remove("startBuffConfirm");s.remove("startBuffSelection");s.remove("openingStarlightReceipt")
             for(k in listOf("observationFilterReset","observationSelection","observationScroll"))s.remove(k)
-            s.put("mirrorRoundsDone",s.optInt("mirrorRoundsDone")+count)
             for(k in listOf("mirrorRewardTx","mirrorBonusSelection","verifiedConstraintScore","mirrorEarlyExit"))s.remove(k)
             for(k in listOf("mirrorStartFloor","mirrorStartClearedFloor","mirrorFloor","mirrorFloors","mirrorProgressPid","mirrorProgressStale","themeRefreshVisit","themeRefreshUsed","themeRefreshTx",
                 "mirrorClearedFloor","mirrorSummaryPage","themeSelection","themeDecision","shopVisit","shopProgress",
                 "constraintSelection","startBuffObservation","formationSelection","formationRefresh","verifiedGameSlot"))s.remove(k)
-        }
     }
     fun next(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
         val plan=AutomationPlan.parse(s.getJSONObject("plan"))

@@ -14,6 +14,14 @@ internal enum class MirrorGuide(val title:String) {
         val core=if(rabbit)boost+listOf(9068,9705) else boost
         return MirrorStrategy(
             guide=this, guideBattle=battle(), rabbitReserve=rabbit,
+            // Stock up for two floors before crafting. Thrill must be able to craft on
+            // the very first visit and switches to guarding on the actual gift receipt.
+            picks=if(rabbit)MirrorPicks(
+                shops=MirrorPicks.staged+(5 to MirrorPicks.OTHER),
+                gifts=listOf(MirrorSystem.Pierce,MirrorSystem.Poise,MirrorSystem.Sinking),
+                common=listOf(1109,1113,1102,1004,1206,1309,1312,1321))
+            else MirrorPicks(gifts=listOf(MirrorSystem.Rupture),
+                common=listOf(1004,1102,1206,1306,1309,1312,1321)),
             system=if(rabbit) MirrorSystem.Pierce else MirrorSystem.Rupture,
             route=CruiseRoute.Events, preferShop=true, buy=true, reserve=0,
             spendLimit=10000, maxPurchases=if(rabbit)6 else 3,
@@ -114,7 +122,7 @@ internal enum class MirrorGuide(val title:String) {
             val team=s.optJSONObject("teamSnapshot")?:JSONObject()
             val local=JSONObject(team.toString()).put("opening_items",false)
                 .put("reward_cards",true).put("reward_cards_select",3)
-            local.remove("ignore_shop")
+            // The team’s explicit per-floor shop skips also apply in guided runs.
             s.put("beforeGuideBattle",s.optJSONObject("battleOptions")?:JSONObject())
                 .put("beforeGuidePolicy",s.optString("policy","winrate")).put("policy","winrate")
                 .put("beforeGuideTeam",team).put("teamSnapshot",local)

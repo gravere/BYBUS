@@ -98,11 +98,15 @@ internal object CruiseThemes {
         // The picker can retain the cleared floor until a card is chosen.
         val floor=saved?.optInt("floor",-1)?.takeIf{it in 0..99}
         val selectingFloor=floor?.let{maxOf(it,(saved?.optInt("clearedFloor",-1)?:-1)+1)+1}
+        if(s.has(CruisePackObservation.KEY)) {
+            val key=selectingFloor?.let{"${f.pid}:${s.optInt("completedInStep")}:$it"}
+            return CruisePackObservation.next(s,f,panel,themes,key,strategy.picks.packBudget,now)
+        }
         if(hardFromFloor>0 && (selectingFloor==null || selectingFloor !in 1..5))
             return CruisePlanRunner.waitOrPause(s,now,"正在核对转困难楼层")
         val hard=CruiseDifficulty.hardAt(allHard,hardFromFloor,selectingFloor?:0)
         val preferred=CruiseFloorThemes.choices(strategy,hard,selectingFloor)
-        if(strategy.floorThemes.isNotEmpty()&&selectingFloor==null)
+        if((strategy.floorThemes.isNotEmpty()||strategy.picks.common.isNotEmpty())&&selectingFloor==null)
             return CruisePlanRunner.waitOrPause(s,now,"正在核对选包楼层")
         val visit=selectingFloor?.let{"${f.pid}:${s.optInt("completedInStep")}:$it"}
         val gestureVisit=visit?:"${f.pid}:${s.optInt("completedInStep")}:${panel?.optInt("instance")?:0}"
@@ -140,7 +144,7 @@ internal object CruiseThemes {
         }
         val cards=wanted.mapNotNull {m->CruisePlanRunner.button(f,m,"select")?.let{m to it}}
         if(cards.isEmpty())return CruisePlanRunner.waitOrPause(s,now,"等待主题包就绪")
-        val best=cards.minWith(compareBy<Pair<JSONObject,CruiseControl>>{(m,_)->CruiseFloorThemes.rank(m.optInt("theme"),preferred)}
+        var best=cards.minWith(compareBy<Pair<JSONObject,CruiseControl>>{(m,_)->CruiseFloorThemes.rank(m.optInt("theme"),preferred)}
             .thenByDescending{(m,c)->strategy.themeScore(m.optInt("theme"),c.labels,hard)}
             .thenBy{(m,_)->if(strategy.guide==MirrorGuide.Rabbit)RabbitThemes.risk(m.optInt("theme")) else 0})
         val score=strategy.themeScore(best.first.optInt("theme"),best.second.labels,hard)
@@ -149,7 +153,7 @@ internal object CruiseThemes {
             .put("preferred",org.json.JSONArray(preferred)).put("countText",panel.optString("refreshCount"))
             .put("dataCountText",panel.optString("refreshDataText")).put("remaining",left)
             .put("used",s.optInt("themeRefreshUsed")).put("selected",best.first.optInt("theme")))
-        if((missingPreferred||preferred.isEmpty()&&score<strategy.themeThreshold)&&
+        if((missingPreferred||preferred.isEmpty()&&if(strategy.picks.common.isNotEmpty())cards.none{it.first.optInt("theme") in strategy.picks.common} else score<strategy.themeThreshold)&&
             !s.optBoolean("themeRefreshClosed")&&s.optInt("themeRefreshUsed")<strategy.themeRefreshLimit) {
             if(visit==null||left==null)return CruisePlanRunner.waitOrPause(s,now,"正在核对卡包刷新次数")
             if(left>0) {
@@ -164,6 +168,25 @@ internal object CruiseThemes {
                 return action
             }
         }
+        val common=strategy.picks.common
+        val requested=(preferred+common).distinct()
+        // A free floor choice owns first refusal. Only use the cross-floor queue
+        // after the last permitted refresh, even when it appeared on page one.
+        if((missingPreferred||preferred.isEmpty())&&requested.isNotEmpty()) {
+            val fallback=common.firstNotNullOfOrNull{id->cards.firstOrNull{it.first.optInt("theme")==id}}
+            if(fallback!=null)best=fallback
+            else if(strategy.picks.packBudget>0&&visit!=null) {
+                if(s.optString("packFallback")!=visit){
+                    val action=CruisePackObservation.begin(s,f,visit,panel,requested,strategy.picks.packBudget,now)
+                    if(action!=null||s.optString("packFallback")!=visit)return action
+                }
+                // Draw only once per visit. A repeated frame must not change the drag target.
+                val keep=s.optJSONObject("packDraw")?.takeIf{it.optString("visit")==visit}?.optInt("theme")
+                best=cards.firstOrNull{it.first.optInt("theme")==keep}?:cards.random()
+                s.put("packDraw",JSONObject().put("visit",visit).put("theme",best.first.optInt("theme")))
+            }
+        }
+        s.optJSONObject("themeDecision")?.put("selected",best.first.optInt("theme"))
         val selection=s.optJSONObject("themeSelection")
         val sameSelection=selection!=null&&selection.optString("visit")==gestureVisit&&selection.optInt("theme")==best.first.optInt("theme")
         if(sameSelection&&selection!=null) {

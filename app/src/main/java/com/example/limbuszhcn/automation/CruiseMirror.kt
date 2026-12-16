@@ -35,7 +35,8 @@ internal object CruiseMirror {
             }
         }
         if(CruiseEventBuffs.present(f))return CruiseEventBuffs.next(s,f,now)
-        if(CruiseMirrorScenes.floorRewardPresent(f))return CruiseMirrorScenes.floorReward(s,f,now)
+        if(CruiseMirrorScenes.floorRewardPresent(f))return CruiseMirrorScenes.floorReward(s,f,now,
+            CruiseTreatment.strategy(step.options.optJSONObject("strategy"),s.optJSONObject("teamSnapshot")))
         if(CruiseMirrorScenes.rewardPresent(f))return CruiseMirrorScenes.reward(s,f,now)
         if(CruiseMirrorRewards.present(s,f))return CruiseMirrorRewards.next(s,f,step,now)
         if(CruiseMirrorSummary.present(f))return CruiseMirrorSummary.next(s,f,step,now)
@@ -51,7 +52,7 @@ internal object CruiseMirror {
         }
         if(CruiseShop.present(f)) {
             val skip=CruiseTeamChoices.skipShop(s.optJSONObject("teamSnapshot")?:JSONObject(),s.optInt("mirrorFloor",-1))
-            return CruiseShop.next(s,f,if(skip)strategy.copy(buy=false,fusion=FusionPolicy.Off,fusionGoals=emptyList(),shop=CruiseShopOptions()) else strategy,now)
+            return CruiseShop.next(s,f,strategy.picks.restrict(strategy,s.optInt("mirrorFloor",-1),skip),now)
         }
         val entrance=CruisePlanRunner.data(f,"MainUI.MirrorDungeonEntranceScrollUIPanel").singleOrNull()
         if(entrance!=null)CruiseMirrorEarnings.entrance(s,entrance)
@@ -76,7 +77,7 @@ internal object CruiseMirror {
         }
         val themes=CruisePlanRunner.data(f,"MirrorDungeonSelectThemeItemUI")
         CruiseThemes.resumeVisit(s,f.pid)
-        if(s.has("themeRefreshTx"))return CruiseThemes.next(s,f,themes,strategy,step.options.optBoolean("hard"),now,CruiseDifficulty.from(step.options))
+        if(s.has("themeRefreshTx")||s.has(CruisePackObservation.KEY))return CruiseThemes.next(s,f,themes,strategy,step.options.optBoolean("hard"),now,CruiseDifficulty.from(step.options))
         if(saved!=null&&(saved.optBoolean("running")||saved.optBoolean("cleared"))&&themes.isEmpty()) {
             if(!saved.has("hard"))return CruisePlanRunner.stop(s,"无法核对已有镜像迷宫难度，探索已保留")
             if(!preparing&&!CruiseDifficulty.matches(step.options,saved))return CruisePlanRunner.stop(s,"已有镜像迷宫难度与计划不同，探索已保留")
@@ -182,7 +183,7 @@ internal object CruiseMirror {
                 return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,gifts,"confirm"),"确认饰品",now)
             val items=CruisePlanRunner.data(f,"MainUI.SelectEgoGiftScrollViewItem")
             val gift=items.filter{it.has("selected")&&!it.optBoolean("selected")}
-                .sortedByDescending{it.optInt("gift") in strategy.preferredGifts}
+                .sortedWith(CruiseEnemyBuffRisk.giftOrder(strategy))
                 .firstNotNullOfOrNull{CruisePlanRunner.button(f,it,"select")}
             return if(gift!=null)CruisePlanRunner.send(s,f,gift,"选择饰品",now)
                 else CruisePlanRunner.waitOrPause(s,now,"等待可选饰品就绪")
@@ -210,7 +211,8 @@ internal object CruiseMirror {
             if(saved==null)return CruisePlanRunner.stop(s,"地图已读取，但无法核对当前镜像迷宫设置")
             val reachable=nodes.filter{it.optBoolean("shown")&&it.optBoolean("next")&&it.optBoolean("interactable")}
             if(reachable.isNotEmpty())CruiseShopServices.discardOnMap(s)
-            val skipShops=CruiseTeamChoices.skipShop(s.optJSONObject("teamSnapshot")?:JSONObject(),savedRun?.optInt("floor",-1)?:-1)
+            val routeFloor=savedRun?.optInt("floor",-1)?:-1
+            val skipShops=CruiseTeamChoices.skipShop(s.optJSONObject("teamSnapshot")?:JSONObject(),routeFloor)||strategy.picks.mask(routeFloor+1)==0
             val here=reachable.map{it.optInt("nodeFloor",-1)}.distinct().singleOrNull()
             val visitedShop=here!=null&&here>=0&&nodes.any{
                 it.optInt("nodeFloor",-1)==here&&it.optBoolean("visited")&&it.optString("encounterName")=="MIRROR_SHOP"

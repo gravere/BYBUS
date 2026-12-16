@@ -84,17 +84,20 @@ import kotlinx.coroutines.withContext
     var error by remember{mutableStateOf<String?>(null)}
     var updateNotice by remember{mutableStateOf<String?>(null)}
     var selectedId by remember{mutableIntStateOf(0)}
+    var shared by rememberSaveable{mutableStateOf(false)}
     val key=CruiseFloorThemes.key(hard,floor)
-    val selected=value.floorThemes[key].orEmpty()
+    val selected=if(shared)value.picks.common else value.floorThemes[key].orEmpty()
     LaunchedEffect(refresh) {
         busy=true;error=null;updateNotice=null
         runCatching{withContext(Dispatchers.IO){CruiseThemeCatalog.snapshot(context,refresh>0)}}
             .onSuccess{catalog=it.themes;if(it.refreshFailed)error=it.message else updateNotice=it.message}.onFailure{error=it.message?:"无法读取卡包"}
         busy=false
     }
-    fun set(ids:List<Int>) {onChange(value.copy(floorThemes=value.floorThemes.toMutableMap().apply{if(ids.isEmpty())remove(key)else put(key,ids)}))}
-    val exactFloorAvailable=catalog.any{floor in it.floors(hard)}
-    val visible=remember(catalog,hard,floor,query){catalog.filter{(!exactFloorAvailable||floor in it.floors(hard))&&
+    fun set(ids:List<Int>) {
+        if(shared) {onChange(value.copy(picks=value.picks.copy(common=ids)));return}
+        onChange(value.copy(floorThemes=value.floorThemes.toMutableMap().apply{if(ids.isEmpty())remove(key)else put(key,ids)}))}
+    val exactFloorAvailable=!shared&&catalog.any{floor in it.floors(hard)}
+    val visible=remember(catalog,hard,floor,query,shared){catalog.filter{(!exactFloorAvailable||floor in it.floors(hard))&&
         (query.isBlank()||it.name.contains(query,true)||it.english.contains(query,true)||it.id.toString().contains(query))}}
     CruiseFullScreenDialog(onDismiss) {
         Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
@@ -102,8 +105,9 @@ import kotlinx.coroutines.withContext
                 Column(Modifier.widthIn(max=1040.dp).fillMaxSize()) {
                     Box(Modifier.padding(horizontal=20.dp)){CruiseHeader("主题卡包",onDismiss){TextButton(onDismiss){Text("完成")}}}
                     Column(Modifier.padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                        SourceTabs(listOf(false,true),hard,{if(it)"困难"else"普通"},"卡包难度",{hard=it;floor=floor.coerceAtMost(CruiseFloorThemes.maximum(it));selectedId=0})
-                        LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {items((1..CruiseFloorThemes.maximum(hard)).toList()) {n->
+                        SourceTabs(listOf(false,true),shared,{if(it)"通用备选"else"逐层优先"},"选择顺序",{shared=it;selectedId=0;query=""})
+                        if(!shared)SourceTabs(listOf(false,true),hard,{if(it)"困难"else"普通"},"卡包难度",{hard=it;floor=floor.coerceAtMost(CruiseFloorThemes.maximum(it));selectedId=0})
+                        if(!shared)LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {items((1..CruiseFloorThemes.maximum(hard)).toList()) {n->
                             FilterChip(floor==n,{floor=n;selectedId=0},label={Text("第 $n 层",maxLines=1,softWrap=false)})
                         }}
                         OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,textStyle=MaterialTheme.typography.bodyMedium,
@@ -131,15 +135,16 @@ import kotlinx.coroutines.withContext
                                 }
                             }
                             CountOption("每层最多刷新",value.themeRefreshLimit,0..99,true){onChange(value.copy(themeRefreshLimit=it))}
-                            Text("未刷到所选卡包时，按通用优先级选择。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
+                            Text("先找逐层首选，用完刷新再按通用备选顺序选。只考虑当前难度可用的卡包。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                            ThemeBudget(value,onChange)
                         }}
                         item("catalog",span={GridItemSpan(maxLineSpan)}) {
                             Row(verticalAlignment=Alignment.CenterVertically) {
-                                Text(if(exactFloorAvailable)"本层卡包 · ${visible.size}" else "卡包偏好 · ${visible.size}",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+                                Text(if(shared)"全部卡包 · ${visible.size}" else if(exactFloorAvailable)"本层卡包 · ${visible.size}" else "卡包偏好 · ${visible.size}",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
                                 CruiseAction(if(busy)"读取中" else "同步卡包",CruiseIcon.Sync,busy=busy){refresh++}
                             }
                         }
-                        if(!exactFloorAvailable&&!busy)item("floor-unavailable",span={GridItemSpan(maxLineSpan)}) {
+                        if(!shared&&!exactFloorAvailable&&!busy)item("floor-unavailable",span={GridItemSpan(maxLineSpan)}) {
                             Text("本层目录尚未收录。可先选择偏好，运行时只选游戏实际出现的卡包。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                         }
                         if(busy)item("loading",span={GridItemSpan(maxLineSpan)}){LinearProgressIndicator(Modifier.fillMaxWidth())}
@@ -149,7 +154,7 @@ import kotlinx.coroutines.withContext
                             val rank=selected.indexOf(theme.id)+1
                             CruiseThemeTile(theme.id, theme.name, theme, badge = rank.takeIf { it > 0 }?.toString(),
                                 highlighted = rank > 0) {
-                                set(if (rank > 0) selected - theme.id else selected + theme.id)
+                                if(rank>0||selected.size<(if(shared)200 else 100))set(if (rank > 0) selected - theme.id else selected + theme.id)
                                 selectedId = theme.id
                             }
                         }

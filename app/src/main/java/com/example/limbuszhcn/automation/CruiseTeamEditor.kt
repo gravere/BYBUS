@@ -140,8 +140,9 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
                         item("strategy"){CruisePanel {
                             SectionTitle(CruiseIcon.Maze,"路线与饰品")
                             MirrorStrategyOptions(plan.strategy,true,identities.values.filter{it>0}){plan=plan.copy(strategy=it)}
+                            MirrorPickOptions(plan.strategy,true,CruiseFloorThemes.maximum(plan.hard)){plan=plan.copy(strategy=it)}
                             FilledTonalButton({themePicker=true},Modifier.fillMaxWidth()) {
-                                Text("逐层选择主题卡包",style=MaterialTheme.typography.bodyMedium)
+                                Text("逐层卡包与通用备选",style=MaterialTheme.typography.bodyMedium)
                             }
                         }}
                         item("battle"){CruisePanel {
@@ -165,7 +166,7 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
                         item("shops"){CruisePanel {
                             SectionTitle(CruiseIcon.Plans,"分层设置")
                             Text("跳过这些楼层的商店",style=MaterialTheme.typography.bodyMedium)
-                            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {(0 until if(plan.hard)15 else 4).forEach {floor->
+                            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {(0 until if(plan.hard)15 else 5).forEach {floor->
                                 val selected=CruiseTeamChoices.skipShop(team,floor)
                                 FilterChip(selected,{put("ignore_shop",JSONArray(List(15){if(if(it==floor)!selected else CruiseTeamChoices.skipShop(team,it))1 else 0}))},label={Text("${floor+1} 层")})
                             }}

@@ -16,6 +16,21 @@ import java.util.UUID
 
 /** Host owns the durable task and notification. The guest separately validates each input. */
 class CruiseService : Service() {
+    // Resolve IDs only on the two choice panels. Never parse the localisation archive per frame.
+    private var giftKeywords:Map<Int,String>?=null
+    private fun attachGiftTypes(frame:CruiseFrame) {
+        for(type in listOf("MainUI.SelectEgoGiftScrollViewItem","MainUI.SelectEgoGiftWithEnemyBuffScrollViewItem")) {
+            for(item in CruisePlanRunner.data(frame,type)) {
+                if(item.has("keyword")||item.optInt("gift")<=0)continue
+                val index=giftKeywords?:runCatching {
+                    val gifts=CruiseGiftIndex.load(this)
+                    (gifts.crafting+gifts.observed).associate{it.id to it.keyword}
+                }.getOrDefault(emptyMap()).also{giftKeywords=it}
+                index[item.optInt("gift")]?.let{item.put("keyword",it)}
+            }
+        }
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loop: Job? = null
     private var lastFrame: CruiseFrame? = null
@@ -194,6 +209,7 @@ class CruiseService : Service() {
                 }
             }
             if(lastFrame?.raw!==frame.raw) {
+                attachGiftTypes(frame)
                 CruiseDailyCatalog.capture(data.read("daily-catalog.json"),frame,System.currentTimeMillis())?.let{data.write("daily-catalog.json",it)}
                 CruiseGiftCatalog.capture(data.read(CruiseGiftCatalog.FILE),frame,System.currentTimeMillis())?.let{data.write(CruiseGiftCatalog.FILE,it)}
             }
@@ -467,7 +483,7 @@ class CruiseService : Service() {
         if(holdMs>0){require(holdMs in 200..1100&&dragX==0.0&&dragY==0.0&&purpose in setOf("battle_ego_open","battle_ego_select","battle_ego_speed"));request.put("holdMs",holdMs)}
         if(dragY!=0.0) {
             val limit=if(purpose=="plan_theme"&&control.role=="mirror_theme") .70 else .35
-            require(dragY.isFinite()&&kotlin.math.abs(dragY)<=limit&&purpose in setOf("plan_theme","plan_scroll_missions","plan_scroll_name","plan_scroll_formation","plan_scroll_fusion","plan_scroll_observation","plan_scroll_shop","plan_scroll_opening_category"))
+            require(dragY.isFinite()&&kotlin.math.abs(dragY)<=limit&&purpose in setOf("plan_theme","plan_scroll_missions","plan_scroll_name","plan_scroll_formation","plan_scroll_fusion","plan_scroll_observation","plan_scroll_shop","plan_scroll_theme","plan_scroll_opening_category"))
             request.put("dragY",dragY)
         }
         if(dragX!=0.0) {

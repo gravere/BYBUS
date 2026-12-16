@@ -39,7 +39,7 @@ internal object CruiseTeamChoices {
                 CruisePlanRunner.button(f,panel,"observationToggle"),if(enabled)"启用指定饰品观测" else "关闭饰品观测",now)
         }
         val team=s.optJSONObject("teamSnapshot")?:JSONObject()
-        val wanted=if(team.optBoolean("opening_items"))MirrorSystem.entries.firstOrNull{it.aalc==team.optInt("opening_items_system")}
+        val wanted=strategy.picks.firstCategory(panel)?:if(team.optBoolean("opening_items"))MirrorSystem.entries.firstOrNull{it.aalc==team.optInt("opening_items_system")}
             else strategy.system
         val keyword=wanted?.keyword?.takeIf{it.isNotEmpty()}
         if(keyword!=null && panel.optString("keyword")!=keyword) {

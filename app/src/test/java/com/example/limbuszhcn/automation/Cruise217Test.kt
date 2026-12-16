@@ -50,7 +50,7 @@ class Cruise217Test {
         val back=AalcImport(JSONObject()).read(CruiseShareCode.encode(doc.text).toByteArray(),AalcImportKind.TeamCode)
         assertEquals(mixed,CruisePlanSettings.parse(back.data.getJSONObject("_bybus_plan")))
         assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(doc.text).put("version",11))}
-        assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(file.text).put("version",15))}
+        assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(file.text).put("version",16))}
     }
 
     @Test fun duplicateGiftRulesAreNotAccepted() {

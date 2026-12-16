@@ -32,7 +32,8 @@ internal data class MirrorStrategy(
     val spendStartStarlight:Boolean = false,
     val preferShop:Boolean=false,
     val guide:MirrorGuide?=null, val guideBattle:CruiseBattleOptions?=null,
-    val rabbitReserve:Boolean=false
+    val rabbitReserve:Boolean=false,
+    val picks:MirrorPicks=MirrorPicks()
 ) {
     // Legacy Shop meant "one shop, then a low-risk route".
     val travelMode get()=if(route==CruiseRoute.Shop)CruiseRoute.Short else route
@@ -78,6 +79,7 @@ internal data class MirrorStrategy(
         .put("purchasePriority",JSONArray(purchasePriority)).put("systems",JSONArray(systems.map{it.name}))
         .put("fusionGoals",JSONArray(fusionGoals.map{it.json()}))
         .apply {
+            if(picks!=MirrorPicks())put("picks",picks.json())
             guide?.let{put("guide",it.name)}
             guideBattle?.let{put("guideBattle",it.json())}
             if(guide==MirrorGuide.Rabbit&&rabbitReserve)put("rabbitReserve",true)
@@ -118,6 +120,7 @@ internal data class MirrorStrategy(
                 o.optJSONArray("purchasePriority")?.let{a->require(a.length()<=200);(0 until a.length()).map(a::getInt)}.orEmpty(),
                 o.optJSONArray("systems")?.let{a->require(a.length()<=10);(0 until a.length()).map{MirrorSystem.valueOf(a.getString(it))}.toSet()}.orEmpty(),
                 o.optJSONArray("fusionGoals")?.let{a->require(a.length()<=20);(0 until a.length()).map{CruiseFusionGoal.parse(a.getJSONObject(it))}}.orEmpty(),
+                picks=MirrorPicks.parse(o.optJSONObject("picks")),
                 preferShop=o.optBoolean("preferShop"),
                 guide=if(o.has("guide"))MirrorGuide.valueOf(o.getString("guide")) else null,
                 guideBattle=o.optJSONObject("guideBattle")?.let(CruiseBattleOptions::parse),

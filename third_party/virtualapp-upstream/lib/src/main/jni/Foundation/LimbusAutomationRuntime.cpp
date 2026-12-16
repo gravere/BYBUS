@@ -918,6 +918,16 @@ void capture() {
             }
         }
     }
+    if(visible_paths.find("ThemeListUI")!=std::string::npos) {
+        auto lists=objects(api.klass("MainUI.MirrorDungeonThemeListUIPopup"));Root hold(lists);
+        if(hold.valid()&&length(lists)<=4)for(int i=0;i<length(lists);++i){
+            void *panel=element(lists,i);if(!panel||!visible(panel))continue;
+            void *list=model_field(panel,"_cardList","MirrorDungeonThemeListUI");
+            void *scroll=list?ref_field(list,"_scroll","UnityEngine.UI.ScrollRect"):nullptr;
+            void *viewport=scroll?get_ref(scroll,"get_viewport","UnityEngine.RectTransform"):nullptr;
+            if(scroll&&viewport&&owned_by(scroll,list)&&owned_by(list,panel))emit(scroll,true,"theme_observe_scroll",viewport);
+        }
+    }
     if(visible_paths.find("StartBuffCard")!=std::string::npos) {
         auto panels=objects(api.klass("MirrorDungeonStartBuffCardUIPanel"));Root hold_panels(panels);
         if(hold_panels.valid()&&length(panels)<=2)for(int i=0;i<length(panels);++i) {

@@ -65,6 +65,14 @@ import org.json.JSONObject
                             if(supply.boxes)ResourceRow("循环补给 · 盒子",if(supply.boxLimit==0)"不限" else "最多 ${supply.boxLimit} 个",true)
                             if(supply.lunacy)ResourceRow("循环补给 · 狂气",if(supply.refillLimit==0)"不限次数" else "最多 ${supply.refillLimit} 次",true)
                         }
+                        if(plan.mirror) {
+                            val picks=plan.strategy.picks
+                            if(picks.packBudget>0)ResourceRow("每局主题观测","最多 ${picks.packBudget} 星芒",true)
+                            if(picks.restartLimit>0) {
+                                ResourceRow("重试仍失败","不领奖，最多重开 ${picks.restartLimit} 次",true)
+                                Text("重开会放弃本局奖励。饰品和主题观测额度按新局重新计算。",style=MaterialTheme.typography.bodyMedium)
+                            }
+                        }
                         if(plan.mirror)plan.strategy.guide?.let{guide->
                             ResourceRow("镜牢专用策略",guide.title)
                             if(guide==MirrorGuide.Rabbit)ResourceRow("连续战",if(plan.strategy.rabbitReserve)"后备增援" else "仅兔浮")

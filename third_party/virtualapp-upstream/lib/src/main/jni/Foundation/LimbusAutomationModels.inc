@@ -415,7 +415,7 @@ std::string capture_models(const std::string &paths) {
             out<<"{\"type\":\"Cruise.MirrorSave\"";add_mirror_save(out,mirror);
             // Observation is reserved in the live dungeon ledger; UserItemData is
             // settled later. Read the accepted gift set and its dedicated debit.
-            if(paths.find("ObservationEgoGift")!=std::string::npos||paths.find("SelectTheme")!=std::string::npos) {
+            if(paths.find("ObservationEgoGift")!=std::string::npos||paths.find("SelectTheme")!=std::string::npos||paths.find("ThemeListUI")!=std::string::npos) {
                 void *current=ref_field(mirror,"currentInfo","MirrorDungeonCurrentInfo");
                 add_get_int(out,current,"GetTotalStarlight","totalStarlight");
                 add_get_int(out,current,"GetOwnedStarlightPoint","ownedStarlight");
@@ -625,6 +625,12 @@ std::string capture_models(const std::string &paths) {
         visible_models(out,"MirrorDungeonSelectThemeItemUI",[](std::ostringstream &s,void *o){
             add_get_int(s,o,"GetId","theme");s<<",\"select\":"<<id_of(o);
             add_bool(s,o,"_isPinOn","pinOn");
+            int32_t mode=0;
+            if(const void *field=typed_field(o,"_currentViewButtonType","MIRROR_DUNGEON_THEME_PACK_VIEW_BUTTON_TYPE")) {
+                api.field_value(o,field,&mode);
+                if(enum_is(mode,"MIRROR_DUNGEON_THEME_PACK_VIEW_BUTTON_TYPE","CHANGE_PACK"))
+                    add_button(s,o,"btn_viewEgogifts","changePack");
+            }
             void *view=ref_field(o,"_viewport","UnityEngine.RectTransform");
             Vector2 low{},high{};bool a=false,b=false;Rect rect{};
             const void *distanceField=typed_field(o,"_viewportDownYPosMax","System.Single");float distance=0;
@@ -644,6 +650,8 @@ std::string capture_models(const std::string &paths) {
             add_button(s,o,"btn_settings","settings");
             add_button(s,o,"btn_changeDifficulty","difficultyToggle");add_text(s,o,"tmp_difficulty","difficultyText");
             add_button(s,o,"btn_refresh","refresh");add_text(s,o,"tmp_refreshCount","refreshCount");
+            add_button(s,o,"btn_detectThemePack","detect");
+            add_bool(s,o,"_isDetectingThemePack","detecting");
             // Nested Model names are not unique in the global class-name map.
             // Resolve only this panel's declared nested model, never an arbitrary Model.
             const void *field=api.field(api.object_class(o),"_data");
@@ -663,6 +671,44 @@ std::string capture_models(const std::string &paths) {
                     }
                 }
             }
+        });
+    }
+    // The collection viewer shares this prefab but must never accept payment.
+    if(paths.find("ThemeListUI")!=std::string::npos||paths.find("SelectTheme")!=std::string::npos) {
+        visible_models(out,"MainUI.MirrorDungeonThemeListUIPopup",[](std::ostringstream &s,void *o){
+            int32_t mode=0;
+            const void *field=typed_field(o,"_popupType","MIRROR_DUNGEON_THEME_PACK_LIST_POPUP_TYPE");
+            if(!field)return;
+            api.field_value(o,field,&mode);
+            if(!enum_is(mode,"MIRROR_DUNGEON_THEME_PACK_LIST_POPUP_TYPE","CHANGE_PACK"))return;
+            s<<",\"change\":true";
+            add_button(s,o,"btn_ok","review");add_button(s,o,"btn_cancel","cancel");
+            add_text(s,o,"tmp_starlightLeft","before");add_text(s,o,"tmp_starlightRight","after");
+            void *list=model_field(o,"_cardList","MirrorDungeonThemeListUI");
+            if(!list||!owned_by(list,o))return;
+            void *scroll=ref_field(list,"_scroll","UnityEngine.UI.ScrollRect");
+            if(scroll&&owned_by(scroll,list))add_scroll_viewport(s,scroll);
+            void *selected=model_field(list,"_selectedItem","MirrorDungeonThemeListItemUI");
+            if(selected&&owned_by(selected,list))add_get_int(s,selected,"get_GetThemePackId","selected");
+            auto rows=objects(api.klass("MirrorDungeonThemeListItemUI"));Root hold(rows);
+            if(!hold.valid()||length(rows)>240)return;
+            bool first=true;s<<",\"offers\":[";
+            for(int i=0;i<length(rows);i++){
+                void *row=element(rows,i);
+                if(!row||!visible(row)||!owned_by(row,list))continue;
+                if(!first)s<<',';first=false;
+                s<<"{\"instance\":"<<id_of(row);
+                add_get_int(s,row,"get_GetThemePackId","theme");add_get_bool(s,row,"IsSelectable","available");
+                add_get_bool(s,row,"IsSelected","chosen");add_button(s,row,"btn_main","choose");
+                Vector2 p{};bool valid=false;
+                if(position(row,p,valid)&&valid)s<<",\"centerY\":"<<p.y;
+                s<<'}';
+            }
+            s<<']';
+        });
+        visible_models(out,"MirrorDungeonSelectThemeTextOkUIPopup",[](std::ostringstream &s,void *o){
+            add_text(s,o,"tmp_detailLeft","before");add_text(s,o,"tmp_detailRight","after");
+            add_button(s,o,"btn_ok","confirm");add_button(s,o,"btn_cancel","cancel");
         });
     }
     if(paths.find("StartBuffCard")!=std::string::npos) {
@@ -1248,7 +1294,7 @@ std::string capture_models(const std::string &paths) {
     }
     if(paths.find("AskAfterDefeatBattlePopup")!=std::string::npos) {
         visible_models(out,"AskAfterDefeatBattlePopup",[](std::ostringstream &s,void *o){
-            add_button(s,o,"btn_retry","retry");add_button(s,o,"btn_ok","confirm");
+            add_button(s,o,"btn_exit","exit");add_button(s,o,"btn_retry","retry");add_button(s,o,"btn_ok","confirm");
             if(const void *field=typed_field(o,"_status","AskAfterDefeatBattlePopupStatus")) {
                 int32_t status=0;api.field_value(o,field,&status);
                 for(const char *name:{"None","Exit","Retry","Accept"})

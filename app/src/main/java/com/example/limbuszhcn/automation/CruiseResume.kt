@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 /** Re-enter the saved job from live controls. Navigation is not evidence of a purchase/result. */
 internal object CruiseResume {
-    private val navigationPurposes = setOf("recover", "plan_navigate", "plan_team_select", "plan_scroll_formation", "plan_notice", "plan_login", "plan_counter", "plan_level_notice", "plan_scroll_fusion", "plan_scroll_observation", "plan_scroll_shop", "plan_scroll_opening_category", "plan_scroll_daily", CruisePopups.ACK, CruisePopups.RECONNECT)
+    private val navigationPurposes = setOf("recover", "plan_navigate", "plan_team_select", "plan_scroll_formation", "plan_notice", "plan_login", "plan_counter", "plan_level_notice", "plan_scroll_fusion", "plan_scroll_observation", "plan_scroll_shop", "plan_scroll_theme", "plan_scroll_opening_category", "plan_scroll_daily", CruisePopups.ACK, CruisePopups.RECONNECT)
     private val transient = listOf("planNavigation", "navigationRetry", "recoveryFrom", "resumeNavigation",
         "resumeScene", "jobScene", "jobSceneSince", "jobGeneration", "jobFrameAt", "eventState", "eventSince",
         "eventGeneration", "dailyCounterState", "dailyScrollState", "teamReveal", "teamCodeInput",

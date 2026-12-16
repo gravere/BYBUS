@@ -182,6 +182,15 @@ internal object CruiseEnemyBuffRisk {
         val r=known[item.optInt("enemyBuff")]?:return listOf(1,0,0,item.optInt("enemyLevels",100)*10,0,0,0,0,0)
         return listOf(0,r[0],r[1],r[2]+item.optInt("enemyLevels",100)*10,r[7],r[3],r[4],r[5],r[6])
     }
+    fun giftOrder(strategy:MirrorStrategy)=compareByDescending<JSONObject>{it.optInt("gift") in strategy.preferredGifts}
+        .thenBy{strategy.picks.giftRank(it)}
+    fun rewardOrder(strategy:MirrorStrategy):Comparator<JSONObject> {
+        val picks=strategy.picks
+        val gift=if(picks.gifts.isEmpty())Comparator<JSONObject>{_,_->0} else giftOrder(strategy)
+        return compareBy<JSONObject>{item->
+            picks.hardships.indexOfFirst{it.matches(item.optInt("enemyBuff"))}.takeIf{it>=0}?:Int.MAX_VALUE
+        }.then(gift).then(comparator)
+    }
     val comparator=Comparator<JSONObject> {a,b ->
         val left=risk(a);val right=risk(b)
         left.indices.firstNotNullOfOrNull {i->left[i].compareTo(right[i]).takeIf{it!=0}}

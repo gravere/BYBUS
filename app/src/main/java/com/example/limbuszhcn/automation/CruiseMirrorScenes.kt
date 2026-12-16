@@ -177,7 +177,7 @@ internal object CruiseMirrorScenes {
     }
 
     fun floorRewardPresent(f:CruiseFrame)=CruisePlanRunner.data(f,"MainUI.SelectEgoGiftWithEnemyBuffPanel").isNotEmpty()
-    fun floorReward(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
+    fun floorReward(s:JSONObject,f:CruiseFrame,now:Long,strategy:MirrorStrategy=MirrorStrategy()):CruiseBattle.Action? {
         val panel=CruisePlanRunner.data(f,"MainUI.SelectEgoGiftWithEnemyBuffPanel").singleOrNull()
             ?:return CruisePlanRunner.stop(s,"层间奖励页面尚未稳定")
         val count=Regex("(\\d{1,2})\\s*/\\s*(\\d{1,2})").matchEntire(panel.optString("countText").replace(Regex("<[^>]+>"),"").trim())
@@ -190,7 +190,7 @@ internal object CruiseMirrorScenes {
             return CruisePlanRunner.waitOrPause(s,now,"等待层间奖励选择状态")
         if(selected==maximum)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,panel,"confirm"),"确认层间奖励",now)
         val item=items.filter{!it.optBoolean("selected")&&CruisePlanRunner.button(f,it,"select")!=null}
-            .sortedWith(CruiseEnemyBuffRisk.comparator).firstOrNull()
+            .sortedWith(CruiseEnemyBuffRisk.rewardOrder(strategy)).firstOrNull()
         item?.let {s.put("floorRewardChoice",JSONObject().put("gift",it.optInt("gift"))
             .put("enemyBuff",it.optInt("enemyBuff")).put("enemyLevels",it.optInt("enemyLevels"))
             .put("risk",org.json.JSONArray(CruiseEnemyBuffRisk.risk(it))))}

@@ -11,23 +11,51 @@ internal enum class ExistingMirrorAction(val title:String) {
 internal object CruiseExistingMirror {
     private const val REWARD="MainUI.MirrorDungeonRewardPopup_Season4"
     private fun step(s:JSONObject)=runCatching {AutomationPlan.parse(s.getJSONObject("plan")).steps.firstOrNull{it.job==AutomationJob.Mirror}}.getOrNull()
-    fun pending(s:JSONObject)=!s.optBoolean("existingMirrorChecked") && step(s)?.let{
+    fun pending(s:JSONObject)=s.has("failedMirror")||!s.optBoolean("existingMirrorChecked") && step(s)?.let{
         ExistingMirrorAction.parse(it.options.optString("existingMirror"))!=ExistingMirrorAction.Continue
     }==true
     fun finish(s:JSONObject) {
         s.put("existingMirrorChecked",true).put("label","旧探索已处理，准备执行本次任务")
+        if(s.remove("failedMirror")!=null) {
+            // Reset only after the same zero-module discard receipt as manual preflight.
+            // Do not increment completedInStep or create a successful reward history.
+            CruisePlanRunner.clearRound(s)
+            CruisePackEventChoices.clear(s)
+            SmartBattle.finished(s)
+            s.put("failedRestarts",s.optInt("failedRestarts")+1).put("label","未领奖，重新开始本轮")
+        }
         listOf("existingMirrorTx","mirrorRewardTx","mirrorBonusSelection","mirrorEarlyExit","planNavigation","planWait",
             "jobScene","jobSceneSince","mirrorFloor","mirrorFloors","mirrorProgressPid","mirrorProgressStale").forEach(s::remove)
     }
     fun next(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
-        val original=step(s)?:return null
-        val mode=ExistingMirrorAction.parse(original.options.optString("existingMirror"))
+        val failed=s.optJSONObject("failedMirror")
+        val original=if(failed==null)step(s)?:return null else {
+            val current=AutomationPlan.parse(s.getJSONObject("plan")).steps.getOrNull(s.optInt("planStep"))
+            if(current?.job!=AutomationJob.Mirror||failed.optInt("pid")!=f.pid||failed.optInt("step")!=s.optInt("planStep")||
+                s.has("mirrorRewardTx")||s.optInt("failedRestarts")>=MirrorStrategy.parse(current.options.optJSONObject("strategy")).picks.restartLimit)
+                return CruisePlanRunner.stop(s,"任务或探索已变化，未放弃奖励")
+            if(CruiseDefeat.present(f)||f.raw.optJSONObject("battle")?.optBoolean("active")==true)
+                return CruisePlanRunner.waitOrPause(s,now,"等待失败战斗返回地图")
+            current
+        }
+        val mode=if(failed!=null)ExistingMirrorAction.Discard else ExistingMirrorAction.parse(original.options.optString("existingMirror"))
         if(mode==ExistingMirrorAction.Continue){s.put("existingMirrorChecked",true);return null}
         val saved=CruisePlanRunner.data(f,"Cruise.MirrorSave").singleOrNull()
             ?:CruisePlanRunner.data(f,"MainUI.MirrorDungeonEntranceScrollUIPanel").singleOrNull()
             ?:CruisePlanRunner.data(f,"Dungeon.Mirror.MirrorDungeonUIManager").singleOrNull()
         var tx=s.optJSONObject("existingMirrorTx")
         val reward=CruisePlanRunner.data(f,REWARD).singleOrNull()
+        if(failed!=null) {
+            val receipt=tx?.optString("phase") in listOf("discardReview","discardSent")
+            if(saved?.optBoolean("cleared")==true || saved?.has("floor")==true&&saved.optBoolean("running")&&
+                saved.optInt("floor")!=failed.optInt("floor"))
+                return CruisePlanRunner.stop(s,"探索已通关或楼层已变化，未继续重开")
+            if(!receipt&&saved?.has("running")==true&&!saved.optBoolean("running")&&reward==null)
+                return CruisePlanRunner.waitOrPause(s,now,"核对失败的探索")
+            if(tx==null&&(saved?.optBoolean("running")!=true||saved.optInt("floor",-1)!=failed.optInt("floor")||
+                saved.optBoolean("ended")||reward!=null))
+                return CruisePlanRunner.waitOrPause(s,now,"等待本层地图恢复")
+        }
         if(tx==null) {
             // The final summary remains visible after MirrorSave resets. Open its
             // reward choices first; neither that reset nor this button claims a reward.

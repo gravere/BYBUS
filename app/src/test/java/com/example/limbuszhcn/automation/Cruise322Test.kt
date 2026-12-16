@@ -124,10 +124,10 @@ class Cruise322Test {
         for(guide in MirrorGuide.entries){
             val plan=guide.task(150).copy(battleOptions=CruiseBattleOptions(smart=segmented,helmMode=HelmMode.Tune,adjustedFrom=plain))
             val file=CruiseConfigExport.build(p,plan,"winrate",false)
-            assertEquals(14,JSONObject(file.text).getInt("version"))
+            assertEquals(15,JSONObject(file.text).getInt("version"))
             val restored=AalcImport(JSONObject()).read(CruiseShareCode.encode(file.text).toByteArray(),AalcImportKind.TeamCode)
             assertEquals(plan,CruisePlanSettings.parse(restored.data.getJSONObject("_bybus_plan")))
-            assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(file.text).put("version",13))}
+            assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(file.text).put("version",14))}
             val step=plan.plan().steps.single()
             assertEquals(AutomationJob.Mirror,step.job)
             assertEquals(guide,MirrorStrategy.parse(step.options.getJSONObject("strategy")).guide)
