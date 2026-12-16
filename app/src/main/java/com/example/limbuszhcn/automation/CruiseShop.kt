@@ -54,7 +54,7 @@ internal object CruiseShop {
             if(high<needed*2)add(3)
             if(high>=4&&low==1&&needed>=2)add(2)
         }
-        return keep to wanted
+        return maxOf(keep,RabbitWorkbench.reserve(strategy,stock)?:0) to wanted
     }
 
     internal fun purchase(items:List<JSONObject>,strategy:MirrorStrategy,balance:Int,spent:Int,inventory:JSONArray?=null):JSONObject? {
@@ -279,7 +279,8 @@ internal object CruiseShop {
         CruiseShopServices.begin(s,f,strategy,progress,shop,items,now,CruiseShopServices.Stage.Restock)?.let{return it.action}
         if((strategy.fusion!=FusionPolicy.Off||strategy.fusionGoals.isNotEmpty())&&!progress.optBoolean("fusionDone")) {
             val entry=items.singleOrNull{it.optString("kind")=="fusion"&&it.optBoolean("clickable")}
-            if(definitelyTooFewMaterials(shop,strategy)) {
+            if(RabbitWorkbench.reserve(strategy,shop.optJSONArray("inventory"))!=null||
+                definitelyTooFewMaterials(shop,strategy)) {
                 progress.put("fusionDone",true)
             } else {
                 if(entry!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,entry,"select"),"整理合成材料",now)

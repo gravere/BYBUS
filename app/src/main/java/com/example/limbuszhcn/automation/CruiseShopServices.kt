@@ -193,12 +193,15 @@ internal object CruiseShopServices {
             val candidates=if(kind=="enhance"&&panel.optBoolean("upgradeViewportRequired"))items else available
             val chosen=if(limit)null else if(kind=="enhance")enhancement(candidates.filter { slot ->
                 (0 until (skipped?.length()?:0)).none{ skipped?.optInt(it)==slot.optInt("gift") }
-            },strategy) else sale(available.filter { item ->
+            },strategy) else available.filter { item ->
                 items.count{it.optInt("gift")==item.optInt("gift")}==1
             }.map { item ->
                 if(!item.has("price")&&item.optBoolean("selected")&&item.optInt("gift")==panel.optInt("gift")&&panel.has("price"))
                     JSONObject(item.toString()).put("price",panel.getInt("price")) else item
-            },strategy)
+            }.let { offers ->
+                if(strategy.guide==MirrorGuide.Rabbit)RabbitWorkbench.sale(offers,RabbitWorkbench.shortfall(s,strategy,p,shop))
+                else sale(offers,strategy)
+            }
             if(chosen==null)return finish(s,f,p,tx,panel,now)
             // The game can select a gift when opening the panel. Its selected slot
             // may not expose a selectable control. Require unique matching slot data
@@ -213,6 +216,7 @@ internal object CruiseShopServices {
             for(key in listOf("price","target","generation","inspectAfterRestart","saleSelectionRejected"))tx.remove(key)
             tx.put("gift",chosen.getInt("gift")).put("phase","selected").put("at",now).put("before",shop.getInt("cost"))
             s.remove("planNavigation")
+            if(kind=="sell"&&strategy.guide==MirrorGuide.Rabbit)tx.put("saleQuote",chosen.getInt("price"))
             if(alreadySelected) {
                 if(CruisePlanRunner.button(f,panel,"upgrade")==null)return Step(null)
                 return send(s,f,panel,"upgrade","查看饰品确认",now)
@@ -280,8 +284,12 @@ internal object CruiseShopServices {
                 val preview=panel.optInt("price",-1).takeIf{panel.optInt("gift")==tx.optInt("gift")}
                 val value=selected.optInt("price",preview?:-1)
                 val check=JSONObject(selected.toString()).put("price",value)
+                val valid=if(strategy.guide==MirrorGuide.Rabbit)
+                    preview==value&&value==tx.optInt("saleQuote",-1)&&
+                        RabbitWorkbench.sale(listOf(check),RabbitWorkbench.shortfall(s,strategy,p,shop))!=null
+                    else sale(listOf(check),strategy)!=null
                 if(!strategy.shop.sellSpare||p.optInt("sold")>=strategy.shop.maxSales||
-                    sale(listOf(check),strategy)==null||preview!=null&&preview>=0&&preview!=value||
+                    !valid||preview!=null&&preview>=0&&preview!=value||
                     shop.optInt("cost")!=tx.optInt("before",-1)) {
                     tx.put("phase","cancel").put("at",now);s.remove("planNavigation")
                     return send(s,f,confirmation,"close","出售条件有变，取消出售",now)
@@ -480,7 +488,8 @@ internal object CruiseShopServices {
         }
         for(kind in order) {
             val enabled=when(kind){
-                "sell"->rules.sellSpare&&p.optInt("sold")<rules.maxSales
+                "sell"->rules.sellSpare&&p.optInt("sold")<rules.maxSales&&
+                    (strategy.guide!=MirrorGuide.Rabbit||RabbitWorkbench.shortfall(s,strategy,p,shop)!=null)
                 "enhance"->rules.enhance&&p.optInt("enhanced")<rules.maxEnhancements&&
                     affordable(strategy,0,shop.getInt("cost"),p.optInt("spent"))
                 "skill","skillSearch"->rules.skillExchange!=SkillExchange.Off&&p.optInt("exchanged")<rules.maxExchanges

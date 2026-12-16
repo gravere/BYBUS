@@ -39,7 +39,8 @@ internal enum class MirrorGuide(val title:String) {
             },
             shop=CruiseShopOptions(enhance=true,maxEnhancements=boost.size*2,
                 enhancements=boost.map{CruiseGiftEnhancement(it,2)}, onlySelectedEnhancements=true,
-                heal=rabbit,refreshLimit=if(rabbit)2 else 1,freeRefreshOnly=true),
+                heal=rabbit,sellSpare=rabbit,maxSales=if(rabbit)1 else 6,
+                refreshLimit=if(rabbit)2 else 1,freeRefreshOnly=true),
             startBuffs=if(rabbit)listOf(100,102) else listOf(100,103,109),
             // Convert the team's remaining free allowance. Never buy more points.
             convertRemainingPoints=rabbit, spendStartStarlight=false,

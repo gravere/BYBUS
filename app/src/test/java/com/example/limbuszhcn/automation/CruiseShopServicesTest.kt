@@ -95,6 +95,59 @@ class CruiseShopServicesTest {
         assertEquals(6,CruiseShopServices.pending(JSONObject(),frame(panel,item,modal),rule,JSONObject(),shop(37),selection,7000).action?.control?.id)
     }
 
+    private fun rabbitStock()=JSONArray().apply {
+        for(id in listOf(9070,9131,9126,9065,9086))put(JSONObject().put("slot",length())
+            .put("gift",id).put("tier",if(id==9086)2 else 4).put("upgrade",when(id){9070->1;9065->2;else->0})
+            .put("constraint",false).put("hardship",false))
+    }
+    @Test fun surplusDoesNotFundAnotherPurchaseBeforeTheKnight(){
+        val guide=MirrorStrategy.parse(MirrorGuide.Rabbit.strategy(160).json())
+        val state=JSONObject().put("mirrorFloor",3).put("mirrorGuide","Rabbit")
+        val inventory=rabbitStock()
+        val progress=JSONObject()
+        val lighter=JSONObject().put("gift",9021).put("tier",2).put("kind","gift").put("price",180)
+            .put("sold",false).put("clickable",true)
+        assertEquals(200,RabbitWorkbench.reserve(guide,inventory))
+        assertNull(CruiseShop.purchase(listOf(lighter),guide,363,0,inventory))
+        assertSame(lighter,CruiseShop.purchase(listOf(lighter),guide,380,0,inventory))
+        fun gap(cost:Int=140,strategy:MirrorStrategy=guide)=RabbitWorkbench.shortfall(state,strategy,progress,shop(cost).put("inventory",inventory))
+        assertNull(gap(363));assertNull(gap(200))
+        assertEquals(60,gap()?.need)
+        for(i in listOf(-1,0,1,2,4)){state.put("mirrorFloor",i);assertNull(gap())}
+        state.put("mirrorFloor",3)
+        assertNull(gap(strategy=guide.copy(protectedGifts=guide.protectedGifts+9086)))
+        assertNull(gap(strategy=guide.copy(shop=guide.shop.copy(sellSpare=false))))
+        assertNull(gap(strategy=guide.copy(spendLimit=199)))
+        progress.put("sold",1);assertNull(gap());progress.remove("sold")
+        inventory.getJSONObject(4).put("upgrade",1);assertNull(gap())
+        inventory.getJSONObject(4).put("upgrade",0)
+        inventory.getJSONObject(2).put("gift",1234)
+        assertNull(gap());assertNull(RabbitWorkbench.reserve(guide,inventory))
+    }
+
+    @Test fun rabbitRequiresFullCraftAndASingleUnchangedSaleCoveringTheUpgradeGap(){
+        val rule=MirrorGuide.Rabbit.strategy(160)
+        val panel=model(CruiseShopServices.SELL).put("sell",4).put("close",5).put("gift",9086).put("price",108)
+        val item=model(CruiseShopServices.SELL_SLOT).put("gift",9086).put("tier",2).put("allowed",true).put("selected",true)
+            .put("upgrade",0).put("stack",1).put("keyword","Vibration").put("constraint",false).put("hardship",false)
+        val modal=model(CruiseShopServices.SELL_CONFIRM).put("gift",9086).put("confirm",3).put("close",6)
+        val s=JSONObject().put("mirrorFloor",3).put("mirrorGuide","Rabbit")
+        val tx=JSONObject().put("kind","sell").put("phase","enter").put("at",1)
+        val p=JSONObject()
+        val shop=shop(130).put("inventory",rabbitStock())
+        val short=RabbitWorkbench.shortfall(s,rule,p,shop)
+        fun offer(id:Int,price:Int)=JSONObject(item.toString()).put("gift",id).put("price",price)
+        assertNull(RabbitWorkbench.sale(listOf(offer(9086,69),offer(9037,180)),short))
+        assertNull(RabbitWorkbench.sale(listOf(offer(9086,108).put("stack",2)),short))
+        assertEquals(4,CruiseShopServices.pending(s,frame(panel,item),rule,p,shop,tx,3000).action?.control?.id)
+        val old=tx.toString()
+        fun confirm()=CruiseShopServices.pending(s,frame(panel,item,modal),rule,p,shop,JSONObject(old),4000).action?.control?.id
+        assertEquals(3,confirm())
+        panel.put("price",100);assertEquals(6,confirm())
+        panel.put("price",108);shop.getJSONArray("inventory").getJSONObject(0).put("upgrade",2)
+        assertEquals(6,confirm())
+    }
+
     @Test fun verifiesTwoDistinctEnhancementsInOneShopBeforeClosing() {
         val strategy=MirrorStrategy(shop=CruiseShopOptions(enhance=true,maxEnhancements=2,
             enhancements=listOf(CruiseGiftEnhancement(10,1),CruiseGiftEnhancement(9045,1)),onlySelectedEnhancements=true))
