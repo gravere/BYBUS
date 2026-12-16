@@ -77,7 +77,7 @@ internal object CruisePlanRunner {
     internal fun clearRound(s:JSONObject) {
             for(key in listOf("packSpent","packDraw","packFallback",CruisePackObservation.KEY,
                 "themeRefreshClosed","battleRetry","battleRetries","openingSelection","openingCheck","battlePhase",
-                "seenBattle","selectedStage","shopTransaction","targetFusion","guideChoice","floorRewardChoice","expectedBattleEntry","egoLedger","egoIntent"))s.remove(key)
+                "seenBattle","selectedStage","shopTransaction","targetFusion","guideChoice","guideRoute","guideReward","floorRewardChoice","expectedBattleEntry","egoLedger","egoIntent"))s.remove(key)
             s.remove("startBuffConfirm");s.remove("startBuffSelection");s.remove("openingStarlightReceipt")
             for(k in listOf("observationFilterReset","observationSelection","observationScroll"))s.remove(k)
             for(k in listOf("mirrorRewardTx","mirrorBonusSelection","verifiedConstraintScore","mirrorEarlyExit"))s.remove(k)

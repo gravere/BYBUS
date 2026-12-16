@@ -146,6 +146,32 @@ class CruiseShopTest {
         .put("fusionScores",JSONArray().put(JSONObject().put("tier",2).put("points",6)))
         .put("fusionTiers",JSONArray().put(JSONObject().put("tier",4).put("min",19).put("max",30)))
 
+    @Test fun unlistedHardshipsDoNotHideTheScoreBoundOrExcuseMissingGifts() {
+        val gifts=stock(9145,9068,9705,9003,9049,992201,9702,9070,992052)
+        val tiers=listOf(2,3,3,1,1,0,3,4,0)
+        val slots=tiers.mapIndexed{i,t->gifts.getJSONObject(i).put("selected",false).put("tier",t)
+            .put("hardship",t==0).put("upgrade",if(i==0)2 else if(i==7)1 else 0)}
+        val visible=slots.filter{it.getInt("tier")!=0}
+        val shop=JSONObject().put("shopMode",true).put("inventory",gifts)
+        val panel=scorePanel()
+        for(tier in listOf(1,3,4))panel.getJSONArray("fusionScores")
+            .put(JSONObject().put("tier",tier).put("points",tier*3))
+        fun skip(items:List<JSONObject>)=CruiseTargetFusion.belowEveryGoal(panel,shop,items,MirrorGuide.Rabbit.strategy())
+        assertTrue(skip(visible.reversed()))
+        assertTrue(skip(slots))
+        assertFalse(skip(visible.drop(1)))
+        assertFalse(skip(visible+visible.first()))
+        slots[5].remove("hardship")
+        assertFalse(skip(visible))
+        slots[5].put("constraint",true)
+        assertTrue(skip(visible))
+        slots[5].put("tier",3)
+        assertFalse(skip(visible))
+        slots[5].put("tier",0)
+        slots[3].put("tier",3)
+        assertFalse(skip(visible))
+    }
+
     @Test fun rabbitSkipsEveryKeywordOnlyWhenEvenBestScoreIsTooLow() {
         val rabbit=MirrorGuide.Rabbit.strategy()
         val stock=stock(1,2,3,4,9145)

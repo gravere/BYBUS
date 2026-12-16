@@ -18,6 +18,19 @@ internal object CruiseTeamChoices {
         val normalized=if(kind=="COST_EGOGIFT_START_CATEGORY")"COST_EGOGIFT" else kind
         return rewards[preference].indexOf(normalized).takeIf{it>=0}?:99
     }
+    // A type-B card gives both funds and a chance of a starting-category
+    // gift. Prefer it to cash alone while building the next batch, after
+    // the first shop has had a chance to enhance the belt. A type-C gift
+    // is guaranteed and stays first. Never reinterpret unknown reward IDs.
+    fun guideRank(kind:String,preference:Int,guide:MirrorGuide?,floor:Int):Int {
+        val base=rewardRank(kind,preference)
+        if(guide!=MirrorGuide.Rabbit||preference!=3||floor !in 2..4)return base
+        return when(kind) {
+            "COST_EGOGIFT_START_CATEGORY","COST_EGOGIFT" -> 1
+            "COST" -> 2
+            else -> base
+        }
+    }
     val openingOrders=listOf(listOf(0,1,2),listOf(0,2,1),listOf(1,0,2),listOf(1,2,0),listOf(2,0,1),listOf(2,1,0))
     fun openingCandidates(team:JSONObject,items:List<JSONObject>):List<JSONObject> {
         if(!team.optBoolean("opening_items"))return items

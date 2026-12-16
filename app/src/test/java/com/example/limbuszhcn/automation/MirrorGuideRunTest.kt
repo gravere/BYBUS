@@ -40,6 +40,17 @@ class MirrorGuideRunTest {
         assertEquals(hp,choices.minWith(CruiseEnemyBuffRisk.rewardOrder(custom)))
         assertEquals(hp.put("gift",9070),choices.minWith(CruiseEnemyBuffRisk.rewardOrder(guide)))
     }
+    @Test fun guaranteeFirstThenPreferCombinedStockOnlyInTheGuideCraftingWindow(){
+        fun rank(kind:String,floor:Int=2,mode:MirrorGuide?=MirrorGuide.Rabbit)=
+            CruiseTeamChoices.guideRank(kind,3,mode,floor)
+        val mix="COST_EGOGIFT_START_CATEGORY"
+        assertTrue(rank("EGOGIFT")<rank(mix))
+        for(floor in 2..4) assertTrue(rank(mix,floor)<rank("COST",floor))
+        for(floor in listOf(0,1,5))assertTrue(rank(mix,floor)>rank("COST",floor))
+        for(mode in listOf(null,MirrorGuide.Thrill))assertTrue(rank(mix,3,mode)>rank("COST",3,mode))
+        assertEquals(99,rank("UNKNOWN"))
+        assertEquals(0,CruiseTeamChoices.guideRank("COST",2,MirrorGuide.Rabbit,3))
+    }
     @Test fun eventRequiresExactReadback(){
         val panel=JSONObject().put("event",901002).put("eventType","EVENT").put("mirrorPack",1101)
             .put("root",JSONArray().put("event"))

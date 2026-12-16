@@ -218,17 +218,25 @@ internal object CruiseMirror {
                 it.optInt("nodeFloor",-1)==here&&it.optBoolean("visited")&&it.optString("encounterName")=="MIRROR_SHOP"
             }
             val seekShop=strategy.visitShop&&!skipShops&&!visitedShop
+            val rabbitRoute=strategy.guide==MirrorGuide.Rabbit&&strategy.travelMode==CruiseRoute.Events
+            val theme=savedRun?.takeIf{it.opt("running")==true}?.optInt("theme")?:0
             val candidates=reachable.sortedWith(compareBy<JSONObject>{it.optInt("sector")}.thenBy{
+                if(rabbitRoute&&theme>0)CruiseNormalRoute.pressure(theme,it.optString("encounterName")) else 0
+            }.thenBy{
                 routePriority(it.optString("encounterName"),strategy.travelMode,seekShop,skipShops)
             }.thenBy{it.optInt("room")}).filter{CruisePlanRunner.button(f,it,"enter")!=null}
             val planned=if(savedRun?.opt("running")==true&&
                 candidates.size==reachable.size&&candidates.distinctBy{it.optInt("enter")}.size==candidates.size) {
                 CruiseNormalRoute.choose(nodes,candidates,strategy.travelMode,skipShops,seekShop,
-                    avoidChains=strategy.guide==MirrorGuide.Rabbit&&strategy.travelMode==CruiseRoute.Events)
+                    avoidChains=rabbitRoute,theme=theme)
             } else null
             val node=planned?:candidates.firstOrNull()
             if(node!=null) {
                 val action=CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,node,"enter"),if(planned!=null)"按整层路线前进" else "前往下一节点",now)
+                if(action!=null&&rabbitRoute)s.put("guideRoute",JSONObject()
+                    .put("floor",routeFloor+1).put("theme",theme).put("planned",planned!=null)
+                    .put("choices",candidates.size).put("encounter",node.optInt("encounter",-1))
+                    .put("pressure",CruiseNormalRoute.pressure(theme,node.optString("encounterName"))))
                 if(action!=null&&node.optString("encounterName")=="MIRROR_SHOP")
                     s.put("shopVisit","${saved.optInt("floor")}:${node.optInt("sector")}:${node.optInt("room")}:${s.optInt("completedInStep")}")
                 return action

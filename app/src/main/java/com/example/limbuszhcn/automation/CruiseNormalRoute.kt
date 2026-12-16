@@ -17,8 +17,13 @@ internal object CruiseNormalRoute {
         else->null
     }
 
+    // Estimate only the reserve penalty from the current theme. A hard
+    // single-front battle still has its own duration and difficulty cost.
+    fun pressure(theme:Int,kind:String):Int =
+        RabbitThemes.routePressure(theme,kind)?:if(kind in heavyBattles)1 else 0
+
     /** [candidates] already passed the current visible/interactable/control check and legacy tie order. */
-    fun choose(nodes:List<JSONObject>,candidates:List<JSONObject>,route:CruiseRoute,skipShops:Boolean,preferShop:Boolean=false,avoidChains:Boolean=false):JSONObject? {
+    fun choose(nodes:List<JSONObject>,candidates:List<JSONObject>,route:CruiseRoute,skipShops:Boolean,preferShop:Boolean=false,avoidChains:Boolean=false,theme:Int=0):JSONObject? {
         if(candidates.size<2||nodes.size>160)return null
         val floor=int(candidates.first().opt("nodeFloor"))?.takeIf{it>=0}?:return null
         if(candidates.any{int(it.opt("nodeFloor"))!=floor})return null
@@ -72,7 +77,7 @@ internal object CruiseNormalRoute {
             return Score(shop=if(shopFirst&&isShop&&!shopSeen)1 else rest.shop,
                 battles=rest.battles+if(risk>0)1 else 0,preferred=rest.preferred+if(preferred)1 else 0,
                 risk=rest.risk+risk,rooms=rest.rooms+1,
-                chainRisks=rest.chainRisks+if(kind in heavyBattles)1 else 0,
+                chainRisks=rest.chainRisks+if(avoidChains)pressure(theme,kind) else 0,
                 skippedShops=rest.skippedShops+if(skipShops&&kind=="MIRROR_SHOP")1 else 0).also{memo[key]=it}
         }
         val nextSector=candidates.minOf{int(it.opt("sector"))?:return null}

@@ -26,6 +26,23 @@ class CruiseNormalRouteTest {
             assertSame(nodes[1],CruiseNormalRoute.choose(nodes,nodes.take(2),CruiseRoute.Events,false,true,true))
         }
     }
+    @Test fun rabbitPricesTheRevealedEncounterPoolBeforeItsNodeIcon() {
+        val nodes=listOf(node(1,1,"HARD_BATTLE",3),node(2,1,"AB_BATTLE",4),
+            node(3,2,"EVENT",4),node(4,3,"BOSS"))
+        fun route(theme:Int,rabbit:Boolean=true)=CruiseNormalRoute.choose(nodes,nodes.take(2),
+            CruiseRoute.Events,false,true,rabbit,theme)
+        assertSame(nodes[1],route(1306)) // 2063327 is a 6+4, AB encounters here have four.
+        assertSame(nodes[0],route(1306,false))
+        assertSame(nodes[0],route(0))
+        assertSame(nodes[0],route(1206))
+        assertEquals(null,RabbitThemes.routePressure(999999,"BATTLE"))
+        assertEquals(3,CruiseNormalRoute.pressure(1017,"BATTLE"))
+        assertEquals(0,CruiseNormalRoute.pressure(1101,"BATTLE"))
+        assertEquals(3,CruiseNormalRoute.pressure(1101,"HARD_BATTLE"))
+        assertEquals(listOf(1306,1206),MirrorGuide.Rabbit.strategy().floorThemes["normal:3"])
+        assertNull(MirrorGuide.Thrill.strategy().floorThemes["normal:3"])
+    }
+
     private fun graph()=listOf(node(1,1,"EVENT",3),node(2,1,"BATTLE",4),node(3,2,"HARD_BATTLE",6),
         node(4,2,"EVENT",5),node(5,3,"MIRROR_SELECT_EVENT",6),node(6,4,"BOSS"))
 

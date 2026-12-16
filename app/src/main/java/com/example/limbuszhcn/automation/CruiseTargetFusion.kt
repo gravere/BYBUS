@@ -43,7 +43,7 @@ internal object CruiseTargetFusion {
             shop?.opt("shopMode")!=true||panel.opt("selectedCount")!=0)return false
         val inventory=shop.optJSONArray("inventory")?:return false
         val maximum=panel.opt("maximum") as? Int?:return false
-        if(maximum !in 2..5||inventory.length() !in 2..300||items.size!=inventory.length())return false
+        if(maximum !in 2..5||inventory.length() !in 2..300||items.size !in 2..inventory.length())return false
         val targets=strategy.fusionGoals.map{it.gift}.toSet()
         val recipes=panel.optJSONArray("recipes")?:return false
         for(i in 0 until recipes.length()) {
@@ -82,12 +82,17 @@ internal object CruiseTargetFusion {
             val grade=row.opt("upgrade") as? Int?:return false
             if(row.opt("slot")!=i||id<=0||grade !in 0..10)return false
             val key=Triple(id,tier,grade)
-            val n=visible[key]?:return false
-            if(n<=0)return false
-            visible[key]=n-1
+            // GetEgoGifts also includes zero-tier hardships/constraints. MD8
+            // omits them from the combine slots. Match every other copy, even
+            // when protected, and reject unknown or stale inventory rows.
+            val n=visible[key]?:0
+            if(n>0)visible[key]=n-1
+            if(tier==0&&(row.opt("hardship")==true||row.opt("constraint")==true))continue
+            if(n==0)return false
             if(id !in strategy.protectedGifts&&(!strategy.protectUpgraded||grade==0))
                 points+=scores[tier]?:return false
         }
+        if(visible.values.any{it!=0})return false
         return points.sortedDescending().take(maximum).sumOf{it.toLong()}<minimum.values.min()
     }
 

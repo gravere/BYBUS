@@ -89,13 +89,46 @@ def generate(bundle, root):
     result.extend(["        else -> 0", "    }", "",
                    "    // Ordinary non-boss battles with reserves beyond a full front line.",
                    "    fun ordinaryChain(stage:Int):Boolean = when(stage) {"])
-    ranges = []
-    for _, items in groupby(enumerate(chains), key=lambda pair: pair[1] - pair[0]):
-        ids = [i for _, i in items]
-        ranges.append(str(ids[0]) if len(ids) == 1 else f"in {ids[0]}..{ids[-1]}")
-    for i in range(0, len(ranges), 4):
-        result.append("        " + ", ".join(ranges[i:i+4]) + " -> true")
-    result.extend(["        else -> false", "    }", "}", ""])
+    def stage_cases(numbers):
+        ranges = []
+        for _, items in groupby(enumerate(sorted(numbers)), key=lambda pair: pair[1] - pair[0]):
+            ids = [i for _, i in items]
+            ranges.append(str(ids[0]) if len(ids) == 1 else f"in {ids[0]}..{ids[-1]}")
+        for i in range(0, len(ranges), 4):
+            result.append("        " + ", ".join(ranges[i:i+4]) + " -> true")
+        result.extend(["        else -> false", "    }"])
+
+    stage_cases(chains)
+    # 'Elite' does not imply a second front. Do not cover unknown stages,
+    # summons, or empty waves, and only plan from the current pack's pool.
+    def short(stage):
+        waves = stage["waveList"]
+        return (len(waves) == 1 and not waves[0].get("subUnitList") and
+                0 < sum(u["unitCount"] for u in waves[0]["unitList"]) <= 7)
+
+    elite = {i for m in maps for i in m.get("hardBattlePool", [])}
+    result.extend(["", "    fun singleFrontElite(stage:Int):Boolean = when(stage) {"])
+    stage_cases(i for i in elite - bosses if stages[i]["stageType"] == "Normal" and short(stages[i]))
+    result.extend(["", "    // Risk before entering a node. A pool must be nonempty and fully known.",
+                   "    fun routePressure(theme:Int,kind:String):Int? = when(kind) {"])
+    for kind, key in [("BATTLE", "battlePool"), ("AB_BATTLE", "abBattlePool"),
+                      ("HARD_BATTLE", "hardBattlePool"), ("HARD_AB_BATTLE", "hardAbBattlePool")]:
+        buckets = defaultdict(list)
+        for pack in sorted(enabled & themes.keys()):
+            pool = [stages[i] for i in themes[pack]["mapGenOption"].get(key, [])]
+            if not pool or any(not s["waveList"] for s in pool):
+                continue
+            if all(short(s) for s in pool):
+                buckets[0].append(pack)
+            elif any(s["stageType"] == "Normal" and any(w.get("subUnitList") for w in s["waveList"])
+                     and s.get("isBatonPassOn") in (True, "TRUE") for s in pool):
+                buckets[3].append(pack)
+        result.append(f'        "{kind}" -> when(theme) {{')
+        for rank, ids in sorted(buckets.items()):
+            lines = [", ".join(map(str, ids[i:i + 12])) for i in range(0, len(ids), 12)]
+            result.append("            " + ",\n            ".join(lines) + " -> " + str(rank))
+        result.extend(["            else -> null", "        }"])
+    result.extend(["        else -> null", "    }", "}", ""])
     path = root / "app/src/main/java/com/example/limbuszhcn/automation/RabbitThemes.kt"
     path.write_text("\n".join(result), encoding="utf-8", newline="\n")
 

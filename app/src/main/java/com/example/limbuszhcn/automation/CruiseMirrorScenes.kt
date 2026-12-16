@@ -213,8 +213,17 @@ internal object CruiseMirrorScenes {
         val types=panel.optJSONArray("rewardTypes")
         if(team.optBoolean("reward_cards")&&(types==null||items.any{CruiseTeamChoices.rewardRank(types.optString(it.optInt("index",-1)),team.optInt("reward_cards_select"))==99}))
             return CruisePlanRunner.stop(s,"未能核对奖励类别，未改变选择")
+        val guide=MirrorGuide.active(s)
+        val floor=s.optInt("mirrorFloor",-1)+1
         val card=items.filter{!it.optBoolean("selected")&&CruisePlanRunner.button(f,it,"select")!=null}
-            .minWithOrNull(compareBy<JSONObject>{if(team.optBoolean("reward_cards"))CruiseTeamChoices.rewardRank(types!!.optString(it.optInt("index")),team.optInt("reward_cards_select")) else 0}.thenBy{it.optInt("index")})
+            .minWithOrNull(compareBy<JSONObject>{if(team.optBoolean("reward_cards"))
+                CruiseTeamChoices.guideRank(types!!.optString(it.optInt("index")),team.optInt("reward_cards_select"),guide,floor)
+                else 0}.thenBy{it.optInt("index")})
+        if(card!=null&&guide!=null&&types!=null&&team.optBoolean("reward_cards")){
+            val index=card.optInt("index")
+            s.put("guideReward",JSONObject().put("floor",floor).put("index",index)
+                .put("kind",types.optString(index)).put("selected",panel.optInt("selectedCount")))
+        }
         return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,card,"select"),"选择局内奖励",now)
     }
 }

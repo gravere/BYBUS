@@ -43,7 +43,7 @@ internal enum class MirrorGuide(val title:String) {
             skipGiftObservation=!rabbit||observation==0, observedGifts=if(rabbit&&observation>0)listOf(9068,9705) else emptyList(),
             observationBudget=if(rabbit)observation else 0, themeRefreshLimit=if(rabbit)3 else 1,
             floorThemes=if(rabbit)mapOf("normal:1" to listOf(1003),"normal:2" to listOf(1101),
-                "normal:3" to listOf(1306),"normal:4" to listOf(1119),"hard:5" to listOf(1109))
+                "normal:3" to listOf(1306,1206),"normal:4" to listOf(1119),"hard:5" to listOf(1109))
                 else mapOf("normal:1" to listOf(1001,1003,1006,1009),"normal:2" to listOf(1101)))
     }
 
@@ -81,8 +81,9 @@ internal enum class MirrorGuide(val title:String) {
     fun deployment(order:List<Int>,visible:List<Int>,limit:Int,formation:JSONObject,reserve:Boolean):List<Int> {
         val normal=line(order,visible,limit)
         if(this!=Rabbit||!reserve||normal.isEmpty())return normal
-        val chain=formation.opt("eliteBattle")==true||
-            (formation.opt("ordinaryNode")==true&&RabbitThemes.ordinaryChain(formation.optInt("stage",-1)))
+        val stage=formation.optInt("stage",-1)
+        val chain=(formation.opt("eliteBattle")==true&&!RabbitThemes.singleFrontElite(stage))||
+            (formation.opt("ordinaryNode")==true&&RabbitThemes.ordinaryChain(stage))
         if(!chain||
             formation.opt("hasBoss")!=false||formation.optInt("activeMaximum") !in 2 until limit||
             limit !in 3..12||formation.opt("battle")!=true||formation.opt("mirrorFormation")!=true||
