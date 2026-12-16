@@ -27,17 +27,50 @@ internal object CruiseShop {
         }
     }
 
+    // Buy toward complete 3+3+2 batches. The live preview still decides
+    // whether the ingredients are usable. A missing snapshot cannot prove a surplus.
+    private fun rabbitBudget(stock:JSONArray?,strategy:MirrorStrategy):Pair<Int,List<Int>> {
+        val gifts=stock?.takeIf { it.length()<=300 }?.let { rows->
+            (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+        }.orEmpty()
+        val belt=gifts.firstOrNull{it.optInt("gift")==9145}
+        val keep=when {
+            !strategy.shop.enhance->0
+            belt!=null&&belt.optInt("upgrade")<strategy.shop.enhancementTarget(9145)->
+                if(belt.optInt("upgrade")==0)180 else 120
+            strategy.shop.enhancementTarget(9070)>0&&strategy.fusionGoals.any{it.gift==9070}&&
+                gifts.none{it.optInt("gift")==9070&&it.optInt("upgrade")>=1}->100
+            else->0
+        }
+        val free=gifts.filter{it.optInt("gift")>0&&it.optInt("gift") !in strategy.protectedGifts&&
+            it.optInt("gift") !in strategy.preferredGifts&&it.optInt("upgrade",-1)==0&&
+            it.opt("noCombine")==false&&it.opt("constraint")==false&&it.opt("hardship")==false}
+        val high=free.count{it.optInt("tier")==3}
+        val low=free.count{it.optInt("tier")==2}
+        val needed=if(strategy.fusionGoals.isEmpty())2 else
+            strategy.fusionGoals.count{goal->gifts.none{it.optInt("gift")==goal.gift}}.coerceAtMost(2)
+        val wanted=buildList {
+            if(high>=2&&low==0&&needed>0)add(2)
+            if(high<needed*2)add(3)
+            if(high>=4&&low==1&&needed>=2)add(2)
+        }
+        return keep to wanted
+    }
+
     internal fun purchase(items:List<JSONObject>,strategy:MirrorStrategy,balance:Int,spent:Int,inventory:JSONArray?=null):JSONObject? {
-        val tiers=if(strategy.guide==MirrorGuide.Thrill)thrillTierLimit(inventory,strategy)else null
+        val rabbit=if(strategy.guide==MirrorGuide.Rabbit)rabbitBudget(inventory,strategy)else null
+        val tiers=if(strategy.guide==MirrorGuide.Thrill)thrillTierLimit(inventory,strategy)else rabbit?.second
+        val keep=maxOf(strategy.reserve,if(strategy.guide==MirrorGuide.Thrill)480 else rabbit?.first?:0)
         return items
         .filter {it.optString("kind")=="gift"&&it.has("sold")&&!it.getBoolean("sold")&&it.optBoolean("clickable")&&
             it.has("price")&&it.optInt("price")>=0&&it.optInt("gift")>0&&
-            it.optInt("price").toLong()+maxOf(strategy.reserve,if(strategy.guide==MirrorGuide.Thrill)480 else 0)<=balance.toLong()&&
+            it.optInt("price").toLong()+keep<=balance.toLong()&&
             spent.toLong()+it.optInt("price")<=strategy.spendLimit&&
             (it.optInt("gift") in strategy.purchasePriority||it.optInt("gift") in strategy.preferredGifts||
                 (tiers?.contains(it.optInt("tier"))?:strategy.guide?.wantsTier(it.optInt("tier"))?:strategy.accepts(it.optString("keyword"))))}
         .sortedWith(compareBy<JSONObject>{strategy.purchasePriority.indexOf(it.optInt("gift")).takeIf{rank->rank>=0}?:Int.MAX_VALUE}
-            .thenByDescending{it.optInt("gift") in strategy.preferredGifts}.thenByDescending{it.optInt("tier")}.thenBy{it.optInt("price")}).firstOrNull()
+            .thenByDescending{it.optInt("gift") in strategy.preferredGifts}
+            .thenBy{rabbit?.second?.indexOf(it.optInt("tier"))?:0}.thenByDescending{it.optInt("tier")}.thenBy{it.optInt("price")}).firstOrNull()
     }
 
     internal fun ingredients(items:List<JSONObject>,recipes:JSONArray?,strategy:MirrorStrategy,maximum:Int):List<JSONObject> {

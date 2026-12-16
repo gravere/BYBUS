@@ -126,11 +126,15 @@ internal object CruiseMirrorScenes {
             CruisePackEventChoices.Decision.Unavailable -> return waitForConfiguredChoice()
             CruisePackEventChoices.Decision.Default -> Unit
         }
-        // Skip unrevealed choices and prefer the first known option; do not infer hidden rewards.
+        // Player overrides win. Guide choices require a matching visible event and complete options.
         if(options.isNotEmpty()) {
-            val button=CruisePackEventChoices.fallback(controller,available)
+            val guide=MirrorGuide.active(s)?.takeIf{choices.size==available.size}
+            val button=CruisePackEventChoices.fallback(controller,available,guide)
                 ?:return CruisePlanRunner.waitOrPause(s,now,"等待当前事件的可读选项")
-            return CruisePlanRunner.send(s,f,button,"选择首个可读事件选项",now)
+            if(guide!=null) s.put("guideChoice",JSONObject().put("event",controller.optInt("event"))
+                .put("pack",controller.optInt("mirrorPack")).put("floor",s.optInt("mirrorFloor",-1))
+                .put("index",available.singleOrNull{it.second.id==button.id}?.first?.optInt("index")))
+            return CruisePlanRunner.send(s,f,button,if(guide==null)"选择首个可读事件选项" else "选择速刷事件选项",now)
         }
         // Portraits remain alive and clickable during dialogue. They are not judgement choices then.
         if(options.isEmpty() && controller.optString("eventType")=="COIN_EVENT" &&
@@ -191,7 +195,7 @@ internal object CruiseMirrorScenes {
         if(selected==maximum)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,panel,"confirm"),"确认层间奖励",now)
         val item=items.filter{!it.optBoolean("selected")&&CruisePlanRunner.button(f,it,"select")!=null}
             .sortedWith(CruiseEnemyBuffRisk.rewardOrder(strategy)).firstOrNull()
-        item?.let {s.put("floorRewardChoice",JSONObject().put("gift",it.optInt("gift"))
+        item?.let {s.put("floorRewardChoice",JSONObject().put("floor",s.optInt("mirrorFloor",-1)).put("gift",it.optInt("gift")).put("tier",it.optInt("tier"))
             .put("enemyBuff",it.optInt("enemyBuff")).put("enemyLevels",it.optInt("enemyLevels"))
             .put("risk",org.json.JSONArray(CruiseEnemyBuffRisk.risk(it))))}
         return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,item,"select"),"选择层间饰品 · $selected/$maximum",now)

@@ -14,10 +14,10 @@ internal enum class MirrorGuide(val title:String) {
         val core=if(rabbit)boost+listOf(9068,9705) else boost
         return MirrorStrategy(
             guide=this, guideBattle=battle(), rabbitReserve=rabbit,
-            // Stock up for two floors before crafting. Thrill must be able to craft on
-            // the very first visit and switches to guarding on the actual gift receipt.
+            // F1 buys fodder and upgrades the belt. F2-4 need the whole workbench
+            // (including restocking). Never substitute the manual buy-only example.
             picks=if(rabbit)MirrorPicks(
-                shops=MirrorPicks.staged+(5 to MirrorPicks.OTHER),
+                shops=mapOf(1 to (MirrorPicks.BUY or MirrorPicks.ENHANCE),5 to MirrorPicks.OTHER),
                 gifts=listOf(MirrorSystem.Pierce,MirrorSystem.Poise,MirrorSystem.Sinking),
                 common=listOf(1109,1112,1111,1313,1017,1102,1004,1206,1309,1312,1321))
             else MirrorPicks(gifts=listOf(MirrorSystem.Rupture),
@@ -35,7 +35,7 @@ internal enum class MirrorGuide(val title:String) {
                 }.keyword,if(rabbit)2 else 4)
             },
             shop=CruiseShopOptions(enhance=true,maxEnhancements=boost.size*2,
-                enhancements=boost.map{CruiseGiftEnhancement(it,2)}, onlySelectedEnhancements=true,
+                enhancements=boost.map{CruiseGiftEnhancement(it,if(rabbit&&it==9070)1 else 2)}, onlySelectedEnhancements=true,
                 heal=rabbit,refreshLimit=if(rabbit)2 else 1,freeRefreshOnly=true),
             startBuffs=if(rabbit)listOf(100,102) else listOf(100,103,109),
             // Convert the team's remaining free allowance. Never buy more points.

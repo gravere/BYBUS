@@ -12,19 +12,24 @@ internal object MirrorDispatch {
 
     fun settle(s:JSONObject,pending:JSONObject,result:JSONObject):Boolean {
         val purpose=pending.optString("purpose")
-        val key=when(purpose) {
-            "plan_existing_discard","plan_existing_discard_review"->"existingMirrorTx"
-            "plan_retry_confirm"->"battleRetry"
-            "plan_navigate"->CruisePackObservation.KEY
+        if(pending.optString("id").isBlank()||pending.optString("id")!=result.optString("id")||
+            pending.optString("id")!=s.optJSONObject("pending")?.optString("id"))return false
+        // Both the exit popup and the pack chooser use plan_navigate. Match the
+        // concrete request, never infer its owner from a previous page.
+        val keys=when(purpose) {
+            "plan_existing_discard","plan_existing_discard_review"->listOf("existingMirrorTx")
+            "plan_retry_confirm"->listOf("battleRetry")
+            "plan_navigate"->listOf("existingMirrorTx",CruisePackObservation.KEY)
             else->return false
         }
-        val tx=s.optJSONObject(key)?:return false
-        val mark=tx.optJSONObject("dispatch")?:return false
-        if(pending.optString("id").isBlank()||pending.optString("id")!=result.optString("id")||
-            pending.optString("id")!=s.optJSONObject("pending")?.optString("id")||
-            purpose!=mark.getString("purpose")||pending.optInt("pid")!=mark.getInt("pid")||
-            pending.optLong("generation",-1)!=mark.getLong("generation")||
-            pending.optInt("control")!=mark.getInt("control"))return false
+        val key=keys.singleOrNull { owner->
+            val mark=s.optJSONObject(owner)?.optJSONObject("dispatch")?:return@singleOrNull false
+            purpose==mark.optString("purpose")&&pending.optInt("pid")>0&&pending.optInt("pid")==mark.optInt("pid")&&
+                pending.optLong("generation",-1)==mark.optLong("generation",-2)&&
+                pending.has("control")&&pending.optInt("control")==mark.optInt("control")
+        }?:return false
+        val tx=s.getJSONObject(key)
+        val mark=tx.getJSONObject("dispatch")
         tx.remove("dispatch")
         if(result.opt("delivered")!=false||result.opt("attempted")!=false)return false
         val previous=mark.getString("previous")

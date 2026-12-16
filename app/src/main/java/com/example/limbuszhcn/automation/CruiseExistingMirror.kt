@@ -144,6 +144,13 @@ internal object CruiseExistingMirror {
                 tx.put("phase","discardReview").put("rewardOwner",owner).put("modulesBefore",resources.getInt("modules"))
             }
         }
+        fun end(control:CruiseControl?,label:String):CruiseBattle.Action? {
+            val previous=tx.getString("phase")
+            return CruisePlanRunner.send(s,f,control,label,now)?.also {
+                MirrorDispatch.mark(tx,f,it,previous)
+                tx.put("phase","ending")
+            }
+        }
         // Giving up an exploration first shows the game's defeat result, even
         // when no battle was active. Its confirmation only opens the summary;
         // reward selection remains a separate, verified step above.
@@ -154,7 +161,7 @@ internal object CruiseExistingMirror {
             val confirm=CruisePlanRunner.button(f,outcome,"confirm")?.takeIf {
                 it.path.startsWith("[Canvas]MirrorDungeonPanels/BattleResultPanel_renewal/")
             }?:return CruisePlanRunner.waitOrPause(s,now,"等待旧探索结果就绪")
-            return CruisePlanRunner.send(s,f,confirm,"确认旧探索结束",now)?.also{tx.put("phase","ending")}
+            return end(confirm,"确认旧探索结束")
         }
         if(CruiseMirrorSummary.present(f))return CruiseMirrorSummary.next(s,f,original.copy(options=
             JSONObject(original.options.toString()).put("saveRewards",false).put("constraints",0)),now)
@@ -165,7 +172,7 @@ internal object CruiseExistingMirror {
         val exit=CruisePlanRunner.data(f,"MirrorDungeonExitPopup").singleOrNull()
         if(exit!=null) {
             if(!exit.optBoolean("giveUp"))return CruisePlanRunner.stop(s,"退出提示与旧探索处理不一致")
-            return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,exit,"confirm"),"结束旧探索，查看奖励",now)?.also{tx.put("phase","ending")}
+            return end(CruisePlanRunner.button(f,exit,"confirm"),"结束旧探索，查看奖励")
         }
         val progress=CruisePlanRunner.data(f,"MirrorDungeonProgressPopup").singleOrNull()
         if(progress!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,progress,"giveUp"),"结束旧探索，查看奖励",now)
@@ -174,7 +181,7 @@ internal object CruiseExistingMirror {
             JSONObject(original.options.toString()).put("saveRewards",false).put("constraints",0)),now)
         val ask=CruisePlanRunner.data(f,"MirrorDungeonAskPopup").singleOrNull()
         if(ask!=null) {
-            CruisePlanRunner.button(f,ask,"giveUpConfirm")?.let{return CruisePlanRunner.send(s,f,it,"查看旧探索结算",now)?.also{tx.put("phase","ending")}}
+            CruisePlanRunner.button(f,ask,"giveUpConfirm")?.let{return end(it,"查看旧探索结算")}
             CruisePlanRunner.button(f,ask,"stop")?.let{return CruisePlanRunner.send(s,f,it,"处理未完成探索",now)}
         }
         val themes=CruisePlanRunner.data(f,"MirrorDungeonSelectThemeUIPanel").singleOrNull()

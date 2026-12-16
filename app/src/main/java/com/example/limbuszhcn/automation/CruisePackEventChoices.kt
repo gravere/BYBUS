@@ -100,12 +100,17 @@ internal object CruisePackEventChoices {
     }.orEmpty()
 
     // Exclude lingering buttons from a prior panel, blank hints and hidden choices.
-    fun fallback(controller:JSONObject,choices:List<Pair<JSONObject,CruiseControl>>):CruiseControl? {
+    fun fallback(controller:JSONObject,choices:List<Pair<JSONObject,CruiseControl>>,guide:MirrorGuide?=null):CruiseControl? {
         val path=root(controller)
         val available=choices.filter{(model,button)->
             val caption=model.optString("text")
             (path.isEmpty()||button.path.startsWith("$path/")) && usable(caption) &&
                 model.optInt("index",-1)>=0 && (button.labels.isEmpty()||button.labels.any{key(it)==key(caption)})
+        }
+        if(guide!=null&&path.isNotBlank()&&controller.optInt("mirrorPack")>0&&controller.optString("eventType")=="EVENT"&&
+            choices.size in 2..12&&available.size==choices.size&&available.map{it.first.optInt("index")}.sorted()==available.indices.toList()) {
+            val preferred=MirrorGuideEvents.preferred(controller.optInt("event"),available.size)
+            available.singleOrNull{it.first.optInt("index")==preferred}?.let{return it.second}
         }
         val index=available.minOfOrNull{it.first.optInt("index")}?:return null
         return available.singleOrNull{it.first.optInt("index")==index}?.second

@@ -17,16 +17,19 @@ import java.util.UUID
 /** Host owns the durable task and notification. The guest separately validates each input. */
 class CruiseService : Service() {
     // Resolve IDs only on the two choice panels. Never parse the localisation archive per frame.
-    private var giftKeywords:Map<Int,String>?=null
+    private var giftMetadata:Map<Int,Pair<String,Int>>?=null
     private fun attachGiftTypes(frame:CruiseFrame) {
         for(type in listOf("MainUI.SelectEgoGiftScrollViewItem","MainUI.SelectEgoGiftWithEnemyBuffScrollViewItem")) {
             for(item in CruisePlanRunner.data(frame,type)) {
-                if(item.has("keyword")||item.optInt("gift")<=0)continue
-                val index=giftKeywords?:runCatching {
+                if(item.has("keyword")&&item.has("tier")||item.optInt("gift")<=0)continue
+                val index=giftMetadata?:runCatching {
                     val gifts=CruiseGiftIndex.load(this)
-                    (gifts.crafting+gifts.observed).associate{it.id to it.keyword}
-                }.getOrDefault(emptyMap()).also{giftKeywords=it}
-                index[item.optInt("gift")]?.let{item.put("keyword",it)}
+                    (gifts.crafting+gifts.observed).associate{it.id to (it.keyword to it.tier)}
+                }.getOrDefault(emptyMap()).also{giftMetadata=it}
+                index[item.optInt("gift")]?.let{(keyword,tier)->
+                    if(!item.has("keyword"))item.put("keyword",keyword)
+                    if(!item.has("tier")&&tier in 1..5)item.put("tier",tier)
+                }
             }
         }
     }

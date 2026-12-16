@@ -46,6 +46,50 @@ class MirrorDispatchTest {
             assertNull(CruiseExistingMirror.next(copy,frame(2),2000))
         }
     }
+    private fun exitFrame(gen:Long,giveUp:Boolean=true)=CruiseFrame(12,gen,gen*1000,1200,800,
+        listOf(CruiseControl(7,"MirrorDungeonExitPopup/Confirm",emptyList(),100.0,100.0)),"map",
+        JSONObject().put("models",JSONArray().put(JSONObject().put("type","Cruise.MirrorSave")
+            .put("floor",3).put("running",true).put("hard",false).put("ended",false))
+            .put(JSONObject().put("type","MirrorDungeonExitPopup").put("giveUp",giveUp).put("confirm",7))))
+    private fun requestExit() {
+        val task=MirrorGuide.Rabbit.task(160)
+        val strategy=task.strategy.copy(picks=task.strategy.picks.copy(restartLimit=1))
+        s.remove("existingMirrorTx")
+        s.put("plan",task.copy(strategy=strategy).plan().json()).put("failedMirror",JSONObject()
+            .put("pid",12).put("floor",3).put("step",0))
+        val action=requireNotNull(CruiseExistingMirror.next(s,exitFrame(1),1000))
+        assertEquals("plan_navigate",action.purpose)
+        s.put("pending",JSONObject().put("purpose",action.purpose).put("pid",12).put("generation",1)
+            .put("control",action.control.id).put("id","tap1"))
+    }
+    @Test fun occludedExitRechecksTheFreshFailedRunPopup(){
+        requestExit()
+        s.put(CruisePackObservation.KEY,JSONObject().put("phase","unrelated"))
+        CruiseReceipts.settle(s,rejected(1))
+        assertEquals("navigate",s.getJSONObject("existingMirrorTx").getString("phase"))
+        assertEquals("unrelated",s.getJSONObject(CruisePackObservation.KEY).getString("phase"))
+        assertEquals(7,CruiseExistingMirror.next(s,exitFrame(2),2000)?.control?.id)
+        assertNull(CruiseExistingMirror.next(s,exitFrame(3),3000))
+        assertFalse(s.has("failedRestarts"))
+    }
+    @Test fun exitWillNotRepeatOnAttemptOrChangedPopup(){
+        requestExit()
+        val changed=JSONObject(s.toString())
+        CruiseReceipts.settle(changed,rejected(1))
+        assertNull(CruiseExistingMirror.next(changed,exitFrame(2,false),2000))
+        assertEquals("paused",changed.optString("status"))
+        CruiseReceipts.settle(s,rejected(1).put("attempted",true))
+        assertNull(CruiseExistingMirror.next(s,exitFrame(2),2000))
+        assertEquals("ending",s.getJSONObject("existingMirrorTx").getString("phase"))
+    }
+    @Test fun restartCannotInheritCraftsOrTheOpeningQuote(){
+        requestExit()
+        s.put("targetFusion",JSONObject().put("done_9070",true)).put("openingStarlightReceipt",true)
+        CruiseExistingMirror.finish(s)
+        assertEquals(1,s.getInt("failedRestarts"))
+        assertFalse(s.has("targetFusion"))
+        assertFalse(s.has("openingStarlightReceipt"))
+    }
     @Test fun obstructionHasALimit(){
         for(i in 1L..4L){request(i);CruiseReceipts.settle(s,rejected(i))}
         assertEquals("paused",s.getString("status"))

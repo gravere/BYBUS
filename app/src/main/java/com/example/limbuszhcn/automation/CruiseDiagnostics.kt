@@ -217,11 +217,25 @@ internal object CruiseDiagnostics {
                     .put("descriptionReadable",it.optString("description").isNotBlank())
                     .put("receiveBound",it.optInt("receive")!=0)
             })))
-        out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation gift price before from to currencySwitchAt",
+        out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation gift price before from to currencySwitchAt fusionGoal targetTier target",
             "","kind phase"))
-        out.put("shopProgress",select(task?.optJSONObject("shopProgress"),"spent sold enhanced exchanged bought fusionTarget fusionPool fusionScores fusionTiers fusionSlots fusionAllowed","sellDone enhanceDone fusionDone fusionInPool searchDebitOnly"))
+        out.put("shopProgress",select(task?.optJSONObject("shopProgress"),"spent sold enhanced exchanged bought fused fusionTarget fusionPool fusionScores fusionTiers fusionSlots fusionAllowed","sellDone enhanceDone fusionDone fusionInPool searchDebitOnly"))
         if(frame!=null) {
             val models=SmartPlanner.rows(frame.optJSONArray("models"))
+            if(task?.has("mirrorGuide")==true) {
+                task.optJSONObject("guideChoice")?.let{out.put("guideChoice",select(it,"floor event pack index"))}
+                task.optJSONObject("floorRewardChoice")?.let{out.put("floorChoice",select(it,"floor gift tier enemyBuff enemyLevels"))}
+                val shop=models.singleOrNull{it.optString("type")=="Dungeon.Shop.MirrorDungeonShopUIController"}
+                val stock=shop?.optJSONArray("inventory")
+                if(stock!=null&&stock.length() in 1..180) {
+                    val list=org.json.JSONArray()
+                    for(i in 0 until stock.length()) {
+                        val row=stock.optJSONObject(i)?:continue
+                        if(row.optInt("gift")>0)list.put(select(row,"gift tier upgrade","noCombine"))
+                    }
+                    out.put("guideStock",select(shop,"cost").put("items",list))
+                }
+            }
             val sale=models.filter{it.optString("type")==CruiseShopServices.SELL_SLOT}
             val enhance=models.singleOrNull{it.optString("type")==CruiseShopServices.UPGRADE_CONFIRM}
             if(sale.isNotEmpty()||enhance!=null)out.put("shopReadback",JSONObject()

@@ -183,13 +183,30 @@ internal object CruiseEnemyBuffRisk {
         return listOf(0,r[0],r[1],r[2]+item.optInt("enemyLevels",100)*10,r[7],r[3],r[4],r[5],r[6])
     }
     fun giftOrder(strategy:MirrorStrategy)=compareByDescending<JSONObject>{it.optInt("gift") in strategy.preferredGifts}
+        .thenBy { if(strategy.guide==MirrorGuide.Rabbit&&it.optInt("gift") in strategy.preferredGifts)
+            strategy.purchasePriority.indexOf(it.optInt("gift")).takeIf { n->n>=0 }?:Int.MAX_VALUE else 0 }
         .thenBy{strategy.picks.giftRank(it)}
+        .thenByDescending{strategy.guide==MirrorGuide.Rabbit&&it.optInt("tier")==3}
     fun rewardOrder(strategy:MirrorStrategy):Comparator<JSONObject> {
         val picks=strategy.picks
         val gift=if(picks.gifts.isEmpty())Comparator<JSONObject>{_,_->0} else giftOrder(strategy)
         return compareBy<JSONObject>{item->
             picks.hardships.indexOfFirst{it.matches(item.optInt("enemyBuff"))}.takeIf{it>=0}?:Int.MAX_VALUE
-        }.then(gift).then(comparator)
+        }.let { manual->
+            // The guide needs to one-shot enemies. Prefer a core piece, then
+            // a cheap hardship before ranking ordinary ingredients by system.
+            if(strategy.guide!=MirrorGuide.Rabbit||picks.hardships.isNotEmpty())manual.then(gift).then(comparator)
+            else compareByDescending<JSONObject>{it.optInt("gift") in strategy.preferredGifts}
+                .thenBy{val buff=it.optInt("enemyBuff")
+                    when {
+                        buff !in known->3
+                        Hardship.Hp.matches(buff)||Hardship.Power.matches(buff)||Hardship.Coin.matches(buff)->2
+                        Hardship.Defense.matches(buff)->1
+                        else->0
+                    }
+                }.thenBy{it.optInt("enemyLevels",100)}
+                .thenByDescending{it.optInt("tier")==3}.then(gift).then(comparator)
+        }
     }
     val comparator=Comparator<JSONObject> {a,b ->
         val left=risk(a);val right=risk(b)
