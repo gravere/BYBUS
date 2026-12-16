@@ -120,11 +120,12 @@ internal object CruiseEgoNames {
                             item{CruisePanel {
                                 ChoiceChips("释放方式",CruiseEgoMode.entries.map{it.title},rule.mode.ordinal){val mode=CruiseEgoMode.entries[it]
                                     edited=rule.copy(mode=mode,soloUnstable=mode==CruiseEgoMode.StableOverclock&&rule.soloUnstable,allowUnstableOverclock=mode==CruiseEgoMode.StableOverclock&&rule.allowUnstableOverclock,
-                                        shortage=if(mode==CruiseEgoMode.Awakening&&rule.shortage==CruiseEgoShortage.Awakening)CruiseEgoShortage.Skip else rule.shortage)
+                                        shortage=if(mode==CruiseEgoMode.Awakening&&rule.shortage in listOf(CruiseEgoShortage.Awakening,CruiseEgoShortage.SafeAwakening))CruiseEgoShortage.Skip else rule.shortage)
                                 }
                                 val overclock=rule.mode==CruiseEgoMode.StableOverclock
-                                val options=CruiseEgoShortage.entries.filter{overclock||it!=CruiseEgoShortage.Awakening}
-                                ChoiceChips("资源不足时",options.map{it.title},options.indexOf(rule.shortage).coerceAtLeast(0)){edited=rule.copy(shortage=options[it])}
+                                val options=CruiseEgoShortage.entries.filter{overclock||it==CruiseEgoShortage.Retry||it==CruiseEgoShortage.Skip}
+                                ChoiceChips(if(overclock)"超频备用动作" else "资源不足时",options.map{it.title},options.indexOf(rule.shortage).coerceAtLeast(0)){edited=rule.copy(shortage=options[it])}
+                                if(rule.shortage==CruiseEgoShortage.SafeAwakening)Text("超频资源不足或被友伤保护拦下时，先检查觉醒。只有资源够、能装备且不会误伤才释放，否则本回合照常选招。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                                 if(rule.shortage==CruiseEgoShortage.Retry)Text("只补放因资源不足错过的招式，可超过截止回合，本场有效。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                                 ToggleOption("忽略理智阈值",rule.ignoreSanityThreshold,true){edited=rule.copy(ignoreSanityThreshold=it)}
                                 if(!rule.ignoreSanityThreshold)NumberOption("使用后理智至少",rule.minSanityAfter,-45..45,true){edited=rule.copy(minSanityAfter=it)}

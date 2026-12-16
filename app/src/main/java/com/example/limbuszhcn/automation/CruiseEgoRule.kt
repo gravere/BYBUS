@@ -7,7 +7,7 @@ internal enum class CruiseEgoEncounter(val title:String) { Any("所有战斗"), 
 internal enum class CruiseEgoMode(val title:String) { Awakening("觉醒"), StableOverclock("稳定超频") }
 
 internal enum class CruiseEgoShortage(val title:String) {
-    Skip("跳过本回合"), Retry("资源足够后补放"), Awakening("改用觉醒")
+    Skip("跳过本回合"), Retry("资源足够后补放"), Awakening("改用觉醒"), SafeAwakening("缺资源或有友伤时用觉醒")
 }
 
 /** IDs bind rules to the requested personality and equipped E.G.O, not a translated label. */

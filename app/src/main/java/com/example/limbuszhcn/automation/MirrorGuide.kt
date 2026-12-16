@@ -11,7 +11,10 @@ internal enum class MirrorGuide(val title:String) {
         val rabbit=this==Rabbit
         val targets=if(rabbit)listOf(9070,9126,9065,9131) else listOf(9060)
         val boost=if(rabbit)listOf(9145,9070,9065,9126,9131) else listOf(9047,9060)
-        val core=if(rabbit)boost+listOf(9068,9705) else boost
+        // The two observed gifts don't guarantee Gloom and Envy for the Knight.
+        // Bottle / Keyring / Lighter fund repeat casts, not spare fusion material.
+        val priority=if(rabbit)boost+listOf(9037,9833,9021) else boost
+        val core=if(rabbit)priority+listOf(9068,9705) else boost
         return MirrorStrategy(
             guide=this, guideBattle=battle(), rabbitReserve=rabbit,
             // F1 buys fodder and upgrades the belt. F2-4 need the whole workbench
@@ -26,7 +29,7 @@ internal enum class MirrorGuide(val title:String) {
             route=CruiseRoute.Events, preferShop=true, buy=true, reserve=0,
             spendLimit=10000, maxPurchases=if(rabbit)6 else 3,
             maxFusions=if(rabbit)6 else 3, fusion=FusionPolicy.Off,
-            protectedGifts=core.toSet(), preferredGifts=core.toSet(), purchasePriority=boost,
+            protectedGifts=core.toSet(), preferredGifts=core.toSet(), purchasePriority=priority,
             fusionGoals=targets.map{gift->
                 CruiseFusionGoal(gift,4,when(gift){
                     9070,9131->MirrorSystem.Poise
@@ -35,7 +38,7 @@ internal enum class MirrorGuide(val title:String) {
                 }.keyword,if(rabbit)2 else 4)
             },
             shop=CruiseShopOptions(enhance=true,maxEnhancements=boost.size*2,
-                enhancements=boost.map{CruiseGiftEnhancement(it,if(rabbit&&it==9070)1 else 2)}, onlySelectedEnhancements=true,
+                enhancements=boost.map{CruiseGiftEnhancement(it,2)}, onlySelectedEnhancements=true,
                 heal=rabbit,refreshLimit=if(rabbit)2 else 1,freeRefreshOnly=true),
             startBuffs=if(rabbit)listOf(100,102) else listOf(100,103,109),
             // Convert the team's remaining free allowance. Never buy more points.
@@ -50,7 +53,7 @@ internal enum class MirrorGuide(val title:String) {
     fun battle()=when(this){
         Rabbit -> CruiseBattleOptions(accelerateEgo=true,egoRules=listOf(
             CruiseEgoRule(10212,20211,toTurn=9,maxUses=3,mode=CruiseEgoMode.StableOverclock,soloUnstable=true,
-                ignoreSanityThreshold=true,shortage=CruiseEgoShortage.Retry)))
+                ignoreSanityThreshold=true,shortage=CruiseEgoShortage.SafeAwakening)))
         Thrill -> CruiseBattleOptions(smart=SmartPolicy(enabled=true,rules=emptyList(),guardTurns=-1,guardGift=9060))
     }
 

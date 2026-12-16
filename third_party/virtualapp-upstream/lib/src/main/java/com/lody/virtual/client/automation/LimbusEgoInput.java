@@ -65,20 +65,38 @@ public final class LimbusEgoInput {
            !friendly&&(!mode.optBoolean("friendlyFireKnown",mode.optBoolean("known"))||!(mode.opt("friendlyFire") instanceof Boolean)))return "Unknown";
         return passesPolicy(mode,rule.optInt("minSanityAfter"),sanity,friendly)?wanted:"Policy";
     }
+    // A summoned assistant can invalidate a solo overclock after the first turn.
+    // Re-evaluate the ordinary card, never relax the safety test on the original.
+    private static String saferForm(JSONObject candidate,JSONObject rule,String previous) {
+        if(!"SafeAwakening".equals(rule.optString("shortage"))||rule.optBoolean("soloOnly"))return previous;
+        JSONObject base=candidate.optJSONObject("awakening");
+        if(!known(base)||!Boolean.TRUE.equals(base.opt("available"))||
+           !Boolean.TRUE.equals(base.opt("canEquip"))||!Boolean.TRUE.equals(base.opt("resourceAvailable"))||
+           !base.optBoolean("friendlyFireKnown",base.optBoolean("known"))||
+           !Boolean.FALSE.equals(base.opt("friendlyFire")))return previous;
+        return "Awakening".equals(check(base,rule,"Awakening",false))?"Awakening":previous;
+    }
     // One decision for planning, live card and DOWN. Only a positive game prediction can authorize unstable.
     public static String resolveMode(JSONObject candidate,JSONObject rule) {
         if(candidate==null||rule==null)return "Unknown";
         if("StableOverclock".equals(rule.optString("mode"))) {
             JSONObject over=candidate.optJSONObject("overclock");
             if(!known(over))return "Unknown";
-            if(over.optBoolean("available"))return check(over,rule,"StableOverclock",false);
+            if(over.optBoolean("available")) {
+                String result=check(over,rule,"StableOverclock",false);
+                if("Policy".equals(result)&&!rule.optBoolean("allowFriendlyFire")&&
+                   over.optBoolean("friendlyFireKnown",over.optBoolean("known"))&&
+                   Boolean.TRUE.equals(over.opt("friendlyFire"))&&!soloReady(over,rule))
+                    return saferForm(candidate,rule,result);
+                return result;
+            }
             if(canBorrowSolo(candidate,over,rule))return check(over,rule,"UnstableOverclock",true);
             if(Boolean.TRUE.equals(over.opt("unstableAvailable"))&&
                 (Boolean.TRUE.equals(rule.opt("soloUnstable"))&&soloReady(over,rule)||
                  !rule.optBoolean("soloUnstable")&&rule.optBoolean("allowUnstableOverclock")&&rule.optBoolean("allowFriendlyFire")))
                 return check(over,rule,"UnstableOverclock",false);
             if(!over.optBoolean("unstableAvailable")&&!Boolean.FALSE.equals(over.opt("resourceAvailable")))return "Unavailable";
-            if(!"Awakening".equals(rule.optString("shortage")))return "Shortage";
+            if(!"Awakening".equals(rule.optString("shortage")))return saferForm(candidate,rule,"Shortage");
         } else if(!"Awakening".equals(rule.optString("mode","Awakening")))return "Unavailable";
         JSONObject awake=candidate.optJSONObject("awakening");
         if(!known(awake))return "Unknown";
@@ -93,7 +111,8 @@ public final class LimbusEgoInput {
         if(base.equals(actual)&&("Awakening".equals(base)||"StableOverclock".equals(base)))return actual;
         if("StableOverclock".equals(base)&&(
             "UnstableOverclock".equals(actual)&&(Boolean.TRUE.equals(rule.opt("soloUnstable"))||rule.optBoolean("allowUnstableOverclock")&&rule.optBoolean("allowFriendlyFire")) ||
-            "Awakening".equals(actual)&&"Awakening".equals(rule.optString("shortage"))))return actual;
+            "Awakening".equals(actual)&&("Awakening".equals(rule.optString("shortage"))||
+            "SafeAwakening".equals(rule.optString("shortage"))&&!rule.optBoolean("soloOnly"))))return actual;
         return "";
     }
     public static boolean usableMode(JSONObject mode,int minSanityAfter,boolean ignoreSanityThreshold,boolean allowFriendlyFire) {

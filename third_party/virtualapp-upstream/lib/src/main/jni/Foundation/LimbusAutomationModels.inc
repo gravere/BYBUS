@@ -370,6 +370,45 @@ void *initialized_user_data() {
 #include "LimbusAutomationObservation.inc"
 #include "LimbusAutomationGiftRegistry.inc"
 
+// First three values pay for Hollow. The remaining colors are needed to
+// decide which sins a "least stock" reward may target. Negative balances
+// are real debt; an unseen color is never treated as an empty one.
+struct MirrorSinStock {
+    int32_t amount[7]={};
+    unsigned seen=0;
+    bool read(void *current) {
+        void *stocks=list_field(current,"<EgoSkillStockList>k__BackingField","DungeonEgoSkillStock");
+        int32_t count=0;
+        if(!get_int(stocks,"get_Count",count)||count<3||count>7)return false;
+        const char *names[]={"AZURE","INDIGO","VIOLET","CRIMSON","SCARLET","AMBER","SHAMROCK"};
+        for(int32_t i=0;i<count;++i) {
+            void *entry=formation_item(stocks,i,"DungeonEgoSkillStock");
+            auto type=typed_field(entry,"type","ATTRIBUTE_TYPE");
+            int32_t color=0,number=0;
+            if(!type||!int_field(entry,"number",number)||number< -9999||number>9999)return false;
+            api.field_value(entry,type,&color);
+            int j=0;
+            while(j<7&&!enum_is(color,"ATTRIBUTE_TYPE",names[j]))++j;
+            if(j==7||(seen&(1u<<j)))return false;
+            seen|=1u<<j;
+            amount[j]=number;
+        }
+        return (seen&7u)==7u;
+    }
+};
+
+// Read the exact reward card, not a tier guessed from the floor. The
+// least-stock descriptor is a value type, so box it before reading fields.
+bool least_stock_offer(void *model,int32_t &kinds,int32_t &gain) {
+    void *data=model_field(model,"_rewardStaticData","MirrorDungeonBattleRewardStaticData");
+    void *params=model_field(data,"rewardParams","MirrorDungeonBattleRewardParams");
+    void *least=model_field(params,"leastEgoStock","MirrorDungeonBattleRewardRandomEgoStockDesc");
+    int32_t k=0,n=0;
+    if(!int_field(least,"kind",k)||!int_field(least,"num",n)||k<=0||k>7||n<=0||n>999)return false;
+    kinds=k;gain=n;
+    return true;
+}
+
 std::string capture_models(const std::string &paths) {
     std::ostringstream out;
     capture_interruptions(out);
@@ -970,34 +1009,9 @@ std::string capture_models(const std::string &paths) {
                     int32_t hp=-1,mp=-100;
                     if(get_int(unit,"GetHpRatioInt",hp))s<<",\"rabbitHp\":"<<hp;
                     if(get_int(unit,"get_CurrentMp",mp))s<<",\"rabbitSp\":"<<mp;
-                    void *stocks=list_field(current,"<EgoSkillStockList>k__BackingField","DungeonEgoSkillStock");
-                    int32_t count=0;
-                    if(get_int(stocks,"get_Count",count)&&count>=3&&count<=7) {
-                        int32_t amount[]={-1,-1,-1};bool valid=true;
-                        const char *names[]={"AZURE","INDIGO","VIOLET"};
-                        for(int32_t i=0;i<count&&valid;++i) {
-                            void *entry=formation_item(stocks,i,"DungeonEgoSkillStock");
-                            auto type=typed_field(entry,"type","ATTRIBUTE_TYPE");
-                            int32_t color=0,number=0;
-                            if(!type||!int_field(entry,"number",number)||number<0){valid=false;break;}
-                            api.field_value(entry,type,&color);
-                            for(int j=0;j<3;++j)if(enum_is(color,"ATTRIBUTE_TYPE",names[j])) {
-                                if(amount[j]!=-1)valid=false;
-                                amount[j]=number;
-                            }
-                        }
-                        int32_t waves=-1;
-                        get_int(stage,"GetMaxWaveCount",waves);
-                        static int64_t stock_sample=0;
-                        if(millis()-stock_sample>5000) {
-                            stock_sample=millis();
-                            __android_log_print(ANDROID_LOG_INFO,"BybusCruise",
-                                "Hollow formation boss=%d waves=%d hp=%d mp=%d known=%d stock=%d/%d/%d",
-                                include_boss,waves,hp,mp,valid,amount[0],amount[1],amount[2]);
-                        }
-                        if(valid&&amount[0]>=0&&amount[1]>=0&&amount[2]>=0)
-                            s<<",\"hollowStock\":["<<amount[0]<<','<<amount[1]<<','<<amount[2]<<']';
-                    }
+                    MirrorSinStock stock;
+                    if(stock.read(current)&&stock.amount[0]>=0&&stock.amount[1]>=0&&stock.amount[2]>=0)
+                        s<<",\"hollowStock\":["<<stock.amount[0]<<','<<stock.amount[1]<<','<<stock.amount[2]<<']';
                 }
             }
         }
@@ -1158,15 +1172,32 @@ std::string capture_models(const std::string &paths) {
             if(hold.valid()&&get_int(list,"get_Count",count)&&count>=0&&count<=12) {
                 auto item=api.method(api.object_class(list),"get_Item","System.Int32","MirrorDungeonBattleRewardDataModelBase");
                 if(item) {
+                    int32_t kinds[12]={},gains[12]={};bool least=false;
                     s<<",\"rewardTypes\":[";
                     for(int32_t i=0;i<count;++i) {
                         void *args[]={&i};void *model=api.call(item,list,args);int32_t value=0;const char *kind="UNKNOWN";
                         if(model&&api.value(api.method(api.object_class(model),"GetRewardType","","MIRROR_DUNGEON_BATTLE_REWARD_TYPE",false,true),model,value))
                             for(const char *name:{"COST","COST_EGOGIFT","EGOGIFT","STARLIGHT_MIN_MAX","EGOSTOCK","COST_EGOGIFT_START_CATEGORY"})
                                 if(enum_is(value,"MIRROR_DUNGEON_BATTLE_REWARD_TYPE",name)){kind=name;break;}
+                        if(std::string(kind)=="EGOSTOCK"&&least_stock_offer(model,kinds[i],gains[i]))least=true;
                         if(i)s<<',';s<<quote(kind);
                     }
                     s<<']';
+                    if(least) {
+                        void *save=get_ref(initialized_user_data(),"get_MirrorDungeonSaveData","UserMirrorDungeonSaveData");
+                        MirrorSinStock stock;
+                        if(stock.read(ref_field(save,"currentInfo","MirrorDungeonCurrentInfo"))&&stock.seen==127u) {
+                            s<<",\"rewardStock\":[";
+                            for(int j=0;j<7;++j){if(j)s<<',';s<<stock.amount[j];}
+                            s<<"],\"leastStockOffers\":[";
+                            for(int32_t i=0;i<count;++i) {
+                                if(i)s<<',';
+                                if(!kinds[i])s<<"null";
+                                else s<<"{\"kinds\":"<<kinds[i]<<",\"gain\":"<<gains[i]<<'}';
+                            }
+                            s<<']';
+                        }
+                    }
                 }
             }
         });

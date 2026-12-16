@@ -21,8 +21,9 @@ internal object CruiseEgo {
         val slot=rows(ego?.optJSONArray("slots")).singleOrNull{it.optInt("action")==action}
         val candidate=rule?.let{r->rows(slot?.optJSONArray("candidates")).singleOrNull{it.optInt("id")==r.ego}}
         val choice=rule?.let{r->rows(ego?.optJSONArray("choices")).singleOrNull{it.optInt("action")==action&&it.optInt("ego")==r.ego}}
+        val intendedMode=intent.optString("mode",rule?.mode?.name.orEmpty())
         val mode=(if(ego?.optBoolean("open")==true)choice else candidate)
-            ?.optJSONObject(if(rule?.mode==CruiseEgoMode.StableOverclock)"overclock" else "awakening")
+            ?.optJSONObject(if(intendedMode=="Awakening")"awakening" else "overclock")
         val target=intent.optInt("target")
         val targets=rows(battle.optJSONArray("defenseTargets"))
         val targetControl=targets.singleOrNull{target!=0&&it.optInt("action")==target}?.optInt("control")?:0
@@ -38,7 +39,7 @@ internal object CruiseEgo {
             .put("selectedAll",battle.optBoolean("selectedAll")).put("endEnabled",battle.optBoolean("endEnabled"))
             .put("egoPresent",ego!=null).put("open",flag(ego,"open")).put("focused",flag(ego,"focused"))
             .put("slotPresent",slot!=null).put("choicePresent",choice!=null).put("candidatePresent",candidate!=null)
-            .put("identity",rule?.identity).put("ego",rule?.ego).put("mode",rule?.mode?.name)
+            .put("identity",rule?.identity).put("ego",rule?.ego).put("mode",intendedMode)
             .put("selected",number(slot,"selected")).put("selectedSkill",number(slot,"selectedSkill"))
             .put("unitUncontrollable",flag(slot,"unitUncontrollable")).put("portraitUncontrollable",flag(slot,"portraitUncontrollable"))
             .put("selectedMode",slot?.optString("mode")?.takeIf{it in setOf("Awakening","StableOverclock","UnstableOverclock","Unknown")})
@@ -69,12 +70,26 @@ internal object CruiseEgo {
         return CruiseBattle.Action(control,"battle_ego_speed",holdMs=900)
     }
     private val rabbitDefault by lazy { MirrorGuide.Rabbit.battle().freeze() }
-    private val oldRabbitDefault by lazy {
-        rabbitDefault.copy(egoRules=listOf(rabbitDefault.egoRules.single().copy(toTurn=4)))
+    private val retryRabbitDefault by lazy {
+        rabbitDefault.copy(egoRules=listOf(rabbitDefault.egoRules.single().copy(shortage=CruiseEgoShortage.Retry)))
     }
-    internal fun skipSoloRepeat(s:JSONObject,battle:JSONObject,options:CruiseBattleOptions,used:Int):Boolean =
-        used>0&&MirrorGuide.active(s)==MirrorGuide.Rabbit&&(options==rabbitDefault||options==oldRabbitDefault)&&
-            battle.optInt("enemyCount") !in 2..64
+    // Recognize only the shipped short/long templates. Never shorten a user's custom rule.
+    private val rabbitDefaults by lazy {
+        listOf(rabbitDefault,retryRabbitDefault).flatMap { opts ->
+            listOf(opts,opts.copy(egoRules=listOf(opts.egoRules.single().copy(toTurn=4))))
+        }
+    }
+    internal fun skipSoloRepeat(s:JSONObject,battle:JSONObject,options:CruiseBattleOptions,used:Int):Boolean {
+        if(used<=0||MirrorGuide.active(s)!=MirrorGuide.Rabbit||options !in rabbitDefaults)return false
+        val enemies=battle.optInt("enemyCount")
+        if(enemies in 2..64)return false
+        // The Knight's second phase can expose one body while a guest is present.
+        // This only permits another check. The live card still decides the form.
+        val lineup=s.optJSONObject("rabbitLineup")
+        return !(options==rabbitDefault&&enemies==1&&battle.optInt("round") in 2..3&&
+            lineup?.optInt("stage")==2068201&&lineup.optInt("verified")==1&&
+            battle.optJSONObject("ego")?.optInt("theme")==1119)
+    }
 
     fun next(s:JSONObject,f:CruiseFrame,now:Long):Decision {
         val options=CruiseBattleOptions.parse(s.optJSONObject("battleOptions"))
@@ -374,7 +389,7 @@ internal object CruiseEgo {
             val liveSlot=slot?:continue
             if(MirrorGuide.active(s)==MirrorGuide.Rabbit && rule.ego==20211)runCatching {
                 val over=candidate?.optJSONObject("overclock")
-                PersistentDiagnosticLog.info("BybusCruise","RabbitCast round=$round mode=$resolved solo=${over?.optBoolean("confirmedSolo")} resource=${over?.optBoolean("resourceAvailable")}")
+                PersistentDiagnosticLog.info("BybusCruise","RabbitCast round=$round mode=$resolved slot=${availableSlots.indexOf(liveSlot)+1}/${availableSlots.size} solo=${over?.optBoolean("confirmedSolo")} resource=${over?.optBoolean("resourceAvailable")}")
             }
             if(auto!=null&&rule!=configured) {
                 // Keep the same ledger index across awakening and stable

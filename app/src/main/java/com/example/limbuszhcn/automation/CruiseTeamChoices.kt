@@ -31,6 +31,32 @@ internal object CruiseTeamChoices {
             else -> base
         }
     }
+    // Stable overclock (3/6/3) followed by awakening (2/4/2).
+    // Array order is fixed by MirrorSinStock, independent of the save's list order.
+    private val hollowReserve=intArrayOf(5,10,5)
+    internal data class Supply(val index:Int,val kinds:Int,val gain:Int,val stock:List<Int>)
+
+    fun hollowSupply(panel:JSONObject,guide:MirrorGuide?,floor:Int,preference:Int):Supply? {
+        if(guide!=MirrorGuide.Rabbit||floor !in 1..4||preference!=3||panel.optInt("selectedCount",-1)!=0)return null
+        val types=panel.optJSONArray("rewardTypes")?:return null
+        val offers=panel.optJSONArray("leastStockOffers")?:return null
+        val values=panel.optJSONArray("rewardStock")?:return null
+        if(values.length()!=7||types.length() !in 1..12||types.length()!=offers.length())return null
+        val stock=List(7){(values.opt(it) as? Int)?.takeIf{v->v in -9999..9999}?:return null}
+        val short=hollowReserve.indices.filter{stock[it]<hollowReserve[it]}
+        val lowest=short.minOfOrNull{stock[it]}?:return null
+        // Give every tie to an unrelated sin. Promote only a card that still
+        // covers a needed color even in this worst case.
+        val competitors=stock.indices.count{it !in short&&stock[it]<=lowest}
+        return (0 until types.length()).mapNotNull { i ->
+            if(types.optString(i)!="EGOSTOCK")return@mapNotNull null
+            val offer=offers.optJSONObject(i)?:return@mapNotNull null
+            val kinds=offer.opt("kinds") as? Int?:return@mapNotNull null
+            val gain=offer.opt("gain") as? Int?:return@mapNotNull null
+            if(kinds !in 1..7||gain !in 1..999||kinds<=competitors)return@mapNotNull null
+            Supply(i,kinds,gain,stock)
+        }.maxByOrNull{minOf(short.size,it.kinds-competitors)*it.gain}
+    }
     val openingOrders=listOf(listOf(0,1,2),listOf(0,2,1),listOf(1,0,2),listOf(1,2,0),listOf(2,0,1),listOf(2,1,0))
     fun openingCandidates(team:JSONObject,items:List<JSONObject>):List<JSONObject> {
         if(!team.optBoolean("opening_items"))return items

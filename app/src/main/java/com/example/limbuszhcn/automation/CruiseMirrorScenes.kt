@@ -215,14 +215,28 @@ internal object CruiseMirrorScenes {
             return CruisePlanRunner.stop(s,"未能核对奖励类别，未改变选择")
         val guide=MirrorGuide.active(s)
         val floor=s.optInt("mirrorFloor",-1)+1
+        val preference=team.optInt("reward_cards_select")
+        val supply=if(team.optBoolean("reward_cards"))CruiseTeamChoices.hollowSupply(panel,guide,floor,preference) else null
         val card=items.filter{!it.optBoolean("selected")&&CruisePlanRunner.button(f,it,"select")!=null}
-            .minWithOrNull(compareBy<JSONObject>{if(team.optBoolean("reward_cards"))
-                CruiseTeamChoices.guideRank(types!!.optString(it.optInt("index")),team.optInt("reward_cards_select"),guide,floor)
-                else 0}.thenBy{it.optInt("index")})
+            .minWithOrNull(compareBy<JSONObject>{
+                val index=it.optInt("index",-1)
+                when {
+                    !team.optBoolean("reward_cards") -> 0
+                    // Keep guaranteed early crafting material. Near the Knight
+                    // a second cast takes precedence over further stockpiling.
+                    supply?.index==index -> if(floor>=3)-1 else 1
+                    else -> 2*CruiseTeamChoices.guideRank(types!!.optString(index),preference,guide,floor)
+                }
+            }.thenBy{it.optInt("index")})
         if(card!=null&&guide!=null&&types!=null&&team.optBoolean("reward_cards")){
             val index=card.optInt("index")
             s.put("guideReward",JSONObject().put("floor",floor).put("index",index)
-                .put("kind",types.optString(index)).put("selected",panel.optInt("selectedCount")))
+                .put("kind",types.optString(index)).put("selected",panel.optInt("selectedCount")).apply {
+                    supply?.let {
+                        put("supplyIndex",it.index).put("kinds",it.kinds).put("gain",it.gain)
+                        put("azure",it.stock[0]).put("indigo",it.stock[1]).put("violet",it.stock[2])
+                    }
+                })
         }
         return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,card,"select"),"选择局内奖励",now)
     }

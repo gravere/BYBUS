@@ -128,6 +128,34 @@ class Cruise323Test {
         assertEquals(future, SmartRule.parse(future.json()))
         assertEquals(0, SmartRule(identity = 0, move = SmartMove.Keep).missing)
     }
+    @Test fun assistantsBlockCorrosionAndOnlyPermitIndependentlyProvenAwakening() {
+        val guide=MirrorGuide.Rabbit.battle().egoRules.single()
+        assertEquals(guide,CruiseEgoRule.parse(guide.json()))
+        val over=JSONObject().put("known",true).put("available",true).put("stable",true)
+            .put("friendlyFire",true).put("sanityAfter",0)
+        val awake=JSONObject().put("availabilityKnown",true).put("available",true)
+            .put("canEquip",true).put("resourceAvailable",true).put("sanityKnown",true).put("sanityAfter",-2)
+            .put("friendlyFireKnown",true).put("friendlyFire",false)
+        val card=JSONObject().put("id",20211).put("overclock",over).put("awakening",awake)
+        fun resolve(r:CruiseEgoRule=guide)=LimbusEgoInput.resolveMode(card,r.json())
+        assertEquals("Awakening",resolve())
+        for(old in listOf(CruiseEgoShortage.Retry,CruiseEgoShortage.Skip,CruiseEgoShortage.Awakening))
+            assertEquals("Policy",resolve(guide.copy(shortage=old)))
+        assertEquals("Policy",resolve(guide.copy(ignoreSanityThreshold=false)))
+        for(k in listOf("availabilityKnown","available","canEquip","resourceAvailable","friendlyFireKnown","friendlyFire")){
+            val value=awake.remove(k)
+            assertEquals("Policy",resolve())
+            awake.put(k,!(value as Boolean))
+            assertEquals("Policy",resolve())
+            awake.put(k,value)
+        }
+        over.put("confirmedSolo",true)
+        assertEquals("StableOverclock",resolve())
+        over.put("available",false).put("stable",false).put("resourceAvailable",false).put("predictedUnstable",true)
+        assertEquals("UnstableOverclock",resolve())
+        over.remove("confirmedSolo")
+        assertEquals("Awakening",resolve())
+    }
     @Test fun rabbitStableCanUseSoloEvidenceWithoutWaivingAllyOrSanityChecks() {
         val configured = MirrorGuide.Rabbit.battle().egoRules.single()
         val over = JSONObject().put("known",true).put("available",true).put("stable",true)

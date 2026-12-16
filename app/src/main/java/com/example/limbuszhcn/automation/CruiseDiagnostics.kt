@@ -226,7 +226,7 @@ internal object CruiseDiagnostics {
                 task.optJSONObject("guideChoice")?.let{out.put("guideChoice",select(it,"floor event pack index"))}
                 task.optJSONObject("guideRoute")?.let{out.put("guideRoute",select(it,"floor theme choices encounter pressure","planned"))}
                 task.optJSONObject("guideReward")?.let{choice->
-                    val safe=select(choice,"floor index selected")
+                    val safe=select(choice,"floor index selected supplyIndex kinds gain azure indigo violet")
                     val type=choice.optString("kind")
                     if(CruiseTeamChoices.rewardRank(type,3)!=99)safe.put("kind",type)
                     out.put("guideReward",safe)

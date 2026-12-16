@@ -23,6 +23,15 @@ internal object CruiseShopServices {
     private fun array(a:JSONArray?)=a?.let{(0 until it.length()).mapNotNull(it::optJSONObject)}.orEmpty()
     internal fun affordable(strategy:MirrorStrategy,price:Int,balance:Int,spent:Int)=
         price>=0&&balance>=0&&spent>=0&&price.toLong()+strategy.reserve<=balance&&spent.toLong()+price<=strategy.spendLimit
+    // Leave the first + quote selected when the shop cannot fund both grades.
+    // The transaction below still verifies the actual price of the selected grade.
+    internal fun enhancementLevel(strategy:MirrorStrategy,item:JSONObject,balance:Int,spent:Int):Int {
+        val gift=item.optInt("gift")
+        val target=minOf(strategy.shop.enhancementTarget(gift),item.optInt("maximum"))
+        if(strategy.guide==MirrorGuide.Rabbit&&gift in setOf(9070,9065)&&target==2&&
+            item.optInt("upgrade",-1)==0&&!affordable(strategy,300,balance,spent))return 1
+        return target
+    }
     internal fun enhancement(items:List<JSONObject>,strategy:MirrorStrategy)=items.filter {m->
         m.optBoolean("allowed")&&m.has("upgrade")&&m.has("maximum")&&m.optInt("gift")>0&&
             m.optInt("upgrade")<minOf(m.optInt("maximum"),strategy.shop.enhancementTarget(m.optInt("gift")))&&
@@ -222,12 +231,13 @@ internal object CruiseShopServices {
         val elapsed=CruiseWaitClock.elapsed(s,tx.optLong("at"),now)
         if(confirmation!=null) {
             if(confirmation.optInt("gift")!=tx.optInt("gift"))return Step(CruisePlanRunner.stop(s,"饰品已变化，未确认"))
+            val goalLevel=if(kind=="enhance")enhancementLevel(strategy,selected,shop.getInt("cost"),p.optInt("spent")) else 0
             // A disabled confirm and a missing result amount can be the
             // actual insufficient-funds view. Never interpret it as zero cost.
             if(kind=="enhance"&&elapsed>=2500&&confirmation.has("close")&&
                 (CruisePlanRunner.button(f,confirmation,"confirm")==null||
                     !confirmation.has("afterCost")||!confirmation.has("beforeCost"))&&
-                (confirmation.optInt("target")==minOf(strategy.shop.enhancementTarget(selected.getInt("gift")),selected.optInt("maximum"))||
+                (confirmation.optInt("target")==goalLevel||
                     array(confirmation.optJSONArray("levels")).none{CruisePlanRunner.button(f,it,"select")!=null})) {
                 tx.put("phase","cancel").put("at",now);s.remove("planNavigation")
                 return send(s,f,confirmation,"close","跳过无法报价的强化",now)
@@ -245,7 +255,7 @@ internal object CruiseShopServices {
                 }
             }
             if(kind=="enhance"&&confirmation.has("target")&&selected.has("maximum")) {
-                val target=minOf(strategy.shop.enhancementTarget(selected.getInt("gift")),selected.getInt("maximum"))
+                val target=goalLevel
                 if(confirmation.getInt("target")!=target) {
                     val level=array(confirmation.optJSONArray("levels")).singleOrNull{it.optInt("level")==target}
                     if(level!=null&&CruisePlanRunner.button(f,level,"select")!=null)
@@ -263,7 +273,7 @@ internal object CruiseShopServices {
             val price=if(kind=="enhance") {
                 if(!confirmation.has("beforeCost")||!confirmation.has("afterCost")||!confirmation.has("target")||
                     confirmation.optInt("beforeCost")!=shop.optInt("cost")||confirmation.optInt("upgrade")!=selected.optInt("upgrade")||
-                    confirmation.optInt("target") !in (selected.optInt("upgrade")+1)..minOf(strategy.shop.enhancementTarget(selected.getInt("gift")),selected.optInt("maximum")))
+                    confirmation.optInt("target") !in (selected.optInt("upgrade")+1)..goalLevel)
                     return wait(s,tx,now,"正在核对强化等级与费用")
                 confirmation.getInt("beforeCost")-confirmation.getInt("afterCost")
             } else {
