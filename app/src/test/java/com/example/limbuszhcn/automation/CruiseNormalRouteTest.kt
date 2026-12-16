@@ -18,6 +18,14 @@ class CruiseNormalRouteTest {
         assertSame(nodes[1],CruiseNormalRoute.choose(nodes,nodes.take(2),CruiseRoute.Events,false,true,true))
         assertNull(CruiseNormalRoute.choose(nodes.dropLast(1),nodes.take(2),CruiseRoute.Events,false,true,true))
     }
+    @Test fun soloAvoidsDenseAbnormalitiesAndExtraBattlesEvenForAnExtraEvent() {
+        for(kind in listOf("HARD_AB_BATTLE","EVENT_AB_BATTLE","AB_BATTLE","BATTLE")){
+            val nodes=listOf(node(1,1,kind,3),node(2,1,"BATTLE",5),node(3,2,"EVENT",4),
+                node(4,3,"BATTLE",5),node(5,4,"BOSS"))
+            assertSame(nodes[0],CruiseNormalRoute.choose(nodes,nodes.take(2),CruiseRoute.Events,false))
+            assertSame(nodes[1],CruiseNormalRoute.choose(nodes,nodes.take(2),CruiseRoute.Events,false,true,true))
+        }
+    }
     private fun graph()=listOf(node(1,1,"EVENT",3),node(2,1,"BATTLE",4),node(3,2,"HARD_BATTLE",6),
         node(4,2,"EVENT",5),node(5,3,"MIRROR_SELECT_EVENT",6),node(6,4,"BOSS"))
 

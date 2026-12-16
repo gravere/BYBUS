@@ -21,12 +21,25 @@ def group(theme, stages):
     regular = pool("battlePool", "abBattlePool")
     if not bosses or any(not stage["waveList"] for stage in bosses + regular):
         raise ValueError("Incomplete encounter data")
-    # Avoid multistage bosses first. Ties prefer fewer mandatory fights, then no reinforcements.
+    # Subunits may also be summons. A dense pool changes the route estimate,
+    # never the actual deployment or a hand-picked priority.
+    def pressure(stage):
+        if stage.get("isBatonPassOn") not in (True, "TRUE"):
+            return 0
+        return max((sum(row["unitCount"] for row in wave.get("unitList", []) + wave.get("subUnitList", []))
+                    for wave in stage["waveList"] if wave.get("subUnitList")), default=0)
+
+    # Keep single-front summons distinct from encounters with several reserves.
     waves = max(len(stage["waveList"]) for stage in bosses)
     if any(reserves(stage) for stage in bosses):
         waves = max(waves, 4)
     chain = any(reserves(stage) or len(stage["waveList"]) > 1 for stage in regular)
-    return (waves - 1) * 4 + (1 if chain else -1 if regular else -2)
+    # A 6+7 abnormality encounter used to look cheaper than any 6+4 normal
+    # encounter. Penalize the largest consecutive front and repeated boss reserves.
+    large = max(map(pressure, regular), default=0)
+    boss = max(map(pressure, bosses), default=0)
+    exposure = max(0, large - 7) + max(0, boss - 8)
+    return (waves - 1) * 4 + (1 if chain else -1 if regular else -2) + exposure
 
 
 def generate(bundle, root):

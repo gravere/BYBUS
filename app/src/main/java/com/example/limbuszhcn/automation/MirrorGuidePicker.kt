@@ -73,7 +73,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                     Text(body,style=MaterialTheme.typography.bodyMedium)
                 }
                 if(rabbit){
-                    note("兔浮 · 空洞","建议解析 IV。首回合优先超频，仍有多个敌人时前四回合最多放三次。单人可透支资源，不可用时继续普通选招。")
+                    note("兔浮 · 空洞","建议解析 IV。首回合优先超频，后续有多个敌人时，前九回合内最多放三次。单人可透支资源，不可用时继续普通选招。")
                     note("连续战增援","优先绕开强敌。遇到强敌连续战，或普通战有后备且敌人超过 7 名时，派队友支援。下一关重新判断。")
                     note("突刺开局 · 撕裂的弹带","起始之星、星际旅行。剩余免费点数换经费，不额外购买点数。")
                     ToggleOption("观测两件饰品",observe&&quote!=null,quote!=null){observe=it}

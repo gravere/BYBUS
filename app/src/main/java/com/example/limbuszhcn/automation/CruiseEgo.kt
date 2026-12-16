@@ -69,8 +69,11 @@ internal object CruiseEgo {
         return CruiseBattle.Action(control,"battle_ego_speed",holdMs=900)
     }
     private val rabbitDefault by lazy { MirrorGuide.Rabbit.battle().freeze() }
+    private val oldRabbitDefault by lazy {
+        rabbitDefault.copy(egoRules=listOf(rabbitDefault.egoRules.single().copy(toTurn=4)))
+    }
     internal fun skipSoloRepeat(s:JSONObject,battle:JSONObject,options:CruiseBattleOptions,used:Int):Boolean =
-        used>0&&MirrorGuide.active(s)==MirrorGuide.Rabbit&&options==rabbitDefault&&
+        used>0&&MirrorGuide.active(s)==MirrorGuide.Rabbit&&(options==rabbitDefault||options==oldRabbitDefault)&&
             battle.optInt("enemyCount") !in 2..64
 
     fun next(s:JSONObject,f:CruiseFrame,now:Long):Decision {

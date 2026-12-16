@@ -30,9 +30,11 @@ internal object CruiseNormalRoute {
         }
         val mode=if(route==CruiseRoute.Shop)CruiseRoute.Short else route
         val shopFirst=!skipShops&&(preferShop||route==CruiseRoute.Shop)
-        // Do not take an elite reinforcement encounter for one extra event.
+        // In the solo guide a detour through several fights costs more than
+        // an extra event saves. Other route modes retain their existing order.
         val preference=compareBy<Score>{if(avoidChains)it.chainRisks else 0}
-            .thenByDescending{it.shop}.thenByDescending{it.preferred}
+            .thenByDescending{it.shop}.thenBy{if(avoidChains)it.battles else 0}
+            .thenByDescending{it.preferred}
             .thenBy{if(mode==CruiseRoute.Short)it.battles else 0}
             .thenBy{it.risk}.thenBy{it.rooms}.thenBy{it.skippedShops}
         val memo=mutableMapOf<Pair<Int,Boolean>,Score>()
@@ -70,7 +72,7 @@ internal object CruiseNormalRoute {
             return Score(shop=if(shopFirst&&isShop&&!shopSeen)1 else rest.shop,
                 battles=rest.battles+if(risk>0)1 else 0,preferred=rest.preferred+if(preferred)1 else 0,
                 risk=rest.risk+risk,rooms=rest.rooms+1,
-                chainRisks=rest.chainRisks+if(kind=="HARD_BATTLE"||kind=="EVENT_HARD_BATTLE")1 else 0,
+                chainRisks=rest.chainRisks+if(kind in heavyBattles)1 else 0,
                 skippedShops=rest.skippedShops+if(skipShops&&kind=="MIRROR_SHOP")1 else 0).also{memo[key]=it}
         }
         val nextSector=candidates.minOf{int(it.opt("sector"))?:return null}

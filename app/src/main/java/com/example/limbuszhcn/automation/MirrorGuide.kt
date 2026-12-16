@@ -19,7 +19,7 @@ internal enum class MirrorGuide(val title:String) {
             picks=if(rabbit)MirrorPicks(
                 shops=MirrorPicks.staged+(5 to MirrorPicks.OTHER),
                 gifts=listOf(MirrorSystem.Pierce,MirrorSystem.Poise,MirrorSystem.Sinking),
-                common=listOf(1109,1113,1102,1004,1206,1309,1312,1321))
+                common=listOf(1109,1112,1111,1313,1017,1102,1004,1206,1309,1312,1321))
             else MirrorPicks(gifts=listOf(MirrorSystem.Rupture),
                 common=listOf(1004,1102,1206,1306,1309,1312,1321)),
             system=if(rabbit) MirrorSystem.Pierce else MirrorSystem.Rupture,
@@ -49,7 +49,7 @@ internal enum class MirrorGuide(val title:String) {
 
     fun battle()=when(this){
         Rabbit -> CruiseBattleOptions(accelerateEgo=true,egoRules=listOf(
-            CruiseEgoRule(10212,20211,toTurn=4,maxUses=3,mode=CruiseEgoMode.StableOverclock,soloUnstable=true,
+            CruiseEgoRule(10212,20211,toTurn=9,maxUses=3,mode=CruiseEgoMode.StableOverclock,soloUnstable=true,
                 ignoreSanityThreshold=true,shortage=CruiseEgoShortage.Retry)))
         Thrill -> CruiseBattleOptions(smart=SmartPolicy(enabled=true,rules=emptyList(),guardTurns=-1,guardGift=9060))
     }

@@ -98,7 +98,13 @@ internal object CruiseDiagnostics {
             out.put("rabbitLineup",select(it,"stage verified generation","ordinary elite"))
         }
         task?.optJSONObject("themeDecision")?.let {
-            out.put("themeChoice",select(it,"floor selected remaining used"))
+            val summary=select(it,"floor selected remaining used")
+            val cards=it.optJSONArray("offered")
+            if(cards!=null&&cards.length() in 1..16) {
+                val ids=(0 until cards.length()).mapNotNull{index->cards.optInt(index).takeIf{id->id in 1..1_000_000}}
+                if(ids.size==cards.length())summary.put("offered",org.json.JSONArray(ids))
+            }
+            out.put("themeChoice",summary)
         }
         task?.optJSONObject("themeSelection")?.let {
             out.put("themeGesture",select(it,"pid control generation theme at receiptAt attempts"))
@@ -116,6 +122,10 @@ internal object CruiseDiagnostics {
         out.put("capture",capture)
         out.put("window",select(window,"pid observedElapsed","foreground focused"))
         out.put("input",select(receipt,"pid at generation frames touchMillis gameFrames","attempted delivered","reason"))
+        task?.optJSONObject("failedMirror")?.let {
+            out.put("restart",select(it,"pid floor step at").put("used",task.optInt("failedRestarts")))
+        }
+        task?.optJSONObject("mirrorRejected")?.let { out.put("mirrorRecheck",select(it,"count","","purpose previous")) }
         out.put("lastInput",select(task?.optJSONObject("lastInput"),"pid at generation",
             "attempted delivered","purpose reason"))
         task?.optJSONObject("planTransaction")?.takeIf { it.optString("kind")=="module" }?.let { tx ->

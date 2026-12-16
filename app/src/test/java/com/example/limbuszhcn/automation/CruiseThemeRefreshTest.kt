@@ -27,9 +27,14 @@ class CruiseThemeRefreshTest {
             return next(JSONObject(),raw.copy(controls=raw.controls+other),p=plan)?.control?.id
         }
         val guide=MirrorGuide.Rabbit.strategy()
-        assertEquals(3,pick(guide))
-        assertEquals(1,pick(guide,1124,1103))
-        assertEquals(3,pick(guide,1104,1124))
+        // 1124 has two 6+7 abnormality nodes plus a 6+16 boss in b509.
+        assertEquals(1,pick(guide))
+        assertEquals(3,pick(guide,1124,1103))
+        assertEquals(1,pick(guide,1104,1124))
+        assertEquals(3,pick(guide,1124,1313))
+        assertEquals(1,pick(guide.copy(floorThemes=mapOf("normal:4" to listOf(1124))),1124,1313))
+        assertEquals(1,pick(guide.copy(themeWeights=mapOf(1124 to 9)),1124,1104))
+        assertTrue(RabbitThemes.risk(1113)>RabbitThemes.risk(1109))
         assertEquals(1,pick(guide,1119,1124))
         assertEquals(1,pick(guide.copy(floorThemes=mapOf("normal:4" to listOf(1103,1124)))))
         assertEquals(1,pick(guide.copy(themeWeights=mapOf(1103 to 2))))
