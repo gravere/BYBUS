@@ -454,9 +454,16 @@ std::string capture_models(const std::string &paths) {
             out<<"{\"type\":\"Cruise.MirrorSave\"";add_mirror_save(out,mirror);
             // Observation is reserved in the live dungeon ledger; UserItemData is
             // settled later. Read the accepted gift set and its dedicated debit.
-            if(paths.find("ObservationEgoGift")!=std::string::npos||paths.find("SelectTheme")!=std::string::npos||paths.find("ThemeListUI")!=std::string::npos) {
+            const bool observing=paths.find("ObservationEgoGift")!=std::string::npos||
+                paths.find("SelectTheme")!=std::string::npos||paths.find("ThemeListUI")!=std::string::npos;
+            // A review can hide the list and a player can already have entered
+            // the map. Only the balance is needed to reconcile those frames.
+            if(observing||paths.find("TextOkPopup")!=std::string::npos||paths.find("MirrorDungeonNodeUI")!=std::string::npos) {
                 void *current=ref_field(mirror,"currentInfo","MirrorDungeonCurrentInfo");
                 add_get_int(out,current,"GetTotalStarlight","totalStarlight");
+            }
+            if(observing) {
+                void *current=ref_field(mirror,"currentInfo","MirrorDungeonCurrentInfo");
                 add_get_int(out,current,"GetOwnedStarlightPoint","ownedStarlight");
                 add_get_int(out,current,"GetReservedStarlightPoint","reservedStarlight");
                 add_get_int(out,current,"GetConsumedStarlightToDetectEgogift","observationConsumed");
@@ -728,7 +735,10 @@ std::string capture_models(const std::string &paths) {
             void *scroll=ref_field(list,"_scroll","UnityEngine.UI.ScrollRect");
             if(scroll&&owned_by(scroll,list))add_scroll_viewport(s,scroll);
             void *selected=model_field(list,"_selectedItem","MirrorDungeonThemeListItemUI");
-            if(selected&&owned_by(selected,list))add_get_int(s,selected,"get_GetThemePackId","selected");
+            if(selected&&owned_by(selected,list)) {
+                add_get_int(s,selected,"get_GetThemePackId","selected");
+                s<<",\"selectedInstance\":"<<id_of(selected);
+            }
             auto rows=objects(api.klass("MirrorDungeonThemeListItemUI"));Root hold(rows);
             if(!hold.valid()||length(rows)>240)return;
             bool first=true;s<<",\"offers\":[";
@@ -745,6 +755,9 @@ std::string capture_models(const std::string &paths) {
             }
             s<<']';
         });
+    }
+    if(paths.find("ThemeListUI")!=std::string::npos||paths.find("SelectTheme")!=std::string::npos||
+        paths.find("TextOkPopup")!=std::string::npos) {
         visible_models(out,"MirrorDungeonSelectThemeTextOkUIPopup",[](std::ostringstream &s,void *o){
             add_text(s,o,"tmp_detailLeft","before");add_text(s,o,"tmp_detailRight","after");
             add_button(s,o,"btn_ok","confirm");add_button(s,o,"btn_cancel","cancel");

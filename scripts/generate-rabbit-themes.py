@@ -18,7 +18,7 @@ def group(theme, stages):
         return stage["stageType"] == "Normal" and any(w.get("subUnitList") for w in stage["waveList"])
 
     bosses = pool("bossPool")
-    regular = pool("battlePool", "abBattlePool")
+    regular = pool("battlePool", "abBattlePool", "hardBattlePool", "hardAbBattlePool")
     if not bosses or any(not stage["waveList"] for stage in bosses + regular):
         raise ValueError("Incomplete encounter data")
     # Subunits may also be summons. A dense pool changes the route estimate,
@@ -39,7 +39,20 @@ def group(theme, stages):
     large = max(map(pressure, regular), default=0)
     boss = max(map(pressure, bosses), default=0)
     exposure = max(0, large - 7) + max(0, boss - 8)
-    return (waves - 1) * 4 + (1 if chain else -1 if regular else -2) + exposure
+    # These encounters defeated the solo build twice. Apply the penalty to
+    # every pool containing them, not only to the pack we happened to draw.
+    return (waves - 1) * 4 + (1 if chain else -1 if regular else -2) + exposure + (
+        24 if avoid(theme, stages) else 0)
+
+
+def avoid(theme, stages):
+    for key in ("battlePool", "abBattlePool", "hardBattlePool", "hardAbBattlePool", "bossPool"):
+        for stage in theme.get(key, []):
+            if stage in {2067726, 2071526, 2080326} or any(
+                    wave.get("battleMapInfo", {}).get("mapName") == "Ab_ContemptSprial"
+                    for wave in stages[stage]["waveList"]):
+                return True
+    return False
 
 
 def generate(bundle, root):
@@ -99,6 +112,9 @@ def generate(bundle, root):
         result.extend(["        else -> false", "    }"])
 
     stage_cases(chains)
+    result.extend(["", "    // Fallback only. Explicit user choices always win.",
+                   "    fun avoid(theme:Int):Boolean = when(theme) {"])
+    stage_cases(k for k in enabled & themes.keys() if avoid(themes[k]["mapGenOption"], stages))
     # 'Elite' does not imply a second front. Do not cover unknown stages,
     # summons, or empty waves, and only plan from the current pack's pool.
     def short(stage):
@@ -118,7 +134,10 @@ def generate(bundle, root):
             pool = [stages[i] for i in themes[pack]["mapGenOption"].get(key, [])]
             if not pool or any(not s["waveList"] for s in pool):
                 continue
-            if all(short(s) for s in pool):
+            if avoid({key: themes[pack]["mapGenOption"][key]}, stages):
+                # Prefer the longer ordinary route over a repeat solo wipe.
+                buckets[9].append(pack)
+            elif all(short(s) for s in pool):
                 buckets[0].append(pack)
             elif any(s["stageType"] == "Normal" and any(w.get("subUnitList") for w in s["waveList"])
                      and s.get("isBatonPassOn") in (True, "TRUE") for s in pool):

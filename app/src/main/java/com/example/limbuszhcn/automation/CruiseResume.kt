@@ -13,6 +13,14 @@ internal object CruiseResume {
         "levelNotice", "levelNoticeAt", "planWait", "unknownBattlePopup", "unknownBattlePopupAt", "openingCategoryScroll")
 
     fun begin(s: JSONObject, f: CruiseFrame, receipt: JSONObject?, now: Long, automatic:Boolean=false): Boolean {
+        // A surface handoff can reach recovery before the normal pending-input
+        // branch. Preserve this exact result before settle removes the request.
+        val inFlight=s.optJSONObject("pending")
+        if(receipt!=null&&inFlight!=null&&receipt.optString("id").isNotBlank()&&
+            inFlight.optString("id")==receipt.optString("id")&&inFlight.optInt("pid")==f.pid) {
+            CruiseThemes.receipt(s,inFlight,receipt)
+            CruiseEgo.receipt(s,receipt)
+        }
         if (!CruiseReceipts.settle(s, receipt)) {
             val pending = s.getJSONObject("pending")
             val purpose = pending.optString("purpose")

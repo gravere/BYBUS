@@ -31,9 +31,11 @@ internal object CruiseTeamChoices {
             else -> base
         }
     }
-    // Stable overclock (3/6/3) followed by awakening (2/4/2).
+    // Keep an awakening fallback early. Before the Knight, budget two stable
+    // casts at 3/6/3 each. The game checks the actual cost again on each turn.
     // Array order is fixed by MirrorSinStock, independent of the save's list order.
-    private val hollowReserve=intArrayOf(5,10,5)
+    private val earlyHollow=intArrayOf(5,10,5)
+    private val knightHollow=intArrayOf(6,12,6)
     internal data class Supply(val index:Int,val kinds:Int,val gain:Int,val stock:List<Int>)
 
     fun hollowSupply(panel:JSONObject,guide:MirrorGuide?,floor:Int,preference:Int):Supply? {
@@ -43,7 +45,8 @@ internal object CruiseTeamChoices {
         val values=panel.optJSONArray("rewardStock")?:return null
         if(values.length()!=7||types.length() !in 1..12||types.length()!=offers.length())return null
         val stock=List(7){(values.opt(it) as? Int)?.takeIf{v->v in -9999..9999}?:return null}
-        val short=hollowReserve.indices.filter{stock[it]<hollowReserve[it]}
+        val reserve=if(floor>=3)knightHollow else earlyHollow
+        val short=reserve.indices.filter{stock[it]<reserve[it]}
         val lowest=short.minOfOrNull{stock[it]}?:return null
         // Give every tie to an unrelated sin. Promote only a card that still
         // covers a needed color even in this worst case.

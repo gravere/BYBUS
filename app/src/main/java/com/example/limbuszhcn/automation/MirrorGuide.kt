@@ -18,36 +18,42 @@ internal enum class MirrorGuide(val title:String) {
         return MirrorStrategy(
             guide=this, guideBattle=battle(), rabbitReserve=rabbit,
             // F1 buys fodder and upgrades the belt. F2-4 need the whole workbench
-            // (including restocking). Never substitute the manual buy-only example.
+            // (including restocking). Keep a last chance for missing cores on F5.
             picks=if(rabbit)MirrorPicks(
-                shops=mapOf(1 to (MirrorPicks.BUY or MirrorPicks.ENHANCE),5 to MirrorPicks.OTHER),
+                shops=mapOf(1 to (MirrorPicks.BUY or MirrorPicks.ENHANCE)),
                 gifts=listOf(MirrorSystem.Pierce,MirrorSystem.Poise,MirrorSystem.Sinking),
-                common=listOf(1109,1112,1111,1313,1017,1102,1004,1206,1309,1312,1321))
+                common=listOf(1108,1316,1315,1321,1102,1009,1007))
             else MirrorPicks(gifts=listOf(MirrorSystem.Rupture),
                 common=listOf(1004,1102,1206,1306,1309,1312,1321)),
             system=if(rabbit) MirrorSystem.Pierce else MirrorSystem.Rupture,
             route=CruiseRoute.Events, preferShop=true, buy=true, reserve=0,
             spendLimit=10000, maxPurchases=if(rabbit)6 else 3,
-            maxFusions=if(rabbit)6 else 3, fusion=FusionPolicy.Off,
+            maxFusions=if(rabbit)12 else 3, fusion=FusionPolicy.Off,
             protectedGifts=core.toSet(), preferredGifts=core.toSet(), purchasePriority=priority,
             fusionGoals=targets.map{gift->
                 CruiseFusionGoal(gift,4,when(gift){
                     9070,9131->MirrorSystem.Poise
                     9126,9065->MirrorSystem.Sinking
                     else->MirrorSystem.Rupture
-                }.keyword,if(rabbit)2 else 4)
+                }.keyword,4)
             },
             shop=CruiseShopOptions(enhance=true,maxEnhancements=boost.size*2,
                 enhancements=boost.map{CruiseGiftEnhancement(it,2)}, onlySelectedEnhancements=true,
-                heal=rabbit,sellSpare=rabbit,maxSales=if(rabbit)1 else 6,
-                refreshLimit=if(rabbit)2 else 1,freeRefreshOnly=true),
+                heal=rabbit,sellSpare=rabbit,maxSales=6,
+                refreshLimit=if(rabbit)3 else 1,freeRefreshOnly=!rabbit),
             startBuffs=if(rabbit)listOf(100,102) else listOf(100,103,109),
             // Convert the team's remaining free allowance. Never buy more points.
             convertRemainingPoints=rabbit, spendStartStarlight=false,
             skipGiftObservation=!rabbit||observation==0, observedGifts=if(rabbit&&observation>0)listOf(9068,9705) else emptyList(),
             observationBudget=if(rabbit)observation else 0, themeRefreshLimit=if(rabbit)3 else 1,
-            floorThemes=if(rabbit)mapOf("normal:1" to listOf(1003),"normal:2" to listOf(1101),
-                "normal:3" to listOf(1306,1206),"normal:4" to listOf(1119),"hard:5" to listOf(1109))
+            // MD8. Check the whole encounter pool, including hardAbBattlePool.
+            // Leave the Knight for the next floor, avoid the Spiral and long reserve waves.
+            floorThemes=if(rabbit)mapOf(
+                "normal:1" to listOf(1003,1001,1006),
+                "normal:2" to listOf(1101,1004,1003),
+                "normal:3" to listOf(1306,1309,1312),
+                "normal:4" to listOf(1119,1017,1313),
+                "hard:5" to listOf(1109,1112,1111))
                 else mapOf("normal:1" to listOf(1001,1003,1006,1009),"normal:2" to listOf(1101)))
     }
 
@@ -58,9 +64,12 @@ internal enum class MirrorGuide(val title:String) {
         Thrill -> CruiseBattleOptions(smart=SmartPolicy(enabled=true,rules=emptyList(),guardTurns=-1,guardGift=9060))
     }
 
-    fun task(observation:Int):CruisePlanSettings= CruisePlanSettings(mirror=true,hard=false,
+    fun task(observation:Int,observePacks:Boolean=false):CruisePlanSettings= CruisePlanSettings(mirror=true,hard=false,
         hardFromFloor=if(this==Rabbit)5 else 0,endFloor=if(this==Rabbit)5 else 3,
-        strategy=strategy(observation),saveRewards=true,mirrorRuns=1,weeklyBonus=0)
+        strategy=strategy(observation).let { plan->
+            if(this==Rabbit&&observePacks)plan.copy(picks=plan.picks.copy(
+                packBudget=PACK_TOTAL,packPerFloor=PACK_PER_FLOOR)) else plan
+        },saveRewards=true,mirrorRuns=1,weeklyBonus=0)
 
     fun warning(members:List<FormationMember>):String? {
         if(members.isEmpty())return "请同步队伍后核对出战人格"
@@ -105,6 +114,8 @@ internal enum class MirrorGuide(val title:String) {
         }
     }
     companion object {
+        const val PACK_PER_FLOOR=20
+        const val PACK_TOTAL=5*PACK_PER_FLOOR
         fun active(s:JSONObject)=entries.firstOrNull{it.name==s.optString("mirrorGuide")}
         fun update(s:JSONObject,now:Long) {
             val index=s.optInt("planStep")

@@ -83,6 +83,48 @@ class MirrorPicksTest {
         assertEquals(id*10,s.getJSONObject("themeDecision").getInt("selected"))
         assertFalse(s.has(CruisePackObservation.KEY))
     }
+    @Test fun rabbitFloorOrderRefreshCommonObserveAndNoDuplicateCharges(){
+        val p=MirrorStrategy.parse(MirrorGuide.Rabbit.task(160,true).strategy.json())
+        assertFalse(p.picks.line2Only)
+        assertEquals(100,p.picks.packBudget)
+        assertEquals(20,p.picks.packPerFloor)
+        assertEquals(20,p.picks.packLimit(0));assertEquals(40,p.picks.packLimit(20))
+        assertEquals(100,p.picks.packLimit(96));assertEquals(0,p.picks.packLimit(100))
+        assertEquals(0,p.picks.packLimit(-1))
+        assertEquals(5,p.floorThemes.size)
+        for((key,ids) in p.floorThemes){
+            assertEquals(3,ids.distinct().size)
+            assertFalse((ids+p.picks.common).any(RabbitThemes::avoid))
+            val floor=key.last().digitToInt()
+            fun pick(s:JSONObject,a:Int,b:Int,left:Int=0,stars:Int=400):Int? {
+                val f=frame(stars=stars,target=a)
+                val models=f.raw.getJSONArray("models")
+                models.getJSONObject(0).put("refreshCount","$left/3")
+                models.getJSONObject(1).put("floor",floor-1)
+                models.getJSONObject(3).put("theme",b)
+                for(i in 2..3)models.getJSONObject(i).put("hard",floor==5).put("normal",floor!=5)
+                return CruiseThemes.next(s,f,CruisePlanRunner.data(f,"MirrorDungeonSelectThemeItemUI"),
+                    p,false,3000,5)?.control?.id
+            }
+            val first=p.picks.common.first()
+            assertEquals(2,pick(JSONObject(),ids.last(),ids.first(),3))
+            assertEquals(1,pick(JSONObject(),ids.last(),first,2))
+            assertEquals(5,pick(JSONObject(),first,1319,2))
+            assertEquals(2,pick(JSONObject(),p.picks.common.last(),first))
+            val s=JSONObject().put("packSpent",(floor-1)*20)
+            assertEquals(3,pick(s,1319,1106))
+            assertEquals(JSONArray((ids+p.picks.common).distinct()).toString(),
+                s.getJSONObject(CruisePackObservation.KEY).getJSONArray("order").toString())
+            assertEquals(2,pick(JSONObject().put("packSpent",100),1319,1106))
+            assertEquals(2,pick(JSONObject().put("packPaidThrough",floor),1319,1106))
+            assertEquals(2,pick(JSONObject(),1319,1106,stars=0))
+        }
+        val state=JSONObject().put("packPaidThrough",5).put("packSpent",100)
+        CruisePlanRunner.clearRound(state)
+        assertFalse(state.has("packPaidThrough"));assertFalse(state.has("packSpent"))
+        for(id in listOf(1319,1301,1404,1116,1128,1031))assertTrue(RabbitThemes.avoid(id))
+    }
+
     @Test fun confirmationUsesExactLivePriceAndSingleReceipt(){
         val p=MirrorStrategy(floorThemes=mapOf("normal:1" to listOf(30)),picks=MirrorPicks(common=listOf(40),packBudget=80))
         fun list(cost:Int)=JSONObject().put("type",CruisePackObservation.LIST).put("change",true)
@@ -105,10 +147,118 @@ class MirrorPicksTest {
         assertEquals(9,next(drift,frame(5,stars=199,detect=true,extra=review),p)?.control?.id)
         assertEquals(8,next(s,frame(5,detect=true,extra=review),p)?.control?.id)
         assertNull(next(s,frame(6,detect=true,extra=review),p))
-        assertNull(next(s,frame(7,stars=120,target=30),p));assertEquals(80,s.optInt("packSpent"))
+        assertNull(next(s,frame(7,stars=120,target=30),p));assertEquals(80,s.optInt("packSpent"));assertEquals(1,s.optInt("packPaidThrough"))
         assertNull(next(s,frame(8,stars=120,target=30),p));assertFalse(s.has(CruisePackObservation.KEY))
         assertEquals(1,next(s,frame(9,stars=120,target=30),p)?.control?.id)
     }
+    @Test fun selectedRowHasIndependentEvidenceAndAmbiguityIsNotAPurchase(){
+        val row=JSONObject().put("instance",35).put("theme",1109)
+        val other=JSONObject().put("theme",1130).put("instance",36)
+        val list=JSONObject().put("offers",JSONArray().put(row).put(other))
+        fun ok()=CruisePackObservation.selected(list,1109)
+        assertFalse(ok())
+        list.put("selected",1109);assertTrue(ok())
+        list.remove("selected");row.put("chosen",true);assertTrue(ok())
+        list.put("selected",1130);assertFalse(ok())
+        list.put("selected",1109).put("selectedInstance",36);assertFalse(ok())
+        list.put("selectedInstance",35);assertTrue(ok())
+        other.put("chosen",true);assertFalse(ok())
+        other.remove("chosen");other.put("theme",1109);assertFalse(ok())
+    }
+
+    @Test fun inlineDebitRequiresExactArithmeticAndFullAmounts(){
+        fun cost(left:String,right:String="3,167",limit:Int=20)=CruisePackObservation.quote(
+            JSONObject().put("before",left).put("after",right),3187,limit)
+        assertEquals(20,cost("3,187<color=#FA3322>-20</color>"))
+        assertEquals(20,cost("<sprite=0>3187\u00a0−\u00a020","<b>3167</b>"))
+        assertEquals(20,cost("3187-20","3167"))
+        assertEquals(20,cost("3187"))
+        for(left in listOf("3187-19","3187-0","3187 +20","3187 --20","3187 -20 -5","3188-21","3,18,7","20","3187-","")) {
+            assertNull(left,cost(left))
+        }
+        assertNull(cost("3187-20","3167",19))
+        assertNull(cost("3187-20","3167-20"))
+        assertNull(cost("3187-20","3187"))
+        assertNull(cost("3187-20","3168"))
+    }
+
+    @Test fun missingPriceOnlyRetriesReadsAndNeverConfirmsAnUnmatchedOrStaleQuote(){
+        val p=MirrorStrategy(floorThemes=mapOf("normal:1" to listOf(1109)),picks=MirrorPicks(packBudget=20))
+        val row=JSONObject().put("theme",1109).put("available",true).put("chosen",true)
+        val list=JSONObject().put("type",CruisePackObservation.LIST).put("change",true)
+            .put("offers",JSONArray().put(row)).put("review",7).put("cancel",9).put("selected",1109)
+        val s=JSONObject()
+        assertEquals(3,next(s,frame(1,3044),p)?.control?.id)
+        assertEquals(4,next(s,frame(2,3044,true),p)?.control?.id)
+        assertNull(next(s,frame(3,3044,true,list),p))
+        val stale=JSONObject(s.toString())
+        assertEquals(9,next(stale,frame(30,3044,true,list),p)?.control?.id)
+        assertFalse(stale.has("packSpent"))
+        list.put("before","3044<color=red>-20</color>").put("after","3024")
+        assertNull(next(s,frame(4,3044,true,list),p))
+        assertNull(next(s,frame(4,3044,true,list),p))
+        assertEquals(7,next(s,frame(5,3044,true,list),p)?.control?.id)
+        val review=JSONObject().put("type",CruisePackObservation.REVIEW).put("confirm",8).put("cancel",9)
+        assertNull(next(s,frame(6,3044,true,review),p))
+        review.put("before","3044-19").put("after","3024")
+        assertEquals(9,next(JSONObject(s.toString()),frame(7,3044,true,review),p)?.control?.id)
+        review.put("before","3044-20")
+        assertEquals(8,next(s,frame(7,3044,true,review),p)?.control?.id)
+        assertNull(next(s,frame(8,3044,true,review),p))
+        assertNull(next(s,frame(9,3024,target=1109),p))
+        assertEquals(20,s.getInt("packSpent"))
+    }
+
+    @Test fun typedPriceIsNotCancelledByGenericPopupAndOnlyOnePaymentIsSent(){
+        val p=MirrorStrategy(floorThemes=mapOf("normal:1" to listOf(1109)),picks=MirrorPicks(packBudget=20))
+        val row=JSONObject().put("theme",1109).put("available",true).put("choose",6).put("instance",15)
+        val list=JSONObject().put("type",CruisePackObservation.LIST).put("change",true)
+            .put("offers",JSONArray().put(row)).put("review",7).put("cancel",9).put("scrollTop",100).put("scrollBottom",650)
+            .put("before","3,187").put("after","3,167")
+        val s=JSONObject()
+        assertEquals(3,next(s,frame(1,3187),p)?.control?.id)
+        assertEquals(4,next(s,frame(2,3187,true),p)?.control?.id)
+        assertEquals(6,next(s,frame(3,3187,true,list),p)?.control?.id)
+        row.put("available",false)
+        list.put("selected",1109).put("selectedInstance",15)
+        assertNull(next(s,frame(4,3187,true,list),p))
+        assertEquals(7,next(s,frame(5,3187,true,list),p)?.control?.id)
+        val q=JSONObject().put("type",CruisePackObservation.REVIEW).put("before","3187").put("after","3167")
+            .put("confirm",8).put("cancel",9).put("instance",88)
+        val generic=JSONObject().put("type","MainUI.TextOkUIPopup").put("confirm",8).put("cancel",9)
+        val review=frame(6,3187,true,q)
+        review.raw.getJSONArray("models").put(generic)
+        assertFalse(CruisePopups.next(s,review,review.elapsed).handled)
+        assertEquals(8,next(s,review,p)?.control?.id)
+        assertNull(next(s,frame(7,3187,true,q),p))
+        generic.put("confirm",6).put("cancel",7)
+        assertEquals(7,CruisePopups.next(s,review,review.elapsed).action?.control?.id)
+        assertNull(next(s,frame(8,3167,target=1109),p))
+        assertEquals(20,s.getInt("packSpent"))
+        assertNull(next(s,frame(9,3167,target=1109),p))
+        assertFalse(s.has(CruisePackObservation.KEY))
+        assertEquals(20,s.getInt("packSpent"))
+    }
+
+    @Test fun resumedMapNeedsExactFloorPackAndDebitAndDoesNotReplayReview(){
+        fun run(theme:Int=1109,stars:Int=3167,floor:Int=4,phase:String="review"):JSONObject {
+            val s=JSONObject().put(CruisePackObservation.KEY,JSONObject().put("phase",phase).put("pid",17)
+                .put("visit","17:0:5").put("target",1109).put("before",3187).put("cost",20).put("floor",5))
+            val save=JSONObject().put("type","Cruise.MirrorSave").put("running",true)
+                .put("theme",theme).put("totalStarlight",stars).put("floor",floor)
+            val f=frame(8).copy(raw=JSONObject().put("models",JSONArray().put(save)))
+            assertNull(CruisePackObservation.next(s,f,null,emptyList(),"17:0:5",20,f.elapsed))
+            return s
+        }
+        for(phase in listOf("review","sent","selecting")){
+            val done=run(phase=phase)
+            assertEquals(20,done.getInt("packSpent"));assertFalse(done.has(CruisePackObservation.KEY))
+        }
+        for(s in listOf(run(theme=1120),run(stars=3187),run(stars=3177),run(floor=3))){
+            assertTrue(s.has(CruisePackObservation.KEY));assertFalse(s.has("packSpent"))
+        }
+    }
+
     @Test fun failedRunRestartsOnlyAfterUnclaimedReceipt(){
         val plan=MirrorGuide.Rabbit.task(160).copy(strategy=MirrorGuide.Rabbit.strategy(160).copy(picks=MirrorPicks(restartLimit=1)))
         val s=JSONObject().put("plan",plan.plan().json()).put("planStep",0).put("battleRetries",1)

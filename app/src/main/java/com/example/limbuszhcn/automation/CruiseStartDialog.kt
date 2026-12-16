@@ -67,7 +67,9 @@ import org.json.JSONObject
                         }
                         if(plan.mirror) {
                             val picks=plan.strategy.picks
-                            if(picks.packBudget>0)ResourceRow("每局主题观测","最多 ${picks.packBudget} 星芒",true)
+                            if(picks.packBudget>0)ResourceRow(if(picks.line2Only)"第五层补选 2 号线" else "卡包观测",
+                                if(picks.packPerFloor>0)"每层 ≤ ${picks.packPerFloor} · 每局 ≤ ${picks.packBudget} 星芒"
+                                else "最多 ${picks.packBudget} 星芒",true)
                             if(picks.restartLimit>0) {
                                 ResourceRow("重试仍失败","不领奖，最多重开 ${picks.restartLimit} 次",true)
                                 Text("重开会放弃本局奖励。饰品和主题观测额度按新局重新计算。",style=MaterialTheme.typography.bodyMedium)

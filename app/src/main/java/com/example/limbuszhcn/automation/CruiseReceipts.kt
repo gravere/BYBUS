@@ -137,8 +137,10 @@ internal object CruiseReceipts {
                 "plan_shop_buy" -> state.optJSONObject("shopTransaction")?.put("phase","open")
                 "plan_shop_fuse" -> state.optJSONObject("shopTransaction")?.put("phase","select")
                 "plan_shop_service" -> state.optJSONObject("shopTransaction")?.let {tx->
+                    // A rejected DOWN is not a reusable modal sample.
+                    tx.remove("saleWindow")
                     if(tx.optString("kind") in setOf("refresh","keywordRefresh"))state.remove("shopTransaction")
-                    else tx.put("phase",when(tx.optString("kind")){"heal"->if(tx.optString("action")=="revive")
+                    else tx.put("phase",when(tx.optString("kind")){"heal"->if(tx.optString("action") in setOf("revive","focusHeal"))
                         tx.optString("retryPhase").takeIf{it in setOf("reviveSelect","reviveConfirm")}?:"reviveSelect" else "open";"skill","skillSearch"->"review";else->"selected"})
                 }
                 "plan_team_confirm" -> {state.remove("appliedTeamCode");state.remove("teamApplyWait")}
@@ -160,7 +162,22 @@ internal object CruiseReceipts {
                             if(kind in setOf("sell","enhance")&&!CruiseShop.saleMayHaveBeenSubmitted(tx)) {
                                 val gift=tx.optInt("gift")
                                 tx.remove("gift")
-                                if(kind=="sell")tx.put("saleSelectionRejected",true)
+                                if(kind=="sell") {
+                                    tx.put("saleSelectionRejected",true)
+                                    val pick=tx.optJSONObject("salePick")
+                                    val progress=state.optJSONObject("shopProgress")
+                                    // Only a rejected slot selection, never a quote or a
+                                    // submitted transaction, may substitute another offer.
+                                    if(gift>0&&receipt.opt("delivered")==false&&receipt.opt("attempted")==false&&
+                                        receipt.optString("reason")=="occluded"&&pick!=null&&progress!=null&&
+                                        !progress.has("blockedSaleGift")&&progress.optString("key")==pick.optString("key")&&
+                                        pick.optInt("control")!=0&&pick.optInt("control")==pending.optInt("control")&&
+                                        pick.optInt("pid")==pending.optInt("pid")&&pick.optLong("generation")==pending.optLong("generation")) {
+                                        progress.put("blockedSaleGift",gift)
+                                        tx.put("tryAlternateSale",gift)
+                                    }
+                                    tx.remove("salePick")
+                                }
                                 else if(gift>0) {
                                     val failures=tx.optJSONObject("selectionFailures")?:JSONObject().also{tx.put("selectionFailures",it)}
                                     val count=failures.optInt(gift.toString())+1

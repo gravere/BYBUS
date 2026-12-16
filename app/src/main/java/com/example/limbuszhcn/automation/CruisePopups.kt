@@ -91,6 +91,14 @@ internal object CruisePopups {
     }
 
     private fun ownedByTask(s: JSONObject, f: CruiseFrame, m: JSONObject): Boolean {
+        // A theme price review is also collected as its base TextOk popup.
+        // Reserve only that same instance/button. Unrelated dialogs still run.
+        if(m.optString("type") in generic&&s.has(CruisePackObservation.KEY)&&
+            CruisePlanRunner.data(f,CruisePackObservation.REVIEW).any { row->
+                row.optInt("instance")!=0&&row.optInt("instance")==m.optInt("instance")||
+                    row.optInt("confirm")!=0&&row.optInt("confirm")==m.optInt("confirm")||
+                    row.optInt("cancel")!=0&&row.optInt("cancel")==m.optInt("cancel")
+            })return true
         if (m.optString("type") != "MainUI.TextOkUIPopup") return false
         if(CruiseMirrorRewards.reservesReviewPopup(s,f,m))return true
         val id = m.optInt("confirm", m.optInt("receive"))

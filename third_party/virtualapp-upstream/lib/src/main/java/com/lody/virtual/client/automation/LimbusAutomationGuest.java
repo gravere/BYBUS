@@ -285,9 +285,10 @@ public final class LimbusAutomationGuest {
                     if(helm.optInt("guardFloor")>0)tactics|=16;
                 }
             }
+            int parts=running&&selectedEgos.length>0&&LimbusEgoInput.observeRoseParts(task)?32:0;
             NativeEngine.nativeLimbusBattleFeatures(running&&battleOptions!=null?
                 ((egoRules!=null&&egoRules.length()>0?1:0)|(battleOptions.optBoolean("accelerateEgo")?2:0)|
-                tactics):0,selectedEgos);
+                tactics|parts):0,selectedEgos);
             if(!requested) {
                 synchronized (LimbusAutomationGuest.class) { nextPollAt=SystemClock.elapsedRealtime()+2500; }
             }
@@ -547,6 +548,7 @@ public final class LimbusAutomationGuest {
                         !liveEgo.optBoolean("focused",true)&&"battle_ego_slot".equals(target.optString("role"))&&
                         task.optJSONObject("egoIntent")!=null&&task.getJSONObject("egoIntent").optInt("linkRetries")==0);
                 final boolean egoSpeed=purpose.equals("battle_ego_speed");
+                final boolean backgroundHold=holdMillis>0&&!egoSpeed&&LimbusCruiseDisplay.owns(activity);
                 final int egoAnimationTarget=target.optInt("id");
                 rejection="ego_state_changed";
                 if(!LimbusEgoInput.allowed(task,frame,request))return;
@@ -689,7 +691,7 @@ public final class LimbusAutomationGuest {
                         if (guardTap && SystemClock.uptimeMillis() - downAt >= 180) valid = false;
                         int action=valid&&downAccepted?
                             (egoSpeed?pacing.nextAnimation(clock,gameFrame,egoAnimationTarget,liveAnimation):
-                                quickCard&&gameFrame>=firstFrame?LimbusGestureFrames.UP:pacing.next(clock,gameFrame)):
+                                quickCard&&gameFrame>=firstFrame?LimbusGestureFrames.UP:pacing.next(clock,gameFrame,backgroundHold)):
                             LimbusGestureFrames.CANCEL;
                         if(action==LimbusGestureFrames.WAIT) {
                             if(egoSpeed&&pacing.renewAnimation(clock))NativeEngine.nativeLimbusAutomationInputFrame(2000);

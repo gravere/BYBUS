@@ -80,16 +80,29 @@ class CruiseShopServicesTest {
         val panel=model(CruiseShopServices.SELL).put("sell",4).put("close",5).put("gift",10).put("price",40)
         val item=model(CruiseShopServices.SELL_SLOT).put("gift",10).put("tier",1).put("allowed",true).put("selected",true)
             .put("upgrade",0).put("stack",1).put("keyword","Charge").put("constraint",false).put("hardship",false)
-        val modal=model(CruiseShopServices.SELL_CONFIRM).put("gift",10).put("confirm",3).put("close",6)
+        val modal=model(CruiseShopServices.SELL_CONFIRM).put("instance",44).put("gift",10).put("confirm",3).put("close",6)
         val tx=JSONObject().put("kind","sell").put("phase","enter").put("at",1)
         val s=JSONObject().put("shopTransaction",tx);val p=JSONObject()
         assertEquals(4,CruiseShopServices.pending(s,frame(panel,item),rule,p,shop(37),tx,3000).action?.control?.id)
         val selection=JSONObject(tx.toString())
-        assertEquals(3,CruiseShopServices.pending(s,frame(panel,item,modal),rule,p,shop(37),tx,4000).action?.control?.id)
-        assertNull(CruiseShopServices.pending(s,frame(panel,generation=5),rule,p,shop(77),tx,5000).action)
+        fun tick(f:CruiseFrame,elapsed:Long)=CruiseShopServices.pending(s,f.copy(elapsed=elapsed),rule,p,shop(37),tx,elapsed).action
+        val first=frame(panel,item,modal)
+        assertNull(tick(first,4000))
+        assertNull(tick(first,4500)) // polling the same sample is not a second observation
+        assertNull(tick(first.copy(generation=4),4200))
+        val moving=first.copy(controls=first.controls.map{if(it.id==3)it.copy(y=205.0) else it})
+        assertNull(tick(moving.copy(generation=5),4450))
+        assertNull(tick(frame(panel,item,generation=6),4600))
+        assertNull(tick(first.copy(generation=7),5000))
+        modal.put("instance",45)
+        assertNull(tick(first.copy(generation=8),5500))
+        assertEquals(3,tick(first.copy(generation=9),5900)?.control?.id)
+        assertNull(tick(first.copy(generation=10),6500))
+        assertEquals("sent",tx.getString("phase"))
+        assertNull(CruiseShopServices.pending(s,frame(panel,generation=11),rule,p,shop(77),tx,6800).action)
         assertFalse(p.has("sold"))
         val receipt=shop(77).put("inventory",JSONArray())
-        assertNull(CruiseShopServices.pending(s,frame(panel,generation=6),rule,p,receipt,tx,6000).action)
+        assertNull(CruiseShopServices.pending(s,frame(panel,generation=12),rule,p,receipt,tx,6900).action)
         assertEquals(1,p.getInt("sold"))
         item.put("price",30)
         assertEquals(6,CruiseShopServices.pending(JSONObject(),frame(panel,item,modal),rule,JSONObject(),shop(37),selection,7000).action?.control?.id)
@@ -130,7 +143,7 @@ class CruiseShopServicesTest {
         val panel=model(CruiseShopServices.SELL).put("sell",4).put("close",5).put("gift",9086).put("price",108)
         val item=model(CruiseShopServices.SELL_SLOT).put("gift",9086).put("tier",2).put("allowed",true).put("selected",true)
             .put("upgrade",0).put("stack",1).put("keyword","Vibration").put("constraint",false).put("hardship",false)
-        val modal=model(CruiseShopServices.SELL_CONFIRM).put("gift",9086).put("confirm",3).put("close",6)
+        val modal=model(CruiseShopServices.SELL_CONFIRM).put("instance",44).put("gift",9086).put("confirm",3).put("close",6)
         val s=JSONObject().put("mirrorFloor",3).put("mirrorGuide","Rabbit")
         val tx=JSONObject().put("kind","sell").put("phase","enter").put("at",1)
         val p=JSONObject()
@@ -141,11 +154,62 @@ class CruiseShopServicesTest {
         assertNull(RabbitWorkbench.sale(listOf(offer(9086,108).put("stack",2)),short))
         assertEquals(4,CruiseShopServices.pending(s,frame(panel,item),rule,p,shop,tx,3000).action?.control?.id)
         val old=tx.toString()
-        fun confirm()=CruiseShopServices.pending(s,frame(panel,item,modal),rule,p,shop,JSONObject(old),4000).action?.control?.id
+        fun confirm():Int? {
+            val copy=JSONObject(old)
+            val live=frame(panel,item,modal)
+            val first=CruiseShopServices.pending(s,live,rule,p,shop,copy,5000).action
+            return first?.control?.id?:CruiseShopServices.pending(s,live.copy(generation=4,elapsed=5500),rule,p,shop,copy,5500).action?.control?.id
+        }
         assertEquals(3,confirm())
         panel.put("price",100);assertEquals(6,confirm())
         panel.put("price",108);shop.getJSONArray("inventory").getJSONObject(0).put("upgrade",2)
         assertEquals(6,confirm())
+    }
+
+    @Test fun rabbitFinancesMissingCoreWithTwoSalesAndRevalidatesEveryQuoteAndReceipt(){
+        val rule=MirrorGuide.Rabbit.strategy(160)
+        val s=JSONObject().put("mirrorFloor",3).put("mirrorGuide","Rabbit")
+        val tx=JSONObject().put("kind","sell").put("phase","enter").put("at",1)
+        val p=JSONObject()
+        val inv=JSONArray()
+        fun entry(id:Int,t:Int)=JSONObject().put("gift",id).put("tier",t).put("upgrade",0)
+            .put("hardship",false).put("constraint",false).put("noCombine",false).put("keyword","Vibration")
+        for(id in listOf(9070,9126,9991,882))inv.put(entry(id,if(id>9000&&id<9900)4 else 1).put("slot",inv.length()))
+        val shop=shop(6).put("inventory",inv)
+        val core=entry(9065,4).put("kind","gift").put("sold",false).put("clickable",true).put("price",259)
+        RabbitWorkbench.funding(rule,p,shop,listOf(core))
+        fun offer(id:Int,price:Int,select:Int)=entry(id,1).put("type",CruiseShopServices.SELL_SLOT)
+            .put("stack",1).put("allowed",true).put("price",price).put("select",select)
+        val a=offer(9991,125,7);val b=offer(882,130,8)
+        val panel=model(CruiseShopServices.SELL).put("sell",4).put("close",5).put("gift",9070)
+        val confirm=model(CruiseShopServices.SELL_CONFIRM).put("instance",44).put("gift",9991).put("confirm",3).put("close",6)
+        fun run(g:Long,vararg ui:JSONObject)=CruiseShopServices.pending(s,frame(panel,*ui,generation=g).copy(elapsed=g*1000),
+            rule,p,shop,tx,g*1000).action?.control?.id
+        assertEquals(7,run(1,a,b))
+        assertNull(run(2,a,b)) // the first, protected preview has not changed yet
+        assertFalse(s.optString("status")=="paused")
+        panel.put("gift",9991).put("price",125)
+        assertEquals(4,run(3,a,b))
+        b.remove("select") // the modal disables the other menu buttons
+        val snap=JSONObject(tx.toString())
+        val changed=CruiseShopServices.pending(s,frame(panel,a,b.put("price",100),confirm,generation=4),
+            rule,p,shop,snap,4000).action
+        assertEquals(6,changed?.control?.id)
+        b.put("price",130)
+        assertNull(run(4,a,b,confirm))
+        assertEquals(3,run(5,a,b,confirm))
+        assertEquals(0,p.optInt("sold"))
+        inv.remove(2);inv.getJSONObject(2).put("slot",2);shop.put("cost",131)
+        assertNull(run(6,b));assertEquals(1,p.getInt("sold"))
+        panel.put("gift",882).put("price",130)
+        b.put("selected",true)
+        assertEquals(4,run(7,b))
+        assertNull(run(8,b,confirm.put("gift",882)))
+        assertEquals(3,run(9,b,confirm))
+        shop.put("cost",261);inv.remove(2)
+        assertNull(run(10));assertEquals(2,p.getInt("sold"))
+        assertNull(run(11));assertEquals(5,run(12));assertNull(RabbitWorkbench.shortfall(s,rule,p,shop))
+        assertSame(core,CruiseShop.purchase(listOf(core),rule,shop.getInt("cost"),0,inv))
     }
 
     @Test fun verifiesTwoDistinctEnhancementsInOneShopBeforeClosing() {
@@ -310,6 +374,39 @@ class CruiseShopServicesTest {
         assertNull(CruiseShopServices.pending(saved,frame(panel(),slot()),strategy,p,shop(900,1),uncertain,122_000).action)
         assertEquals("paused",saved.getString("status"));assertEquals(0,p.optInt("spent"))
         assertEquals("sent",saved.getJSONObject("shopTransaction").getString("phase"))
+    }
+    @Test fun rabbitPaidRerollsNeedLiveMaterialsAndMoneyForAPurchase(){
+        val guide=MirrorStrategy.parse(MirrorGuide.Rabbit.strategy(160).json())
+        assertFalse(guide.shop.freeRefreshOnly)
+        assertTrue(MirrorGuide.Thrill.strategy(0).shop.freeRefreshOnly)
+        val entry=JSONObject().put("kind","refresh").put("clickable",true).put("usesCost",true)
+            .put("price",30).put("instance",7).put("select",7)
+        val stock=JSONArray()
+        fun add(id:Int,tier:Int,level:Int=0){stock.put(JSONObject().put("slot",stock.length())
+            .put("gift",id).put("tier",tier).put("upgrade",level)
+            .put("hardship",false).put("constraint",false).put("noCombine",false))}
+        fun check(cost:Int=1173,plan:MirrorStrategy=guide,p:JSONObject=JSONObject())=
+            CruiseShopServices.begin(JSONObject(),frame(),plan,p,shop(cost).put("refreshCount",1).put("inventory",stock),
+                listOf(entry),1000,CruiseShopServices.Stage.Restock)?.action?.control?.id
+        assertNull(check())
+        add(9145,2,2)
+        assertEquals(7,check())
+        assertNull(check(329))
+        assertEquals(7,check(330))
+        assertNull(check(plan=guide.copy(shop=guide.shop.copy(freeRefreshOnly=true))))
+        assertNull(check(p=JSONObject().put("bought",guide.maxPurchases)))
+        assertNull(check(p=JSONObject().put("refresh",guide.shop.refreshLimit)))
+        assertNull(check(p=JSONObject().put("fusionDone",true)))
+        assertNull(check(plan=guide.copy(spendLimit=229)))
+        entry.put("usesCost",false)
+        assertNull(check())
+        entry.put("usesCost",true)
+        add(9070,4);add(9065,4);add(9126,4);add(9131,4)
+        assertNull(check())
+        stock.remove(4)
+        assertEquals(7,check())
+        add(9051,3);add(9053,3);add(9055,2)
+        assertNull(check())
     }
     @Test fun refreshUsesBalanceAndCounterTogetherAndCannotDoubleCount() {
         val strategy=MirrorStrategy(shop=CruiseShopOptions(refreshLimit=1))

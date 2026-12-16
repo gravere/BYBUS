@@ -373,6 +373,29 @@ class CruiseShopTest {
         }
     }
 
+    @Test fun onlyExactUnattemptedRabbitSlotMaySeekOneOtherGift() {
+        for(case in listOf("match","another","confirmed","receipt","differentVisit","second")) {
+            val s=saleState("selected")
+            val p=s.getJSONObject("shopProgress")
+            val pick=JSONObject().put("key",p.getString("key")).put("pid",5).put("generation",4).put("control",17)
+            val tx=s.getJSONObject("shopTransaction").put("gift",731).put("salePick",pick)
+            if(case=="receipt")tx.put("price",74)
+            if(case=="differentVisit")p.put("key","other")
+            if(case=="second")p.put("blockedSaleGift",777)
+            s.put("pending",JSONObject().put("id","sale").put("purpose","plan_navigate").put("pid",5)
+                .put("generation",4).put("control",if(case=="another")18 else 17))
+            assertTrue(CruiseReceipts.settle(s,JSONObject().put("id","sale").put("reason","occluded")
+                .put("attempted",case=="confirmed").put("delivered",false)))
+            assertEquals(case,case=="match",tx.has("tryAlternateSale"))
+            if(case=="match") {
+                assertEquals(731,p.getInt("blockedSaleGift"))
+                CruiseShop.next(s,leavingSaleFrame(),MirrorGuide.Rabbit.strategy(160),6500)
+                assertFalse(p.optBoolean("recoverLeaveOnly"))
+            }
+            assertEquals(1,p.getInt("sold"))
+        }
+    }
+
     @Test fun receiptForAttemptedOrPreviouslySubmittedSalePreservesTheGiftEvidence() {
         for (attempted in listOf(true,false)) {
             val s=saleState("selected")

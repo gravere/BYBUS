@@ -123,12 +123,38 @@ public final class LimbusEgoInput {
         return slot!=null&&Boolean.TRUE.equals(slot.opt("unitUncontrollable"))&&
             Boolean.TRUE.equals(slot.opt("portraitUncontrollable"));
     }
+    private static boolean sanityAllowed(JSONObject mode,int minSanityAfter,boolean ignoreSanityThreshold) {
+        return ignoreSanityThreshold||(mode.optBoolean("sanityKnown",mode.optBoolean("known"))&&
+            mode.opt("sanityAfter") instanceof Number&&mode.optInt("sanityAfter")>=minSanityAfter);
+    }
     private static boolean passesPolicy(JSONObject mode,int minSanityAfter,boolean ignoreSanityThreshold,boolean allowFriendlyFire) {
         return mode!=null&&mode.optBoolean("availabilityKnown",mode.optBoolean("known"))&&
-            (ignoreSanityThreshold||(mode.optBoolean("sanityKnown",mode.optBoolean("known"))&&
-                mode.opt("sanityAfter") instanceof Number&&mode.optInt("sanityAfter")>=minSanityAfter))&&
+            sanityAllowed(mode,minSanityAfter,ignoreSanityThreshold)&&
             (allowFriendlyFire||(mode.optBoolean("friendlyFireKnown",mode.optBoolean("known"))&&
                 Boolean.FALSE.equals(mode.opt("friendlyFire"))));
+    }
+    // A display handoff may cancel a hold after DOWN. Use the same live evidence
+    // at planning and dispatch. Never repeat a hold on an overclock preview.
+    public static String interruptedCard(JSONObject intent,JSONObject ego,JSONObject rule,JSONObject choice) {
+        int control=intent.optInt("interruptedControl"),action=intent.optInt("action");
+        if(control==0||action==0||choice==null||!Boolean.TRUE.equals(ego.opt("open"))||
+            choice.optInt("control")!=control||choice.optInt("action")!=action||choice.optInt("ego")!=rule.optInt("ego")||
+            single(ego.optJSONArray("choices"),"control",control)!=choice)return "";
+        JSONObject owner=single(ego.optJSONArray("slots"),"action",action);
+        if(owner==null||owner.optInt("identity")!=rule.optInt("identity")||owner.optInt("selected",-1)!=0||
+            isForcedSlot(owner))return "";
+        JSONObject card=single(owner.optJSONArray("candidates"),"id",rule.optInt("ego"));
+        String wanted=requested(intent,rule);
+        if(card==null||!Boolean.TRUE.equals(card.opt("equippedKnown"))||!Boolean.FALSE.equals(card.opt("equipped"))||
+            !playable(wanted)||!wanted.equals(resolveMode(choice,rule)))return "";
+        if(previewMatches(choice,wanted))return "confirm";
+        if(!"Awakening".equals(wanted)&&ordinaryPreview(choice))return "hold";
+        if(!Boolean.FALSE.equals(choice.opt("equipReady"))||!(choice.opt("previewOverclock") instanceof Boolean))return "";
+        if(choice.optBoolean("previewOverclock")) {
+            String type=choice.optString("mode");
+            return !"Awakening".equals(wanted)&&(wanted.equals(type)||"Unknown".equals(type))?"activate":"";
+        }
+        return "Awakening".equals(wanted)?"tap":"hold";
     }
     public static boolean ordinaryPreview(JSONObject choice) {
         return choice!=null&&Boolean.TRUE.equals(choice.opt("equipReady"))&&
@@ -144,6 +170,14 @@ public final class LimbusEgoInput {
         return choice.has("previewOverclock")&&
             (mode.equals("Awakening")&&!choice.optBoolean("previewOverclock")||
              (mode.equals("StableOverclock")||mode.equals("UnstableOverclock"))&&choice.optBoolean("previewOverclock"));
+    }
+    // Retain the row in the sequence. Only an unchanged, positively inactive
+    // non-owner may be passed over, including the guest's final pre-DOWN check.
+    private static boolean sameInactive(JSONObject prior,JSONObject live,int owner) {
+        int unit=prior.optInt("inactiveUnit"), action=prior.optInt("action");
+        return unit!=0&&unit==live.optInt("inactiveUnit")&&action!=0&&action!=owner&&
+            action==live.optInt("action")&&prior.optInt("selectedControl",-1)==0&&
+            live.optInt("selectedControl",-1)==0&&!prior.has("replacement");
     }
     // START and a successful UP prove neither which skill was selected nor whether
     // the rest of the hand survived equipping the card. Only fall back if every
@@ -161,6 +195,7 @@ public final class LimbusEgoInput {
         for(int i=0;i<saved.length();i++){
             JSONObject prior=saved.optJSONObject(i),now=live.optJSONObject(i);
             if(prior==null||now==null||prior.optInt("action")==0||prior.optInt("action")!=now.optInt("action"))return false;
+            if(sameInactive(prior,now,action))continue;
             int control=prior.optInt("selectedControl");
             if(control==0||now.optInt("selectedControl")!=control)return false;
             JSONObject old=single(prior.optJSONArray("choices"),"control",control);
@@ -197,58 +232,244 @@ public final class LimbusEgoInput {
         JSONObject card=single(slot.optJSONArray("candidates"),"id",rule.optInt("ego"));
         return provenForm(intent,slot,rule,card,actual);
     }
-    /** The next live slot in the original ordinary-battle chain, with only the requested E.G.O replaced. */
+    /** A component is only an address for one tap. The order belongs to the action and skill. */
+    public static final class Link {
+        public final int control,action,skill,row;
+        public final String reason;
+        private Link(int control,int action,int skill,int row,String reason) {
+            this.control=control;this.action=action;this.skill=skill;this.row=row;this.reason=reason;
+        }
+    }
+    private static final Link WAIT_FOR_FORM = new Link(0,0,0,0,"form");
+    private static final Link COMPLETE = new Link(0,0,0,0,"linked");
+    private static Link waitFor(int index,String reason) {
+        return new Link(0,0,0,index+1,reason);
+    }
+    private static Link focusedLink(JSONObject intent,JSONObject card) {
+        return new Link(card.optInt("equippedSlot"),intent.optInt("action"),card.optInt("equippedSkill"),0,"focused");
+    }
     public static int nextSlot(JSONObject intent,JSONObject ego,JSONObject rule) {
-        if(intent==null||ego==null||rule==null||ego.optBoolean("open"))return 0;
+        return nextLink(intent,ego,rule).control;
+    }
+    public static Link nextLink(JSONObject intent,JSONObject ego,JSONObject rule) {
+        if(intent==null||ego==null||rule==null||ego.optBoolean("open"))return WAIT_FOR_FORM;
         String actual=requested(intent,rule);
-        if(actual.isEmpty())return 0;
+        if(actual.isEmpty())return WAIT_FOR_FORM;
         JSONObject slot=single(ego.optJSONArray("slots"),"action",intent.optInt("action"));
-        if(slot==null||slot.optInt("identity")!=rule.optInt("identity")||isForcedSlot(slot))return 0;
+        if(slot==null||slot.optInt("identity")!=rule.optInt("identity")||isForcedSlot(slot))return WAIT_FOR_FORM;
         String phase=intent.optString("phase");
         boolean restoring=phase.equals("restoring");
         JSONObject candidate=single(slot.optJSONArray("candidates"),"id",rule.optInt("ego"));
         if(!restoring&&(candidate==null||!candidate.optBoolean("equippedKnown")||!candidate.optBoolean("equipped")||
-            !(candidate.optString("equippedMode").equals(actual)||provenForm(intent,slot,rule,candidate,actual))))return 0;
+            !(candidate.optString("equippedMode").equals(actual)||provenForm(intent,slot,rule,candidate,actual))))return WAIT_FOR_FORM;
         boolean selected=selectedAsRequested(intent,slot,rule);
         if(!restoring&&!selected&&!actual.equals(resolveMode(candidate,rule))) {
             // Confirming an E.G.O can reserve its affinity resources before
             // the now-equipped skill is linked. The remaining stock is a
             // pre-equip gate, not evidence against that exact native slot.
             JSONObject mode=candidate.optJSONObject(actual.equals("Awakening")?"awakening":"overclock");
+            if(reservedStable(intent,rule,ego,slot,candidate,mode))return focusedLink(intent,candidate);
             if(!intent.optBoolean("confirmDelivered")||!(phase.equals("confirming")||phase.equals("chaining"))||
                 candidate.optInt("equippedSlot")==0||candidate.optInt("equippedSkill")<=0||
                 mode==null||!Boolean.FALSE.equals(mode.opt("available"))||!passesPolicy(mode,rule.optInt("minSanityAfter"),
                     rule.optBoolean("ignoreSanityThreshold"),rule.optBoolean("allowFriendlyFire")||
-                        needsSolo(rule,actual,mode)&&soloReady(mode,rule)))return 0;
+                        needsSolo(rule,actual,mode)&&soloReady(mode,rule)))return WAIT_FOR_FORM;
         }
-        if(ego.optBoolean("focused"))return restoring||selected?0:candidate.optInt("equippedSlot");
+        if(ego.optBoolean("focused"))return restoring||selected?COMPLETE:focusedLink(intent,candidate);
         JSONArray saved=intent.optJSONArray("chain"),live=ego.optJSONArray("chain");
-        if(!ego.optBoolean("encounterKnown")||saved==null||live==null||saved.length()==0||saved.length()!=live.length()||saved.length()>64)return 0;
-        int next=0;
-        for(int i=0;i<saved.length();i++) {
+        if(!ego.optBoolean("encounterKnown")||!Boolean.FALSE.equals(ego.opt("focused"))||
+            saved==null||live==null||saved.length()==0||saved.length()!=live.length()||saved.length()>64)
+            return waitFor(-1,"sequence");
+        final int owner=intent.optInt("action");
+        boolean ownerFound=false;
+        // Validate the entire action sequence, including breaks. Do NOT require
+        // every card view to survive the drawer animation. A later card may
+        // still be moving while the first empty slot is already actionable.
+        for(int i=0;i<live.length();i++) {
             JSONObject prior=saved.optJSONObject(i),now=live.optJSONObject(i);
-            if(prior==null||now==null||prior.optInt("action")!=now.optInt("action"))return 0;
-            int control=prior.optInt("selectedControl"),skill=0;
-            JSONObject original=single(prior.optJSONArray("choices"),"control",control);
-            if(original==null)return 0;
-            skill=original.optInt("skill");
-            if(!restoring&&now.optInt("action")==intent.optInt("action")){control=candidate.optInt("equippedSlot");skill=candidate.optInt("equippedSkill");}
-            JSONObject choice=single(now.optJSONArray("choices"),"control",control);
-            if(control==0||skill<=0||choice==null||choice.optInt("skill")!=skill)return 0;
-            if(prior.optInt("replacement")!=0){
-                // Saved before opening the card, re-read on the decision frame
-                // and again at DOWN. Never substitute for the E.G.O itself.
-                if(!selected||restoring||now.optInt("action")==intent.optInt("action"))return 0;
-                control=prior.optInt("replacement");
-                JSONObject known=single(prior.optJSONArray("choices"),"control",control);
-                JSONObject other=single(now.optJSONArray("choices"),"control",control);
-                if(known==null||other==null||!known.optBoolean("ordinaryAttack")||!other.optBoolean("ordinaryAttack")||
-                   known.optInt("skill")<=0||known.optInt("skill")!=other.optInt("skill"))return 0;
+            int id=now==null?0:now.optInt("action");
+            if(prior==null||id==0||prior.optInt("action")!=id||single(live,"action",id)!=now||
+                !(now.opt("selectedControl") instanceof Number)||
+                prior.optInt("unit")!=now.optInt("unit"))return waitFor(i,"action");
+            if(id==owner)ownerFound=true;
+            if(prior.has("inactiveUnit")||now.has("inactiveUnit")||prior.optInt("selectedControl")==0) {
+                if(!sameInactive(prior,now,owner))return waitFor(i,"inactive");
             }
-            if(next==0&&now.optInt("selectedControl")!=control)next=control;
         }
-        return next;
+        if(!ownerFound)return waitFor(-1,"owner");
+        for(int i=0;i<live.length();i++) {
+            JSONObject prior=saved.optJSONObject(i),now=live.optJSONObject(i);
+            if(now.has("inactiveUnit"))continue;
+            final int id=now.optInt("action"),picked=now.optInt("selectedControl");
+            final boolean cast=id==owner&&!restoring;
+            if(cast&&selected) {
+                // A collapsed E.G.O is no longer necessarily one of the two
+                // exposed cards. The action model already proved its form.
+                if(picked==0||slot.optInt("selectedSkill",candidate.optInt("equippedSkill"))!=candidate.optInt("equippedSkill"))
+                    return waitFor(i,"ownerPending");
+                continue;
+            }
+            if(!cast&&!restoring&&picked!=0)continue; // Preserve linked attacks, guards and other E.G.O.
+            final int savedControl=prior.optInt("selectedControl");
+            final int replacement=prior.optInt("replacement");
+            if(replacement!=0) {
+                JSONObject base=single(prior.optJSONArray("choices"),"control",savedControl);
+                if(!selected||restoring||cast||base==null||base.optBoolean("defense"))
+                    return waitFor(i,"replacement");
+            }
+            final int wanted=cast?candidate.optInt("equippedSlot"):replacement!=0?replacement:savedControl;
+            final JSONObject original=single(prior.optJSONArray("choices"),"control",wanted);
+            final int skill=cast?candidate.optInt("equippedSkill"):
+                original!=null?original.optInt("skill"):replacement==0?prior.optInt("selectedSkill"):0;
+            if(wanted==0||skill<=0)return waitFor(i,"savedSkill");
+            if(!cast&&picked==0&&Boolean.FALSE.equals(now.opt("pointerReady")))return waitFor(i,"moving");
+            JSONArray cards=now.optJSONArray("choices");
+            JSONObject card=single(cards,"control",wanted);
+            // For an ordinary re-created view use only a unique, identical
+            // skill of the same kind in this action. Never rebind an E.G.O.
+            if(!cast&&replacement==0&&(card==null||card.optInt("skill")!=skill)) {
+                JSONObject match=single(cards,"skill",skill);
+                boolean sameKind=match!=null&&original!=null&&(
+                    original.optBoolean("ordinaryAttack")&&match.optBoolean("ordinaryAttack")||
+                    original.optBoolean("defense")&&match.optBoolean("defense"));
+                if(!sameKind||match.optInt("control")==wanted)return waitFor(i,"cardChanged");
+                card=match;
+            }
+            if(card==null||card.optInt("skill")!=skill||card.optInt("control")==0||
+                single(cards,"control",card.optInt("control"))!=card)return waitFor(i,"card");
+            if(replacement!=0&&(original==null||!original.optBoolean("ordinaryAttack")||!card.optBoolean("ordinaryAttack")||
+                card.optBoolean("defense")||original.optBoolean("defense")))return waitFor(i,"replacement");
+            if(prior.optBoolean("guardRecovery")) {
+                JSONObject base=single(prior.optJSONArray("choices"),"control",savedControl);
+                if(replacement==0||base==null||!base.optBoolean("ordinaryAttack")||
+                    !Boolean.FALSE.equals(prior.opt("guardEquipped"))||!now.optBoolean("guardEquipped")||
+                    !now.optBoolean("pointerReady")||prior.optInt("unit")==0||
+                    prior.optInt("displacedSkill")!=base.optInt("skill"))return waitFor(i,"guardChanged");
+            }
+            if(picked==card.optInt("control")) {
+                if(cast)return waitFor(i,"modelPending");
+                continue;
+            }
+            return new Link(card.optInt("control"),id,skill,i+1,cast?"cast":replacement!=0?"alternate":
+                card.optInt("control")==wanted?"resume":"rebind");
+        }
+        return COMPLETE;
     }
+    // The forecast for an additional cast may become unavailable when the
+    // first one reserves its stock. Never use it to re-price an equipped card.
+    // The exact confirmed preview, slot and live stable safety are still required.
+    private static boolean reservedStable(JSONObject intent, JSONObject rule, JSONObject ego,
+                                          JSONObject slot, JSONObject card, JSONObject mode) {
+        if (rule.optBoolean("soloOnly") || !rule.optBoolean("soloUnstable") ||
+            !"StableOverclock".equals(requested(intent,rule)) ||
+            !Boolean.TRUE.equals(intent.opt("safeStablePreview")) ||
+            !Boolean.TRUE.equals(ego.opt("focused")) || !Boolean.FALSE.equals(ego.opt("open")) ||
+            slot==null || slot.optInt("selected",-1)!=0 || isForcedSlot(slot) ||
+            !provenForm(intent,slot,rule,card,"StableOverclock") ||
+            (intent.has("chainSent") && intent.optInt("chainSent")!=card.optInt("equippedSlot")) ||
+            mode==null || !Boolean.FALSE.equals(mode.opt("available")) ||
+            !Boolean.TRUE.equals(mode.opt("friendlyFireKnown")) ||
+            !Boolean.FALSE.equals(mode.opt("stableTeamKill"))) return false;
+        return sanityAllowed(mode,rule.optInt("minSanityAfter"),rule.optBoolean("ignoreSanityThreshold"));
+    }
+    private static boolean reservedLink(String purpose,JSONObject intent, JSONObject rule, JSONObject ego,
+                                         JSONObject slot, JSONObject card, JSONObject mode) {
+        if (!("battle_ego_slot".equals(purpose)||"battle_ego_target".equals(purpose)) ||
+            !"chaining".equals(intent.optString("phase")) ||
+            !reservedStable(intent,rule,ego,slot,card,mode) ||
+            intent.optInt("chainSent")!=card.optInt("equippedSlot"))return false;
+        // Don't infer slot delivery from dispatch. The target requires its own receipt.
+        return "battle_ego_target".equals(purpose) ?
+            intent.optInt("linkedTap")==card.optInt("equippedSlot") : !intent.has("linkedTap");
+    }
+
+    // While drawing an arrow the old BattleActionModel is detached. It is not
+    // possible to ask that model for a second friendly-fire forecast. Only finish
+    // the exact already-confirmed safe cast, never select a card, change its
+    // form, repeat the slot tap or infer a solo battle from a missing model.
+    private static boolean pendingEnemyAim(String purpose,JSONObject intent,JSONObject rule,
+            JSONObject battle,JSONObject ego,JSONObject slot,JSONObject card,JSONObject mode) {
+        if (!"battle_ego_target".equals(purpose) || rule.optBoolean("soloOnly") ||
+            !rule.optBoolean("soloUnstable") || !"StableOverclock".equals(requested(intent,rule)) ||
+            !Boolean.TRUE.equals(intent.opt("safeStablePreview")) || !"chaining".equals(intent.optString("phase")) ||
+            intent.optInt("aimController")==0 || intent.optInt("aimController")!=battle.optInt("controllerId") ||
+            intent.optInt("aimRound")<=0 || intent.optInt("aimRound")!=battle.optInt("round") ||
+            !Boolean.TRUE.equals(ego.opt("encounterKnown")) || !Boolean.TRUE.equals(ego.opt("focused")) ||
+            !Boolean.FALSE.equals(ego.opt("open")) || !Boolean.FALSE.equals(battle.opt("selectedAll")) ||
+            slot==null || slot.optInt("selected",-1)!=0 || slot.optInt("selectedSkill",-1)!=0 ||
+            isForcedSlot(slot) || !provenForm(intent,slot,rule,card,"StableOverclock") ||
+            intent.optInt("linkAction")!=slot.optInt("action") || intent.optInt("linkSkill")!=card.optInt("equippedSkill") ||
+            intent.optInt("linkedTap")!=card.optInt("equippedSlot") || intent.optInt("chainSent")!=card.optInt("equippedSlot") ||
+            intent.optLong("linkedAt")<=0 || mode==null || !Boolean.TRUE.equals(mode.opt("missingAction")) ||
+            !Boolean.FALSE.equals(mode.opt("friendlyFireKnown")) || mode.has("friendlyFire") || mode.has("stableTeamKill") ||
+            !Boolean.TRUE.equals(mode.opt("availabilityKnown")) || !Boolean.TRUE.equals(mode.opt("stable")) ||
+            !Boolean.TRUE.equals(mode.opt("forecastOk")) || !Boolean.FALSE.equals(mode.opt("predictedUnstable")) ||
+            !Boolean.FALSE.equals(mode.opt("unstableAvailable"))) return false;
+        return sanityAllowed(mode,rule.optInt("minSanityAfter"),rule.optBoolean("ignoreSanityThreshold"));
+    }
+
+    // MD8 Line 2 has one Sign of Roses core. Its enemy action slots are
+    // attached to the Signpost (BODY, 102601) or Flesh (HEAD, 102602).
+    // Never infer a part from slot order, an icon, a translated name or HP.
+    public static boolean observeRoseParts(JSONObject task) {
+        JSONObject team=task==null?null:task.optJSONObject("rabbitLineup");
+        return team!=null&&"Rabbit".equals(task.optString("mirrorGuide"))&&
+            team.optInt("stage")==2067035&&team.optInt("verified")==1;
+    }
+    public static final int ROSE_FLESH=102602;
+    public static boolean rosePair(JSONArray targets) {
+        if(targets==null||targets.length()<2||targets.length()>64)return false;
+        boolean sign=false,flesh=false;
+        for(int i=0;i<targets.length();i++) {
+            JSONObject t=targets.optJSONObject(i);
+            if(t==null||t.optInt("action")==0||t.optInt("control")==0)return false;
+            int type=t.optInt("enemyUnit");
+            if(type==102601)sign=true;
+            else if(type==ROSE_FLESH)flesh=true;
+            // The flower can contribute another target after the loading turn.
+            // It never qualifies for either part. Reject unbound target rows.
+            else if(type<=0)return false;
+        }
+        return sign&&flesh;
+    }
+
+    // A pointer-up receipt can precede the focused picker becoming interactive.
+    // Only relink an already equipped, confirmed action that still has no model.
+    // Awakenings can replace their original skill (e.g. a loaded shot). Require
+    // the observed equipped form AND the exact skill of our delivered slot tap.
+    public static boolean sameUnlinkedAim(JSONObject frame, JSONObject intent, JSONObject rule, int control) {
+        JSONObject battle=frame.optJSONObject("battle");
+        JSONObject ego=battle==null?null:battle.optJSONObject("ego");
+        if(ego==null||control==0||intent.optInt("aimControl")!=control||
+            !intent.optBoolean("targetSent")||intent.optLong("targetAt")<=0||
+            frame.optBoolean("truncated")||frame.optBoolean("displayTransition")||frame.optBoolean("touchActive")||
+            !"chaining".equals(intent.optString("phase"))||!intent.optBoolean("confirmDelivered")||
+            !battle.optBoolean("active")||!battle.optBoolean("turnKnown")||!Boolean.FALSE.equals(battle.opt("selectedAll"))||
+            intent.optInt("aimController")==0||battle.optInt("controllerId")!=intent.optInt("aimController")||
+            intent.optInt("aimRound")<1||battle.optInt("round")!=intent.optInt("aimRound")||
+            !ego.optBoolean("encounterKnown")||!ego.optBoolean("focused")||!Boolean.FALSE.equals(ego.opt("open")))return false;
+        int action=intent.optInt("action"),link=intent.optInt("linkedTap"),skill=intent.optInt("linkSkill");
+        if(action==0||action!=intent.optInt("linkAction")||link==0||link!=intent.optInt("chainSent")||
+            skill<=0||intent.optLong("linkedAt")<=0||intent.optLong("linkedAt")>=intent.optLong("targetAt"))return false;
+        JSONObject slot=single(ego.optJSONArray("slots"),"action",action);
+        if(slot==null||slot.optInt("identity")!=rule.optInt("identity")||isForcedSlot(slot)||
+            slot.optInt("selected",-1)!=0||slot.optInt("selectedSkill",-1)!=0)return false;
+        JSONObject card=single(slot.optJSONArray("candidates"),"id",rule.optInt("ego"));
+        JSONObject over=card==null?null:card.optJSONObject("overclock");
+        if(over==null||!Boolean.TRUE.equals(over.opt("missingAction"))||!card.optBoolean("equippedKnown")||
+            !card.optBoolean("equipped")||card.optInt("equippedSlot")!=link||card.optInt("equippedSkill")!=skill)return false;
+        String mode=requested(intent,rule);
+        if(!mode.equals(intent.optString("confirmedPreview")))return false;
+        if("Awakening".equals(mode)) {
+            if(!mode.equals(card.optString("equippedMode"))||skill==card.optInt("erosionId"))return false;
+        } else if(!"StableOverclock".equals(mode)||!intent.optBoolean("safeStablePreview")||
+                  !provenForm(intent,slot,rule,card,mode))return false;
+        JSONArray targets=battle.optJSONArray("defenseTargets");
+        JSONObject target=single(targets,"action",intent.optInt("target"));
+        return target!=null&&intent.optInt("target")!=0&&target.optInt("action")==intent.optInt("aimAction")&&
+               target.optInt("control")==control&&single(targets,"control",control)==target;
+    }
+
     public static boolean allowed(JSONObject task,JSONObject frame,JSONObject request) {
         String purpose=request.optString("purpose");
         if(!purpose.startsWith("battle_ego_"))return true;
@@ -268,18 +489,32 @@ public final class LimbusEgoInput {
             JSONObject card=current==null?null:single(current.optJSONArray("candidates"),"id",rule.optInt("ego"));
             JSONObject mode=card==null?null:card.optJSONObject("overclock");
             if(needsSolo(rule,requested(intent,rule),mode)&&
-               (current==null||current.optInt("identity")!=rule.optInt("identity")||!soloReady(mode,rule)))return false;
+               (current==null||current.optInt("identity")!=rule.optInt("identity")||!soloReady(mode,rule))&&
+               !reservedLink(purpose,intent,rule,ego,current,card,mode)&&
+               !pendingEnemyAim(purpose,intent,rule,battle,ego,current,card,mode))return false;
         }
         int control=request.optInt("control"),hold=request.optInt("holdMs");
         String actual=requested(intent,rule);
         if(actual.isEmpty())return false;
-        if(purpose.equals("battle_ego_slot"))return hold==0&&control!=0&&control==nextSlot(intent,ego,rule);
+        if(purpose.equals("battle_ego_slot")) {
+            if(hold!=0||control==0)return false;
+            Link link=nextLink(intent,ego,rule);
+            return control==link.control&&(!intent.has("linkAction")||
+                intent.optInt("linkAction")==link.action&&intent.optInt("linkSkill")==link.skill);
+        }
         JSONObject owner=single(ego.optJSONArray("slots"),"action",intent.optInt("action"));
         boolean forced=owner!=null&&owner.optInt("identity")==rule.optInt("identity")&&isForcedSlot(owner);
         if(purpose.equals("battle_ego_open")) {
             return !forced&&!ego.optBoolean("open")&&owner!=null&&owner.optInt("identity")==rule.optInt("identity")&&
                 owner.optInt("portrait")==control&&owner.optInt("selected")==0&&hold>=200&&hold==owner.optInt("holdMs")&&
                 actual.equals(resolveMode(single(owner.optJSONArray("candidates"),"id",rule.optInt("ego")),rule));
+        }
+        if(intent.has("recoveryGesture")&&(purpose.equals("battle_ego_confirm")||purpose.equals("battle_ego_select"))) {
+            JSONObject choice=single(ego.optJSONArray("choices"),"control",control);
+            String gesture=interruptedCard(intent,ego,rule,choice);
+            if(forced||gesture.isEmpty()||!gesture.equals(intent.optString("recoveryGesture")))return false;
+            if("activate".equals(gesture))return purpose.equals("battle_ego_select")&&hold==0;
+            if("confirm".equals(gesture)!=purpose.equals("battle_ego_confirm"))return false;
         }
         if(purpose.equals("battle_ego_confirm")) {
             JSONObject choice=single(ego.optJSONArray("choices"),"control",control);
@@ -296,8 +531,20 @@ public final class LimbusEgoInput {
         }
         if(purpose.equals("battle_ego_restore"))return control==intent.optInt("restore")&&hold==0&&intent.optString("phase").equals("restoring");
         if(purpose.equals("battle_ego_target")) {
-            JSONObject target=single(battle.optJSONArray("defenseTargets"),"action",intent.optInt("target"));
-            return target!=null&&target.optInt("control")==control&&hold==0&&
+            if(intent.optBoolean("aimRetried")&&!sameUnlinkedAim(frame,intent,rule,control))return false;
+            JSONArray targets=battle.optJSONArray("defenseTargets");
+            JSONObject target=single(targets,"action",intent.optInt("target"));
+            if(intent.optBoolean("aimFlesh")&&(!observeRoseParts(task)||ego.optInt("theme")!=1109||
+                rule.optInt("identity")!=10212||rule.optInt("ego")!=20211||
+                !intent.optBoolean("guideRose")||!"chaining".equals(intent.optString("phase"))||
+                !intent.optBoolean("confirmDelivered")||intent.optInt("chainSent")==0||
+                intent.optInt("linkedTap")!=intent.optInt("chainSent")||
+                !ego.optBoolean("focused")||ego.optBoolean("open")||owner==null||forced||
+                owner.optInt("identity")!=10212||!rosePair(targets)||target==null||
+                target.optInt("enemyUnit")!=ROSE_FLESH||single(targets,"control",control)!=target))return false;
+            // The native registry only includes visible, targetable ENEMY actions.
+            return target!=null&&control!=0&&target.optInt("action")!=0&&
+                target.optInt("control")==control&&single(targets,"control",control)==target&&hold==0&&
                 (intent.optString("phase").equals("selecting")||intent.optString("phase").equals("confirming")||intent.optString("phase").equals("chaining")||intent.optString("phase").equals("restoring"));
         }
         return false;

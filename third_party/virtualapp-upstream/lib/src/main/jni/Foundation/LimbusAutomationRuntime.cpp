@@ -384,14 +384,29 @@ struct Rect { float x,y,width,height; };
 // candidate stays inside that button's live RectTransform and must pass the same
 // first-hit ownership check. Never click through a covering graphic or modal.
 template<class Project,class Hit>
-bool find_button_hit(Vector2 &point,int width,int height,bool alternatives,int &samples,Project project,Hit hit) {
+bool find_button_hit(Vector2 &point,int width,int height,bool alternatives,int &samples,Project project,Hit hit,bool stacked_card=false) {
     const auto started=millis();
     const Vector2 fractions[]={{.5f,.5f},{.25f,.5f},{.75f,.5f},{.5f,.25f},{.5f,.75f},
                               {.2f,.2f},{.8f,.2f},{.2f,.8f},{.8f,.8f}};
-    for(size_t i=0;i<(alternatives?9u:1u);++i) {
+    // In a long dashboard two skill cards overlap. The exposed central strip
+    // at either end can be narrower than a quarter-height, with clipped corners.
+    // Resolve those points in the rotated card's own rect, never in screen pixels.
+    const Vector2 strips[]={{.5f,.9f},{.5f,.1f},{.37f,.9f},{.63f,.9f},{.37f,.1f},{.63f,.1f}};
+    const size_t base=sizeof(fractions)/sizeof(fractions[0]);
+    const size_t extra=stacked_card&&alternatives?sizeof(strips)/sizeof(strips[0]):0;
+    const size_t count=alternatives?base+extra:1;
+    for(size_t i=0;i<count;++i) {
         if(i&&millis()-started>20)break;
         Vector2 candidate=point;
-        if(i&&!project(fractions[i],candidate))continue;
+        if(i) {
+            // Try the strip centres early, keep every original sample and time limit.
+            Vector2 f;
+            if(!extra)f=fractions[i];
+            else if(i<=2)f=strips[i-1];
+            else if(i<base+2)f=fractions[i-2];
+            else f=strips[i-base];
+            if(!project(f,candidate))continue;
+        }
         if(!std::isfinite(candidate.x)||!std::isfinite(candidate.y)||candidate.x<0||candidate.y<0||
            candidate.x>=width||candidate.y>=height)continue;
         ++samples;
@@ -716,7 +731,7 @@ void capture() {
                         const bool hit=hit_test(button,candidate,hit_path,ego_hold||opening_dismiss||outro,(ego_hold||samples==1)?&hit_types:nullptr,opening_dismiss,starting_gift||keyword_dismiss||opening_gift||std::string(role)=="formation_team_scroll",samples==1?&hit_ancestors:nullptr,outro)||(input_owner&&hit_test(input_owner,candidate,hit_path));
                         if(samples==1)centre_hit_path=hit_path;
                         return hit;
-                    });
+                    },std::string(role)=="battle_ego_slot");
             json<<",\"hittable\":"<<(hittable?"true":"false")<<",\"hitPath\":"<<hit_path
                 <<",\"hitSamples\":"<<samples<<",\"centreHitPath\":"<<centre_hit_path;
             if(ego_hold)json<<",\"hitComponents\":"<<hit_types;
@@ -1328,7 +1343,7 @@ void background_audio(bool muted) {background_muted.store(muted&&available.load(
 void battle_feature_flags(int flags,const std::vector<int32_t> &rules) {
     {std::lock_guard<std::mutex> lock(ego_rules_lock);ego_requested_rules=rules.size()<=48?rules:std::vector<int32_t>{};}
     smart_observation.store(available.load()&&(flags&4)?(flags&28):0);
-    battle_features.store(available.load()?(flags&3):0);if(!(flags&2))ego_animation_id=0;
+    battle_features.store(available.load()?(flags&(3|32)):0);if(!(flags&2))ego_animation_id=0;
 }
 int64_t input_frame(int lease) {
     if(lease==0 && input_until.exchange(0)>0) released_at.store(millis());

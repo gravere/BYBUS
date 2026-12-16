@@ -13,8 +13,13 @@ class MirrorGuideRunTest {
     @Test fun beltBeforeSecondFloorAndCraftBeforeThird() {
         val strategy=MirrorStrategy.parse(guide.json())
         assertEquals(MirrorPicks.BUY or MirrorPicks.ENHANCE,strategy.picks.mask(1))
-        for (i in 2..4)assertEquals(MirrorPicks.ALL,strategy.picks.mask(i))
-        assertEquals(MirrorPicks.OTHER,strategy.picks.mask(5))
+        for (i in 2..5)assertEquals(MirrorPicks.ALL,strategy.picks.mask(i))
+        val finishOnly=MirrorPicks.OTHER or MirrorPicks.ENHANCE
+        val custom=strategy.picks.copy(shops=mapOf(5 to finishOnly)).restrict(strategy,4,false)
+        assertFalse(custom.buy)
+        assertTrue(custom.fusionGoals.isEmpty())
+        assertTrue(custom.shop.enhance)
+        assertEquals(0,custom.shop.refreshLimit)
         assertEquals(2,strategy.shop.enhancementTarget(9070))
         assertEquals(2,strategy.shop.enhancementTarget(9145))
         assertEquals(listOf(9070,9126,9065,9131),strategy.fusionGoals.map{it.gift})
@@ -77,7 +82,20 @@ class MirrorGuideRunTest {
         fun supply(p:JSONObject=rewardPanel(debt),floor:Int=3,mode:MirrorGuide?=MirrorGuide.Rabbit,preference:Int=3)=
             CruiseTeamChoices.hollowSupply(p,mode,floor,preference)
         assertEquals(1,supply()?.index)
-        assertNull(supply(rewardPanel(listOf(5,10,5,10,12,14,16))))
+        val onePlusAwake=rewardPanel(listOf(5,10,5,10,12,14,16))
+        assertNull(supply(onePlusAwake,2))
+        for(floor in 3..4){
+            assertNotNull(supply(onePlusAwake,floor))
+            assertNull(supply(rewardPanel(listOf(6,12,6,15,16,17,18)),floor))
+            for(i in 0..2){
+                val stock=mutableListOf(6,12,6,15,16,17,18)
+                stock[i]--
+                // If only Pride is short, both lower colors are already funded.
+                // A two-color offer cannot feed it but a three-color offer will.
+                if(i==1)assertNull(supply(rewardPanel(stock,2),floor))
+                assertNotNull(supply(rewardPanel(stock,3),floor))
+            }
+        }
         assertNull(supply(rewardPanel(listOf(2,12,8,1,2,3,19))))
         assertNotNull(supply(rewardPanel(listOf(2,12,8,1,2,3,19),3)))
         assertNull(supply(rewardPanel(debt.take(3))))

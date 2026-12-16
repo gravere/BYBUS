@@ -109,6 +109,15 @@ internal object CruiseBattle {
         val selected = battle?.optBoolean("selectedAll") == true
         val endEnabled = battle?.optBoolean("endEnabled") == true
         val phase = state.optString("battlePhase", "ready")
+        // A manually started turn during intervention may enter animation without
+        // our Start receipt. Retire the stale picker without crediting an automatic use.
+        if(state.has("egoIntent")&&phase!="await_transition"&&battle!=null&&
+            battle.optJSONObject("ego")?.optBoolean("open")!=true&&battle.optInt("egoAnimation")!=0&&
+            frame.controls.none{it.role=="battle_start"||it.role=="battle_winrate"||it.role=="battle_damage"}&&
+            frame.controls.any{it.role=="battle_ego_hold"&&it.id==battle.optInt("egoAnimation")}) {
+            state.remove("egoIntent");state.remove(CruiseBattleWait.KEY)
+            state.put("battlePhase","ready")
+        }
         CruiseEgo.acceleration(state,frame)?.let {
             if(phase=="await_transition") {
                 CruiseDefense.transitioned(state);CruiseEgo.transitioned(state);SmartBattle.clear(state)

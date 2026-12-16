@@ -66,6 +66,30 @@ internal object CruiseShopServices {
         s.remove("shopTransaction")
         s.remove("planNavigation")
     }
+    // Unity registers btn_ok before the scale-in animation finishes. Android's
+    // delivered receipt only confirms delivery to the window, not an actual sale.
+    // Re-read the seller, quote and button on a fresh, stationary frame.
+    private fun saleReady(tx:JSONObject,f:CruiseFrame,modal:JSONObject,button:CruiseControl,price:Int):Boolean {
+        val sample=tx.optJSONObject("saleWindow")
+        val owner=modal.optInt("instance")
+        if(owner==0||!button.x.isFinite()||!button.y.isFinite()||f.raw.optBoolean("truncated")) {
+            tx.remove("saleWindow")
+            return false
+        }
+        if(sample==null||sample.optInt("pid")!=f.pid||sample.optInt("owner")!=owner||
+            sample.optInt("gift")!=tx.optInt("gift")||sample.optInt("price")!=price||
+            sample.optInt("button")!=button.id||sample.optInt("width")!=f.width||sample.optInt("height")!=f.height||
+            kotlin.math.abs(sample.optDouble("x")-button.x)>1.0||kotlin.math.abs(sample.optDouble("y")-button.y)>1.0||
+            f.elapsed<sample.optLong("last")||f.elapsed-sample.optLong("last")>2000) {
+            tx.put("saleWindow",JSONObject().put("pid",f.pid).put("owner",owner).put("button",button.id)
+                .put("gift",tx.getInt("gift")).put("price",price).put("width",f.width).put("height",f.height)
+                .put("x",button.x).put("y",button.y).put("generation",f.generation).put("first",f.elapsed).put("last",f.elapsed))
+            return false
+        }
+        if(f.generation<=sample.optLong("generation")||f.elapsed<=sample.optLong("last"))return false
+        sample.put("last",f.elapsed).put("generation",f.generation)
+        return f.elapsed-sample.getLong("first")>=350
+    }
     private fun skipEnhancement(s:JSONObject,tx:JSONObject,now:Long):Step {
         val skipped=tx.optJSONArray("skippedEnhancements")?:JSONArray().also{tx.put("skippedEnhancements",it)}
         val id=tx.optInt("gift")
@@ -92,6 +116,9 @@ internal object CruiseShopServices {
         val kind=tx.optString("kind");val phase=tx.optString("phase")
         val panel=data(f,when(kind){"enhance"->UPGRADE;"sell"->SELL;else->SKILL})
         val confirmation=data(f,if(kind=="enhance")UPGRADE_CONFIRM else SELL_CONFIRM)
+        if(kind=="sell"&&phase!="sent"&&(phase!="selected"||panel==null||shop==null||
+                confirmation==null||CruisePlanRunner.button(f,confirmation,"confirm")==null))
+            tx.remove("saleWindow")
         if(phase=="closing") {
             if(kind=="skillSearch"&&panel==null&&confirmation==null) {
                 if(shop==null||shop.has("confirm")||present(f)||CruisePlanRunner.data(f,SKILL).isNotEmpty())
@@ -152,7 +179,8 @@ internal object CruiseShopServices {
             if(received&&shop.getInt("cost")==expected&&fresh) {
                 val counter=when(kind){"enhance"->"enhanced";"sell"->"sold";else->"exchanged"}
                 p.put(counter,p.optInt(counter)+1)
-                if(kind!="sell")p.put("spent",p.optInt("spent")+tx.getInt("price"))
+                if(kind=="sell")RabbitWorkbench.trace(p,shop,strategy,"sold",tx)
+                else p.put("spent",p.optInt("spent")+tx.getInt("price"))
                 if(kind in setOf("skill","skillSearch"))return finish(s,f,p,tx,panel,now)
                 tx.put("phase","select").put("at",now);tx.remove("gift");s.remove("planNavigation");return Step(null)
             }
@@ -163,6 +191,9 @@ internal object CruiseShopServices {
                 }
                 if(entry!=null)return send(s,f,entry,"select","核对已强化饰品",now)
             }
+            if(kind=="sell"&&confirmation!=null&&confirmation.optInt("gift")==tx.optInt("gift")&&
+                shop.optInt("cost")==tx.optInt("before")&&CruiseWaitClock.elapsed(s,tx.optLong("at"),now)>=8_000)
+                return Step(CruisePlanRunner.stop(s,"出售确认仍在，核对同一饰品后手动确认再继续"))
             return wait(s,tx,now,"等待商店结果，未重复提交")
         }
         if(phase=="cancel") {
@@ -183,8 +214,11 @@ internal object CruiseShopServices {
             val limit=if(kind=="enhance")p.optInt("enhanced")>=strategy.shop.maxEnhancements else p.optInt("sold")>=strategy.shop.maxSales
             // A selected sale slot can hide its select handler. A price may
             // exist only in the single-item preview. Bind both by gift ID.
-            val available=items.filter{CruisePlanRunner.button(f,it,"select")!=null ||
-                kind=="sell"&&it.optBoolean("selected")&&it.optInt("gift")==panel.optInt("gift")}
+            val available=items.filter{item->
+                (kind!="sell"||item.optInt("gift")!=p.optInt("blockedSaleGift",-1))&&
+                    (CruisePlanRunner.button(f,item,"select")!=null||
+                        kind=="sell"&&item.optBoolean("selected")&&item.optInt("gift")==panel.optInt("gift"))
+            }
             if(kind=="enhance"&&!affordable(strategy,0,shop.getInt("cost"),p.optInt("spent")))
                 return finish(s,f,p,tx,panel,now)
             if(!limit&&items.isEmpty()&&CruiseWaitClock.elapsed(s,tx.optLong("at"),now)<1600)
@@ -202,7 +236,10 @@ internal object CruiseShopServices {
                 if(strategy.guide==MirrorGuide.Rabbit)RabbitWorkbench.sale(offers,RabbitWorkbench.shortfall(s,strategy,p,shop))
                 else sale(offers,strategy)
             }
-            if(chosen==null)return finish(s,f,p,tx,panel,now)
+            if(chosen==null){
+                if(kind=="sell")RabbitWorkbench.trace(p,shop,strategy,"saleEnd")
+                return finish(s,f,p,tx,panel,now)
+            }
             // The game can select a gift when opening the panel. Its selected slot
             // may not expose a selectable control. Require unique matching slot data
             // and the panel's exact current level before proceeding to the quote.
@@ -221,13 +258,18 @@ internal object CruiseShopServices {
                 if(CruisePlanRunner.button(f,panel,"upgrade")==null)return Step(null)
                 return send(s,f,panel,"upgrade","查看饰品确认",now)
             }
+            tx.remove("salePick");tx.remove("tryAlternateSale")
             if(kind=="sell"&&chosen.optBoolean("selected")&&panel.optInt("gift")==chosen.getInt("gift"))
                 return send(s,f,panel,"sell","查看饰品确认",now)
-            return send(s,f,chosen,"select",if(kind=="enhance")"选择强化饰品" else "选择出售饰品",now)
+            val step=send(s,f,chosen,"select",if(kind=="enhance")"选择强化饰品" else "选择出售饰品",now)
+            if(kind=="sell"&&strategy.guide==MirrorGuide.Rabbit&&step.action!=null&&p.optString("key").isNotBlank())
+                tx.put("salePick",JSONObject().put("key",p.getString("key")).put("pid",f.pid)
+                    .put("generation",f.generation).put("control",step.action.control.id))
+            return step
         }
         // A restored selection may predate the current lock set.
         if(kind=="sell"&&(tx.optInt("gift") in strategy.protectedGifts||
-                panel.optInt("gift") in strategy.protectedGifts||
+                confirmation!=null&&panel.optInt("gift") in strategy.protectedGifts||
                 (confirmation?.optInt("gift")?:0) in strategy.protectedGifts))
             return Step(CruisePlanRunner.stop(s,"所选饰品已锁定，未出售"))
         val selected=items.singleOrNull{it.optInt("gift")==tx.optInt("gift")}
@@ -286,7 +328,11 @@ internal object CruiseShopServices {
                 val check=JSONObject(selected.toString()).put("price",value)
                 val valid=if(strategy.guide==MirrorGuide.Rabbit)
                     preview==value&&value==tx.optInt("saleQuote",-1)&&
-                        RabbitWorkbench.sale(listOf(check),RabbitWorkbench.shortfall(s,strategy,p,shop))!=null
+                        // The modal can disable the buttons behind it. Recheck
+                        // the inventory and quotes, not their touchability.
+                        RabbitWorkbench.sale(items.filter{row->row.optInt("gift")!=p.optInt("blockedSaleGift",-1)&&
+                            items.count{it.optInt("gift")==row.optInt("gift")}==1}
+                            .map{if(it===selected)check else it},RabbitWorkbench.shortfall(s,strategy,p,shop))===check
                     else sale(listOf(check),strategy)!=null
                 if(!strategy.shop.sellSpare||p.optInt("sold")>=strategy.shop.maxSales||
                     !valid||preview!=null&&preview>=0&&preview!=value||
@@ -301,9 +347,14 @@ internal object CruiseShopServices {
                 return send(s,f,confirmation,"close","保留预算，返回商店",now)
             }
             val button=CruisePlanRunner.button(f,confirmation,"confirm")?:return wait(s,tx,now,"等待确认按钮")
+            if(kind=="sell"&&!saleReady(tx,f,confirmation,button,price))
+                return wait(s,tx,now,"核对出售报价和确认按钮")
+            s.remove("planNavigation")
+            val action=CruisePlanRunner.send(s,f,button,if(kind=="enhance")"强化体系饰品" else "出售低阶副体系饰品",now,"plan_shop_service")
+                ?:return Step(null)
             tx.put("phase","sent").put("before",shop.getInt("cost")).put("price",price).put("target",confirmation.optInt("target"))
-                .put("generation",f.generation).put("at",now);s.remove("planNavigation")
-            return Step(CruisePlanRunner.send(s,f,button,if(kind=="enhance")"强化体系饰品" else "出售低阶副体系饰品",now,"plan_shop_service"))
+                .put("generation",f.generation).put("at",now)
+            return Step(action)
         }
         if(panel.optInt("gift")!=tx.optInt("gift"))return wait(s,tx,now,"等待饰品选中")
         if(kind=="enhance") {
@@ -512,6 +563,8 @@ internal object CruiseShopServices {
             if(refreshing&&(!entry.optBoolean("usesCost")||!entry.has("price")||!shop.has("refreshCount")||
                 !affordable(strategy,entry.getInt("price"),shop.getInt("cost"),p.optInt("spent"))))continue
             if(refreshing&&rules.freeRefreshOnly&&entry.getInt("price")!=0)continue
+            if(kind=="refresh"&&strategy.guide==MirrorGuide.Rabbit&&entry.getInt("price")>0&&
+                !CruiseShop.rabbitRestock(strategy,shop,p,entry.getInt("price")))continue
             val tx=JSONObject().put("kind",kind).put("phase","enter").put("entry",entry.getInt("instance")).put("at",now)
             if(kind=="skill")tx.put("personality",entry.getInt("personality"))
             if(refreshing)tx.put("phase","sent").put("price",entry.getInt("price")).put("before",shop.getInt("cost"))

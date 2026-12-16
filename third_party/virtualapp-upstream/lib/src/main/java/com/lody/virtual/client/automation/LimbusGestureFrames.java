@@ -80,10 +80,21 @@ public final class LimbusGestureFrames {
                 + (dragging ? DRAG_TIMEOUT_MS : TIMEOUT_MS) + RECEIPT_GRACE_MS;
     }
 
+    private long firstGamePress=-1;
     public int next(long now, long currentFrame) {
+        return next(now,currentFrame,false);
+    }
+    public int next(long now, long currentFrame, boolean backgroundHold) {
         if (finished || now < at || now - started >= (dragging ? DRAG_TIMEOUT_MS : TIMEOUT_MS) || frame < 0 || currentFrame < frame) {
             finished = true;
             return CANCEL;
+        }
+        // A private display can run at 5 fps. Android accepting DOWN does not
+        // mean Unity started its long-press timer. Budget one real frame of
+        // dispatch latency, still bounded by the original input watchdog.
+        if(backgroundHold&&holdMillis>0&&!dragging) {
+            if(firstGamePress<0&&currentFrame>frame)firstGamePress=now;
+            if(firstGamePress<0||now-firstGamePress<holdMillis)return WAIT;
         }
         // The first callback can belong to the frame already in flight at DOWN.
         // Two distinct game frames ensure a pressed frame precedes MOVE / UP.

@@ -13,7 +13,7 @@ internal object CruiseThemes {
             selection.optLong("generation")!=pending.optLong("generation")||
             result.optLong("at")<selection.optLong("at"))return false
         val retryable=result.has("attempted")&&(!result.optBoolean("attempted")||
-            result.optString("reason")=="game_frames_stalled")
+            result.optString("reason") in setOf("game_frames_stalled","touch_cancelled"))
         if(!result.optBoolean("delivered")&&!retryable)return false
         selection.put("receiptAt",result.getLong("at"))
         return true
@@ -68,6 +68,31 @@ internal object CruiseThemes {
         val previous=(0 until old.length()).map{old.optInt(it)}.sorted()
         return offered.isNotEmpty()&&offered.size==previous.size&&offered!=previous&&remaining(panel)==tx.optInt("before")
     }
+    // If Android detached the surface between DOWN and UP, the counter may never
+    // change. Never assume the refresh was free and never buy another on this visit.
+    // Two complete post-handoff reads must agree before we accept the visible hand.
+    private fun unchangedAfterCancel(s:JSONObject,tx:JSONObject,f:CruiseFrame,visit:String?,
+                                     panel:JSONObject?,themes:List<JSONObject>,hard:Boolean,now:Long):Boolean {
+        val at=tx.optLong("interruptedAt")
+        if(at<=0)return false
+        val captured=f.raw.optLong("capturedElapsed",f.elapsed)
+        fun reset():Boolean { tx.remove("unchangedAt");return false }
+        if(visit==null||visit!=tx.optString("visit")||s.optString("themeRefreshVisit")!=visit||
+            panel==null||s.has("pending")||s.has(CruisePackObservation.KEY)||
+            f.generation<=tx.optLong("generation")||captured<=at||captured>now||
+            f.raw.optBoolean("displayTransition")||f.raw.optBoolean("touchActive")||f.raw.optBoolean("truncated")||
+            !(f.raw.optBoolean("focused")||f.raw.optBoolean("privateDisplay"))||
+            remaining(panel)!=tx.optInt("before")||modelCounter(panel)!=tx.optBoolean("modelCounter")||
+            (tx.has("balances")&&!sameBalances(tx.optJSONObject("balances"),balances(f))))return reset()
+        val old=tx.optJSONArray("offered")?:return reset()
+        val cards=themes.filter{it.optBoolean(if(hard)"hard" else "normal")}
+        if(cards.isEmpty()||cards.size!=old.length()||cards.any{
+                it.optBoolean("pinOn")||CruisePlanRunner.button(f,it,"select")?.role!="mirror_theme"
+            }||ids(themes,hard)!=(0 until old.length()).map{old.optInt(it)})return reset()
+        val first=tx.optLong("unchangedAt")
+        if(first<=at){tx.put("unchangedAt",captured);return false}
+        return captured>first&&CruiseWaitClock.elapsed(s,first,captured)>=1200
+    }
     // A receipt and its generation are local to the old game process. Don't wait for
     // it in the lobby or issue the refresh a second time after a game/app restart.
     // Carry over confirmed usage and explicitly close this floor if the debit is unknown.
@@ -100,7 +125,8 @@ internal object CruiseThemes {
         val selectingFloor=floor?.let{maxOf(it,(saved?.optInt("clearedFloor",-1)?:-1)+1)+1}
         if(s.has(CruisePackObservation.KEY)) {
             val key=selectingFloor?.let{"${f.pid}:${s.optInt("completedInStep")}:$it"}
-            return CruisePackObservation.next(s,f,panel,themes,key,strategy.picks.packBudget,now)
+            val limit=strategy.picks.packLimit(s.optInt("packSpent"))
+            return CruisePackObservation.next(s,f,panel,themes,key,limit,now)
         }
         if(hardFromFloor>0 && (selectingFloor==null || selectingFloor !in 1..5))
             return CruisePlanRunner.waitOrPause(s,now,"正在核对转困难楼层")
@@ -119,6 +145,9 @@ internal object CruiseThemes {
                 else left==tx.optInt("before")-1
             if(visit!=null&&receipt&&f.generation>tx.optLong("generation")) {
                 s.put("themeRefreshUsed",s.optInt("themeRefreshUsed")+1);s.remove("themeRefreshTx");s.remove("planNavigation")
+            } else if(unchangedAfterCancel(s,tx,f,visit,panel,themes,hard,now)) {
+                s.remove("themeRefreshTx");s.remove("planNavigation")
+                s.put("themeRefreshClosed",true).put("label","刷新中断，沿用当前卡包")
             } else return if(CruiseWaitClock.expired(s,tx.optLong("at"),now))CruisePlanRunner.stop(s,"主题包刷新结果未确认，已暂停")
                 else {s.put("label","等待卡包刷新");null}
         }
@@ -143,7 +172,10 @@ internal object CruiseThemes {
             return CruisePlanRunner.send(s,f,button,"切换主题包难度",now)
         }
         val cards=wanted.mapNotNull {m->CruisePlanRunner.button(f,m,"select")?.let{m to it}}
-        if(cards.isEmpty())return CruisePlanRunner.waitOrPause(s,now,"等待主题包就绪")
+        // A candidate can be visible before its button is ready. Never reroll or pay
+        // while any card on the chosen difficulty is still loading.
+        if(cards.isEmpty()||cards.size!=wanted.size||f.raw.optBoolean("truncated")||
+            wanted.any{it.optInt("theme")<=0})return CruisePlanRunner.waitOrPause(s,now,"等待主题包就绪")
         var best=cards.minWith(compareBy<Pair<JSONObject,CruiseControl>>{(m,_)->CruiseFloorThemes.rank(m.optInt("theme"),preferred)}
             .thenByDescending{(m,c)->strategy.themeScore(m.optInt("theme"),c.labels,hard)}
             .thenBy{(m,_)->if(strategy.guide==MirrorGuide.Rabbit)RabbitThemes.risk(m.optInt("theme")) else 0})
@@ -157,39 +189,53 @@ internal object CruiseThemes {
             !s.optBoolean("themeRefreshClosed")&&s.optInt("themeRefreshUsed")<strategy.themeRefreshLimit) {
             if(visit==null||left==null)return CruisePlanRunner.waitOrPause(s,now,"正在核对卡包刷新次数")
             if(left>0) {
-                val model=modelCounter(panel);val before=if(model)balances(f)else null
+                val model=modelCounter(panel);val before=balances(f)
                 if(model&&before==null)return CruisePlanRunner.waitOrPause(s,now,"正在核对卡包刷新状态")
                 val refresh=CruisePlanRunner.button(f,panel,"refresh")
                     ?:return CruisePlanRunner.waitOrPause(s,now,"等待卡包刷新按钮")
                 val action=CruisePlanRunner.send(s,f,refresh,"刷新主题卡包",now)
                 if(action!=null)s.put("themeRefreshTx",JSONObject().put("before",left).put("at",now)
                     .put("visit",visit).put("generation",f.generation).put("modelCounter",model)
-                    .put("balances",before).put("offered",org.json.JSONArray(ids(themes,hard))))
+                    .put("balances",before).put("offered",org.json.JSONArray(ids(themes,hard)))
+                    .also{MirrorDispatch.mark(it,f,action,"begin")})
                 return action
             }
         }
-        val common=strategy.picks.common
-        val requested=(preferred+common).distinct()
-        // A free floor choice owns first refusal. Only use the cross-floor queue
-        // after the last permitted refresh, even when it appeared on page one.
+        val picks=strategy.picks
+        val requested=(preferred+picks.common).distinct()
         if((missingPreferred||preferred.isEmpty())&&requested.isNotEmpty()) {
-            val fallback=common.firstNotNullOfOrNull{id->cards.firstOrNull{it.first.optInt("theme")==id}}
+            val fallback=picks.common.firstNotNullOfOrNull{id->cards.firstOrNull{it.first.optInt("theme")==id}}
             if(fallback!=null)best=fallback
-            else if(strategy.picks.packBudget>0&&visit!=null) {
-                if(s.optString("packFallback")!=visit){
-                    val action=CruisePackObservation.begin(s,f,visit,panel,requested,strategy.picks.packBudget,now)
+            else if(picks.packBudget>0&&visit!=null) {
+                val spent=s.optInt("packSpent")
+                val limit=picks.packLimit(spent)
+                // Old saved plans only authorize Line 2 on the last hard floor.
+                val order=if(!picks.line2Only)requested else if(strategy.guide==MirrorGuide.Rabbit&&
+                    selectingFloor==5&&hard&&preferred.firstOrNull()==1109&&spent==0&&left==0)
+                    listOf(1109) else emptyList()
+                val refreshDone=left==0||s.optInt("themeRefreshUsed")>=strategy.themeRefreshLimit
+                if(order.isNotEmpty()&&refreshDone&&!s.optBoolean("themeRefreshClosed")&&
+                    s.optString("packFallback")!=visit&&s.optInt("packPaidThrough")<(selectingFloor?:0)&&
+                    limit>spent&&themes.none{it.optInt("theme") in order}) {
+                    val action=CruisePackObservation.begin(s,f,visit,panel,order,limit,now)
                     if(action!=null||s.optString("packFallback")!=visit)return action
                 }
-                // Draw only once per visit. A repeated frame must not change the drag target.
-                val keep=s.optJSONObject("packDraw")?.takeIf{it.optString("visit")==visit}?.optInt("theme")
-                best=cards.firstOrNull{it.first.optInt("theme")==keep}?:cards.random()
-                s.put("packDraw",JSONObject().put("visit",visit).put("theme",best.first.optInt("theme")))
+                if(!picks.line2Only) {
+                    // Draw once, not once per frame. Avoid known failed encounters
+                    // when there is an alternative, without changing user priorities.
+                    val keep=s.optJSONObject("packDraw")?.takeIf{it.optString("visit")==visit}?.optInt("theme")
+                    val eligible=if(strategy.guide==MirrorGuide.Rabbit)cards.filterNot{
+                        RabbitThemes.avoid(it.first.optInt("theme"))
+                    }.ifEmpty{cards} else cards
+                    best=eligible.firstOrNull{it.first.optInt("theme")==keep}?:eligible.random()
+                    s.put("packDraw",JSONObject().put("visit",visit).put("theme",best.first.optInt("theme")))
+                }
             }
         }
         s.optJSONObject("themeDecision")?.put("selected",best.first.optInt("theme"))
         val selection=s.optJSONObject("themeSelection")
         val sameSelection=selection!=null&&selection.optString("visit")==gestureVisit&&selection.optInt("theme")==best.first.optInt("theme")
-        if(sameSelection&&selection!=null) {
+        if(sameSelection) {
             if(best.first.optBoolean("pinOn"))return CruisePlanRunner.waitOrPause(s,now,"正在进入主题卡包")
             val input=s.optJSONObject("lastInput")
             val at=selection.optLong("receiptAt",0).takeIf{it>0}

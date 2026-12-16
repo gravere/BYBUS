@@ -9,7 +9,7 @@ internal object MirrorThemeImport {
             val theme=MirrorStrategy.parse(checked)
             return strategy.copy(themeWeights=theme.themeWeights,themeRules=theme.themeRules,themeThreshold=theme.themeThreshold,
                 themeRefreshLimit=theme.themeRefreshLimit,floorThemes=theme.floorThemes,
-                picks=strategy.picks.copy(common=MirrorPicks.parse(checked).common,packBudget=0))
+                picks=strategy.picks.copy(common=MirrorPicks.parse(checked).common,packBudget=0,line2Only=false,packPerFloor=0))
         }
         val rules=CruiseThemeRules.read(value)
         if(rules.isNotEmpty())return strategy.copy(themeWeights=emptyMap(),themeRules=rules,

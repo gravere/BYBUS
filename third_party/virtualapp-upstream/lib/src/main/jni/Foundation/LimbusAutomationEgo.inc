@@ -78,6 +78,8 @@ void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,boo
     bool friendly=true;
     bool sanity_known=skill&&get_int(unit,"get_Mp",mp)&&get_int(skill,"GetMpUsage",cost)&&cost>=0;
     bool friendly_known=skill&&get_bool(skill,"CanTeamKill",friendly);
+    const bool base_team_kill=friendly;
+    bool stable_team_kill=true,missing_action=false;
     // This game API takes a nullable override in some builds. Resolve only an exact supported
     // signature; an unknown cost blocks the sanity policy only when that policy is enabled.
     bool usage_known=!overclock;
@@ -110,8 +112,15 @@ void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,boo
         predicted_unstable=stable_known&&enum_is(changed,"SKILL_TYPE","EGO_EROSION_UNSTABLE");
         unstable=forecast_ok&&predicted_unstable;
         bool team_kill=true;void *current=get_ref(action,"get_CurrentBattleAction","BattleActionModel");void *kill_args[]={current};
+        // The target picker detaches the old action. Distinguish this state from
+        // a failed safety query; the latter must never authorize a pending aim.
+        missing_action=friendly_known&&!current;
         friendly_known=friendly_known&&current&&api.value(api.method(api.object_class(skill),"CanTeamKillOnStableOverclock","BattleActionModel","System.Boolean",false,true),skill,team_kill,kill_args);
-        friendly=unstable||friendly||team_kill;
+        stable_team_kill=team_kill;
+        // CanTeamKill describes the base corrosion, including [Indiscriminate].
+        // Only the live stable forecast can substitute the per-action check. An
+        // unknown forecast, missing action or unstable loan cannot clear risk.
+        friendly=!(availability_known&&stable&&friendly_known)||stable_team_kill;
     }
     out<<",\""<<(overclock?"overclock":"awakening")<<"\":{\"known\":"<<(availability_known&&sanity_known&&friendly_known?"true":"false")
         <<",\"availabilityKnown\":"<<(availability_known?"true":"false")
@@ -124,12 +133,15 @@ void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,boo
     // CanEquipEgo(true,true) alone may reject a selectable unstable card.
     // Keep the direct probe intact and report the independent prediction.
     if(overclock)out<<",\"forecastOk\":"<<(forecast_ok?"true":"false")
+        <<",\"missingAction\":"<<(missing_action?"true":"false")
         <<",\"predictedUnstable\":"<<(predicted_unstable&&skill?"true":"false");
     if(sanity_known)out<<",\"sanityAfter\":"<<(mp-(overclock?std::max(cost,expected):cost));
     if(friendly_known)out<<",\"friendlyFire\":"<<(friendly?"true":"false");
     // Unstable overclock can borrow affinities. The host also checks the ordinary cost for solo borrowing. Solo proof is needed even without Helm enabled.
-    // Report the same live solo evidence for indiscriminate stable overclocks.
-    if(overclock&&skill&&(unstable||friendly||!friendly_known||smart_observation.load())&&tactics_alone(unit))out<<",\"confirmedSolo\":true";
+    if(overclock&&friendly_known)out<<",\"baseTeamKill\":"<<(base_team_kill?"true":"false")
+        <<",\"stableTeamKill\":"<<(stable_team_kill?"true":"false");
+    // Preserve solo-only policy even if the stable form loses indiscriminate targeting.
+    if(overclock&&skill&&(unstable||friendly||base_team_kill||!friendly_known||smart_observation.load())&&tactics_alone(unit))out<<",\"confirmedSolo\":true";
     if(smart_observation.load()&&skill) {
         int32_t id=0;get_int(ego,"get_ID",id);
         if(id==20211||id==20510||id==20107||(overclock&&id/100==204)) {
@@ -230,10 +242,36 @@ template<typename Emit> std::string capture_ego(void *controller,Emit emit,void 
         void *action=get_ref(slot,"get_SinAction","SinActionModel");int32_t action_id=0;
         if(!get_int(action,"get_InstanceID",action_id))continue;
         if(chains++)out<<',';
-        out<<"{\"action\":"<<action_id<<",\"selectedControl\":"<<id_of(get_ref(slot,"GetSelectedSlot","BattleUI.Operation.NewOperationParentSlot"))<<",\"choices\":[";
+        void *selected=get_ref(slot,"GetSelectedSlot","BattleUI.Operation.NewOperationParentSlot");
+        void *unit=get_ref(action,"get_UnitModel","BattleUnitModel");
+        int32_t uid=0,picked_skill=0;
+        get_int(unit,"get_InstanceID",uid);
+        out<<"{\"action\":"<<action_id<<",\"unit\":"<<uid<<",\"selectedControl\":"<<id_of(selected);
+        // A linked view can leave the two-card drawer. Keep its skill even
+        // when neither visible choice currently represents that view.
+        if(selected&&get_int(get_ref(selected,"get_UnitSin","UnitSinModel"),"get_SkillID",picked_skill)&&picked_skill>0)
+            out<<",\"selectedSkill\":"<<picked_skill;
+        // Visible rows include staggered allies. A moving card alone must not
+        // qualify as an empty link: verify the actor as well as its pointer state.
+        bool usable=false;
+        const bool pointer_known=!selected&&action_id&&get_bool(slot,"IsPossiblePointerCommon",usable);
+        if(pointer_known)out<<",\"pointerReady\":"<<(usable?"true":"false");
+        bool guard=false;
+        if(get_bool(action,"IsAlreadyEquipedDefense",guard))out<<",\"guardEquipped\":"<<(guard?"true":"false");
+        if(pointer_known&&!usable) {
+            int32_t hp=0;bool flag=false;
+            if(unit&&uid&&
+               ((get_bool(unit,"IsBreak",flag)&&flag)||(get_bool(unit,"IsUncontrollable",flag)&&flag)||
+                (get_bool(unit,"IsErodedThisTurn",flag)&&flag)||(get_int(unit,"get_Hp",hp)&&hp==0)))
+                out<<",\"inactiveUnit\":"<<uid;
+        }
+        out<<",\"choices\":[";
         int entries=0;
-        for(const char *getter:{"get_FirstSinSlot","get_SecondSinSlot"}) {
-            void *item=get_ref(slot,getter,"BattleUI.Operation.NewOperationSinSlot");
+        void *first=get_ref(slot,"get_FirstSinSlot","BattleUI.Operation.NewOperationSinSlot");
+        void *second=get_ref(slot,"get_SecondSinSlot","BattleUI.Operation.NewOperationSinSlot");
+        void *defense=get_ref(slot,"GetDefSlot","BattleUI.Operation.NewOperationSinSlot");
+        for(void *item:{first,second!=first?second:nullptr,defense!=first&&defense!=second?defense:nullptr}) {
+            if(!item)continue;
             void *sin=get_ref(item,"get_UnitSin","UnitSinModel");int32_t skill_id=0;
             if(!item||!visible(item)||!get_int(sin,"get_SkillID",skill_id)||skill_id<=0)continue;
             if(entries++)out<<',';
@@ -241,7 +279,9 @@ template<typename Emit> std::string capture_ego(void *controller,Emit emit,void 
             // An obscured follow-up may only be replaced by a verified ordinary
             // attack in that very same action. Fail closed on missing metadata.
             void *model=get_ref(sin,"GetSkill","SkillModel");bool flag=true;int32_t actual=0,special=-1;
-            if(model&&get_int(model,"GetID",actual)&&actual==skill_id&&
+            if(item==defense&&model&&get_bool(model,"IsDefense",flag)&&flag)
+                out<<",\"defense\":true";
+            else if(item!=defense&&model&&get_int(model,"GetID",actual)&&actual==skill_id&&
                get_bool(model,"IsDefense",flag)&&!flag&&get_bool(model,"IsEgoSkill",flag)&&!flag&&
                get_bool(model,"CanTeamKill",flag)&&!flag&&get_bool(model,"IsSupportSkill",flag)&&!flag&&
                int_field(get_ref(model,"get_skillData","SkillDataModel"),"specialDuelIndex",special)&&special<=0)
@@ -249,8 +289,7 @@ template<typename Emit> std::string capture_ego(void *controller,Emit emit,void 
             out<<'}';
             // The defense observer already emits GetDefSlot. A second id/path
             // would make one and the same guard impossible to validate at dispatch.
-            if(item!=get_ref(slot,"GetDefSlot","BattleUI.Operation.NewOperationSinSlot"))
-                emit(item,true,"battle_ego_slot");
+            if(item!=defense)emit(item,true,"battle_ego_slot");
         }
         out<<"]}";
     }

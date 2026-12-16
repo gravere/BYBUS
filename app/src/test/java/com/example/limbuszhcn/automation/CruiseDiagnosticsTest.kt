@@ -6,6 +6,30 @@ import org.junit.Test
 import java.nio.file.Files
 
 class CruiseDiagnosticsTest {
+    @Test fun interruptedHandoffSurvivesNoisyFramesAndOnlyExportsTypedEvidence() {
+        val root=Files.createTempDirectory("cruise-display").toFile()
+        try {
+            val task=JSONObject().put("status","running")
+            val frame=JSONObject().put("pid",9).put("displayEpoch",10).put("focused",true)
+            CruiseDiagnostics.noteTransition(task,frame,1000)
+            task.put("themeRefreshTx",JSONObject().put("interruptedAt",1100)).put("lastInput",
+                JSONObject().put("purpose","plan_navigate").put("reason","touch_cancelled")
+                    .put("at",1100).put("path","private-ui").put("attempted",true).put("delivered",false))
+            frame.put("privateDisplay",true).put("focused",false).put("displayEpoch",11)
+            repeat(600){CruiseDiagnostics.noteTransition(task,frame.put("generation",it+10),1200L+it)}
+            val rows=task.getJSONArray("displayHistory")
+            assertEquals(2,rows.length())
+            assertTrue(rows.getJSONObject(1).getBoolean("interruptedRefresh"))
+            assertFalse(rows.toString().contains("private-ui"))
+            rows.getJSONObject(1).put("label","not-an-export-field")
+            root.resolve("cruise.json").writeText(task.toString())
+            val saved=JSONObject(CruiseDiagnostics.collect(root,2000)).getJSONArray("displayHistory")
+            assertEquals("touch_cancelled",saved.getJSONObject(1).getJSONObject("receipt").getString("reason"))
+            assertFalse(saved.toString().contains("not-an-export-field"))
+            repeat(30){CruiseDiagnostics.noteTransition(task,frame.put("displayEpoch",12+it),2100L+it)}
+            assertEquals(12,rows.length());assertEquals(41,rows.getJSONObject(11).getInt("displayEpoch"))
+        }finally{root.deleteRecursively()}
+    }
     @Test fun distinguishesTruncatedStaleAndDisabledCaptureWithoutLeakingGameData() {
         val task=JSONObject("""{"status":"waiting","profileName":"PRIVATE-NAME","teamSnapshot":{"team_code":"PRIVATE-CODE"},"label":"PRIVATE-TEXT","lastInput":{"purpose":"plan_battle","reason":"occluded","delivered":false,"text":"PRIVATE-INPUT"}}""")
         val frame=JSONObject("""{"status":"observing","pid":123,"generation":4,"receivedElapsed":1000,"truncated":true,"truncatedReason":"time_budget","walkMs":23,"walkBudgetMs":20,"controls":[{"enabled":true,"located":true,"centered":true,"labels":["PRIVATE-LABEL"],"path":["PRIVATE-PATH"]}],"inventory":{"session":"PRIVATE-ACCOUNT"},"formations":[{"code":"PRIVATE-CODE"}]}""")

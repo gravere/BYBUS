@@ -29,7 +29,7 @@ internal object CruiseShop {
 
     // Buy toward complete 3+3+2 batches. The live preview still decides
     // whether the ingredients are usable. A missing snapshot cannot prove a surplus.
-    private fun rabbitBudget(stock:JSONArray?,strategy:MirrorStrategy):Pair<Int,List<Int>> {
+    internal fun rabbitBudget(stock:JSONArray?,strategy:MirrorStrategy):Pair<Int,List<Int>> {
         val gifts=stock?.takeIf { it.length()<=300 }?.let { rows->
             (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
         }.orEmpty()
@@ -45,17 +45,40 @@ internal object CruiseShop {
         val free=gifts.filter{it.optInt("gift")>0&&it.optInt("gift") !in strategy.protectedGifts&&
             it.optInt("gift") !in strategy.preferredGifts&&it.optInt("upgrade",-1)==0&&
             it.opt("noCombine")==false&&it.opt("constraint")==false&&it.opt("hardship")==false}
-        val high=free.count{it.optInt("tier")==3}
-        val low=free.count{it.optInt("tier")==2}
         val needed=if(strategy.fusionGoals.isEmpty())2 else
             strategy.fusionGoals.count{goal->gifts.none{it.optInt("gift")==goal.gift}}.coerceAtMost(2)
-        val wanted=buildList {
-            if(high>=2&&low==0&&needed>0)add(2)
-            if(high<needed*2)add(3)
-            if(high>=4&&low==1&&needed>=2)add(2)
-        }
+        val wanted=RabbitMaterials.restock(free.map{it.optInt("tier")},needed)
         return maxOf(keep,RabbitWorkbench.reserve(strategy,stock)?:0) to wanted
     }
+
+    // A paid normal reroll is useful only while we can still buy a missing tier.
+    // Do not spend the enhancement reserve or reroll a finished workbench.
+    internal fun rabbitRestock(strategy:MirrorStrategy,shop:JSONObject,progress:JSONObject,price:Int):Boolean {
+        val stock=shop.optJSONArray("inventory")?:return false
+        if(stock.length() !in 1..300||!strategy.buy||progress.optInt("bought")>=strategy.maxPurchases||
+            progress.optBoolean("fusionDone")&&progress.optInt("fused")==0||
+            progress.optInt("fused")>=strategy.maxFusions||price<=0)return false
+        for(i in 0 until stock.length()){
+            val row=stock.optJSONObject(i)?:return false
+            if(row.optInt("slot",-1)!=i||row.optInt("gift")<=0||row.optInt("tier",-1) !in 0..5||
+                row.optInt("upgrade",-1) !in 0..10||row.opt("constraint") !is Boolean||
+                row.opt("noCombine") !is Boolean||row.opt("hardship") !is Boolean)return false
+        }
+        val (keep,tiers)=rabbitBudget(stock,strategy)
+        if(tiers.isEmpty())return false
+        // Material prices vary. This is only a planning threshold. Actual purchases
+        // require a fresh item quote and the usual spending/receipt checks.
+        val material=if(2 in tiers)140 else 200
+        val next=price.toLong()+material
+        return next+maxOf(keep,strategy.reserve)<=shop.optInt("cost",-1)&&
+            next+progress.optInt("spent")<=strategy.spendLimit
+    }
+
+    // Do not miss the core itself because we earmarked money to upgrade it.
+    // A user-configured reserve is always binding, even in the preset.
+    internal fun purchaseReserve(strategy:MirrorStrategy,item:JSONObject,keep:Int):Int =
+        if(strategy.guide==MirrorGuide.Rabbit&&strategy.fusionGoals.any{it.gift==item.optInt("gift")})
+            strategy.reserve else keep
 
     internal fun purchase(items:List<JSONObject>,strategy:MirrorStrategy,balance:Int,spent:Int,inventory:JSONArray?=null):JSONObject? {
         val rabbit=if(strategy.guide==MirrorGuide.Rabbit)rabbitBudget(inventory,strategy)else null
@@ -64,11 +87,14 @@ internal object CruiseShop {
         return items
         .filter {it.optString("kind")=="gift"&&it.has("sold")&&!it.getBoolean("sold")&&it.optBoolean("clickable")&&
             it.has("price")&&it.optInt("price")>=0&&it.optInt("gift")>0&&
-            it.optInt("price").toLong()+keep<=balance.toLong()&&
+            it.optInt("price").toLong()+purchaseReserve(strategy,it,keep)<=balance.toLong()&&
             spent.toLong()+it.optInt("price")<=strategy.spendLimit&&
             (it.optInt("gift") in strategy.purchasePriority||it.optInt("gift") in strategy.preferredGifts||
-                (tiers?.contains(it.optInt("tier"))?:strategy.guide?.wantsTier(it.optInt("tier"))?:strategy.accepts(it.optString("keyword"))))}
-        .sortedWith(compareBy<JSONObject>{strategy.purchasePriority.indexOf(it.optInt("gift")).takeIf{rank->rank>=0}?:Int.MAX_VALUE}
+                ((rabbit==null||it.opt("noCombine")==false&&it.opt("hardship")==false&&it.opt("constraint")==false&&
+                    (!it.has("upgrade")||it.optInt("upgrade",-1)==0)&&it.optInt("gift") !in strategy.protectedGifts)&&
+                    (tiers?.contains(it.optInt("tier"))?:strategy.guide?.wantsTier(it.optInt("tier"))?:strategy.accepts(it.optString("keyword")))))}
+        .sortedWith(compareByDescending<JSONObject>{item->rabbit!=null&&strategy.fusionGoals.any{it.gift==item.optInt("gift")}}
+            .thenBy{strategy.purchasePriority.indexOf(it.optInt("gift")).takeIf{rank->rank>=0}?:Int.MAX_VALUE}
             .thenByDescending{it.optInt("gift") in strategy.preferredGifts}
             .thenBy{rabbit?.second?.indexOf(it.optInt("tier"))?:0}.thenByDescending{it.optInt("tier")}.thenBy{it.optInt("price")}).firstOrNull()
     }
@@ -115,6 +141,9 @@ internal object CruiseShop {
         val sameVisit=sameKey||(previous!=null&&sameSavedVisit(s,f,previous))
         val abandonedSale=pending!=null&&shop!=null&&canAbandonSale(f,shop,pending,sameVisit,now)
         val rejectedSale=pending?.let{it.optBoolean("saleSelectionRejected")||it.has("gift")}==true
+        val alternateSale=abandonedSale&&sameKey&&strategy.guide==MirrorGuide.Rabbit&&pending!=null&&
+            pending.optInt("tryAlternateSale")>0&&pending.optInt("tryAlternateSale")==previous?.optInt("blockedSaleGift")&&
+            shop!=null&&pending.optInt("before",-1)==shop.optInt("cost")&&!shop.has("confirm")&&!saleMayHaveBeenSubmitted(pending)
         if(abandonedSale) {
             s.remove("shopTransaction");s.remove("planNavigation");pending=null
         }
@@ -144,7 +173,7 @@ internal object CruiseShop {
             if(s.has("shopTransaction"))return CruisePlanRunner.stop(s,"商店已变化，上一笔结果需要确认")
             s.put("shopProgress",it)
         }
-        if(abandonedSale) {
+        if(abandonedSale&&!alternateSale) {
             progress.put("sellDone",true)
             // After an interrupted sale, or an older task with the wrong visit key,
             // recover the exit only. Do not risk any other payment on this visit.
@@ -165,6 +194,8 @@ internal object CruiseShop {
             }
             return closeFusion(s,f,fusion,progress,now)
         }
+        if(fusion!=null&&tx==null&&strategy.guide==MirrorGuide.Rabbit&&
+            progress.optInt("fused")>=strategy.maxFusions)return closeFusion(s,f,fusion,progress,now)
         val excluded=progress.optJSONArray("unavailableGoals")?.let{a->(0 until a.length()).map{a.optInt(it)}.toSet()}.orEmpty()
         val target=if(fusion!=null&&tx==null)CruiseTargetFusion.nextGoal(s,owned(f),strategy,excluded)else null
         val keyword=tx?.optString("targetKeyword")?.takeIf{it.isNotEmpty()}?:target?.let{CruiseTargetFusion.keyword(it)}?:CruiseFusionKeyword.expected(strategy)
@@ -180,6 +211,7 @@ internal object CruiseShop {
                     s.put("label","正在核对合成材料");return null
                 }
                 val pool=fusion.optJSONArray("poolIds")
+                if(strategy.guide==MirrorGuide.Rabbit)RabbitWorkbench.trace(progress,shop,strategy,"noBatch",panel=fusion)
                 progress.put("fusionTarget",target.gift)
                     .put("fusionPool",pool?.length()?:0)
                     .put("fusionInPool",(0 until (pool?.length()?:0)).any{pool?.optInt(it)==target.gift})
@@ -218,6 +250,9 @@ internal object CruiseShop {
                     (product?.optBoolean("sold")==true||
                         products.isEmpty()&&CruisePurchaseReceipt.added(tx,shop,f.generation))) {
                     progress.put("spent",progress.optInt("spent")+tx.getInt("price")).put("bought",progress.optInt("bought")+1)
+                    if(strategy.guide==MirrorGuide.Rabbit){
+                        for(k in listOf("unavailableGoals","fusionDone","fusionCheck","sellDone","rabbitFund"))progress.remove(k)
+                    }
                     s.remove("shopTransaction");s.remove("planNavigation");s.put("label","饰品购买完成");return null
                 }
                 return wait(s,tx,now,"等待购买到账，未重复付款")
@@ -240,7 +275,8 @@ internal object CruiseShop {
             if(!CruiseFusionReceipt.capture(created,shop,chosen))
                 return CruisePlanRunner.waitOrPause(s,now,"正在核对合成库存")
             if(goal!=null) {
-                created.put("fusionGoal",goal.goal.gift).put("targetTier",goal.goal.tier).put("targetKeyword",CruiseTargetFusion.keyword(goal.goal))
+                if(goal.resultTier!=goal.goal.tier)created.put("preparingMaterial",true)
+                created.put("fusionGoal",goal.goal.gift).put("targetTier",goal.resultTier).put("targetKeyword",CruiseTargetFusion.keyword(goal.goal))
                 if(goal.fixed)created.put("expectedResult",goal.goal.gift)
             } else if(strategy.fusion in setOf(FusionPolicy.System,FusionPolicy.Fixed)) {
                 val recipes=fusion.optJSONArray("recipes")?:JSONArray()
@@ -261,8 +297,10 @@ internal object CruiseShop {
                 !it.optBoolean("sold")&&!it.has("price")})
             return CruisePlanRunner.waitOrPause(s,now,"正在核对商店报价")
         CruiseTreatment.begin(s,f,strategy,progress,items,now)?.let{return it.action}
+        if(strategy.guide==MirrorGuide.Rabbit)RabbitWorkbench.funding(strategy,progress,shop,items)
         CruiseShopServices.begin(s,f,strategy,progress,shop,items,now,CruiseShopServices.Stage.Sell)?.let{return it.action}
-        if(strategy.buy&&progress.optInt("bought")<strategy.maxPurchases) {
+        val complete=strategy.guide==MirrorGuide.Rabbit&&RabbitWorkbench.reserve(strategy,shop.optJSONArray("inventory"))!=null
+        if(!complete&&strategy.buy&&progress.optInt("bought")<strategy.maxPurchases) {
             val candidate=purchase(items,strategy,shop.getInt("cost"),progress.optInt("spent"),shop.optJSONArray("inventory"))
             if(candidate!=null) {
                 CruiseShopScroll.reveal(s,f,progress,shop,candidate,now)?.let{return it.action}
@@ -276,14 +314,17 @@ internal object CruiseShop {
         }
         // Pending purchases/refreshes above must have their actual receipts before we
         // can reach here. Re-enter buying after each refresh; visit the workbench once.
-        CruiseShopServices.begin(s,f,strategy,progress,shop,items,now,CruiseShopServices.Stage.Restock)?.let{return it.action}
+        if(!complete)CruiseShopServices.begin(s,f,strategy,progress,shop,items,now,CruiseShopServices.Stage.Restock)?.let{return it.action}
         if((strategy.fusion!=FusionPolicy.Off||strategy.fusionGoals.isNotEmpty())&&!progress.optBoolean("fusionDone")) {
             val entry=items.singleOrNull{it.optString("kind")=="fusion"&&it.optBoolean("clickable")}
             if(RabbitWorkbench.reserve(strategy,shop.optJSONArray("inventory"))!=null||
                 definitelyTooFewMaterials(shop,strategy)) {
                 progress.put("fusionDone",true)
             } else {
-                if(entry!=null)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,entry,"select"),"整理合成材料",now)
+                if(entry!=null){
+                    if(strategy.guide==MirrorGuide.Rabbit)RabbitWorkbench.trace(progress,shop,strategy,"before")
+                    return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,entry,"select"),"整理合成材料",now)
+                }
                 // An unsupported entry is not treated as a successful synthesis.
                 s.put("label","此商店没有可用的合成入口")
             }
@@ -360,6 +401,12 @@ internal object CruiseShop {
         if(tx.optString("phase")=="sent") {
             if(CruiseFusionReceipt.received(tx,shop,owned,panel,confirmation,f.generation)) {
                 CruiseTargetFusion.credited(s,tx,shop)
+                if(strategy.guide==MirrorGuide.Rabbit){
+                    // New inventory invalidates all previous material insufficiencies.
+                    for(k in listOf("unavailableGoals","fusionDone","fusionCheck","sellDone","enhanceDone"))p.remove(k)
+                    if(tx.optBoolean("preparingMaterial"))p.put("prepared",p.optInt("prepared")+1)
+                    RabbitWorkbench.trace(p,shop,strategy,"fused",tx)
+                }
                 p.put("fused",p.optInt("fused")+1);s.remove("shopTransaction");s.remove("planNavigation");s.put("label","合成结果已收到");return null
             }
             if(tx.optBoolean("inspectAfterRestart")&&panel==null&&confirmation==null&&CruiseFusionReceipt.inspectable(tx,shop)) {
@@ -487,6 +534,15 @@ internal object CruiseShop {
             if(leaveQuestion(shop))
                 return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,shop,"confirm"),"离开商店",now,"plan_leave_shop")
             return CruisePlanRunner.stop(s,"商店出现了其他确认，请处理后继续")
+        }
+        if(leaveMain(shop)&&MirrorGuide.active(s)==MirrorGuide.Rabbit)runCatching {
+            val stock=shop.optJSONArray("inventory")
+            if(stock!=null&&stock.length()<=300){
+                val core=(0 until stock.length()).mapNotNull{stock.optJSONObject(it)}
+                    .filter{it.optInt("gift") in setOf(9070,9065,9126,9131,9145,9021,9037,9833)}
+                    .joinToString(","){"${it.optInt("gift")}+${it.optInt("upgrade")}"}
+                com.example.limbuszhcn.PersistentDiagnosticLog.info("BybusCruise","RabbitShop floor=${s.optInt("mirrorFloor")+1} balance=${shop.optInt("cost")} core=$core")
+            }
         }
         if(leaveMain(shop))
             return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,shop,"main"),"离开商店",now,"plan_leave_shop")

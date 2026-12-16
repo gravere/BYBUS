@@ -14,6 +14,77 @@ class CruiseTreatmentTest {
     private fun frame(generation:Long=4)=CruiseFrame(17,generation,5000,1200,800,
         (1..3).map{CruiseControl(it,"Shop/Button$it",emptyList(),it*100.0,200.0)},"shop",JSONObject())
     private fun state()=JSONObject().put("shopTransaction",JSONObject().put("kind","heal").put("phase","open").put("at",1000))
+    @Test fun fullHealthRabbitRecoversSanityWithVerifiedRecipientAndReceipt() {
+        val s=state().put("mirrorFloor",3).put("mirrorGuide","Rabbit")
+        val plan=MirrorGuide.Rabbit.strategy(160)
+        val tx=s.getJSONObject("shopTransaction");val progress=JSONObject()
+        val who=person(10212,100).put("mp",7).put("blocked",false).put("select",3)
+        val live=shop(500,100).put("party",JSONArray().put(who))
+        live.getJSONArray("treatmentChoices").put(JSONObject().put("title","1名罪人大量恢复。")
+            .put("shownTitle","1名罪人大量恢复。").put("price",65).put("select",2)
+            .put("allowed",true).put("usesCost",true))
+        fun tick(g:Long)=CruiseTreatment.pending(s,frame(g),plan,progress,live,tx,g*1000)
+        assertEquals(2,tick(4)?.control?.id)
+        assertEquals("focusHeal",tx.optString("action"))
+        live.put("treatmentUsesConfirm",false)
+        assertEquals(3,tick(5)?.control?.id)
+        assertEquals("sent",tx.optString("phase"))
+        live.put("cost",435)
+        assertFalse(CruiseTreatment.received(tx,live,6))
+        who.put("mp",45)
+        assertFalse(CruiseTreatment.received(tx,live,5))
+        assertTrue(CruiseTreatment.received(tx,live,6))
+        who.put("identity",10101);assertFalse(CruiseTreatment.received(tx,live,7))
+        who.put("identity",10212).put("mp",46);assertFalse(CruiseTreatment.received(tx,live,7))
+        who.put("mp",45);tick(7);assertEquals(65,progress.optInt("spent"))
+        tick(8);assertEquals(65,progress.optInt("spent"))
+    }
+    @Test fun negativeSpRecoveryRequiresReceiptNewQuoteAndStopsAfterTwo() {
+        fun pair(cost:Int,secondPrice:Int,expected:Boolean,before:Int=-41) {
+            val s=state().put("mirrorFloor",4).put("mirrorGuide","Rabbit")
+            val plan=MirrorGuide.Rabbit.strategy(160)
+            val p=JSONObject()
+            val who=person(10212,100).put("mp",before)
+            val live=shop(cost,100).put("party",JSONArray().put(who))
+            fun tick(g:Long)=CruiseTreatment.pending(s,frame(g),plan,p,live,s.getJSONObject("shopTransaction"),g*1000)
+            assertEquals(1,tick(4)?.control?.id)
+            live.put("cost",cost-100)
+            assertNull(tick(5));assertFalse(p.has("spent"))
+            who.put("mp",before+45)
+            live.put("treatmentAgain",3).put("treatmentAgainText","额外恢复")
+            val next=tick(6)
+            assertEquals(100,p.optInt("spent"))
+            if(cost<200||before+45>=30){
+                assertFalse(expected);assertTrue(p.getBoolean("healDone"))
+                assertFalse(p.has("rabbitSecondSp"));assertNotEquals(3,next?.control?.id)
+                return
+            }
+            assertEquals(3,next?.control?.id)
+            live.getJSONArray("treatmentChoices").getJSONObject(0).put("price",secondPrice)
+            tick(7)
+            val repeated=tick(8)
+            if(!expected){assertTrue(p.getBoolean("healDone"));assertEquals(100,p.optInt("spent"));return}
+            assertEquals(1,repeated?.control?.id)
+            who.put("mp",41);live.put("cost",cost-100-secondPrice)
+            tick(9);assertTrue(p.getBoolean("healDone"));assertEquals(100+secondPrice,p.optInt("spent"))
+            tick(10);assertEquals(2,p.getInt("rabbitTreatments"))
+        }
+        pair(938,100,true);pair(250,200,false);pair(150,100,false)
+        pair(350,100,false,-1);pair(350,100,false,-15);pair(350,100,true,-16)
+    }
+    @Test fun onlyGuideRecoveryMayUseTheAllPartyOptionForMissingSpAlone() {
+        val plan=MirrorGuide.Rabbit.strategy(160)
+        fun tried(floor:Int,sp:Int?,enable:Boolean=true):Boolean {
+            val s=state().put("mirrorFloor",floor).put("mirrorGuide",if(enable)"Rabbit" else "Thrill")
+            val live=shop(500,100).put("party",JSONArray().put(person(10212,100).put("mp",sp)))
+            val tx=s.getJSONObject("shopTransaction")
+            CruiseTreatment.pending(s,frame(),plan,JSONObject(),live,tx,2000)
+            return tx.optBoolean("restoreSp")
+        }
+        assertTrue(tried(3,-20));assertTrue(tried(4,40))
+        assertFalse(tried(2,0));assertFalse(tried(4,null));assertFalse(tried(3,45))
+        assertFalse(tried(3,-46));assertFalse(tried(3,7,false))
+    }
     @Test fun paymentNeedsMatchingHealthAndBalanceAndIsNeverReplayed() {
         val s=state();val tx=s.getJSONObject("shopTransaction");val p=JSONObject()
         assertEquals(1,CruiseTreatment.pending(s,frame(),rule,p,shop(),tx,2000)?.control?.id)

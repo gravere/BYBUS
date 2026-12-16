@@ -157,7 +157,7 @@ class Cruise322Test {
         val route=MirrorGuide.Rabbit
         val task=route.task(150)
         assertEquals(5,task.hardFromFloor);assertEquals(5,task.endFloor)
-        assertEquals(listOf(1109),CruiseFloorThemes.choices(task.strategy,true,5))
+        assertEquals(listOf(1109,1112,1111),CruiseFloorThemes.choices(task.strategy,true,5))
         assertEquals(listOf(9068,9705),task.strategy.observedGifts)
         assertEquals(listOf(10212),route.line(listOf(10101),listOf(10101,10212,10301),7))
         assertTrue(route.line(listOf(10212),listOf(10101),7).isEmpty())

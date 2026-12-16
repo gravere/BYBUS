@@ -180,6 +180,10 @@ class CruiseService : Service() {
         }
         val status = state.optString("status")
         val active=LimbusCruiseLifecycle.active(status)
+        // There is no actionable frame while Unity changes surfaces. The next
+        // live CruisePopups observation closes this span unless a reconnect
+        // overlay still owns the screen. Keep real input expiry independent.
+        if(active&&raw?.optBoolean("displayTransition")==true)CruiseWaitClock.observe(state,true,now)
         // Explicit UI observation is independent; don't renew the service lease while paused.
         if (active && (now - leaseAt > 30_000 || leaseAt == 0L)) {
             data.write("observe.json", JSONObject().put("schema", 1).put("untilElapsed", now + 120_000)); leaseAt = now
@@ -371,6 +375,7 @@ class CruiseService : Service() {
                 }
             }
         }
+        runCatching{CruiseDiagnostics.noteTransition(state,raw,now)}
         val alert=CruiseAlertPolicy.observe(status,state,frame?.let(CruisePopups::networkErrorPresent),now)
         if (previousState != state.toString()) {
             if(state.optString("status")=="paused"&&status!="paused"&&

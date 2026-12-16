@@ -75,7 +75,7 @@ internal object CruisePlanRunner {
         }
     }
     internal fun clearRound(s:JSONObject) {
-            for(key in listOf("packSpent","packDraw","packFallback",CruisePackObservation.KEY,
+            for(key in listOf("packSpent","packPaidThrough","packDraw","packFallback",CruisePackObservation.KEY,
                 "themeRefreshClosed","battleRetry","battleRetries","openingSelection","openingCheck","battlePhase",
                 "seenBattle","selectedStage","shopTransaction","targetFusion","guideChoice","guideRoute","guideReward","floorRewardChoice","expectedBattleEntry","egoLedger","egoIntent"))s.remove(key)
             s.remove("startBuffConfirm");s.remove("startBuffSelection");s.remove("openingStarlightReceipt")

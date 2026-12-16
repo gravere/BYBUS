@@ -106,6 +106,9 @@ internal object CruiseDiagnostics {
             }
             out.put("themeChoice",summary)
         }
+        task?.optJSONObject("themeRefreshTx")?.let {
+            out.put("themeRefresh",select(it,"before generation at interruptedAt unchangedAt","modelCounter"))
+        }
         task?.optJSONObject("themeSelection")?.let {
             out.put("themeGesture",select(it,"pid control generation theme at receiptAt attempts"))
         }
@@ -217,9 +220,12 @@ internal object CruiseDiagnostics {
                     .put("descriptionReadable",it.optString("description").isNotBlank())
                     .put("receiveBound",it.optInt("receive")!=0)
             })))
+        task?.optJSONObject("shopTransaction")?.optJSONObject("saleWindow")?.let {
+            out.put("saleWindow",select(it,"first last generation gift price"))
+        }
         out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation gift price before from to currencySwitchAt fusionGoal targetTier target",
             "","kind phase"))
-        out.put("shopProgress",select(task?.optJSONObject("shopProgress"),"spent sold enhanced exchanged bought fused fusionTarget fusionPool fusionScores fusionTiers fusionSlots fusionAllowed","sellDone enhanceDone fusionDone fusionInPool searchDebitOnly"))
+        out.put("shopProgress",select(task?.optJSONObject("shopProgress"),"spent sold enhanced exchanged bought fused prepared rabbitFund blockedSaleGift fusionTarget fusionPool fusionScores fusionTiers fusionSlots fusionAllowed","sellDone enhanceDone fusionDone fusionInPool searchDebitOnly"))
         if(frame!=null) {
             val models=SmartPlanner.rows(frame.optJSONArray("models"))
             if(task?.has("mirrorGuide")==true) {
@@ -243,9 +249,21 @@ internal object CruiseDiagnostics {
                     out.put("guideStock",select(shop,"cost").put("items",list))
                 }
             }
+            task?.optJSONObject(CruisePackObservation.KEY)?.let { tx->
+                val list=models.singleOrNull{it.optString("type")==CruisePackObservation.LIST&&it.optBoolean("change")}
+                val review=models.singleOrNull{it.optString("type")==CruisePackObservation.REVIEW}
+                val selected=list!=null&&CruisePackObservation.selected(list,tx.optInt("target"))
+                val detail=select(tx,"floor target cost before openingBalance generation scrolls shownBefore shownAfter shownDebit quoteBudget quoteBalance",
+                    "reopened reselected paid","phase quoteState")
+                    .put("list",list!=null).put("review",review!=null).put("selected",selected)
+                    .put("rowBound",list?.has("selectedInstance")==true).put("reviewButton",list?.has("review")==true)
+                    .put("confirmButton",review?.has("confirm")==true)
+                out.put("packObservation",detail)
+            }
             val sale=models.filter{it.optString("type")==CruiseShopServices.SELL_SLOT}
             val enhance=models.singleOrNull{it.optString("type")==CruiseShopServices.UPGRADE_CONFIRM}
             if(sale.isNotEmpty()||enhance!=null)out.put("shopReadback",JSONObject()
+                .put("saleReview",models.any{it.optString("type")==CruiseShopServices.SELL_CONFIRM})
                 .put("saleSlots",sale.size).put("allowed",sale.count{it.optBoolean("allowed")})
                 .put("priced",sale.count{it.has("price")}).put("selected",sale.count{it.optBoolean("selected")})
                 .put("upgradeQuote",select(enhance,"gift target upgrade beforeCost afterCost")))
@@ -333,6 +351,51 @@ internal object CruiseDiagnostics {
         return out
     }
 
+    // The rolling logs can turn over within one floor. Retain only transitions
+    // and interrupted inputs in the task, not frame history or arbitrary strings.
+    private const val MAX_SWITCHES=12
+    private const val SWITCHES="displayHistory"
+    internal fun noteTransition(task:JSONObject,raw:JSONObject?,now:Long) {
+        val status=task.optString("status")
+        val history=task.optJSONArray(SWITCHES)
+        val last=history?.optJSONObject(history.length()-1)
+        val display=raw?.optLong("displayEpoch")?:0L
+        val pid=raw?.optInt("pid")?:0
+        val receipt=task.optJSONObject("lastInput")
+        val at=receipt?.optLong("at")?:0L
+        val cancelled=at>0L&&at>(last?.optLong("inputAt")?:0L)&&receipt!=null&&
+            receipt.optString("reason") in setOf("touch_cancelled","game_frames_stalled","display_changed")
+        if(!cancelled&&last?.optString("status")==status&&
+            (raw==null||last.optLong("displayEpoch")==display&&last.optInt("pid")==pid&&
+                last.optBoolean("privateDisplay")==raw.optBoolean("privateDisplay")&&
+                last.optBoolean("focused")==raw.optBoolean("focused")&&
+                last.optBoolean("displayTransition")==raw.optBoolean("displayTransition")))return
+        if(status!="running"&&status!="recovering"&&(last==null||last.optString("status")==status)&&!cancelled)return
+        val tx=task.optJSONObject("themeRefreshTx")
+        val row=select(raw,"pid displayEpoch generation capturedElapsed displayLastFrameElapsed displayFrames",
+            "privateDisplay focused displayTransition touchActive")
+            .put("at",now).put("inputAt",at).put("status",status)
+            .put("floorIndex",task.optInt("mirrorFloor",-1)).put("themeRefresh",tx!=null)
+            .put("interruptedRefresh",tx?.has("interruptedAt")==true)
+            .put("pending",task.has("pending")).put("egoPending",task.has("egoIntent"))
+            .put("receipt",select(receipt,"pid generation","attempted delivered","purpose reason"))
+        val kept=history?:org.json.JSONArray().also{task.put(SWITCHES,it)}
+        if(kept.length()>=MAX_SWITCHES)kept.remove(0)
+        kept.put(row)
+    }
+
+    private fun exportSwitches(task:JSONObject?):org.json.JSONArray {
+        val out=org.json.JSONArray()
+        val rows=task?.optJSONArray(SWITCHES)?:return out
+        for(i in maxOf(0,rows.length()-MAX_SWITCHES) until rows.length()){
+            val item=rows.optJSONObject(i)?:continue
+            out.put(select(item,"pid displayEpoch generation capturedElapsed displayLastFrameElapsed displayFrames at inputAt floorIndex",
+                "privateDisplay focused displayTransition touchActive themeRefresh interruptedRefresh pending egoPending","status")
+                .put("receipt",select(item.optJSONObject("receipt"),"pid generation","attempted delivered","purpose reason")))
+        }
+        return out
+    }
+
     fun collect(root:File,now:Long):String {
         fun read(name:String):JSONObject?=runCatching {
             val file=File(root,name)
@@ -350,7 +413,9 @@ internal object CruiseDiagnostics {
         }.getOrNull()
         val frame=read("snapshot.json")
         val observer=read("observer.json")
-        return snapshot(read("cruise.json"),frame,read("window.json"),read("input-result.json"),now)
+        val task=read("cruise.json")
+        return snapshot(task,frame,read("window.json"),read("input-result.json"),now)
+            .put(SWITCHES,exportSwitches(task))
             .apply { CruiseGiftRegistryDiagnostics.export(frame,read(CruiseGiftRegistryDiagnostics.CACHE_FILE),observer,now)?.let{put("rawGiftRegistry",it)} }
             .put("gate",select(read("enabled.json"),"","enabled"))
             .put("observer",select(observer,"pid at","nativeEnabled gatePresent gateEnabled gamePackage","event activity"))

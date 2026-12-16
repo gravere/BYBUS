@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object CruiseTargetFusion {
-    data class Choice(val goal:CruiseFusionGoal,val items:List<JSONObject>,val fixed:Boolean)
+    data class Choice(val goal:CruiseFusionGoal,val items:List<JSONObject>,val fixed:Boolean,val resultTier:Int=goal.tier)
     private fun rows(a:JSONArray?)=(0 until (a?.length()?:0)).mapNotNull{a!!.optJSONObject(it)}
     private fun ids(a:JSONArray?)=(0 until (a?.length()?:0)).map{a!!.optInt(it)}
     private fun ledger(s:JSONObject):JSONObject {
@@ -13,7 +13,7 @@ internal object CruiseTargetFusion {
         return old?.takeIf{it.optString("scope")==scope}?:JSONObject().put("scope",scope).also{s.put("targetFusion",it)}
     }
     fun credited(s:JSONObject,tx:JSONObject,shop:JSONObject?) {
-        if(!tx.has("fusionGoal"))return
+        if(!tx.has("fusionGoal")||tx.optBoolean("preparingMaterial"))return
         val goal=tx.getInt("fusionGoal");val progress=ledger(s)
         progress.put("attempts_$goal",progress.optInt("attempts_$goal")+1)
         if(rows(shop?.optJSONArray("inventory")).any{it.optInt("gift")==goal})progress.put("done_$goal",true)
@@ -30,7 +30,8 @@ internal object CruiseTargetFusion {
         for(goal in strategy.fusionGoals) {
             if(only!=null&&goal!=only)continue
             if(p.optBoolean("done_${goal.gift}")||p.optInt("attempts_${goal.gift}")>=goal.attempts)continue
-            val chosen=materials(panel,items,strategy,goal)
+            val remaining=strategy.maxFusions-(s.optJSONObject("shopProgress")?.optInt("fused")?:0)
+            val chosen=materials(panel,items,strategy,goal,remaining)
             if(chosen!=null)return chosen
         }
         return null
@@ -93,10 +94,13 @@ internal object CruiseTargetFusion {
                 points+=scores[tier]?:return false
         }
         if(visible.values.any{it!=0})return false
+        // The best single batch is not an upper bound when promotions are
+        // possible. A complete live score table must reach the planner.
+        if(points.size>maximum&&ranges.length()>1&&points.sumOf{it.toLong()}>=minimum.values.min())return false
         return points.sortedDescending().take(maximum).sumOf{it.toLong()}<minimum.values.min()
     }
 
-    internal fun materials(panel:JSONObject,items:List<JSONObject>,strategy:MirrorStrategy,goal:CruiseFusionGoal):Choice? {
+    internal fun materials(panel:JSONObject,items:List<JSONObject>,strategy:MirrorStrategy,goal:CruiseFusionGoal,remaining:Int=strategy.maxFusions):Choice? {
         val max=panel.optInt("maximum")
         if(max !in 2..5||items.size>300)return null
         val eligible=items.filter{it.optBoolean("owned")&&it.optBoolean("allowed")&&!it.optBoolean("empty")&&
@@ -121,6 +125,16 @@ internal object CruiseTargetFusion {
         // combinations, not O(n^3) inventory permutations, and let the live preview confirm it.
         val groups=eligible.filter{it.optInt("gift") !in reserves&&it.optInt("tier") in scores&&scores.getValue(it.optInt("tier"))>0}
             .groupBy{it.optInt("tier")}.mapValues{(_,v)->v.sortedBy{it.optInt("gift")}}
+        if(strategy.guide==MirrorGuide.Rabbit&&goal.tier==4){
+            val table=rows(panel.optJSONArray("fusionTiers"))
+            if(table.any{!it.has("tier")||!it.has("min")||!it.has("max")}||
+                table.map{it.optInt("tier")}.distinct().size!=table.size||
+                scores.size!=panel.optJSONArray("fusionScores")?.length())return null
+            val bounds=table.associate{it.getInt("tier") to it.getInt("min")..it.getInt("max")}
+            val fixed=recipes.map{ids(it.optJSONArray("ingredients")).sorted()}.toSet()
+            val plan=RabbitMaterials.plan(groups,scores,bounds,max,fixed,remaining)?:return null
+            return Choice(goal,plan.slots,false,plan.tier)
+        }
         var best:List<JSONObject>?=null;var bestScore=Int.MAX_VALUE;var bestPriority=Int.MAX_VALUE
         fun search(tiers:List<Int>,start:Int,count:Int) {
             if(tiers.size==count) {

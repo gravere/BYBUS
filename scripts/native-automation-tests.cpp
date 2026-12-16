@@ -259,6 +259,20 @@ void button_hit_tests() {
     samples=0;
     assert(!find_button_hit(point,100,100,true,samples,[](Vector2,Vector2 &p){p={-1,200};return true;},[](Vector2){return false;}));
     assert(samples==1); // Offscreen alternatives are rejected before raycasting.
+    for(const float y:{10.f,90.f}) {
+        auto strip=[y](Vector2 p){return p.x==50&&std::abs(y-p.y)<.1f;};
+        samples=0;point={50,50};
+        assert(!find_button_hit(point,100,100,true,samples,project,strip));
+        samples=0;
+        assert(find_button_hit(point,100,100,true,samples,project,strip,true));
+        assert(strip(point)&&samples<=3);
+    }
+    samples=0;point={50,50};
+    assert(!find_button_hit(point,100,100,true,samples,project,[](Vector2){return false;},true));
+    assert(samples==15&&point.x==50&&point.y==50);
+    samples=0;
+    assert(!find_button_hit(point,100,100,false,samples,project,[](Vector2 p){return p.y<15;},true));
+    assert(samples==1);
     std::puts("Button hit testing: partial occlusion, full obstruction, fixed targets and bounds passed");
 }
 

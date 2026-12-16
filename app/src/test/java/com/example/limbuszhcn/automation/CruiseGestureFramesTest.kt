@@ -29,6 +29,18 @@ class CruiseGestureFramesTest {
         assertTrue(LimbusGestureFrames.receiptExpired(0,2500,5101,false,"battle_ego_open"))
         assertTrue(LimbusGestureFrames.receiptExpired(0,2500,5101,false,"battle_ego_select"))
     }
+    @Test fun backgroundEgoHoldStartsAtFirstNewUnityFrameWithoutExtendingWatchdog() {
+        val press=LimbusGestureFrames(0,10,false,850)
+        assertEquals(LimbusGestureFrames.WAIT,press.next(175,10,true))
+        assertEquals(LimbusGestureFrames.WAIT,press.next(214,11,true))
+        assertEquals(LimbusGestureFrames.WAIT,press.next(851,14,true))
+        assertEquals(LimbusGestureFrames.UP,press.next(1065,15,true))
+        val stalled=LimbusGestureFrames(0,10,false,1000)
+        assertEquals(LimbusGestureFrames.WAIT,stalled.next(732,11,true))
+        assertEquals(LimbusGestureFrames.CANCEL,stalled.next(1600,13,true))
+        assertEquals(LimbusGestureFrames.UP,LimbusGestureFrames(0,10,false,850).next(851,14,false))
+        assertEquals(LimbusGestureFrames.UP,LimbusGestureFrames(0,10,false).next(70,13,true))
+    }
     @Test fun guardPortraitReleasesInSameDispatchEvenAtFiveFps() {
         for (purpose in listOf("battle_defense","battle_smart")) {
             assertTrue(LimbusGestureFrames.guardTap(purpose,"battle_defense_portrait",0,0.0,0.0))

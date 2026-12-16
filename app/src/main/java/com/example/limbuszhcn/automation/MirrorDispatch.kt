@@ -19,7 +19,7 @@ internal object MirrorDispatch {
         val keys=when(purpose) {
             "plan_existing_discard","plan_existing_discard_review"->listOf("existingMirrorTx")
             "plan_retry_confirm"->listOf("battleRetry")
-            "plan_navigate"->listOf("existingMirrorTx",CruisePackObservation.KEY)
+            "plan_navigate"->listOf("existingMirrorTx",CruisePackObservation.KEY,"themeRefreshTx")
             else->return false
         }
         val key=keys.singleOrNull { owner->
@@ -31,6 +31,12 @@ internal object MirrorDispatch {
         val tx=s.getJSONObject(key)
         val mark=tx.getJSONObject("dispatch")
         tx.remove("dispatch")
+        if(key=="themeRefreshTx" && result.opt("delivered")==false && result.opt("attempted")==true &&
+            result.optString("reason") in setOf("touch_cancelled","game_frames_stalled") &&
+            result.optLong("at")>=pending.optLong("createdAt") && result.optLong("at")>0) {
+            // DOWN may have reached Unity. Only the picker can reconcile this, never resend here.
+            tx.put("interruptedAt",result.optLong("at"))
+        }
         if(result.opt("delivered")!=false||result.opt("attempted")!=false)return false
         val previous=mark.getString("previous")
         when(key) {

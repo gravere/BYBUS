@@ -23,8 +23,9 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
     // still need a live answer until the last slot is linked again.
     const int32_t observation=smart_observation.load();
     if(turn_known&&observation&&(full||(observation&24)))tactics_stage(out,stage,full,observation);
-    else if(turn_known&&round>1&&full&&checkEgoTargets) {
-        // An E.G.O-only plan doesn't need the full smart tactics scan.
+    else if(turn_known&&round>=1&&full&&checkEgoTargets) {
+        // A load-then-fire rule needs a body count before its first cast.
+        // Keep this read gated on the completed hand and active E.G.O rules.
         bool include=true;void *args[]={&include};int32_t enemies=0;
         auto alive=tactics_units("GetAliveEnemyExceptAbnormalityPart","System.Boolean",args);Root hold(alive);
         if(hold.valid()&&get_int(alive,"get_Count",enemies)&&enemies>0&&enemies<=64)
@@ -103,6 +104,7 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
     out<<"],\"unusableSlots\":"<<unusable<<",\"inactiveSlots\":"<<blocked
        <<",\"staggeredSlots\":"<<staggered<<",\"listedSlots\":"<<count
        <<",\"defenseComplete\":"<<(complete&&item&&emitted>0?"true":"false")<<",\"defenseTargets\":[";
+    const bool inspect_parts=checkEgoTargets&&(battle_features.load()&32)!=0;
     bool abnormal=false;int targets=0;
     if(get_bool(controller,"IsAbnormalityBattle",abnormal)&&abnormal) {
         auto array=objects(api.klass("BattleUI.Abnormality.AbnormalityTargetActionSlot"));Root hold(array);
@@ -117,8 +119,9 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
             if(!rect||!visible(rect)||!id_of(rect))continue;
             if(targets++)out<<',';
             out<<"{\"action\":"<<action_id<<",\"control\":"<<id_of(rect);
+            void *enemy=(tactics||inspect_parts)?get_ref(action,"get_UnitModel","BattleUnitModel"):nullptr;
+            if(inspect_parts&&enemy)add_get_int(out,enemy,"GetUnitID","enemyUnit");
             if(tactics){
-                void *enemy=get_ref(action,"get_UnitModel","BattleUnitModel");
                 add_get_int(out,enemy,"get_Hp","hp");
                 add_get_int(out,action,"GetCurrentSpeed","speed");
                 tactics_status(out,enemy);

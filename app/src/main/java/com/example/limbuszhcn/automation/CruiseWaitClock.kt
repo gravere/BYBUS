@@ -3,7 +3,7 @@ package com.example.limbuszhcn.automation
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Deadlines do not spend their budget behind the game's network/reconnect overlay. */
+/** Exclude time behind a network overlay or a display handoff from gameplay deadlines. */
 internal object CruiseWaitClock {
     const val RESPONSE_LIMIT = 120_000L
     private const val KEY = "networkWaitClock"

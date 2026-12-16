@@ -11,7 +11,9 @@ internal data class MirrorPicks(
     val hardships:List<Hardship> = emptyList(),
     val common:List<Int> = emptyList(),
     val packBudget:Int=0,
-    val restartLimit:Int=0
+    val restartLimit:Int=0,
+    val line2Only:Boolean=false, // legacy single-pack permission
+    val packPerFloor:Int=0
 ) {
     init {
         require(shops.all{it.key in 1..15&&it.value in 0..ALL})
@@ -19,7 +21,16 @@ internal data class MirrorPicks(
         require(hardships.distinct()==hardships)
         require(common.size<=200&&common.distinct()==common&&common.all{it in 1..1_000_000})
         require(packBudget in 0..100000&&restartLimit in 0..10)
+        require(packPerFloor in 0..100000)
+        require(!line2Only||packBudget==20&&packPerFloor==0)
     }
+    // The transaction accepts a cumulative ceiling. Constrain the live quote AND
+    // the debit receipt to the remaining round budget and this floor's allowance.
+    fun packLimit(spent:Int):Int {
+        if(spent !in 0 until packBudget)return 0
+        return if(packPerFloor>0)minOf(packBudget,spent+packPerFloor) else packBudget
+    }
+
     fun mask(floor:Int)=shops[floor]?:ALL
     fun set(floor:Int,mask:Int)=copy(shops=if(mask==ALL)shops-floor else shops+(floor to mask))
     fun restrict(base:MirrorStrategy,index:Int,skip:Boolean):MirrorStrategy {
@@ -59,7 +70,9 @@ internal data class MirrorPicks(
         if(hardships.isNotEmpty())put("hardships",JSONArray(hardships.map{it.name}))
         if(common.isNotEmpty())put("common",JSONArray(common))
         if(packBudget>0)put("packBudget",packBudget)
+        if(packPerFloor>0)put("packPerFloor",packPerFloor)
         if(restartLimit>0)put("restartLimit",restartLimit)
+        if(line2Only)put("line2Only",true)
     }
     companion object {
         const val BUY=1
@@ -82,7 +95,8 @@ internal data class MirrorPicks(
             }}.orEmpty(),list("opening",10){r,i->MirrorSystem.valueOf(r.getString(i))},
                 list("gifts",10){r,i->MirrorSystem.valueOf(r.getString(i))},
                 list("hardships",Hardship.entries.size){r,i->Hardship.valueOf(r.getString(i))},
-                list("common",200){r,i->r.getInt(i)},raw.optInt("packBudget"),raw.optInt("restartLimit"))
+                list("common",200){r,i->r.getInt(i)},raw.optInt("packBudget"),raw.optInt("restartLimit"),raw.opt("line2Only")==true,
+                if(raw.has("packPerFloor"))raw.getInt("packPerFloor").also{require(it>0)} else 0)
         }
     }
 }

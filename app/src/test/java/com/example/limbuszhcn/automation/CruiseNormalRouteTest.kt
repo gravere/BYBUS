@@ -26,6 +26,14 @@ class CruiseNormalRouteTest {
             assertSame(nodes[1],CruiseNormalRoute.choose(nodes,nodes.take(2),CruiseRoute.Events,false,true,true))
         }
     }
+    @Test fun rabbitDoesNotTreatSpiralAsAnEasySingleFront(){
+        val nodes=listOf(node(1,1,"HARD_AB_BATTLE",4),node(2,1,"BATTLE",3),
+            node(3,2,"BATTLE",4),node(4,3,"BOSS"))
+        assertSame(nodes[1],CruiseNormalRoute.choose(nodes,nodes.take(2),CruiseRoute.Events,false,true,true,1319))
+        assertTrue(CruiseNormalRoute.pressure(1319,"HARD_AB_BATTLE")>2*CruiseNormalRoute.pressure(1319,"BATTLE"))
+        assertSame(nodes[0],CruiseNormalRoute.choose(nodes,nodes.take(2),CruiseRoute.Short,false))
+    }
+
     @Test fun rabbitPricesTheRevealedEncounterPoolBeforeItsNodeIcon() {
         val nodes=listOf(node(1,1,"HARD_BATTLE",3),node(2,1,"AB_BATTLE",4),
             node(3,2,"EVENT",4),node(4,3,"BOSS"))
@@ -39,7 +47,12 @@ class CruiseNormalRouteTest {
         assertEquals(3,CruiseNormalRoute.pressure(1017,"BATTLE"))
         assertEquals(0,CruiseNormalRoute.pressure(1101,"BATTLE"))
         assertEquals(3,CruiseNormalRoute.pressure(1101,"HARD_BATTLE"))
-        assertEquals(listOf(1306,1206),MirrorGuide.Rabbit.strategy().floorThemes["normal:3"])
+        val guide=MirrorStrategy.parse(MirrorGuide.Rabbit.strategy().json())
+        assertEquals(listOf(1306,1309,1312),CruiseFloorThemes.choices(guide,false,3))
+        assertFalse(1206 in guide.picks.common)
+        assertEquals(listOf(1119,1017,1313),CruiseFloorThemes.choices(guide,false,4))
+        assertEquals(3,guide.themeRefreshLimit)
+        assertEquals(0,guide.picks.packBudget)
         assertNull(MirrorGuide.Thrill.strategy().floorThemes["normal:3"])
     }
 

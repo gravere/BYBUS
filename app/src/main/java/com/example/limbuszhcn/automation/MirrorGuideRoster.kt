@@ -19,7 +19,7 @@ internal object MirrorGuideRoster {
         return ids-repeated
     }
 
-    fun proposal(guide:MirrorGuide,inventory:JSONObject?):AalcImportResult {
+    fun proposal(guide:MirrorGuide,inventory:JSONObject?,observePacks:Boolean=false):AalcImportResult {
         val rabbit=guide==MirrorGuide.Rabbit
         val owned=CruiseInventory.portraits(inventory).owned
         val scores=supportIds(inventory)
@@ -38,11 +38,11 @@ internal object MirrorGuideRoster {
         val roster=Formation("guide",standby.map{it.copy(order=order.indexOf(it.sinner)+1)})
         val code=FormationCode.write(roster)
         check((FormationCode.read(code) as? FormationRead.Known)?.formation?.members==roster.members)
-        val settings=guide.task(CruiseStarlight.cost(inventory,2)?:0)
+        val settings=guide.task(CruiseStarlight.cost(inventory,2)?:0,observePacks)
         val source=JSONObject().put("use_team_code",true).put("team_code",code)
         val team=CruiseTeams.writeOptions(CruiseSinners.set(source,order.map{it-1}),settings)
             .put("_bybus_plan",settings.json()).put("_bybus_policy","winrate")
-        CruiseTeamLabels.set(team,guide.title+if(rabbit)" · 五层转难" else " · 普通三层")
+        CruiseTeamLabels.set(team,guide.title+if(rabbit)" · 兔浮与空洞" else " · 普通三层")
         return AalcImportResult(AalcImportKind.Team,team,emptyList(),1)
     }
 }
