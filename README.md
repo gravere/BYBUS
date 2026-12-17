@@ -5,33 +5,48 @@
 <h1 align="center">BYBUS</h1>
 
 <p align="center">
-  在 Android 上用中文玩《边狱巴士》<br>
-  免 Root · 管理 Mod 和歌单 · 自动完成日常与镜像迷宫
+  在 Android 上用中文玩《边狱巴士》，免 Root<br>
+  独立运行和更新游戏 · 自选 Mod 与音乐 · 日常巡航与战斗领航
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/gravere/BYBUS/releases/latest/download/BYBUS-Android.apk">下载最新版 APK</a></strong>　·　
+  <strong><a href="https://github.com/gravere/BYBUS/releases/latest/download/BYBUS-Android.apk">下载最新版 BYBUS</a></strong>　·　
+  <a href="https://pan.quark.cn/s/f977810e52ce">夸克备用下载</a>　·　
   <a href="https://github.com/gravere/BYBUS/releases/latest">更新内容</a>　·　
+  <a href="#问题反馈">问题反馈</a>
+</p>
+
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1yDmZzgEWS/"><img src="docs/assets/bybus-1.3-cover.jpg" width="620" alt="观看 BYBUS 1.3 演示，了解独立更新和整包迁移"></a><br>
+  <a href="https://www.bilibili.com/video/BV1yDmZzgEWS/">看 1.3 演示 · 1 分 12 秒</a>　·　
   <a href="#开始使用">首次安装</a>　·　
-  <a href="#问题反馈">报告问题</a>
+  <a href="#夸克里的文件怎么选">网盘文件怎么选</a>
 </p>
 
 ## 开始使用
 
-在 Android 8.0 及以上的 64 位 ARM 手机或平板上安装 [BYBUS-Android.apk](https://github.com/gravere/BYBUS/releases/latest/download/BYBUS-Android.apk)。[查看设备要求](docs/android-runtime-portability.md)
+**已经在用 BYBUS？** 直接覆盖安装最新版 APK，保留原来的账号、资源和设置。继续用「跟随系统」就能照常玩，不用重新导入游戏。
 
-**已装官方游戏的老用户可以直接覆盖更新 BYBUS，沿用「跟随系统」，无需重新导入。**
+首次使用需要 [Android 8.0 及以上的 64 位 ARM 手机或平板](docs/android-runtime-portability.md)。装好 [BYBUS](https://github.com/gravere/BYBUS/releases/latest/download/BYBUS-Android.apk) 后，按自己的情况选一种方式。
 
-| 想怎么更新游戏 | 如何开始 |
-| --- | --- |
-| **跟随系统**，从应用商店更新 | 手机保留官方《边狱巴士》，直接从 BYBUS 启动。下次启动时跟随桌面原版的版本。 |
-| **独立副本**，只更新 BYBUS 里的游戏 | 打开「设置与工具 → 游戏更新 → 运行方式」。已有原版就点「从桌面创建副本」，也可选「导入独立安装包」。以后点「检查本体更新」。 |
+| 你的情况 | 怎么开始 | 以后在哪更新游戏 |
+| --- | --- | --- |
+| 手机上有原版，想继续用应用商店更新 | 保持 **跟随系统**，从 BYBUS 启动游戏 | 在商店更新桌面原版，下次启动时自动同步 |
+| 手机上有原版，想让两个版本分开更新 | 打开「设置与工具 → 游戏更新」，点 **从桌面创建副本** | 在 BYBUS 点「检查本体更新」，只更新独立副本 |
+| 手机上没有原版 | 在「数据迁移」导入 **完整游戏**，或在「游戏更新」导入独立安装包 | 同样在 BYBUS 里更新，无需另装桌面原版 |
 
-两种方式共用 BYBUS 内的登录状态和游戏资源。切回「跟随系统」前，请先把桌面原版更新到与副本相同或更高的版本。[查看切换和增量更新说明](docs/multichannel-game-updates.md)
+按首页提示准备[都市零协会](https://github.com/LocalizeLimbusCompany/LocalizeLimbusCompany)中文包，点「启动游戏」，登录后补齐缺少的资源。**只想用中文玩，到这里就可以了。** Mod、AI 翻译和巡航均可按需开启。需要网络加速时，请在加速器里选择 **BYBUS**。
 
-初次使用时，按首页提示准备[都市零协会](https://github.com/LocalizeLimbusCompany/LocalizeLimbusCompany)中文包，再从 BYBUS 启动游戏、登录账号并下载缺少的资源。
+<details>
+<summary>切换会丢数据吗？用了独立副本，还能切回去吗？</summary>
 
-**只想用中文玩，到这里就可以了。** Mod、AI 翻译和巡航都按需开启。BYBUS 本身不提供网络加速，按应用加速时请选择 **BYBUS**。
+两种方式共用 **BYBUS 内** 的登录状态和已下载资源。退出游戏后，在「设置与工具 → 游戏更新 → 运行方式」切换。
+
+- **切到独立副本后**，BYBUS 可以单独启动和更新游戏。建议先确认能正常进游戏。如果准备卸载桌面原版，请先绑定其中的游客账号，卸载会清除原版自身的本地数据。
+- **切回跟随系统时**，装回同签名的官方游戏，把桌面原版更新到和副本相同或更高的版本，再切换即可。
+- **有增量更新时**，下载按钮会显示预计流量。旧文件不匹配或来源只提供完整包时，需要下载整包。[查看更新原理与适用条件](docs/multichannel-game-updates.md)
+
+</details>
 
 <details>
 <summary>登录 Google 或 Apple、返回启动器设置</summary>
@@ -42,13 +57,25 @@
 
 </details>
 
+### 夸克里的文件怎么选
+
+**只更新 BYBUS**，可以从 GitHub 下载，也可以在[夸克分享目录](https://pan.quark.cn/s/f977810e52ce)打开「BYBUS 启动器（稳定版）」，选择最新的 APK。
+
+**需要游戏文件**，从下面三份中选一份，直接导入 BYBUS，**不用解压**。表中大小对应《边狱巴士》1.121.1。
+
+| 文件 | 适合谁 | 在 BYBUS「设置与工具」里的入口 |
+| --- | --- | --- |
+| **完整游戏** ZIP，约 21.56 GB | 本体和资源都没有，想一次导入 | 数据迁移 → 迁入 → 导入完整游戏 |
+| **仅本体** APKS，约 1.55 GB | 已有资源，或想进游戏再下载资源 | 游戏更新 → 导入独立安装包 |
+| **仅资源** ZIP，约 20.01 GB | 已有桌面原版或独立副本，只缺数据 | 数据迁移 → 迁入 → 仅资源 → 选择资源包 |
+
+导入大文件前请给解包和安装留出空间。游戏包不含账号，中文包在 BYBUS 里单独准备。
+
 ## Mod 与背景音乐
 
-**1.2 新增的立绘、音乐与字体管理**都在「设置与工具 → Mod 与背景音乐」。导入后可以先看立绘、预览战斗动作或试听语音，再决定启用哪些包。
+打开「设置与工具 → Mod 与背景音乐」。导入后可以先看立绘、预览战斗动作或试听语音，再决定启用哪些包。
 
-<a href="https://www.bilibili.com/video/BV14oCDzEEGP/"><img src="docs/assets/bybus-1.2-cover.jpg" width="560" alt="在哔哩哔哩观看 BYBUS 1.2 演示，了解立绘、语音、字体和背景音乐"></a>
-
-[看 1.2 演示 · 1 分 15 秒](https://www.bilibili.com/video/BV14oCDzEEGP/)　·　[支持的格式和兼容范围](docs/mod-package-format.md)
+[看 Mod 与音乐演示 · 1 分 15 秒](https://www.bilibili.com/video/BV14oCDzEEGP/)　·　[支持的格式和兼容范围](docs/mod-package-format.md)
 
 | 想换什么 | 怎么设置 |
 | --- | --- |
@@ -66,7 +93,7 @@
 
 1. **选队伍。** 从游戏同步，或导入游戏编队码、AALC 配置、BYBUS 分享码。BYBUS 分享码还可以带上任务、逐层卡包、饰品和商店策略。切队会切换战斗策略，点「载入任务」并确认才会替换当前任务。
 2. **排任务。** 经验、纺锤采光可分开设战斗和跳过次数。镜像迷宫可逐层选卡包、刷新次数和商店策略，设置开局饰品、观测预算、每周加成与领奖方式。用「保存到队伍」关联常用任务，或在「我的任务配置」里保留多套方案。
-3. **核对消耗再开始。** 从游戏悬浮条暂停、继续或结束。想自己操作，先点暂停。状态页可看任务用时、失败原因和实际读到的结算奖励。
+3. **核对消耗再开始。** 在游戏悬浮窗点「开始巡航」，核对队伍和消耗后点「确认开始」。运行中可随时暂停、继续或结束。想自己操作，先点暂停。状态页可看任务用时、失败原因和实际读到的结算奖励。
 
 > [!IMPORTANT]
 > 镜像迷宫轮数设为 **0** 会连续运行，直到无法领奖、达到限制或需要处理异常。狂气和脑啡肽盒子须单独开启补给，**开启后上限填 0 表示不限次数**。首次使用建议先跑一轮。
@@ -107,7 +134,7 @@
 
 ### 资源备份与迁移
 
-在「数据迁移」中选择「完整游戏」，把原版安装包和已下载的资源一起保存为 ZIP。新设备已有游戏本体时，选「仅资源」即可。两种 ZIP 都可在新设备的 BYBUS 中直接导入，无需解压。
+打开「数据迁移 → 迁出」，在「完整游戏」下点「整体导出」，把原版安装包和已下载的资源一起保存为 ZIP。新设备已有游戏本体时，选「仅资源」即可。两种 ZIP 都可在新设备的 BYBUS 中直接导入，无需解压。
 
 **迁移包不含账号、汉化、Mod 或任务配置。** 换机前请确认账号已绑定。汉化包可从「管理当前汉化源」单独导出。已 Root 的设备还可从本机原版导入资源。
 
