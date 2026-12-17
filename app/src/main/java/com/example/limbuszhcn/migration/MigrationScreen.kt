@@ -37,7 +37,8 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 internal fun MigrationScreen(state: MigrationState, onBack: () -> Unit, onRefresh: () -> Unit,
     onMigrate: () -> Unit, onSelectFile: () -> Unit, onOpenLegacy: () -> Unit, onFinish: () -> Unit,
     onExport: () -> Unit = {}, onCancelExport: () -> Unit = {},
-    onRootImport: () -> Unit = {}, onCancelRootImport: () -> Unit = {}) {
+    onRootImport: () -> Unit = {}, onCancelRootImport: () -> Unit = {},
+    onImportGame: () -> Unit = {}, onExportGame: () -> Unit = {}) {
     var exporting by rememberSaveable { mutableStateOf(false) }
     Surface(Modifier.fillMaxSize(), color = C.Background, contentColor = C.Ink) {
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
@@ -66,6 +67,7 @@ internal fun MigrationScreen(state: MigrationState, onBack: () -> Unit, onRefres
                         } else {
                             if (!state.pending) SourceTabs(listOf(false, true), exporting,
                                 { if (it) "迁出" else "迁入" }, "迁移方向", { exporting = it })
+                            if (!state.pending) FullGameCard(state, exporting, if (exporting) onExportGame else onImportGame)
                             if (state.failed) MigrationFailure(state)
                             state.notice?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                             if (state.pending) {
@@ -145,12 +147,32 @@ private fun LegacySourceCard(state: MigrationState, onMigrate: () -> Unit, onOpe
 }
 
 @Composable
+private fun FullGameCard(state: MigrationState, exporting: Boolean, action: () -> Unit) {
+    Surface(shape = RoundedCornerShape(22.dp), color = C.AccentSoft, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                IconTile(Glyph.Apps, accent = true)
+                Column(Modifier.weight(1f)) {
+                    Text("完整游戏", style = MaterialTheme.typography.titleMedium, color = C.OnAccentSoft)
+                    Text("原版安装包  +  已下载资源", style = MaterialTheme.typography.bodyMedium, color = C.OnAccentSoft)
+                }
+            }
+            Text(if (exporting) "打包成一份 ZIP，方便换机。保留原版签名，不含账号、Mod 和 BYBUS 设置。"
+                else "从完整游戏包恢复到独立副本，不改动桌面原版。账号需自行登录。",
+                style = MaterialTheme.typography.bodyMedium, color = C.OnAccentSoft)
+            MigrationPrimaryButton(if (exporting) "整体导出" else "导入完整游戏", action,
+                if (exporting) Glyph.Export else Glyph.Folder, !exporting || state.canExport)
+        }
+    }
+}
+
+@Composable
 private fun ResourceActionCard(state: MigrationState, exporting: Boolean, onAction: () -> Unit,
     modifier: Modifier = Modifier, stretch: Boolean = false) {
     MigrationPanel(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             IconTile(if (exporting) Glyph.Export else Glyph.Import, accent = true)
-            Text(if (exporting) "保存游戏资源" else "导入游戏资源", style = MaterialTheme.typography.titleMedium)
+            Text("仅资源", style = MaterialTheme.typography.titleMedium)
         }
         Text(if (exporting) "保存已下载的游戏资源，换设备时直接导入。"
             else "导入已保存的资源包，减少重复下载。", style = MaterialTheme.typography.bodyMedium)
@@ -167,8 +189,8 @@ private fun MigrationSteps(exporting: Boolean, modifier: Modifier = Modifier) {
     MigrationPanel(modifier) {
         Text(if (exporting) "保存后怎么用" else "资源包导入步骤", style = MaterialTheme.typography.titleMedium)
         val steps = if (exporting) listOf("把保存的 ZIP 传到接收设备。",
-            "接收设备安装官方游戏和 BYBUS，在「迁入」中选择这个包。", "登录游戏，按提示补齐更新资源。")
-            else listOf("先安装官方游戏，无需打开原版下载资源。", "导入资源包，保留本机已有文件。", "导入后从 BYBUS 启动游戏，补齐版本差异。")
+            "在另一台设备的 BYBUS 中选择对应的迁入方式。", "登录游戏，按提示补齐更新资源。")
+            else listOf("准备桌面原版或已有的独立副本。", "导入资源包，保留本机已有文件。", "导入后从 BYBUS 启动游戏，补齐版本差异。")
         steps.forEachIndexed { index, text ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("${index + 1}", color = C.Accent, style = MaterialTheme.typography.titleSmall)
@@ -176,7 +198,7 @@ private fun MigrationSteps(exporting: Boolean, modifier: Modifier = Modifier) {
             }
         }
         HorizontalDivider(color = C.Line)
-        Text("资源包包含游戏下载的内容与缓存。账号在接收设备重新登录；汉化源在「汉化源与更新」中单独导入。",
+        Text("完整游戏包可直接迁入 BYBUS。只有资源包时，先准备游戏程序。汉化源和账号需另行设置。",
             style = MaterialTheme.typography.bodyMedium)
     }
 }
@@ -207,9 +229,11 @@ private fun MigrationTransferCard(state: MigrationState, onFinish: () -> Unit, o
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(when {
-                    state.done -> if (exporting) "资源包已保存" else "迁入完成"
+                    state.done -> if (exporting && state.completeGame) "完整游戏包已保存" else if (exporting) "资源包已保存" else "迁入完成"
                     inspecting -> "正在检测"
                     exporting -> "正在迁出"
+                    state.progressFiles -> "正在合并资源"
+                    state.completeGame -> "正在导入完整游戏"
                     else -> "正在迁入"
                 }, style = MaterialTheme.typography.headlineSmall)
             }
@@ -220,6 +244,7 @@ private fun MigrationTransferCard(state: MigrationState, onFinish: () -> Unit, o
             Text(when {
                 exporting -> "本机数据已保留。把 ZIP 传到接收设备，在 BYBUS 的「数据迁移 → 迁入」中选择它。"
                 state.operation == MigrationOperation.RootResources -> "原版和 BYBUS 已有资源均已保留。回到首页启动游戏，登录账号并补齐版本差异即可。"
+                state.operation == MigrationOperation.Resources && state.completeGame -> "已启用独立副本，桌面原版未改动。可以返回首页启动游戏。"
                 state.operation == MigrationOperation.Resources -> "已有资源和账号已保留。回到首页启动游戏，补齐版本差异即可。"
                 else -> "旧版数据已保留。先确认游戏正常，再卸载旧版；账号如需授权，请重新登录。"
             }, style = MaterialTheme.typography.bodyMedium)
@@ -228,19 +253,19 @@ private fun MigrationTransferCard(state: MigrationState, onFinish: () -> Unit, o
             Column(verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
                 if (hasProgress) {
-                    Text("${(progress * 100).toInt()}%", style = MaterialTheme.typography.displaySmall,
+                    if (!state.progressFiles) Text("${(progress * 100).toInt()}%", style = MaterialTheme.typography.displaySmall,
                         fontWeight = FontWeight.Medium)
                     LinearProgressIndicator(progress = progress, modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
                         color = C.Accent, trackColor = C.AccentSoft)
                 } else LinearProgressIndicator(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
                     color = C.Accent, trackColor = C.AccentSoft)
-                Text(state.message, style = MaterialTheme.typography.bodyMedium)
+                if (!state.progressFiles) Text(state.message, style = MaterialTheme.typography.bodyMedium)
                 if (hasProgress) Text(if (state.progressFiles) "${state.copied} / ${state.total} 个文件"
                     else "${byteSize(state.copied)} / ${byteSize(state.total)}",
                     style = MaterialTheme.typography.labelMedium, color = C.Muted)
             }
             if (exporting) {
-                Text("请保持页面打开，完成后再传输资源包。", style = MaterialTheme.typography.bodyMedium)
+                Text("请保持页面打开，保存完成后再传输文件。", style = MaterialTheme.typography.bodyMedium)
                 OutlinedButton(onClick = onCancelExport, modifier = Modifier.fillMaxWidth()) { Text("取消迁出") }
             }
             if (state.operation == MigrationOperation.RootResources) {

@@ -135,7 +135,7 @@ private val modThumbnails = object : android.util.LruCache<String, ImageBitmap>(
     override fun sizeOf(key:String,value:ImageBitmap) = value.asAndroidBitmap().allocationByteCount
 }
 
-@Composable private fun Artwork(store:ModStore,p:ModStore.Package,a:ModStore.Asset,modifier:Modifier,fit:Boolean=false) {
+@Composable private fun Artwork(store:ModStore,p:ModStore.Package,a:ModStore.Asset,modifier:Modifier,fit:Boolean=false,placement:SkinPlacement?=null) {
     val cached=remember(a.sha256,fit){if(fit)null else modThumbnails.get(a.sha256)}
     val img=if(cached!=null)cached else key(a.sha256,fit) {
         produceState<ImageBitmap?>(null){
@@ -155,7 +155,14 @@ private val modThumbnails = object : android.util.LruCache<String, ImageBitmap>(
         }.value
     }
     Box(modifier,contentAlignment=Alignment.Center) {
-        img?.let{Image(it,a.target,Modifier.fillMaxSize(),contentScale=if(fit)ContentScale.Fit else ContentScale.Crop)}
+        img?.let {
+            val box=Modifier.fillMaxSize()
+            val image=if(placement!=null && (placement.width<0 || placement.height<0))box.graphicsLayer {
+                scaleX=if(placement.width<0)-1f else 1f
+                scaleY=if(placement.height<0)-1f else 1f
+            } else box
+            Image(it,a.target,image,contentScale=if(fit)ContentScale.Fit else ContentScale.Crop)
+        }
     }
 }
 
@@ -175,11 +182,24 @@ private val modThumbnails = object : android.util.LruCache<String, ImageBitmap>(
         }
     }
     if(type !in setOf(Kind.VOICE,Kind.WAVE)) {
+        // Load once per unit, outside the changing pose key. Never show an
+        // unmirrored first frame and then flip it when the metadata arrives.
+        val placements=if(type==Kind.FRAME && Kind.STYLE in p.kinds) {
+            val unit=item.target.substringBefore('/')
+            key(p.id,unit) {
+                produceState<Map<String,SkinPlacement>?>(null) {
+                    value=withContext(Dispatchers.IO) {
+                        runCatching { SkinPlacement.preview(store,p,unit) }.getOrDefault(emptyMap())
+                    }
+                }.value
+            }
+        } else emptyMap()
         key(item.file) {
             val panel=Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(14.dp))
                 .background(Brush.linearGradient(listOf(Color(0xff1d2b33),Color(0xff3d4e50))))
             if(type==Kind.SPINE)SkinPreview(store,p,item,panel){Artwork(store,p,item,panel,true)}
-            else Artwork(store,p,item,panel,true)
+            else if(placements==null)Box(panel)
+            else Artwork(store,p,item,panel,true,placements[item.target])
         }
     }
     val scope=rememberCoroutineScope()

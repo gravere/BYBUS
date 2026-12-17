@@ -3,17 +3,20 @@ package com.example.limbuszhcn.automation
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Scope every override to the game's current theme and its exact event/stage ID. */
+/** Per-pack overrides take priority over an explicitly shared event stage. */
 internal data class CruisePackEventChoice(val pack: Int, val event: Int, val text: String) {
     init {
-        require(pack > 0 && event > 0 && text.length in 1..159 && text.none { it.isISOControl() && !it.isWhitespace() })
+        require((pack > 0 || pack == CruisePackEventChoices.SHARED) && event > 0 && text.length in 1..159 && text.none { it.isISOControl() && !it.isWhitespace() })
         require(CruisePackEventChoices.usable(text))
     }
-    fun json() = JSONObject().put("pack", pack).put("event", event).put("text", text)
+    fun json() = JSONObject().apply {
+        if(pack==CruisePackEventChoices.SHARED)put("shared",true) else put("pack",pack)
+    }.put("event",event).put("text",text)
 }
 
 internal object CruisePackEventChoices {
-    const val LIMIT = 200
+    const val LIMIT = 512 // Shared roots, branching stages and per-pack exceptions.
+    const val SHARED = -1 // in memory only. Never infer shared from missing/invalid pack ids.
     private val tags = Regex("</?(?:b|i|u|s|color|size|style|alpha|align|font|link|mark|noparse|nobr|voffset|space|cspace|mspace|width|margin|sprite|br)(?:[ =][^<>]*)?\\s*/?>", RegexOption.IGNORE_CASE)
     private val spacing = Regex("[\\s\\p{Z}]+")
     private val hidden = Regex("[?？]{2,}")
@@ -25,8 +28,18 @@ internal object CruisePackEventChoices {
         require(a.length() <= LIMIT)
         return List(a.length()) {
             val row = a.getJSONObject(it)
-            CruisePackEventChoice(row.getInt("pack"), row.getInt("event"), row.getString("text"))
+            val pack=if(row.has("shared")) {
+                require(row.opt("shared")==true && !row.has("pack"))
+                SHARED
+            } else row.getInt("pack").also { require(it>0) }
+            CruisePackEventChoice(pack, row.getInt("event"), row.getString("text"))
         }.also(::validate)
+    }
+
+    /** Consolidation is explicit and only affects this exact stage. */
+    fun followShared(rules:List<CruisePackEventChoice>,stage:Int):List<CruisePackEventChoice> {
+        if(rules.none{it.pack==SHARED && it.event==stage})return rules
+        return rules.filterNot { it.event==stage && it.pack>0 }
     }
 
     fun validate(rows: List<CruisePackEventChoice>) {
@@ -47,7 +60,7 @@ internal object CruisePackEventChoices {
     fun restricted(rules: List<CruisePackEventChoice>, controller: JSONObject): Boolean {
         val event = controller.optInt("event", 0)
         val pack = controller.optInt("mirrorPack", 0)
-        return rules.any { (pack <= 0 || it.pack == pack) && (event <= 0 || it.event == event) }
+        return rules.any { (pack <= 0 || it.pack == pack || it.pack == SHARED) && (event <= 0 || it.event == event) }
     }
 
     fun clear(s: JSONObject) { s.remove(TX) }
@@ -70,17 +83,49 @@ internal object CruisePackEventChoices {
     }
 
     fun markSelection(s: JSONObject, f: CruiseFrame, controller: JSONObject, control: CruiseControl, now: Long) {
-        s.put(TX, JSONObject().put("phase", "select").put("control", control.id).put("path", control.path)
+        val retries=s.optJSONObject(TX)?.takeIf {it.optString("phase")=="retry"}?.optInt("retries")?:0
+        s.put(TX, JSONObject().put("phase", "select").put("retries",retries).put("control", control.id).put("path", control.path)
             .put("at", now).put("generation", f.generation).put("elapsed", f.elapsed).put("pid", f.pid)
             .put("instance", controller.optInt("instance")).put("pack", controller.optInt("mirrorPack"))
             .put("event", controller.optInt("event")).put("lastTouch", f.raw.optJSONObject("lastUserInput")?.optLong("at") ?: 0L))
     }
+
+    // A rejected pre-DOWN gesture can be re-planned. An attempted or unknown
+    // result is never replayed. Both phases share one budget per event instance.
+    fun recheckUntouched(s:JSONObject,f:CruiseFrame,p:JSONObject,r:JSONObject,now:Long):Boolean {
+        val confirm=when(p.optString("purpose")) { SELECT->false; CONFIRM->true; else->return false }
+        if(p.optString("id").isBlank() || r.optString("id")!=p.optString("id") ||
+            r.opt("attempted")!=false || r.opt("delivered")!=false ||
+            r.optString("reason") !in setOf("target_not_ready","target_missing","target_disabled","target_unlocated",
+                "occluded","capture_incomplete","hit_test_pending") ||
+            f.pid!=p.optInt("pid") || f.generation<p.optLong("generation"))return false
+        val tx=s.optJSONObject(TX)?:return false
+        val owner=f.models("ChoiceEvent.ChoiceEventController").singleOrNull{it.optBoolean("active")}?:return false
+        if(tx.optInt("pid")!=f.pid || tx.optInt("instance")==0 || tx.optInt("instance")!=owner.optInt("instance") ||
+            tx.optInt("pack")!=owner.optInt("mirrorPack") || tx.optInt("event")!=owner.optInt("event") ||
+            tx.optString("phase")!=(if(confirm)"confirm" else "select") || tx.optInt("retries")>=2 ||
+            p.optInt("control")!=tx.optInt(if(confirm)"confirmId" else "control") ||
+            p.optLong("generation")!=tx.optLong(if(confirm)"confirmGeneration" else "generation") ||
+            p.optString("path")!=tx.optString(if(confirm)"confirmPath" else "path") ||
+            (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L)>tx.optLong("lastTouch"))return false
+        tx.put("phase",if(confirm)"selected" else "retry").put("retries",tx.optInt("retries")+1)
+            .put("retryGeneration",f.generation)
+        s.put("nextActionAt",now+450)
+        return true
+    }
+
+    fun sameRetry(tx:JSONObject,f:CruiseFrame,c:CruiseControl)=tx.optString("phase")=="retry" &&
+        f.generation>tx.optLong("retryGeneration") && f.elapsed>tx.optLong("elapsed") &&
+        tx.optInt("control")==c.id && tx.optString("path")==c.path &&
+        (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L)<=tx.optLong("lastTouch")
 
     fun canConfirm(tx: JSONObject?, f: CruiseFrame, control: CruiseControl, controller: JSONObject): Boolean {
         if (tx?.optString("phase") != "selected" || controller.optInt("mirrorPack") <= 0 ||
             controller.optInt("event") <= 0 || controller.optInt("instance") == 0 ||
             f.generation <= tx.optLong("generation") || f.elapsed <= tx.optLong("elapsed") ||
             (f.raw.optJSONObject("lastUserInput")?.optLong("at") ?: 0L) > tx.optLong("lastTouch")) return false
+        if(tx.has("retryGeneration") && (f.generation<=tx.optLong("retryGeneration") ||
+            tx.optInt("confirmId")!=control.id || tx.optString("confirmPath")!=control.path))return false
         val root = root(controller)
         return root.isNotBlank() && control.path.startsWith("$root/") && control.id != tx.optInt("control")
     }
@@ -88,6 +133,10 @@ internal object CruisePackEventChoices {
     fun receipt(s: JSONObject, pending: JSONObject, receipt: JSONObject) {
         val tx = s.optJSONObject(TX) ?: return
         val purpose = pending.optString("purpose")
+        if(purpose==CONFIRM && tx.optString("phase")=="confirm" && receipt.optBoolean("delivered") &&
+            pending.optInt("pid")==tx.optInt("pid") && pending.optInt("control")==tx.optInt("confirmId") &&
+            pending.optLong("generation")==tx.optLong("confirmGeneration") && pending.optString("path")==tx.optString("confirmPath"))
+            tx.put("phase","confirmed")
         if (purpose != SELECT || tx.optString("phase") != "select" ||
             pending.optInt("pid") != tx.optInt("pid") || pending.optInt("control") != tx.optInt("control") ||
             pending.optLong("generation") != tx.optLong("generation") || pending.optString("path") != tx.optString("path")) return
@@ -124,17 +173,21 @@ internal object CruisePackEventChoices {
         val event = controller.optInt("event", 0)
         val pack = controller.optInt("mirrorPack", 0)
         if (pack <= 0) return if (event <= 0 || rules.any { it.event == event }) Decision.Unavailable else Decision.Default
-        val forPack = rules.filter { it.pack == pack }
-        if (forPack.isEmpty()) return Decision.Default
-        if (event <= 0) return Decision.Unavailable
-        val rule = forPack.singleOrNull { it.event == event } ?: return Decision.Default
+        if(event<=0)return if(restricted(rules,controller))Decision.Unavailable else Decision.Default
+        val rule=rules.singleOrNull { it.pack==pack && it.event==event }
+            ?: rules.singleOrNull { it.pack==SHARED && it.event==event } ?: return Decision.Default
         val root = root(controller)
         if (root.isBlank()) return Decision.Unavailable
         val label = key(rule.text)
         val matching = choices.filter { (model, button) ->
             button.path.startsWith("$root/") && model.has("index") && model.optInt("index", -1) >= 0 &&
                 model.optString("text").let { it.length < 160 && usable(it) && key(it) == label } &&
-                button.labels.any { usable(it) && key(it) == label }
+                (button.labels.any { usable(it) && key(it) == label } ||
+                    // TMP child enumeration may omit the label. The native tmp_button
+                    // field is read from the visible ActionChoiceButton itself. Require
+                    // the same typed instance, slot and owner, never a conflicting caption.
+                    button.labels.isEmpty() && button.id!=0 && model.optString("type")=="ActionChoiceButton" &&
+                    model.optInt("instance")==button.id && model.optInt("select")==button.id)
         }.singleOrNull() ?: return Decision.Unavailable
         return Decision.Select(matching.second)
     }

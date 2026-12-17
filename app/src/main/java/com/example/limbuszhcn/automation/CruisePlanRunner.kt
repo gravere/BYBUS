@@ -35,9 +35,7 @@ internal object CruisePlanRunner {
         // completed battle, but leave victory/defeat handling and result input to daily().
         return outcome.optBoolean("victory") != outcome.optBoolean("defeat") && control(f,outcome,"confirm")!=null
     }
-    private fun models(f:CruiseFrame,type:String):List<JSONObject> = f.raw.optJSONArray("models")?.let {a->
-        (0 until a.length()).mapNotNull(a::optJSONObject).filter{it.optString("type")==type}
-    }.orEmpty()
+    private fun models(f:CruiseFrame,type:String)=f.models(type)
     private fun control(f:CruiseFrame,m:JSONObject?,key:String)=m?.optInt(key)?.takeIf{it!=0}?.let{id->f.controls.singleOrNull{it.id==id}}
     private fun find(f:CruiseFrame,vararg suffix:String)=f.controls.filter {c->suffix.any{c.path.endsWith(it)}}.singleOrNull()
     private fun pause(s:JSONObject,message:String):CruiseBattle.Action? {s.put("status","paused").put("label",message);return null}
@@ -60,7 +58,7 @@ internal object CruisePlanRunner {
         CruiseHistory.result(s,s.optInt("planStep"),done,done>=step.count&&!step.options.optBoolean("repeatUntilNoReward"))
         if(done>=step.count && !step.options.optBoolean("repeatUntilNoReward"))s.put("planStep",s.optInt("planStep")+1).put("completedInStep",0)
         else s.put("completedInStep",done)
-        for(k in listOf("planNavigation","jobState","planTransaction","jobScene","jobSceneSince","seenBattle","battlePhase","selectedCost","selectedStage","selectedAt","selectedPid","claimSent","claimObserved","rewardSection","rewardTab","rewardMission","rewardViewport","eventState","eventSince","eventGeneration","observedConstraintScore","refillConfirmed","selectedBatch","resultCount","dailyCounterState","dailyScrollState","teamApplyWait","appliedTeamCode")) {
+        for(k in listOf("planNavigation","jobState","planTransaction","jobScene","jobSceneSince","seenBattle","battlePhase","selectedCost","selectedStage","selectedAt","selectedPid","claimSent","claimObserved","passClaim","rewardSection","rewardTab","rewardMission","rewardViewport","eventState","eventSince","eventGeneration","observedConstraintScore","refillConfirmed","selectedBatch","resultCount","dailyCounterState","dailyScrollState","teamApplyWait","appliedTeamCode")) {
             if(keepScene&&done<step.count&&k in setOf("jobScene","jobSceneSince"))continue
             s.remove(k)
         }
@@ -83,7 +81,7 @@ internal object CruisePlanRunner {
             for(k in listOf("mirrorRewardTx","mirrorBonusSelection","verifiedConstraintScore","mirrorEarlyExit"))s.remove(k)
             for(k in listOf("mirrorStartFloor","mirrorStartClearedFloor","mirrorFloor","mirrorFloors","mirrorProgressPid","mirrorProgressStale","themeRefreshVisit","themeRefreshUsed","themeRefreshTx",
                 "mirrorClearedFloor","mirrorSummaryPage","themeSelection","themeDecision","shopVisit","shopProgress",
-                "constraintSelection","startBuffObservation","formationSelection","formationRefresh","verifiedGameSlot"))s.remove(k)
+                "constraintSelection","startBuffObservation",PossibilityGifts.CLOSED,"formationSelection","formationRefresh","verifiedGameSlot"))s.remove(k)
     }
     fun next(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
         val plan=AutomationPlan.parse(s.getJSONObject("plan"))

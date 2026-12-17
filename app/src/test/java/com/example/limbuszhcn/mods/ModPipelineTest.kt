@@ -665,6 +665,47 @@ class ModPipelineTest {
         assertEquals("new texture name",get(after,1));assertEquals("android shader",get(after,2));assertEquals(13,after.platform)
         assertThrows(IllegalArgumentException::class.java){before.patch(listOf(UnityArchive.Patch(1,1,json("bad type"))))}
     }
+    @Test fun clonedEffectComponentsRequireTheExactTypeAndScriptReference() {
+        val bytes=serialized(mono=true)
+        val base=UnityArchive.Serialized(bytes)
+        fun bundle(cab:ByteArray)=UnityArchive.Bundle(8,"5.x.x","6000.0.37f1",listOf(UnityArchive.Entry("CAB-fx",4,cab)))
+        fun adapted(script:String,index:Int=0):UnityArchive.Serialized {
+            val extra=UnityArchive.Patch(3,index,json("A".repeat(16)+script+"new"))
+            val result=UnityArchive.adapt(bundle(bytes),bundle(base.patch(listOf(extra))))
+            return UnityArchive.Serialized(result.entries.single().bytes)
+        }
+        assertEquals(0,adapted("B".repeat(12)).objects.single{it.pathId==3L}.type)
+        assertThrows(IllegalArgumentException::class.java){adapted("Z".repeat(12))}
+        assertThrows(IllegalArgumentException::class.java){adapted("B".repeat(12),1)}
+    }
+
+    @Test fun sidecarIsRetainedUntilTheLastReferenceIsGone() {
+        val cab=serialized()
+        val side=UnityArchive.Entry("CAB-fx.resS",0,ByteArray(96))
+        val original=UnityArchive.Bundle(8,"5.x.x","6000.0.37f1",listOf(UnityArchive.Entry("CAB-fx",4,cab),side))
+        fun repack(text:String):UnityArchive.Bundle {
+            val mod=UnityArchive.Serialized(cab).patch(listOf(UnityArchive.Patch(1,0,json(text))))
+            return UnityArchive.adapt(original,original.copy(entries=listOf(UnityArchive.Entry("CAB-fx",4,mod))))
+        }
+        assertEquals(1,repack("inline").entries.size)
+        assertEquals(2,repack("archive:/CAB-fx/CAB-fx.resS").entries.size)
+        assertEquals(2,repack("archive:/CAB-fx/CAB-fx.RESS").entries.size)
+    }
+
+    @Test fun extraShaderAliasesMustCopyOriginalAndroidBytes() {
+        val bytes=serialized()
+        val base=UnityArchive.Serialized(bytes)
+        val shader=json("android shader")
+        val output=base.patch(listOf(UnityArchive.Patch(3,1,shader)))
+        val source=UnityArchive.Bundle(8,"5.x.x","6000.0.37f1",listOf(UnityArchive.Entry("CAB-fx",4,bytes)))
+        fun adapt()=UnityArchive.adapt(source,source.copy(entries=listOf(UnityArchive.Entry("CAB-fx",4,output))))
+        val entries=UnityArchive.Serialized(adapt().entries.single().bytes)
+        val alias=entries.objects.single{it.pathId==3L}
+        assertArrayEquals(shader,entries.input.copyOfRange(alias.start,alias.start+alias.size))
+        output[UnityArchive.Serialized(output).objects.single{it.pathId==3L}.start]=0
+        assertThrows(IllegalArgumentException::class.java){adapt()}
+    }
+
     @Test fun dxtOneAndFiveDecodeColorsAlphaAndPartialEdges() {
         val red=byteArrayOf(0,0xf8.toByte(),0,0,0,0,0,0)
         val rgba=UnityTexture.decodeDxt(red,3,2,1,false);assertEquals(24,rgba.size)
@@ -735,13 +776,16 @@ class ModPipelineTest {
         assertTrue(UnityArchive.rewriteByteBudget() <= 64L*1024*1024)
     }
 
-    private fun serialized():ByteArray {
+    private fun serialized(mono:Boolean=false):ByteArray {
         val meta=ByteArrayOutputStream()
         fun n(value:Long,size:Int=4){val b=ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);if(size==8)b.putLong(value)else b.putInt(value.toInt());meta.write(b.array())}
         meta.write(json("6000.0.37f1\u0000"));n(13);meta.write(0);n(2)
-        listOf(49,48).forEach{n(it.toLong());meta.write(ByteArray(3+16))}
+        if(mono)repeat(2){n(114);meta.write(ByteArray(3+16+16))}
+        else listOf(49,48).forEach{n(it.toLong());meta.write(ByteArray(3+16))}
         n(2);while((48+meta.size())%4!=0)meta.write(0)
-        val strings=listOf("original text","android shader");var start=0
+        val strings=if(mono)listOf("A".repeat(16)+"B".repeat(12),"A".repeat(16)+"C".repeat(12))
+            else listOf("original text","android shader")
+        var start=0
         strings.forEachIndexed{i,s->n((i+1).toLong(),8);n(start.toLong(),8);n(s.length.toLong());n(i.toLong());start=(start+s.length+7)/8*8}
         repeat(4){n(0)}
         val dataAt=(48+meta.size()+15)/16*16;val out=ByteArray(dataAt+start)

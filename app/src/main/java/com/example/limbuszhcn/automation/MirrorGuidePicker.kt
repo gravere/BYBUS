@@ -49,9 +49,10 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                     else "只派兔浮，其他人格留在后备。"
                 } else
                     "快感到手后全队守备。遇精灵提灯或单体久攻不下时改用胜率。",color=C.Ink,style=MaterialTheme.typography.bodyMedium)
-                RuleDisclosure(CruiseIcon.Maze,"调整本轮选招","仅覆盖本轮镜牢，其他任务沿用队伍领航",expanded){expanded=!expanded}
+                val local=plan.strategy.guideBattle?:guide.battle()
+                val status=if(local.smart.enabled)"已启用 · 仅应用于本轮镜牢" else "已关闭 · 本轮沿用游戏选招"
+                RuleDisclosure(CruiseIcon.Maze,"本轮战斗领航",status,expanded){expanded=!expanded}
                 if(expanded) {
-                    val local=plan.strategy.guideBattle?:guide.battle()
                     fun apply(next:CruiseBattleOptions)=change(plan.copy(strategy=plan.strategy.copy(guideBattle=next)))
                     SmartOptions(local,members,editable,teamEditor=true,onChange=::apply)
                     if(editable) {

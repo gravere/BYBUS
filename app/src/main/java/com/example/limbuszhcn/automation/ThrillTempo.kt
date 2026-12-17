@@ -10,6 +10,12 @@ internal object ThrillTempo {
     private val healingLures = setOf(8117, 8233, 1037, 1308, 1357, 1407)
     private val healingSkills = setOf(135701, 135707, 130801, 130807)
 
+    // Other preferences (e.g. animation speed) don't replace the guard trigger.
+    private fun stockGuard(options:CruiseBattleOptions)=options.smart.let {
+        it.enabled && it.guardIdentity==0 && it.guardTurns==-1 && it.guardGift==9060 &&
+            it.guardFloor==0 && it.guardFirstTurn==1 && it.floors.isEmpty()
+    }
+
     private fun eligible(s: JSONObject, b: JSONObject) =
         s.optString("mirrorGuide") == MirrorGuide.Thrill.name && !s.has("helmBase") &&
             !s.optBoolean("smartOnly") && !s.has("smartNext") && !s.has("egoIntent") &&
@@ -17,7 +23,7 @@ internal object ThrillTempo {
             b.optInt("controllerId") != 0 && defaults.smart.guardThisTurn(b) == true
 
     fun read(s: JSONObject, f: CruiseFrame, b: JSONObject, options: CruiseBattleOptions) {
-        if (options != defaults || !eligible(s,b) || !b.optBoolean("selectedAll") ||
+        if (!stockGuard(options) || !eligible(s,b) || !b.optBoolean("selectedAll") ||
             s.has("smartInput") || s.has("pending")) return
         val body = b.optInt("enemyCore")
         val hp = b.optInt("enemyCoreHp")
@@ -61,6 +67,6 @@ internal object ThrillTempo {
         val record = s.optJSONObject(KEY) ?: return false
         return record.has("through") && record.optInt("round")==b.optInt("round") &&
             sameEnemy(record,b) && eligible(s,b) && b.optBoolean("selectedAll") &&
-            CruiseBattleOptions.parse(s.optJSONObject("battleOptions") ?: return false) == defaults
+            stockGuard(CruiseBattleOptions.parse(s.optJSONObject("battleOptions") ?: return false))
     }
 }

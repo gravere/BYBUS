@@ -665,7 +665,7 @@ public class NativeEngine {
     public static native byte[] unpackLimbusCrunch(byte[] data, int width, int height, int levels, boolean dxt5);
 
     @Keep
-    public static native String nativeReadLimbusAutomation(int leaseMillis, int targetId);
+    public static native String nativeReadLimbusAutomation(int leaseMillis, int targetId, int endpointId);
     public static native void nativeLimbusBackgroundAudio(boolean muted);
     public static native long nativeLimbusAutomationInputFrame(int leaseMillis);
     public static native void nativeLimbusBattleFeatures(int flags,int[] selected);

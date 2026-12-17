@@ -47,10 +47,29 @@ internal object CruiseRewards {
                 if(claim==null)return CruisePlanRunner.waitOrPause(s,now,
                     if(s.optBoolean("claimSent"))"等待邮件领取回执" else "等待邮箱确认可领取状态")
             }
+            if(!mail) {
+                if(panel.optBoolean("waitingExtraReward"))
+                    return CruisePlanRunner.waitOrPause(s,now,"等待通行证额外奖励显示")
+                if(s.optBoolean("claimSent")) {
+                    // A claim-all button can remain enabled after the item sheet
+                    // closes. Never use it as an invitation to repeat a claim.
+                    if(s.optBoolean("claimObserved") || passConsumed(s,f,panel)) {
+                        CruisePlanRunner.finishStep(s,step)
+                        return null
+                    }
+                    return CruisePlanRunner.waitOrPause(s,now,"等待通行证领取结果")
+                }
+                if(claim==null && panel.optBoolean("claimEnabled"))
+                    return CruisePlanRunner.waitOrPause(s,now,"等待通行证领取按钮可用")
+            }
             if(claim!=null) {
                 if(s.optBoolean("claimSent"))return CruisePlanRunner.waitOrPause(s,now,"等待领取结果")
+                val action=CruisePlanRunner.send(s,f,claim,step.job.title,now,"plan_reward") ?: return null
                 s.put("claimSent",true)
-                return CruisePlanRunner.send(s,f,claim,step.job.title,now,"plan_reward")
+                if(!mail && panel.optBoolean("claimEnabled") && panel.optInt("instance")!=0)
+                    s.put("passClaim",JSONObject().put("pid",f.pid).put("panel",panel.getInt("instance"))
+                        .put("button",claim.id).put("sentFrame",f.elapsed))
+                return action
             }
             if(s.optBoolean("claimSent")&&!s.optBoolean("claimObserved"))
                 return CruisePlanRunner.waitOrPause(s,now,"等待领取结果")
@@ -64,6 +83,23 @@ internal object CruiseRewards {
             else it.path.contains("Prefab_MainLobbyBannerUI")&&it.path.endsWith("/[Script]FirstBanner")}.singleOrNull()
         return if(entry!=null)CruisePlanRunner.send(s,f,entry,"打开${if(mail)"邮件" else "通行证"}",now)
             else CruisePlanRunner.goHome(s,f,now)
+    }
+
+    // Some pass levels post no item sheet. Require an enabled -> disabled
+    // transition of the very same button after delivery, on two fresh frames.
+    private fun passConsumed(s:JSONObject,f:CruiseFrame,panel:JSONObject):Boolean {
+        val proof=s.optJSONObject("passClaim") ?: return false
+        if(s.has("pending") || f.pid!=proof.optInt("pid") || panel.optInt("instance")!=proof.optInt("panel") ||
+            panel.optInt("claim")!=proof.optInt("button") || f.elapsed<=proof.optLong("sentFrame") ||
+            f.raw.optBoolean("truncated") || panel.opt("claimEnabled")!=false ||
+            panel.opt("waitingExtraReward")!=false || panel.optBoolean("usingReceiveAll") ||
+            f.controls.any { it.id==proof.optInt("button") || it.path.startsWith(CruiseMirrorRewardNotices.POPUP_ROOT) &&
+                !it.path.removePrefix(CruiseMirrorRewardNotices.POPUP_ROOT).substringBefore('/').contains("BattlePassUIPopup") }) {
+            proof.remove("disabledSince")
+            return false
+        }
+        if(!proof.has("disabledSince"))proof.put("disabledSince",f.elapsed)
+        return f.elapsed-proof.getLong("disabledSince")>=900
     }
 
     private fun missions(s:JSONObject,f:CruiseFrame,step:AutomationStep,panel:JSONObject,now:Long):CruiseBattle.Action? {

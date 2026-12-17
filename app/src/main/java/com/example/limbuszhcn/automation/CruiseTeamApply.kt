@@ -8,6 +8,35 @@ internal object CruiseTeamApply {
         if(!f.raw.optBoolean("teamCodeEditor"))return null
         return CruisePlanRunner.data(f,POPUP).singleOrNull()?.takeIf{it.optBoolean("pasting")}
     }
+    // Once the editor owns focus, an input failure is not page navigation.
+    // Don't use Back or re-open the popup, even if the keyboard hides the activity.
+    fun editorFailure(s:JSONObject,p:JSONObject,r:JSONObject,now:Long):Boolean {
+        if(p.optString("purpose")!="plan_team_input"||r.optBoolean("delivered")||
+            p.optString("id").isEmpty()||p.optString("id")!=r.optString("id")||
+            !r.optString("reason").startsWith("team_code_"))return false
+        val input=s.optJSONObject("teamCodeInput")?:return false
+        val failures=input.optInt("failures")+1
+        input.put("failures",failures)
+        val reason=r.optString("reason")
+        if(failures<2 && reason in setOf("team_code_editor_changed","team_code_write_failed","team_code_target_mismatch")) {
+            input.remove("sent")
+            // The keyboard can remain in the same scene with the same field.
+            // Release only this request's navigation marker after its receipt.
+            if(p.optInt("control")!=0 && s.optJSONObject("planNavigation")?.optInt("id")==p.optInt("control"))
+                s.remove("planNavigation")
+            input.put("failedAt",r.optLong("at",now))
+            s.put("label","重新核对编队输入框").put("nextActionAt",now)
+        } else {
+            CruisePlanRunner.stop(s,when(reason) {
+                "team_code_occupied" -> "输入框已有其他内容，未覆盖编队"
+                "team_code_readback_failed" -> "编队码写入不完整，未应用"
+                "team_code_done_failed" -> "键盘未确认编队码，请检查输入框"
+                else -> "编队码未能填入，已保留当前队伍"
+            })
+        }
+        return true
+    }
+
     // DeckCode's buttons exist before its opening animation stops intercepting touches.
     // A pre-DOWN rejection on our own sheet must not run Back and reopen it indefinitely.
     fun waitForPopup(s:JSONObject,f:CruiseFrame,p:JSONObject,r:JSONObject,now:Long):Boolean {
@@ -111,6 +140,9 @@ internal object CruiseTeamApply {
                 val input=s.optJSONObject("teamCodeInput")?.takeIf{it.optString("key")==inputKey}
                     ?:JSONObject().put("key",inputKey).put("at",now).also{s.put("teamCodeInput",it)}
                 if(CruiseWaitClock.elapsed(s,input.optLong("at"),now)>20_000)return CruisePlanRunner.stop(s,"编队码尚未填入，进度已保留")
+                if(input.has("failedAt") && f.raw.optLong("capturedElapsed",f.elapsed)<=input.optLong("failedAt")) {
+                    s.put("label","重新核对编队输入框");return null
+                }
                 if(popup.optBoolean("pasting")) {
                     if(input.optBoolean("sent")){s.put("label","核对编队码");return null}
                     if(!f.raw.optBoolean("teamCodeEditor")){s.put("label","等待编队输入框");return null}

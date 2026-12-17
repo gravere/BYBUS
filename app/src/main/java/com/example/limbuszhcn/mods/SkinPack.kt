@@ -13,7 +13,7 @@ internal object SkinPack {
     val sharedTables = setOf("bufList","keywordList")
     private val folder = Regex("[A-Za-z0-9_.-]{1,96}")
     private val stem = Regex("[A-Za-z0-9_. -]{1,140}")
-    private val motionFile = Regex("[A-Za-z0-9_., -]{1,140}")
+    private val motionFile = Regex("[A-Za-z0-9_.,~ -]{1,140}")
     private val unit = Regex("1(?:0[1-9]|1[0-2])[0-9]{2}")
     data class Part(val kind:Kind,val target:String,val source:Path)
     data class Pack(val name:String,val parts:List<Part>)

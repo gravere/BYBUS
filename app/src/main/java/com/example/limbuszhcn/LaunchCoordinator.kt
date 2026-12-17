@@ -1,5 +1,8 @@
 package com.example.limbuszhcn
 
+import com.example.limbuszhcn.update.GameOffer
+import com.example.limbuszhcn.update.SplitGameSource
+
 import android.app.Application
 import android.net.Uri
 import android.os.Handler
@@ -21,6 +24,8 @@ import com.example.limbuszhcn.update.GameUpdateCatalog
 import com.example.limbuszhcn.update.GameStores
 import com.example.limbuszhcn.update.GameInstallSource
 import com.example.limbuszhcn.update.GamePackageInstaller
+import com.example.limbuszhcn.update.GameChannelCheck
+import com.example.limbuszhcn.update.IndependentChannel
 import com.example.limbuszhcn.update.GameInstallReview
 import com.example.limbuszhcn.update.PreparedGameUpdate
 import android.content.Intent
@@ -38,6 +43,9 @@ internal data class LauncherUiState(
     val container: ContainerStatus? = null,
     val installedVersion: Long? = null,
     val installedVersionName: String? = null,
+    val desktopVersion: Long? = null,
+    val desktopName: String? = null,
+    val independent: Boolean = false,
     val canResumeGame: Boolean = false,
     val nativeCompatibilityIssue: String? = null,
     val gameUpdate: GameUpdateCatalog = GameUpdateCatalog(),
@@ -47,6 +55,9 @@ internal data class LauncherUiState(
     val aiTaskRequest: Long = 0,
     val aiCancelPrompt: AiCancelPrompt? = null,
     val gameInstallReview: GameInstallReview? = null,
+    val onlineGame: GameChannelCheck? = null,
+    val onlineIssue: String? = null,
+    val onlineDownloading: Boolean = false,
     val gameInstallPending: Boolean = false,
     val gameInstallConfirmation: Intent? = null,
     val translation: PatchInstallSummary? = null,
@@ -112,17 +123,16 @@ internal class LaunchCoordinator private constructor(application: Application) {
     private val diagnosticExport = DiagnosticExportState(app.filesDir.toPath().resolve("diagnostics"))
     private var exportSaveQueued = false
     private val packageUpdates = GamePackageInstaller(app)
+    private val privateGame = com.example.limbuszhcn.container.IndependentGame(app)
     private var preparedUpdate: PreparedGameUpdate? = null
+    private val cancelDownload = java.util.concurrent.atomic.AtomicBoolean()
     private val runtime by lazy {
         AndroidContainerRuntimeFactory.create(app, app.filesDir.toPath().resolve("container-workspace"))
     }
     private fun translationStorage() = NoticeGameStorage(runtime.storage(), translationCache)
     private fun installer(metadata: () -> String = github::releaseForLaunch, onProgress: (String) -> Unit = {}) = ContainerPatchInstaller(
         app.filesDir.toPath().resolve("translation-cache"), runtime.storage(),
-        installedApkPaths = {
-            AndroidInstalledGameImporter(app.packageManager, File(app.filesDir, "container-imports"))
-                .copyInstalledGame().splitApkPaths
-        },
+        installedApkPaths = privateGame::activePaths,
         releaseMetadata = metadata,
         onProgress = onProgress, onCount = ::workProgress
     )
@@ -244,13 +254,20 @@ internal class LaunchCoordinator private constructor(application: Application) {
     }
 
     private fun readGameStatus(): Pair<ContainerStatus, Long?> {
-        val installed = runCatching { AndroidInstalledGameImporter.installedVersionCode(app.packageManager) }.getOrNull()
-        val container = runtime.status().withInstalledVersion(installed)
-        val name = runCatching { AndroidInstalledGameImporter.installedVersionName(app.packageManager) }.getOrNull()
-        val source = if (installed != null) GameStores.installedSource(app) else GameInstallSource()
+        val desktop = runCatching { AndroidInstalledGameImporter.installedVersionCode(app.packageManager) }.getOrNull()
+        val desktopName = runCatching { AndroidInstalledGameImporter.installedVersionName(app.packageManager) }.getOrNull()
+        val local = runtime.status()
+        val independent = local.importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE
+        val installed = if (independent) local.importedVersionCode else desktop
+        val container = local.withInstalledVersion(installed)
+        val name = if (independent) runCatching { privateGame.selected()?.versionName }.getOrNull() else desktopName
+        val source = if (desktop != null) GameStores.installedSource(app) else GameInstallSource()
         val preferred = GameUpdateSource.fromKey(updatePreferences.getString("preferred", null)) ?: GameStores.sourceFor(source)
         val canResume = runtime.hasRunningGame()
         publish { it.copy(container = container, installedVersion = installed, installedVersionName = name,
+            desktopVersion = desktop, desktopName = desktopName, independent = independent,
+            onlineGame = it.onlineGame.takeIf { _ -> it.independent == independent && it.installedVersion == installed },
+            onlineIssue = it.onlineIssue.takeIf { _ -> it.independent == independent && it.installedVersion == installed },
             installSource = source, preferredGameSource = preferred, canResumeGame = canResume) }
         return container to installed
     }
@@ -1222,31 +1239,116 @@ internal class LaunchCoordinator private constructor(application: Application) {
         container.message
     }
 
-    fun preparePackageUpdate(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        state = state.copy(updatesRequest = nextUpdatesRequest(state))
-        perform("读取安装包", page = "updates") {
-            val prepared = packageUpdates.prepare(uris) { stage(it) }
-            preparedUpdate = prepared
-            publish { it.copy(gameInstallReview = prepared.review) }
-            "安装包已校验，请确认后交给系统安装"
+    fun switchGameSource(independent: Boolean) = perform(
+        if (independent) "同步独立游戏" else "切换为跟随系统", page = "updates") {
+        check(!runtime.hasRunningGame()) { "请先退出游戏，避免中断当前进度" }
+        if (independent) {
+            stage("正在校验本机游戏与资源分包")
+            val desktop = privateGame.desktop()
+            privateGame.import(runtime, desktop.splitApkPaths, desktop.versionCode, fromDesktop = true)
+        } else privateGame.switchToDesktop(runtime)
+        finishSourceChange()
+    }
+
+    private fun finishSourceChange(): String {
+        val (container, _) = readGameStatus()
+        check(container.gameImported && !container.requiresInstalledGameResync) { "游戏注册未完成，已保留数据，请重新同步" }
+        gameCompatibility.requireApproved()
+        publish { it.copy(nativeCompatibilityIssue = null) }
+        return if (container.importSource == "installed") "已切换为跟随系统" else "独立游戏已就绪，桌面原版未改动"
+    }
+
+    fun checkIndependentGame() = perform("检查独立游戏版本", page = "updates") {
+        val current = runtime.status()
+        check(current.importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE)
+        val refresh = state.onlineGame != null || state.onlineIssue != null
+        publish { it.copy(onlineGame = null, onlineIssue = null) }
+        val bundled = runCatching { app.assets.open(SplitGameSource.ASSET).bufferedReader().use { it.readText() } }.getOrNull()
+        val result = try {
+            val code = requireNotNull(current.importedVersionCode)
+            val report = IndependentChannel.check(code, refresh, bundled)
+            val source = privateGame.selected()?.takeIf { it.version == code }
+            if (source == null) report else report.withLocalCopies(code,
+                (listOf(source.base) + source.paths).map { java.io.File(it).toPath() })
+        } catch (error: IllegalStateException) {
+            publish { it.copy(onlineIssue = error.message) }
+            return@perform "暂时无法检查独立副本，请稍后重试"
+        }
+        publish { it.copy(onlineGame = result) }
+        "独立游戏版本检查完成"
+    }
+
+    fun downloadIndependentGame(selected: GameOffer) {
+        val offer = state.onlineGame?.updateFor(state.installedVersion ?: 0L, selected) ?: return
+        if (state.busy || !state.independent) return
+        cancelDownload.set(false)
+        perform("下载独立游戏", page = "updates") {
+            val current = runtime.status()
+            check(current.importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE) {
+                "请确认正在使用独立副本"
+            }
+            publish { it.copy(onlineDownloading = true) }
+            try {
+                val prepared = packageUpdates.prepareOnline(offer, requireNotNull(current.importedVersionCode),
+                    cancelDownload::get, { done, total ->
+                        workProgress(if (offer.incremental) "增量下载 · MiB" else "下载游戏本体 · MiB", done, total)
+                    }, { stage(it) })
+                preparedUpdate = prepared
+                publish { it.copy(gameInstallReview = prepared.review) }
+                "已验证原版签名与分包，请确认更新独立副本"
+            } finally {
+                publish { it.copy(onlineDownloading = false) }
+            }
         }
     }
 
-    fun installPackageUpdate() = perform("准备系统安装", allowPackageUpdate = true, page = "updates") {
-        require(app.packageManager.canRequestPackageInstalls()) { "请在系统设置中允许 BYBUS 安装应用" }
-        stopGame()
-        if (packageUpdates.hasSession()) packageUpdates.resume()
-        else {
-            val prepared = requireNotNull(preparedUpdate) { "请重新选择安装包" }
-            // From this point a failure requires reselecting; no stale review may reference deleted staging files.
-            preparedUpdate = null
-            publish { it.copy(gameInstallReview = null) }
-            try { packageUpdates.commit(prepared) }
-            catch (error: Exception) { packageUpdates.clearStaging(); throw error }
+    fun cancelIndependentDownload() { if (state.onlineDownloading) cancelDownload.set(true) }
+
+    fun preparePackageUpdate(uris: List<Uri>, independent: Boolean = false) {
+        if (uris.isEmpty()) return
+        state = state.copy(updatesRequest = nextUpdatesRequest(state))
+        perform("读取安装包", page = "updates") {
+            val prepared = packageUpdates.prepare(uris, independent, runtime.status().importedVersionCode) { stage(it) }
+            preparedUpdate = prepared
+            publish { it.copy(gameInstallReview = prepared.review) }
+            if (independent) "安装包已校验，请确认导入独立副本" else "安装包已校验，请确认后交给系统安装"
         }
-        publish { it.copy(gameInstallPending = true) }
-        "请完成系统安装确认，游戏资源会保留"
+    }
+
+    fun installPackageUpdate() {
+        // Capture only what the confirmation button disclosed at click time.
+        val confirmedExit = state.canResumeGame && state.gameInstallReview?.independent == true
+        perform("准备游戏文件", allowPackageUpdate = true, page = "updates") {
+            val local = preparedUpdate?.takeIf { it.review.independent }
+            if (local != null) {
+                check(!packageUpdates.hasSession()) { "请先完成待处理的系统安装" }
+                if (runtime.hasRunningGame()) {
+                    check(confirmedExit) { "游戏刚刚启动，请重新确认后再更新" }
+                    stopGame()
+                    check(!runtime.hasRunningGame()) { "游戏正在退出，请稍后重试" }
+                }
+                preparedUpdate = null
+                publish { it.copy(gameInstallReview = null) }
+                try {
+                    stage("正在导入并校验独立副本")
+                    privateGame.import(runtime, local.apks.map { it.toString() }, local.review.code)
+                    return@perform finishSourceChange()
+                } finally { packageUpdates.clearStaging() }
+            }
+            require(app.packageManager.canRequestPackageInstalls()) { "请在系统设置中允许 BYBUS 安装应用" }
+            stopGame()
+            if (packageUpdates.hasSession()) packageUpdates.resume()
+            else {
+                val prepared = requireNotNull(preparedUpdate) { "请重新选择安装包" }
+                // From this point a failure requires reselecting; no stale review may reference deleted staging files.
+                preparedUpdate = null
+                publish { it.copy(gameInstallReview = null) }
+                try { packageUpdates.commit(prepared) }
+                catch (error: Exception) { packageUpdates.clearStaging(); throw error }
+            }
+            publish { it.copy(gameInstallPending = true) }
+            "请完成系统安装确认，游戏资源会保留"
+        }
     }
 
     fun cancelPackageUpdate() = perform("取消安装", allowPackageUpdate = true, page = "updates") {
@@ -1296,6 +1398,13 @@ internal class LaunchCoordinator private constructor(application: Application) {
     private fun prepareGame(force: Boolean = false) {
         stage("检查已安装游戏", 0)
         val (current, installed) = readGameStatus()
+        if (current.importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE) {
+            if (!force && current.gameImported && !current.requiresInstalledGameResync) return
+            val files = requireNotNull(privateGame.selected()) { "请重新导入游戏" }
+            privateGame.import(runtime, listOf(files.base) + files.paths, files.version)
+            readGameStatus()
+            return
+        }
         requireNotNull(installed) { "未检测到边狱巴士，请选择更新渠道或完整安装包" }
         if (!force && current.gameImported && current.importedVersionCode == installed &&
             !current.requiresInstalledGameResync) return
@@ -1379,7 +1488,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
                 if (offered)
                     return@perform "发现零协更新，请选择本次使用的汉化"
             }
-            val approvedBuild = measureStartup("compatibility") { gameCompatibility.requireApproved(::workProgress) }
+            val approvedBuild = measureStartup("compatibility") { gameCompatibility.requireApproved(onProgress = ::workProgress) }
             measureStartup("game_sync") { prepareGame() }
             measureStartup("stop_previous_game") { stopGame() }
             if (selectedSource.kind == "local" && selectedSource.updateLink?.due(System.currentTimeMillis()) == true) {

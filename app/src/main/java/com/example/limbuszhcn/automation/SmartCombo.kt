@@ -40,7 +40,10 @@ internal object SmartCombo {
         return bodies.filter{it!=0}.distinct().size
     }
 
-    fun choose(b:JSONObject,opts:CruiseBattleOptions,first:Int,uses:JSONObject,done:JSONObject,hand:JSONObject?):Pick? {
+    fun choose(b:JSONObject,opts:CruiseBattleOptions,first:Int,uses:JSONObject,done:JSONObject,hand:JSONObject?):Pick? =
+        CruiseSmartClash.decide { evaluate(b,opts,first,uses,done,hand) }
+
+    private fun evaluate(b:JSONObject,opts:CruiseBattleOptions,first:Int,uses:JSONObject,done:JSONObject,hand:JSONObject?):Pick? {
         val policy=opts.smart
         val rules=opts.egoRules
         if(!policy.enabled||first !in rules.indices||!b.optBoolean("defenseComplete")||

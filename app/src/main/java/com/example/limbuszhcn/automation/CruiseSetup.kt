@@ -32,12 +32,13 @@ internal fun quickDraftPlan(current:CruisePlanSettings,hasSaved:Boolean)=if(hasS
 @Composable internal fun CruiseQuickSetup(onDismiss:()->Unit,onApply:(CruisePlanSettings)->Unit,
     initial:CruisePlanSettings=CruisePlanSettings(),catalog:org.json.JSONObject?=null,
     imported:Boolean=false,restored:Boolean=false,onReadCatalog:(CruisePlanSettings)->Unit={},
-    members:List<FormationMember> = emptyList(),teamHelm:CruiseBattleOptions?=null) {
+    members:List<FormationMember> = emptyList(),teamHelm:CruiseBattleOptions?=null,teamSkips:Set<Int> = emptySet()) {
     var draft by rememberSaveable(stateSaver=androidx.compose.runtime.saveable.Saver<CruisePlanSettings,String>(
         save={it.json().toString()},restore={CruisePlanSettings.parse(org.json.JSONObject(it))})) {
         mutableStateOf(quickDraftPlan(initial,imported||restored))
     }
     var error by remember {mutableStateOf<String?>(null)}
+    var mirrorPage by rememberSaveable {mutableStateOf<MirrorPage?>(null)}
     CruiseFullScreenDialog(onDismiss) {
         Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
@@ -62,12 +63,13 @@ internal fun quickDraftPlan(current:CruisePlanSettings,hasSaved:Boolean)=if(hasS
                             if(imported)Text("保存后替换任务、次数及消费上限，不会立即开始。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                             error?.let{Text(it,color=C.Error,style=MaterialTheme.typography.bodyMedium)}
                         }}
-                        cruiseTaskOptions(draft,true,wide,catalog,{onReadCatalog(draft)},smartMembers=members,teamHelm=teamHelm){draft=it;error=null}
+                        cruiseTaskOptions(draft,true,wide,catalog,{onReadCatalog(draft)},smartMembers=members,teamHelm=teamHelm,teamSkips=teamSkips,openMirrorPage={mirrorPage=it}){draft=it;error=null}
                     }
                 }
             }
         }
     }
+    MirrorEditorPage(mirrorPage,draft,teamSkips,{mirrorPage=null}){draft=it;error=null}
 }
 
 @OptIn(ExperimentalLayoutApi::class)

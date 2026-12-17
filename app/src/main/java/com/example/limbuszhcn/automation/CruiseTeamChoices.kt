@@ -8,6 +8,7 @@ internal object CruiseTeamChoices {
         val value=team.optJSONArray("ignore_shop")?.opt(floor)
         return value==true || value is Number && value.toInt()==1
     }
+    fun skippedShops(team:JSONObject)=(1..15).filterTo(mutableSetOf()){skipShop(team,it-1)}
     private val rewards=listOf(
         listOf("STARLIGHT_MIN_MAX","EGOGIFT","COST","COST_EGOGIFT","EGOSTOCK"),
         listOf("STARLIGHT_MIN_MAX","COST","EGOGIFT","COST_EGOGIFT","EGOSTOCK"),

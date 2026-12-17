@@ -117,6 +117,8 @@ internal class ModStore(val root: Path) {
             val magic = prefix(source,8)
             val outerEntries = when {
                 magic.size >= 4 && magic[0] == 0x50.toByte() && magic[1] == 0x4b.toByte() -> unpackZip(source, raw)
+                magic.take(6) == listOf(0x52,0x61,0x72,0x21,0x1a,0x07).map { it.toByte() } ->
+                    throw IllegalArgumentException("请先解压 RAR，保留原目录结构重新压成 ZIP 或 7z 后导入。直接改后缀无效。")
                 magic.take(6) == listOf(0x37,0x7a,0xbc,0xaf,0x27,0x1c).map { it.toByte() } -> unpackSeven(source, raw)
                 else -> { val name = safePath(displayName.substringAfterLast('/').substringAfterLast('\\')); Files.copy(source, raw.resolve(name)); listOf(name) }
             }

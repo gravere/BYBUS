@@ -6,6 +6,36 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.file.Path
 
+/** Dimension signs belong to the rig. The packed PNG alone has no facing. */
+internal data class SkinPlacement(val width:Double,val height:Double,val x:Double,val y:Double) {
+    companion object {
+        fun read(spec:JSONObject?):SkinPlacement? {
+            val p=spec?.optJSONObject("placement") ?: return null
+            val w=p.optDouble("width",Double.NaN)
+            val h=p.optDouble("height",Double.NaN)
+            val x=p.optDouble("x",Double.NaN)
+            val y=p.optDouble("y",Double.NaN)
+            if(kotlin.math.abs(w) !in .01..96.0 || kotlin.math.abs(h) !in .01..96.0 ||
+                x !in -1.0..2.0 || y !in -1.0..2.0)return null
+            return SkinPlacement(w,h,x,y)
+        }
+        fun preview(store:ModStore,pack:ModStore.Package,unit:String):Map<String,SkinPlacement> {
+            val asset=pack.assets.singleOrNull { it.kind==Kind.STYLE && it.target.substringBefore('/')==unit }
+                ?: return emptyMap()
+            val style=ModStore.readObject(store.assetPath(pack,asset))
+            if(!style.optBoolean("portableVisuals"))return emptyMap()
+            val frames=style.optJSONObject("frame") ?: return emptyMap()
+            return buildMap {
+                for(file in pack.assets) {
+                    if(file.kind!=Kind.FRAME || file.target.substringBefore('/')!=unit)continue
+                    val key=file.target.substringAfter('/').removeSuffix(".png")
+                    read(frames.optJSONObject(key))?.let { put(file.target,it) }
+                }
+            }
+        }
+    }
+}
+
 /** Index only generation-owned files. The renderer supplies keys, never paths. */
 internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
     private val index=List(rows.length()){rows.getJSONObject(it)}.associate { row->
@@ -38,6 +68,10 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
     private val styles by lazy { index.filterKeys { it.first==Kind.STYLE }.entries.associate {
         it.key.second.substringBefore('/') to ModStore.readObject(it.value)
     } }
+    private val motions by lazy {
+        styles.filterValues { it.optBoolean("portableVisuals") && it.has("motionTracks") }
+            .mapValues { SpriteMotion.Resolver(it.value) }
+    }
     private val effects by lazy { styles.mapValues { (id,style) ->
         SkinEffects(style,id) { key -> index[Kind.FX to "$id/$key"]?.toString() }
     } }
@@ -101,7 +135,7 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
     // Exact frame keys always win. A list names individual frames, not a
     // continuous range. Never alias across units, forms or accessory layers.
     private val frameAliases by lazy {
-        val grouped=Regex("""^([0-9]+/skill[0-9]+_)([0-9]+(?:,[0-9]+)+)([a-zA-Z0-9_]*[.]png)$""")
+        val grouped=Regex("""^([0-9]+/skill[0-9]+_)([0-9]{1,3}(?:[,~][0-9]{1,3})+)([a-zA-Z0-9_]*[.]png)$""")
         // A layered export identifies its body with the b suffix. A client
         // may request just the motion name. Never promote p1/p2 (props),
         // alternate forms, or an ambiguous body to the stock actor.
@@ -109,7 +143,7 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
         val skillBody=Regex("""^([0-9]{5}/)s([1-9])_f([1-9][0-9]?)_l[1-9]_b[.]png$""")
         val candidates=mutableMapOf<String,String?>()
         fun add(key:String,target:String) {
-            candidates[key]=if (key in candidates) null else target
+            candidates[key]=if (key in candidates && candidates[key]!=target) null else target
         }
         for ((kind,target) in index.keys) {
             if(kind!=Kind.FRAME)continue
@@ -118,8 +152,14 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
                 add("${unit}skill${skill}_$n.png",target)
             }
             val (prefix,poses,suffix)=grouped.matchEntire(target)?.destructured ?: continue
-            for (n in poses.split(',').distinct()) {
-                add(prefix+n+suffix,target)
+            for (item in poses.split(',').distinct()) {
+                if ('~' !in item) {
+                    add(prefix+item+suffix,target)
+                } else {
+                    val first=item.substringBefore('~').toIntOrNull() ?: continue
+                    val last=item.substringAfter('~').toIntOrNull() ?: continue
+                    if (last-first in 1..63) for (n in first..last) add(prefix+n+suffix,target)
+                }
             }
         }
         candidates
@@ -170,7 +210,7 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
     }
 
     fun request(kind:String,input:String):String? {
-        if(index.isEmpty()||input.length>220)return null
+        if(index.isEmpty()||input.length>(if(kind=="skin-motion") 384 else 220))return null
         return when(kind) {
             "skin-dialogue" -> voiceLines[input]
             "skin-raw" -> prepared[input] ?: rawFrame(input)
@@ -178,6 +218,14 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
             "skin-voices" -> input.toIntOrNull()?.let { voiceKeys.getOrNull(it) }
             "skin-voice" -> voices[input]?.toString()
             "skin-units" -> styles.keys.joinToString("|")
+            "skin-poses" -> motions[input]?.poses?.joinToString("|")
+            "skin-motion" -> {
+                val id=input.substringBefore('/')
+                val fields=input.substringAfter('/').split('|',limit=3)
+                if(fields.size!=3)return null
+                val key=motions[id]?.resolve(fields[0],fields[1],fields[2].toDoubleOrNull() ?: return null) ?: return null
+                key.takeIf { (Kind.FRAME to "$id/$it.png") in index }
+            }
             "skin-frame" -> {
                 val id=input.substringBefore('/')
                 val exact="$input.png"
@@ -195,13 +243,8 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
                 // Converted prefabs carry signed logical dimensions from the
                 // bound renderer. A low-resolution upload must not resize the actor.
                 if (style?.optBoolean("portableVisuals")==true && target !in loops) {
-                    val p=spec?.optJSONObject("placement")
-                    if(p!=null) {
-                        val dims=listOf("width","height","x","y").map { p.optDouble(it,Double.NaN) }
-                        if(dims.take(2).all { kotlin.math.abs(it) in .01..96.0 } &&
-                           dims.drop(2).all { it in -1.0..2.0 })
-                            return "$frame|G"+dims.joinToString(",")
-                    }
+                    val p=SkinPlacement.read(spec)
+                    if(p!=null)return "$frame|G${p.width},${p.height},${p.x},${p.y}"
                 }
                 val wire=loops[target]?.let { "$frame|$it" }?:frame
                 if (size==null) wire else "$wire|${size.first}x${size.second}"

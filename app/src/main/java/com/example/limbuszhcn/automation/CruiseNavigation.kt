@@ -8,6 +8,19 @@ internal data class CruiseControl(val id: Int, val path: String, val labels: Lis
     val role: String = "")
 internal data class CruiseFrame(val pid: Int, val generation: Long, val elapsed: Long, val width: Int, val height: Int,
     val controls: List<CruiseControl>, val scene: String, val raw: JSONObject) {
+    // Rows may bind in place (e.g. a second confirmation). Match live
+    // objects in one pass without materialising all models on every lookup.
+    fun models(type:String):List<JSONObject> {
+        val source=raw.optJSONArray("models")?:return emptyList()
+        var matches:ArrayList<JSONObject>?=null
+        for(i in 0 until source.length()) {
+            val row=source.optJSONObject(i)?:continue
+            if(row.optString("type")!=type)continue
+            if(matches==null)matches=ArrayList(1)
+            matches.add(row)
+        }
+        return matches?:emptyList()
+    }
     fun checkpoint() = JSONObject().put("scene", scene).put("pid", pid)
         .put("paths", JSONArray(controls.map { it.path })).put("capturedAt", elapsed)
         .put("battleDescriptions",JSONArray(controls.filter{it.role=="battle_description"}.map{it.path}))
@@ -26,21 +39,29 @@ internal data class CruiseFrame(val pid: Int, val generation: Long, val elapsed:
             if (width <= 0 || height <= 0) return null
             val source = json.optJSONArray("controls") ?: return null
             EquippedRoster.check(json.optJSONArray("formations"))
+            val paths = HashSet<String>()
             val controls = (0 until source.length()).mapNotNull { i ->
                 val value = source.optJSONObject(i) ?: return@mapNotNull null
+                // Disabled/unlocated controls are still part of the scene key.
+                val path = value.optJSONArray("path")?.let { p ->
+                    (0 until p.length()).joinToString("/") { p.optString(it) }.also(paths::add)
+                }.orEmpty()
                 if (!value.optBoolean("enabled") || !value.optBoolean("located") || !value.optBoolean("centered")) return@mapNotNull null
                 if(value.has("navigationReachable")&&!value.getBoolean("navigationReachable"))return@mapNotNull null
-                val path = value.optJSONArray("path")?.let { p -> (0 until p.length()).joinToString("/") { p.optString(it) } }.orEmpty()
                 val x = value.optDouble("x"); val y = value.optDouble("y")
                 if (path.isBlank() || path.length > 2048 || !x.isFinite() || !y.isFinite() || x !in 0.0..<width.toDouble() || y !in 0.0..<height.toDouble()) return@mapNotNull null
                 val labels = value.optJSONArray("labels")?.let { p -> (0 until p.length()).map { p.optString(it).trim() } }.orEmpty()
                 CruiseControl(value.optInt("id"), path, labels, x, y, value.optString("role"))
             }
             // IDs and labels can change with pooling/localization. The actual visible control paths own the scene.
-            val paths = (0 until source.length()).mapNotNull { source.optJSONObject(it)?.optJSONArray("path") }
-                .map { p -> (0 until p.length()).joinToString("/") { p.optString(it) } }.distinct().sorted()
-            val digest = MessageDigest.getInstance("SHA-256").digest(paths.joinToString("\n").toByteArray())
-                .take(12).joinToString("") { "%02x".format(it) }
+            val bytes = MessageDigest.getInstance("SHA-256").digest(paths.sorted().joinToString("\n").toByteArray())
+            val digest=buildString(24) {
+                val hex="0123456789abcdef"
+                for(i in 0 until 12) {
+                    val octet=bytes[i].toInt() and 255
+                    append(hex[octet ushr 4]);append(hex[octet and 15])
+                }
+            }
             return CruiseFrame(json.getInt("pid"), json.getLong("generation"), json.getLong("receivedElapsed"),
                 width, height, controls, digest, json)
         }

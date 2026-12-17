@@ -1,5 +1,7 @@
 package com.example.limbuszhcn
 
+import com.example.limbuszhcn.update.GameOffer
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +48,8 @@ internal fun LauncherScreen(
     onImportGame: () -> Unit,
     onInstallGame: () -> Unit,
     onCancelGameInstall: () -> Unit,
+    onChangeGameMode: (Boolean) -> Unit = {},
+    onImportPrivate: () -> Unit = {},
     onRepair: () -> Unit = {},
     onClearGameResources: () -> Unit = {},
     onMigration: () -> Unit,
@@ -65,7 +69,10 @@ internal fun LauncherScreen(
     onAutomaticAppUpdates: (Boolean) -> Unit = {},
     dismissSheetsRequest: String? = null,
     onDismissRootImport: () -> Unit = {},
-    onContinueRootLaunch: () -> Unit = {}
+    onContinueRootLaunch: () -> Unit = {},
+    onCheckIndependent: () -> Unit = {},
+    onDownloadIndependent: (GameOffer) -> Unit = {},
+    onCancelIndependent: () -> Unit = {}
 ) {
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
     var parentSheets by rememberSaveable { mutableStateOf(emptyList<String>()) }
@@ -241,7 +248,8 @@ internal fun LauncherScreen(
                         ProjectDetails(projectState, onRefreshProject, onSelectProjectSource, onOpenLink)
                     } else if (active == "updates") {
                         GameUpdatesPane(state, onCheckGameUpdate, onSelectGameSource, onOpenGamePage,
-                            onOpenInstallSource, onImportGame, onInstallGame, onCancelGameInstall)
+                            onOpenInstallSource, onImportGame, onInstallGame, onCancelGameInstall, onChangeGameMode, onImportPrivate,
+                            onCheckIndependent, onDownloadIndependent, onCancelIndependent)
                     } else if (active == "app-update") {
                         AppUpdatesPane(appUpdateState, onCheckAppUpdate, onOpenAppRelease, onAutomaticAppUpdates)
                     } else if (active == "translation") {
@@ -350,7 +358,7 @@ private fun InstallationCard(state: LauncherUiState, modifier: Modifier = Modifi
                 else -> "需要检查"
             }, ready)
         Spacer(Modifier.height(16.dp))
-        InstallationRow(Glyph.Bus, "游戏",
+        InstallationRow(Glyph.Bus, if (state.independent) "游戏 · 独立副本" else "游戏",
             when { state.container == null -> "正在检测"; state.installedVersion == null -> "等待安装";
                 else -> state.installedVersionName ?: state.installedVersion.toString() },
             if (state.gameUpdate.newerSources(state.installedVersionName).isNotEmpty()) "有新版" else null)

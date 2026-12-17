@@ -100,6 +100,12 @@ internal object SmartEncounter {
         }.sortedByDescending{(_,t)->incomingRisk(t)}.take(12)
         if(open.isEmpty())return emptyMap()
         data class Edge(val column:Int,val action:Int,val card:JSONObject,val target:Int,val score:Double)
+        // The same card is compared against several targets. Project it once.
+        val neutralCards=java.util.IdentityHashMap<JSONObject,JSONObject>()
+        fun neutral(s:JSONObject)=neutralCards.getOrPut(s){JSONObject().apply{
+            for(key in listOf("coins","grades","scales","power","scale","offense","red","sanity","hasSanity"))
+                if(s.has(key))put(key,s.get(key))
+        }}
         val edges=helpers.map{helper->
             val id=helper.optInt("action")
             val card=SmartPlanner.rows(helper.optJSONArray("hand")).singleOrNull{it.optInt("id")==helper.optInt("picked")}
@@ -113,10 +119,6 @@ internal object SmartEncounter {
                     helper.optInt("speed")<=t.optInt("speed")||helper.optInt("unit")==owner.optInt("unit"))return@mapIndexedNotNull null
                 // The native pair test was for the currently selected card. Use
                 // that card, and discard resistance readings for the old pair.
-                fun neutral(s:JSONObject)=JSONObject().apply{
-                    for(key in listOf("coins","grades","scales","power","scale","offense","red","sanity","hasSanity"))
-                        if(s.has(key))put(key,s.get(key))
-                }
                 val f=clash.forecast(neutral(card),helper.optInt("sanity"),neutral(t))?:return@mapIndexedNotNull null
                 if(f.win*100<threshold||f.incoming>=health(helper)*.65)return@mapIndexedNotNull null
                 val value=incomingRisk(t)*f.win*(1+minOf(1.0,incomingRisk(t)/max(1,health(owner))))-f.incoming

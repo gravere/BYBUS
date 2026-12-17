@@ -19,12 +19,12 @@ internal data class GameBuildIdentity(val version: Long, val updated: Long, val 
 
 /** Host worker only. PackageManager is read again after expensive preparation. */
 internal class GameLaunchCompatibility(private val context: Context) {
-    fun requireApproved(onProgress: (String, Int, Int) -> Unit = { _, _, _ -> }): GameBuildIdentity {
+    fun requireApproved(desktop: Boolean = false, onProgress: (String, Int, Int) -> Unit = { _, _, _ -> }): GameBuildIdentity {
         onProgress("检查游戏兼容性", 0, 3)
         val device = com.example.limbuszhcn.DeviceCompatibility(context).report()
         require(device.isSupported) { requireNotNull(device.blockingReason) }
         onProgress("检查游戏兼容性", 1, 3)
-        val info = installedInfo()
+        val info = if (desktop) installedInfo() else selectedInfo()
         val identity = identity(info)
         onProgress("核验游戏安装文件", 2, 3)
         val profile = LimbusNativeProfile.inspect(context, info, requireNotNull(info.applicationInfo))
@@ -39,7 +39,10 @@ internal class GameLaunchCompatibility(private val context: Context) {
 
     fun installedBuild(): GameBuildIdentity = identity(installedInfo())
 
-    fun requireUnchanged(expected: GameBuildIdentity) = requireSameGameBuild(expected, installedBuild())
+    private fun selectedInfo() = IndependentGame(context).selected()?.inspect(context, null) ?: installedInfo()
+
+    fun requireUnchanged(expected: GameBuildIdentity, desktop: Boolean = false) =
+        requireSameGameBuild(expected, if (desktop) installedBuild() else identity(selectedInfo()))
 
     @Suppress("DEPRECATION")
     private fun installedInfo(): PackageInfo = context.packageManager.getPackageInfo(

@@ -6,8 +6,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MirrorPicksTest {
+    private val example=mapOf(1 to MirrorPicks.BUY,2 to MirrorPicks.BUY,
+        3 to (MirrorPicks.FUSE or MirrorPicks.ENHANCE),4 to (MirrorPicks.FUSE or MirrorPicks.ENHANCE))
     @Test fun perFloorRestrictsEveryActionAndDoesNotMutateBase(){
-        val rules=MirrorPicks(shops=MirrorPicks.staged)
+        val rules=MirrorPicks(shops=example)
         val plan=MirrorGuide.Rabbit.strategy().copy(fusion=FusionPolicy.System)
         for(i in 0..1) {
             val actual=rules.restrict(plan,i,false)
@@ -40,7 +42,7 @@ class MirrorPicksTest {
         assertEquals(MirrorSystem.Poise,p.firstCategory(JSONObject().put("categories",JSONArray().put(JSONObject().put("keyword","Breath")))))
     }
     @Test fun configurationCarriesRulesWhileThemeOnlyImportNeverGrantsSpending(){
-        val p=MirrorPicks(shops=MirrorPicks.staged,opening=listOf(MirrorSystem.Poise),gifts=listOf(MirrorSystem.Slash),
+        val p=MirrorPicks(shops=example,opening=listOf(MirrorSystem.Poise),gifts=listOf(MirrorSystem.Slash),
             hardships=listOf(Hardship.Coin,Hardship.Defense),common=listOf(1113,1109),packBudget=100,restartLimit=2)
         val plan=MirrorStrategy(picks=p)
         assertEquals(plan,MirrorStrategy.parse(plan.json()))
@@ -93,7 +95,10 @@ class MirrorPicksTest {
         assertEquals(0,p.picks.packLimit(-1))
         assertEquals(5,p.floorThemes.size)
         for((key,ids) in p.floorThemes){
-            assertEquals(3,ids.distinct().size)
+            if (key=="normal:4") {
+                assertEquals(listOf(1017,1313),ids)
+                assertFalse(1119 in p.picks.common)
+            } else assertEquals(3,ids.distinct().size)
             assertFalse((ids+p.picks.common).any(RabbitThemes::avoid))
             val floor=key.last().digitToInt()
             fun pick(s:JSONObject,a:Int,b:Int,left:Int=0,stars:Int=400):Int? {

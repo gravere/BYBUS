@@ -13,7 +13,7 @@ import kotlin.math.sqrt
 /** Prepare only battle sprites, never rewrite a user's source image. The game
  * reads the same immutable, bottom-up RGBA file for each occurrence of a pose. */
 internal object SkinBattleFrames {
-    const val VERSION = 5
+    const val VERSION = 6
     private const val EDGE = 512
     private const val PIXELS = 24 * 1024 * 1024
     private val cachedFile = Regex("[.]visual-[0-9]{1,5}(-loop)?[.]rgba")

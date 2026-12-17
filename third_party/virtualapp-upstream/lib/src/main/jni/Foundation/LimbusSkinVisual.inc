@@ -40,6 +40,8 @@ struct Lease {
     std::vector<Ref> materialImages;
     float axisX,axisY;
     bool importedGeometry;
+    std::string motionKey;
+    bool expired;
 
 };
 struct Api {
@@ -381,7 +383,7 @@ struct Api {
         const bool layered=(name.compare(0,6,"idle_f")==0||name.compare(0,6,"move_f")==0)
             &&name.size()<24&&name.find_first_not_of("0123456789_lpb",6)==std::string::npos;
         const bool ordinary=body||layered||name=="Default"||name=="Move"||name=="Cut"||name=="Damaged"||name=="Evade"||name=="Guard";
-        const bool skill=name.size()>5&&name.size()<19&&name.compare(0,5,"skill")==0&&name.find_first_not_of("0123456789_,",5)==std::string::npos;
+        const bool skill=name.size()>5&&name.size()<19&&name.compare(0,5,"skill")==0&&name.find_first_not_of("0123456789_,~",5)==std::string::npos;
         __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-pose kind=%s result=%s",
             ordinary||skill?name.c_str():"other",result);
     }
@@ -417,6 +419,7 @@ struct Api {
         }
         idleBytes+=l.bytes;
         l.component={};l.original={};l.display={};l.child={};l.mesh={};l.owner={};l.skin={};
+        l.motionKey.clear();l.expired=false;
         idle.push_back(std::move(l));
     }
     void release(std::vector<Lease> &leases,bool clear) {
@@ -428,16 +431,16 @@ struct Api {
             void *object=it->component->get();
             auto current=object?api.call(it->read,object):nullptr;
             if(it->child){
-                if(!clear&&current==it->original->get()&&live(object)&&follow(*it)){++it;continue;}
+                if(!clear&&!it->expired&&current==it->original->get()&&live(object)&&follow(*it)){++it;continue;}
                 reveal(*it);
                 show(it->display->get(),false);
                 dispose(it->child);
-            }else if(!clear&&current==it->original->get()&&it->read==sprite&&object&&live(object)&&set(*it,false)){
+            }else if(!clear&&!it->expired&&current==it->original->get()&&it->read==sprite&&object&&live(object)&&set(*it,false)){
                 // The stock animator re-emitted this frame. Keep the existing
                 // allocation even on runtimes without a child-renderer API.
                 ++it;continue;
             }else if(object&&current==it->replacement->get()){
-                if(!clear&&live(object)){++it;continue;}
+                if(!clear&&!it->expired&&live(object)){++it;continue;}
                 if(!set(*it,true)&&api.call(it->read,object)==it->replacement->get()){++it;continue;}
             }
             if(!clear&&it->read==sprite)recycle(*it);
@@ -482,7 +485,7 @@ struct Api {
         if(spec.size()!=4&&spec.size()!=6)return false;
         const bool animated=spec.size()==6;
         const int cycle=animated?atoi(spec[5].c_str()):0;
-        Lease l{obj,src,{},{},sprite,setSprite,{},now,cycle,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false};
+        Lease l{obj,src,{},{},sprite,setSprite,{},now,cycle,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false,{},false};
         bool visibleBody=false;
         if(!api.value(enabled,obj->get(),visibleBody))return false;
         stage="await-renderer";
@@ -614,7 +617,7 @@ struct Api {
             int w=0,h=0;img=cachedImage?cachedImage:decode(asset,w,h);
             if(img){void *arg[]={img->get()};changed|=api.perform(setImage,clone->get(),arg);}
         }
-        Lease l{obj,base,clone,cachedImage?Ref{}:img,shared,bind,{},0,0,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false};
+        Lease l{obj,base,clone,cachedImage?Ref{}:img,shared,bind,{},0,0,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false,{},false};
         l.materialImages=std::move(images);
         if(changed&&set(l,false)){leases.push_back(l);return true;}
         discard(l);return false;
@@ -631,11 +634,54 @@ struct View {
     struct Actor {
         Ref sprite;
         std::string id;
-        Ref appearance;
+        Ref appearance,animator;
         Actor(Ref component,std::string key,Ref bound={}):
             sprite(std::move(component)),id(std::move(key)),appearance(std::move(bound)){}
     };
     std::vector<Actor> actors;
+    std::map<std::string,std::vector<std::string>> poses;
+    // The source sprite can stay unchanged over several replacement poses.
+    // Only query an animator for names explicitly identified as ambiguous.
+    bool needsClip(const Actor &actor,const std::string &pose) const {
+        const auto found=poses.find(actor.id);
+        return found!=poses.end()&&std::find(found->second.begin(),found->second.end(),pose)!=found->second.end();
+    }
+    std::string resolvePose(const Actor &actor,const std::string &pose) const {
+        if(!actor.animator||!actor.animator->get()||!actor.appearance||!actor.appearance->get()||
+           !live(actor.appearance->get())||
+           ref_field(actor.appearance->get(),"_anim","UnityEngine.Animator")!=actor.animator->get())return {};
+        static const Method clips=find("UnityEngine.Animator","GetCurrentAnimatorClipInfo","System.Int32","UnityEngine.AnimatorClipInfo[]");
+        static const Method clip=find("UnityEngine.AnimatorClipInfo","get_clip","","UnityEngine.AnimationClip");
+        static const Method state=find("UnityEngine.Animator","GetCurrentAnimatorStateInfo","System.Int32","UnityEngine.AnimatorStateInfo");
+        static const Method time=find("UnityEngine.AnimatorStateInfo","get_normalizedTime","","System.Single");
+        static const Method loop=find("UnityEngine.AnimatorStateInfo","get_loop","","System.Boolean");
+        if(!clips||!clip||!state||!time)return {};
+        int32_t layer=0;void *args[]={&layer};
+        auto list=keep(api.call(clips,actor.animator->get(),args));
+        if(!list||length(list->get())!=1)return {};
+        auto item=keep(element(list->get(),0));
+        auto name=item?nameOf(keep(api.call(clip,item->get()))):std::string{};
+        if(name.empty()||name.find('|')!=std::string::npos)return {};
+        auto info=keep(api.call(state,actor.animator->get(),args));
+        float t=0;bool looping=false;
+        if(!info||!api.value(time,info->get(),t)||!std::isfinite(t)||t<0)return {};
+        if(t>=1&&api.value(loop,info->get(),looping)&&looping)t-=std::floor(t);
+        const auto key=ask(actor.id+"/"+pose+"|"+name+"|"+std::to_string(t),"skin-motion");
+        if(key.size()<8||key.size()>11||key.compare(0,7,"motion_")!=0||
+           key.find_first_not_of("0123456789",7)!=std::string::npos)return {};
+        return actor.id+"/"+key;
+    }
+    void refreshMotionLeases() {
+        if(poses.empty())return;
+        for(auto &lease:leases) {
+            if(lease.motionKey.empty())continue;
+            auto it=std::find_if(actors.begin(),actors.end(),[&](const Actor &actor){
+                return actor.sprite->get()==lease.component->get();
+            });
+            lease.expired=it==actors.end()||!lease.original||
+                resolvePose(*it,nameOf(lease.original))!=lease.motionKey;
+        }
+    }
     std::map<std::string,std::string> frames;
     std::map<std::string,int64_t> retry;
     int64_t noBattleSince=0;
@@ -673,9 +719,19 @@ struct View {
             auto id=appearanceId(appearance);
             if(id.empty())continue;
             fx.attach(a,id,appearance,body);
-            if(body&&std::any_of(actors.begin(),actors.end(),[&](const Actor &a){
-                return a.sprite->get()==body->get();
-            }))continue;
+            if(!body)continue;
+            auto bound=std::find_if(actors.begin(),actors.end(),[&](const Actor &actor){
+                return actor.sprite->get()==body->get();
+            });
+            Ref animator;
+            if(poses.count(id))animator=keep(ref_field(appearance->get(),"_anim","UnityEngine.Animator"));
+            if(bound!=actors.end()){
+                if(bound->id==id&&poses.count(id)){
+                    bound->appearance=appearance;
+                    bound->animator=animator;
+                }
+                continue;
+            }
             bool activeBody=body&&live(body->get());
             auto src=activeBody?keep(api.call(a.sprite,body->get())):Ref{};
             if(diagnostic<3&&logged++<12){
@@ -685,6 +741,7 @@ struct View {
             }
             if(!src)continue;
             actors.emplace_back(body,id,appearance);
+            actors.back().animator=animator;
         }
     }
     void tick(int64_t now) {
@@ -695,6 +752,11 @@ struct View {
                 fx.reset(a);a.release(leases,true);actors.clear();last.clear();frames.clear();retry.clear();reported=false;diagnostic=0;
                 noBattleSince=0;
                 generation=key;ids=key.empty()?std::vector<std::string>{}:split(ask("","skin-units"));
+                poses.clear();
+                for(const auto &id:ids){
+                    auto names=split(ask(id,"skin-poses"));
+                    if(!names.empty())poses.emplace(id,std::move(names));
+                }
                 fx.load(ids);scan=0;
             }
         }
@@ -706,6 +768,7 @@ struct View {
             ++diagnostic;
         }
         if(ids.empty()||!active||!get_name||!get_transform||!transform_parent||!a.sprite||!a.texture)return;
+        refreshMotionLeases();
         a.release(leases,false);
         a.animate(leases,now);
         if(now>=scan){
@@ -777,7 +840,14 @@ struct View {
                 if(atlas.find("_SDAtlas-")==std::string::npos)continue;
                 if(scoped!=actor.id&&(!scoped.empty()||owner(path(actor.sprite->get()),atlas)!=actor.id))continue;
             }
-            auto key=actor.id+"/"+name;
+            const bool timed=needsClip(actor,name);
+            const auto key=timed?resolvePose(actor,name):actor.id+"/"+name;
+            if(key.empty()){
+                // Keep transition misses separate from an absent sprite. A blend
+                // can have two clips, so it is unsafe to guess either one.
+                if(timed&&a.diagnosticFrames<12)a.pose(name,"unresolved-clip");
+                continue;
+            }
             auto wait=retry.find(key);
             if(wait!=retry.end()){
                 if(now<wait->second)continue;
@@ -797,6 +867,7 @@ struct View {
             }
             auto it=frames.find(key);
             if(it!=frames.end()&&!it->second.empty()&&a.frame(leases,actor.sprite,src,it->second,now,actor.id)){
+                if(timed)leases.back().motionKey=key;
                 a.pose(name,leases.back().mesh?"spine":leases.back().localY!=0||leases.back().localX!=0?"offset":leases.back().child?"child":"direct");
                 if(!reported){
                     auto &bound=leases.back();

@@ -148,6 +148,9 @@ class AutomationActivity : ComponentActivity() {
         val selected=draft.profile
         val policy=draft.policy
         val selectedTeam=profiles.firstOrNull{it.id==selected&&it.kind!=AalcImportKind.ThemeWeights}
+        val teamSkips=remember(selectedTeam){selectedTeam?.let{
+            CruiseTeamChoices.skippedShops(runCatching{CruiseTeams.resolve(it)}.getOrDefault(it.configuration))
+        }.orEmpty()}
         val teamHelm=remember(selectedTeam){CruiseTeams.teamHelm(selectedTeam)}
         val nextPlan=remember(draft.plan,teamHelm){if(teamHelm==null)draft.plan else draft.plan.copy(battleOptions=teamHelm)}
         val members=remember(selectedTeam){selectedTeam?.let{
@@ -201,7 +204,8 @@ class AutomationActivity : ComponentActivity() {
         var quickDraft by remember {mutableStateOf(runCatching {
             settings.preferences.getString("quick_setup_draft",null)?.let{CruisePlanSettings.parse(JSONObject(it))}
         }.getOrNull())}
-        var quickSetup by remember {mutableStateOf(quickDraft!=null)}
+        var quickSetup by rememberSaveable {mutableStateOf(quickDraft!=null)}
+        var mirrorPage by rememberSaveable {mutableStateOf<MirrorPage?>(null)}
         var importedTasks by remember {mutableStateOf<CruisePresetSelection.Draft?>(null)}
         var chooseTaskTeam by remember {mutableStateOf(false)}
         var importPrompt by remember {mutableStateOf(false)}
@@ -456,7 +460,7 @@ class AutomationActivity : ComponentActivity() {
                                     }
                                     cruiseTaskOptions(nextPlan,!active&&!busy,wide,dailyCatalog,{if(enabled)requestDailyRead=true else error="请先启用巡航"},
                                         settlementLimit,{settlementLimit=it},{launchDraft(true)},
-                                        members,teamHelm,selectedTeam?.let{team->{editTeam(team)}}) {
+                                        members,teamHelm,selectedTeam?.let{team->{editTeam(team)}},teamSkips,{mirrorPage=it}) {
                                         saveDraft(draft.copy(plan=it))
                                     }
                                     item("run"){CruisePanel {
@@ -570,9 +574,10 @@ class AutomationActivity : ComponentActivity() {
                 }
             }
         }
+        MirrorEditorPage(mirrorPage,nextPlan,teamSkips,{mirrorPage=null}){saveDraft(draft.copy(plan=it))}
         if(quickSetup)CruiseQuickSetup(onDismiss={quickSetup=false;clearQuickDraft()},initial=quickDraft?:nextPlan,catalog=dailyCatalog,
             restored=quickDraft!=null||CruisePresetSelection.hasSaved(this@AutomationActivity),
-            members=members,teamHelm=teamHelm,onReadCatalog=::keepQuickDraft,onApply={plan->
+            members=members,teamHelm=teamHelm,teamSkips=teamSkips,onReadCatalog=::keepQuickDraft,onApply={plan->
             saveDraft(draft.copy(plan=CruiseTeams.effective(selectedTeam,plan)))
             quickSetup=false;clearQuickDraft();error=null;notice="已保存到下次任务"
         })

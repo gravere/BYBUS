@@ -31,16 +31,17 @@ internal object AndroidAppearance {
             RandomAccessFile(patched.toFile(),"r").use { next ->
                 val mod=UnityArchive.Source(next)
                 val b=mod.table
-                require(b.platform==13 && b.version==22 && b.little && mod.singleCab)
+                require(b.platform==13 && b.version==22 && b.little && (mod.singleCab || mod.hasTextureStream))
                 val base=UnityArchive.Source(old)
                 val a=base.table
                 require(a.platform==b.platform && a.version==b.version && a.little && a.engine==b.engine)
                 require(base.cabName==mod.cabName && base.cabName.matches(Regex("CAB-[a-fA-F0-9]{32}")))
                 require(a.externalTable().contentEquals(b.externalTable()))
-                require(b.classes.all{it in visualClasses && it in a.classes})
                 val root=a.objects.single{it.classId==142}
                 require(b.objects.single{it.classId==142}.pathId==root.pathId)
                 require(base.name(root)=="$cache.bundle" && mod.name(mod.objects.getValue(root.pathId))==base.name(root))
+                if(mod.hasTextureStream) return AndroidVisualPair.qualify(base,mod,root)
+                require(b.classes.all{it in visualClasses && it in a.classes})
                 val unit=PortableSkin.redirectedUnit(base,mod)
                 // Compare existing non-art objects byte for byte in storage order.
                 // In particular never permit an additional/replaced shader.

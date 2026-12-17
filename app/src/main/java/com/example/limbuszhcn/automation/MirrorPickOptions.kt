@@ -1,12 +1,8 @@
 package com.example.limbuszhcn.automation
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.limbuszhcn.DetailDisclosure
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
@@ -27,43 +23,11 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun MirrorPickOptions(value:MirrorStrategy,editable:Boolean,maxFloor:Int,change:(MirrorStrategy)->Unit) {
+@Composable internal fun MirrorPickOptions(value:MirrorStrategy,editable:Boolean,maxFloor:Int,
+    teamSkips:Set<Int>,openShop:()->Unit,change:(MirrorStrategy)->Unit) {
     val picks=value.picks
     fun update(p:MirrorPicks)=change(value.copy(picks=p))
-    DetailDisclosure("分层商店") {
-        Text("每层只执行已选项目。购买包含刷新，其他包含恢复、出售和换技能。仍遵循商店总开关、预算和跳过楼层。",
-            style=MaterialTheme.typography.bodyMedium,color=C.Muted)
-        var floor by rememberSaveable(maxFloor){mutableIntStateOf(1)}
-        FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton({update(picks.copy(shops=MirrorPicks.staged))},enabled=editable){Text("前两层买 · 三四层合成强化")}
-            OutlinedButton({update(picks.copy(shops=emptyMap()))},enabled=editable){Text("全部跟随")}
-        }
-        LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            items((1..maxFloor).toList()){i->
-                FilterChip(floor==i,{floor=i},label={Text("第 $i 层"+if(i in picks.shops)" ·" else "")})
-            }
-        }
-        val mask=picks.mask(floor)
-        val actions=listOf(MirrorPicks.BUY to "购买",MirrorPicks.FUSE to "合成",MirrorPicks.ENHANCE to "强化",MirrorPicks.OTHER to "其他")
-        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            actions.forEach{(bit,name)->FilterChip(mask and bit!=0,{update(picks.set(floor,mask xor bit))},enabled=editable,label={Text(name)})}
-        }
-        val inactive=actions.filter{(bit,_)->mask and bit!=0&&when(bit){
-            MirrorPicks.BUY->!value.buy
-            MirrorPicks.FUSE->value.fusion==FusionPolicy.Off&&value.fusionGoals.isEmpty()
-            MirrorPicks.ENHANCE->!value.shop.enhance
-            else->false
-        }}
-        if(inactive.isNotEmpty())Text("总设置未开启  "+inactive.joinToString("、"){it.second},style=MaterialTheme.typography.bodyMedium,color=C.Muted)
-        Surface(shape=MaterialTheme.shapes.large,color=C.AccentSoft) {
-            Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                val rules=picks.shops.toSortedMap().filterKeys{it<=maxFloor}
-                if(rules.isEmpty())Text("全部楼层跟随总设置",color=C.OnAccentSoft)
-                rules.forEach{(i,bits)->Text("第 $i 层    "+actions.filter{bits and it.first!=0}.joinToString(" · "){it.second}.ifEmpty{"跳过商店"},
-                    style=MaterialTheme.typography.labelLarge,color=C.OnAccentSoft)}
-            }
-        }
-    }
+    FloorShopOverview(value,editable,maxFloor,teamSkips,openShop)
     DetailDisclosure("饰品与关底苦难") {
         Text("按点选先后排序，再点一次移除。留空沿用原规则。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
         val systems=MirrorSystem.entries.filterNot{it==MirrorSystem.Any}

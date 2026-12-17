@@ -92,6 +92,7 @@ class Cruise322Test {
             assertNull(guide.warning(formation.members))
             val draft=CruiseTeams.importOffer(team,result)!!
             assertEquals(guide,draft.plan.strategy.guide)
+            assertEquals(if(guide==MirrorGuide.Rabbit)100 else 0,draft.plan.strategy.picks.packBudget)
             assertEquals(0,draft.plan.weeklyBonus)
             assertEquals(1,draft.plan.plan().steps.size)
         }

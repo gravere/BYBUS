@@ -16,24 +16,29 @@ class Cruise262Test {
         CruiseControl(it,"UI/$it",emptyList(),100.0,100.0)}) =
         CruiseFrame(9,1,at,1200,800,controls,"same-ui-epoch",JSONObject().put("models",JSONArray(models.toList())))
 
-    @Test fun sevenPersonMirrorRosterConvergesToSixForBothDailyTasksAndKeepsMirrorReserves() {
-        for(kind in listOf("exp","thread","mirror"))for(missingLabel in listOf(false,true)) {
-            val team=CruiseSinners.set(JSONObject().put("team_number",1),(0..6).toList())
+    @Test fun largeMirrorRostersConvergeToSixForBothDailyTasksAndKeepsMirrorReserves() {
+        for(size in listOf(7,12))for(kind in listOf("exp","thread","mirror"))for(missingLabel in listOf(false,true)) {
+            val team=CruiseSinners.set(JSONObject().put("team_number",1),(0 until size).toList())
             val state=JSONObject().put("status","running").put("teamSnapshot",team)
             val people=(0..11).map {i->JSONObject().put("type","MainUI.FormationPersonalityUI").put("hasData",true)
-                .put("identity",10101+i*100).put("selected",i<7).put("blocked",false).put("order",i+1).put("select",i+1)}
+                .put("identity",10101+i*100).put("selected",i<size).put("blocked",false).put("order",i+1).put("select",i+1)}
             val panel=JSONObject().put("type","MainUI.FormationUIPanel").put("maximum",if(kind=="mirror")12 else 6)
-                .put("activeMaximum",if(kind=="mirror")7 else 6).put("dailyKind",kind).put("dataSelectedCount",7)
+                .put("activeMaximum",if(kind=="mirror")7 else 6).put("dailyKind",kind).put("dataSelectedCount",size)
                 .put("canStart",kind=="mirror")
-            if(!missingLabel||kind=="mirror")panel.put("selectedCount",7)
+            if(!missingLabel||kind=="mirror")panel.put("selectedCount",size)
             val f=frame(*(people+panel+JSONObject().put("type","MainUI.FormationUIDeckToggle").put("index",0).put("selected",true)).toTypedArray())
             if(kind=="mirror")assertTrue(CruiseFormation.ready(state,f,panel)) else {
                 assertFalse(CruiseFormation.ready(state,f,panel))
-                assertEquals(7,CruiseFormation.select(state,f,panel,1000)?.control?.id)
-                people[6].put("selected",false)
+                for(count in size downTo 7) {
+                    panel.put("dataSelectedCount",count)
+                    if(!missingLabel)panel.put("selectedCount",count)
+                    val step=1000L+(size-count)*1000
+                    assertEquals(count,CruiseFormation.select(state,f.copy(elapsed=step),panel,step)?.control?.id)
+                    people[count-1].put("selected",false)
+                }
                 panel.put("selectedCount",6).put("dataSelectedCount",6).put("canStart",true)
-                assertTrue(CruiseFormation.ready(state,f.copy(elapsed=2000),panel))
-                assertEquals(7,CruiseSinners.order(team)!!.size) // Saved roster remains intact.
+                assertTrue(CruiseFormation.ready(state,f.copy(elapsed=9000),panel))
+                assertEquals(size,CruiseSinners.order(team)!!.size) // Saved roster remains intact.
             }
         }
     }

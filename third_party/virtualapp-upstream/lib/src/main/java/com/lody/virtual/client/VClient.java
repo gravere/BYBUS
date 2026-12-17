@@ -787,6 +787,14 @@ public final class VClient extends IVClient.Stub {
         Log.i("LimbusVA", "VClient.bindApplication providers=" + (providers == null ? null : providers.size()));
         if (providers != null && !providers.isEmpty()) {
             Log.i("LimbusVA", "VClient.bindApplication before installContentProviders");
+            // makeApplication may replace the thread loader. Resolve provider dependencies
+            // against the final guest loader, including on the first launch of a new split set.
+            if (LIMBUS_PACKAGE_NAME.equals(packageName) && LIMBUS_PACKAGE_NAME.equals(processName)) {
+                ClassLoader loader = mInitialApplication.getClassLoader();
+                if (loader != null && Thread.currentThread().getContextClassLoader() != loader) {
+                    Thread.currentThread().setContextClassLoader(loader);
+                }
+            }
             installContentProviders(mInitialApplication, providers);
             Log.i("LimbusVA", "VClient.bindApplication after installContentProviders");
         }
@@ -2031,7 +2039,23 @@ public final class VClient extends IVClient.Stub {
         }
     }
 
+    // The guest process is stopped before changing builds. Keep the chosen immutable
+    // package for this process only, including Play asset lookups on the hot path.
+    private static volatile PackageInfo privateGamePackage;
+    private static volatile boolean resolvedGameSource;
     private static PackageInfo readRealLimbusPackage() throws Exception {
+        if (!resolvedGameSource) {
+            Context host = VirtualCore.get().getContext();
+            com.lody.virtual.helper.compat.PrivateGameSource selected =
+                    com.lody.virtual.helper.compat.PrivateGameSource.read(host);
+            if (selected != null) {
+                privateGamePackage = selected.inspect(host,
+                        VEnvironment.getAppLibDirectory(LIMBUS_PACKAGE_NAME).getAbsolutePath());
+                Log.i("LimbusVA", "Private game selected build=" + selected.version + " splits=" + selected.paths.length);
+            }
+            resolvedGameSource = true;
+        }
+        if (privateGamePackage != null) return privateGamePackage;
         MethodInvocationStub<?> stub = InvocationStubManager.getInstance().getInvocationStub(PackageManagerStub.class);
         if (stub == null || stub.getBaseInterface() == null)
             throw new IllegalStateException("Original package service unavailable");
@@ -2110,6 +2134,14 @@ public final class VClient extends IVClient.Stub {
         throw new RuntimeException();
     }
 
+    // A failed default Firebase app is cached for the lifetime of this process.
+    // Never hand a partially initialized SDK to Unity's native Crashlytics client.
+    private volatile boolean gameProviderClassMissing;
+
+    public boolean hasIncompleteGameProvider() {
+        return gameProviderClassMissing;
+    }
+
     private void installContentProviders(Context app, List<ProviderInfo> providers) {
         long origId = Binder.clearCallingIdentity();
         Object mainThread = VirtualCore.mainThread();
@@ -2118,7 +2150,15 @@ public final class VClient extends IVClient.Stub {
                 try {
                     ActivityThread.installProvider(mainThread, app, cpi, null);
                 } catch (Throwable e) {
-                    e.printStackTrace();
+                    if (LIMBUS_PACKAGE_NAME.equals(cpi.packageName)
+                            && LIMBUS_PACKAGE_NAME.equals(mBoundApplication.processName)
+                            && "com.google.firebase.provider.FirebaseInitProvider".equals(cpi.name)
+                            && e instanceof NoClassDefFoundError) {
+                        gameProviderClassMissing = true;
+                        VirtualCore.getConfig().onLimbusClassLookup("family=firebase_provider result=definition_missing");
+                    } else {
+                        e.printStackTrace();
+                    }
                 }
             }
         } finally {

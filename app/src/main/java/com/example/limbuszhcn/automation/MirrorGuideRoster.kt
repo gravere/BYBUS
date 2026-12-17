@@ -19,7 +19,7 @@ internal object MirrorGuideRoster {
         return ids-repeated
     }
 
-    fun proposal(guide:MirrorGuide,inventory:JSONObject?,observePacks:Boolean=false):AalcImportResult {
+    fun proposal(guide:MirrorGuide,inventory:JSONObject?,observePacks:Boolean=guide==MirrorGuide.Rabbit):AalcImportResult {
         val rabbit=guide==MirrorGuide.Rabbit
         val owned=CruiseInventory.portraits(inventory).owned
         val scores=supportIds(inventory)

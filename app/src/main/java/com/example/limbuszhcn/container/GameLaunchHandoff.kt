@@ -5,18 +5,39 @@ import java.util.concurrent.TimeUnit
 
 /** Per-Intent acknowledgment; returning from startActivity alone does not finish startup. */
 internal class GameLaunchHandoff(private val packageName: String, private val userId: Int = 0) {
-    private val opened = CountDownLatch(1)
+    private val completed = CountDownLatch(1)
+    @Volatile private var opened = false
+
+    @Synchronized private fun complete(success: Boolean) {
+        if (completed.count == 0L) return
+        opened = success
+        completed.countDown()
+    }
+
+    fun onProviderClassMissing(actualPackage: String?, actualUser: Int) {
+        if (actualPackage == packageName && actualUser == userId) complete(false)
+    }
 
     fun onAppOpened(actualPackage: String?, actualUser: Int) {
-        if (actualPackage == packageName && actualUser == userId) opened.countDown()
+        if (actualPackage == packageName && actualUser == userId) complete(true)
     }
 
     fun isOpened(actualPackage: String?, actualUser: Int): Boolean =
-        actualPackage == packageName && actualUser == userId && opened.count == 0L
+        actualPackage == packageName && actualUser == userId && opened
 
-    fun await(timeoutMillis: Long = 30_000) {
-        if (!opened.await(timeoutMillis, TimeUnit.MILLISECONDS)) {
+    fun await(timeoutMillis: Long = 30_000): Boolean {
+        if (!completed.await(timeoutMillis, TimeUnit.MILLISECONDS)) {
             throw ContainerRuntimeUnavailableException("游戏未及时打开，请查看运行状态后重试；已有数据保留")
         }
+        return opened
     }
+}
+
+/** Only a pre-Unity provider failure is retriable. Timeouts, denials and unrelated errors propagate. */
+internal fun launchWithProviderRecovery(stopIncomplete: () -> Unit, attempt: () -> Boolean) {
+    if (attempt()) return
+    stopIncomplete()
+    if (attempt()) return
+    stopIncomplete()
+    throw ContainerRuntimeUnavailableException("游戏启动组件未能初始化，请重新启动游戏。已保留原数据")
 }

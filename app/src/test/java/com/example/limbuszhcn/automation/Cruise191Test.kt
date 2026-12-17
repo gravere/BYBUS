@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.automation
 
+import com.lody.virtual.client.automation.LimbusTeamCodeWriter
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -55,6 +56,65 @@ class Cruise191Test {
         val extended=settings().copy(endFloor=15).plan().steps.single();s.remove("planNavigation")
         assertEquals(1,CruiseMirror.next(s,frame(panel),extended,6000)?.control?.id)
     }
+    @Test fun editorCommitsWithoutClipboardAndNeverSubmitsChangedOrFilteredText() {
+        class Editor: LimbusTeamCodeWriter.Editor {
+            var active=true
+            var text=""
+            var filter=false
+            var replaceFails=false
+            var loseFocus=false
+            var doneFails=false
+            var submits=0
+            var writes=0
+            override fun current()=active
+            override fun read():CharSequence=text
+            override fun replace(code:String) {
+                if(replaceFails)throw IllegalStateException("keep private")
+                writes++
+                text=if(filter)code.take(2) else code
+                if(loseFocus)active=false
+            }
+            override fun done() { if(doneFails)error("private");submits++ }
+            fun submit()=LimbusTeamCodeWriter.commit(this,"YWJj")
+        }
+        val exact=Editor()
+        assertEquals("delivered",exact.submit())
+        assertEquals("YWJj",exact.text)
+        assertEquals(1,exact.submits)
+        assertEquals(1,exact.writes)
+        assertEquals("delivered",exact.submit())
+        assertEquals(1,exact.writes)
+        val other=Editor().apply{text="manual"}
+        assertEquals("team_code_occupied",other.submit())
+        assertEquals("manual",other.text)
+        val clipped=Editor().apply{filter=true}
+        assertEquals("team_code_readback_failed",clipped.submit())
+        assertEquals(0,clipped.submits)
+        assertEquals("team_code_editor_changed",Editor().apply{loseFocus=true}.submit())
+        assertEquals("team_code_write_failed",Editor().apply{replaceFails=true}.submit())
+        assertEquals("team_code_done_failed",Editor().apply{doneFails=true}.submit())
+        assertEquals("team_code_invalid",LimbusTeamCodeWriter.commit(other,"not a code"))
+    }
+
+    @Test fun rejectedEditorWaitsForNewCaptureAndNeverCyclesBackToNavigation() {
+        val popup=JSONObject().put("type","LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup")
+            .put("instance",9).put("pasting",true).put("input",2).put("confirm",3).put("code","")
+        val s=JSONObject().put("status","running").put("teamSnapshot",JSONObject().put("team_code","YWJj"))
+        val f=frame(popup);val panel=JSONObject().put("instance",8)
+        f.raw.put("teamCodeEditor",true).put("capturedElapsed",3000)
+        val input=JSONObject().put("purpose","plan_team_input").put("id","abc").put("control",2)
+        val result=JSONObject().put("id","abc").put("reason","team_code_target_mismatch")
+            .put("attempted",true).put("delivered",false).put("at",3100)
+        assertEquals("plan_team_input",CruiseTeamApply.next(s,f,panel,3000)?.purpose)
+        assertTrue(CruiseTeamApply.editorFailure(s,input,result,3200))
+        assertNull(CruiseTeamApply.next(s,f,panel,3250))
+        f.raw.put("capturedElapsed",3300)
+        assertEquals("plan_team_input",CruiseTeamApply.next(s,f.copy(elapsed=3300),panel,3400)?.purpose)
+        assertTrue(CruiseTeamApply.editorFailure(s,input.put("id","b"),result.put("id","b"),3500))
+        assertEquals("paused",s.getString("status"))
+        assertFalse(s.has("appliedTeamCode"))
+    }
+
     @Test fun pasteModeRequiresActualTextEntryAndReadbackBeforeConfirmation() {
         val popup=JSONObject().put("type","LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup")
             .put("instance",9).put("paste",1).put("input",2).put("confirm",3).put("code","")

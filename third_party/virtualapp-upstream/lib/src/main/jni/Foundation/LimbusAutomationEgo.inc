@@ -142,7 +142,8 @@ void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,boo
         <<",\"stableTeamKill\":"<<(stable_team_kill?"true":"false");
     // Preserve solo-only policy even if the stable form loses indiscriminate targeting.
     if(overclock&&skill&&(unstable||friendly||base_team_kill||!friendly_known||smart_observation.load())&&tactics_alone(unit))out<<",\"confirmedSolo\":true";
-    if(smart_observation.load()&&skill) {
+    const int32_t helm=smart_observation.load();
+    if(helm&&!(helm&kHelmLinksOnly)&&skill) {
         int32_t id=0;get_int(ego,"get_ID",id);
         if(id==20211||id==20510||id==20107||(overclock&&id/100==204)) {
             auto other=get_ref(get_ref(action,"get_CurrentBattleAction","BattleActionModel"),"GetMainTargetSinAction","SinActionModel");

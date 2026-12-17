@@ -999,7 +999,7 @@ public final class VirtualCore {
     }
 
     public abstract static class UiCallback extends IUiCallback.Stub {
-
+        @Override public void onGameProviderClassMissing(String packageName, int userId) { }
     }
 
     public void setUiCallback(Intent intent, IUiCallback callback) {

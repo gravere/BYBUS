@@ -36,6 +36,15 @@ internal object CruisePackEventCatalog {
         }
     }
 
+    /** Only explicit membership in distinct packs demonstrates reuse. Titles are not unique. */
+    fun sharedCounts(membership:Map<Int,List<Int>>):Map<Int,Int> {
+        val counts=linkedMapOf<Int,Int>()
+        for((pack,ids) in membership)if(pack>0)for(id in ids.distinct()) {
+            counts[id]=(counts[id]?:0)+1
+        }
+        return counts.filterValues { it>1 }.toList().sortedByDescending { it.second }.toMap()
+    }
+
     fun special(data:JSONObject, membership:Map<Int,List<Int>>): Map<Int,Set<Int>> {
         val rows=data.optJSONObject("special")?:return emptyMap()
         return rows.keys().asSequence().associate { key ->

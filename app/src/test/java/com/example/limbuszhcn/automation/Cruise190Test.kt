@@ -142,6 +142,43 @@ class Cruise190Test {
         window.put("foreground",false).put("focused",true)
         assertFalse(CruiseProgress.showOverlay(window,1200))
     }
+    @Test fun passWithoutItemSheetNeedsTwoFreshDisabledSamplesFromTheSameButton() {
+        val step=AutomationStep(AutomationJob.ClaimPass,1)
+        val panel=JSONObject().put("type","MainUI.BattlePassUIPopup").put("passVisible",true)
+            .put("instance",17).put("claim",4).put("claimEnabled",true)
+            .put("waitingExtraReward",false).put("usingReceiveAll",false)
+        val s=JSONObject().put("planStep",5)
+        fun take(at:Long,buttons:List<CruiseControl> = emptyList()) =
+            CruiseRewards.next(s,frame(panel).copy(elapsed=at,controls=buttons),step,at)
+        assertNull(take(3000)) // occluded, not an empty pass
+        assertEquals(5,s.getInt("planStep"))
+        assertEquals("plan_reward",take(3300,listOf(control(4)))?.purpose)
+        panel.put("claimEnabled",false)
+        assertNull(take(4000))
+        panel.put("instance",18)
+        assertNull(take(5000))
+        panel.put("instance",17)
+        assertNull(take(5500))
+        assertNull(take(6500,listOf(control(2).copy(path=CruiseMirrorRewardNotices.POPUP_ROOT+"Other/Confirm"))))
+        assertNull(take(6700))
+        assertNull(take(6750))
+        assertEquals(5,s.getInt("planStep"))
+        assertNull(take(7750))
+        assertEquals(6,s.getInt("planStep"))
+        assertFalse(s.has("passClaim"))
+    }
+
+    @Test fun claimIsNotRecordedWhenTheRunnerSuppressesADuplicateInput() {
+        val step=AutomationStep(AutomationJob.ClaimPass,1)
+        val panel=JSONObject().put("type","MainUI.BattlePassUIPopup").put("passVisible",true).put("claim",4)
+        val s=JSONObject().put("planNavigation",JSONObject().put("scene","daily").put("id",4).put("at",2900))
+        assertNull(CruiseRewards.next(s,frame(panel),step,3000))
+        assertFalse(s.has("claimSent"))
+        s.put("claimSent",true).put("claimObserved",true).put("planStep",5)
+        assertNull(CruiseRewards.next(s,frame(panel),step,3700))
+        assertEquals(6,s.getInt("planStep"))
+    }
+
     @Test fun observedRewardSheetClosesWithoutClaimingAgainAndThenCompletes() {
         val popup="[Canvas]RatioMainUI/[Rect]PopupRoot/ElementListPopup(Clone)/MainPanel/Button_TypeA_Ok"
         val ok=control(2).copy(path=popup)

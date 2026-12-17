@@ -12,17 +12,17 @@ internal data class GameInstallSource(val packageName: String? = null, val label
 
 /** Installer attribution is only a navigation hint, never a trust/compatibility decision. */
 internal object GameStores {
-    const val APKPURE_PAGE = "https://apkpure.net/limbus-company/com.ProjectMoon.LimbusCompany"
     const val UPDATE_ACTION = "io.github.gravere.bybus.SHOW_GAME_UPDATES"
     private val systemInstallers = setOf("com.android.shell", "com.android.packageinstaller", "com.google.android.packageinstaller",
         "com.miui.packageinstaller", "com.vivo.packageinstaller", "com.samsung.android.packageinstaller")
     private val labels = mapOf("com.android.vending" to "Google Play", "com.uptodown" to "Uptodown",
-        "com.apkpure.aegon" to "APKPure", "com.qooapp.qoohelper" to "QooApp", "com.taptap" to "TapTap",
+        "com.qooapp.qoohelper" to "QooApp", "com.taptap" to "TapTap",
         "com.taptap.global" to "TapTap")
 
     fun describe(installer: String?, visibleLabel: String?): GameInstallSource {
         if (installer == null) return GameInstallSource()
         if (installer == "io.github.gravere.bybus") return GameInstallSource(label = "BYBUS 文件安装")
+        if (installer.startsWith("com.apkpure.")) return GameInstallSource(label = "其他安装来源")
         if (installer in systemInstallers) return GameInstallSource(label = "本地安装")
         val name = labels[installer] ?: visibleLabel?.filterNot(Char::isISOControl)?.trim()?.take(40)
         return if (name.isNullOrBlank()) GameInstallSource(label = "其他安装来源") else GameInstallSource(installer, name)
@@ -45,6 +45,7 @@ internal object GameStores {
 
     fun openSource(context: Context, source: GameInstallSource) {
         val pkg = requireNotNull(source.packageName) { "无法打开此安装来源，请选择下方渠道" }
+        require(!pkg.startsWith("com.apkpure.")) { "此商店不在支持的更新渠道中" }
         val details = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${PlayListing.PACKAGE}")).setPackage(pkg)
         val resolved = context.packageManager.resolveActivity(details, PackageManager.MATCH_DEFAULT_ONLY)
         if (resolved?.activityInfo?.exported == true && runCatching { context.startActivity(details) }.isSuccess) return
@@ -54,7 +55,7 @@ internal object GameStores {
     }
 
     fun openPage(context: Context, url: String) {
-        require(url == APKPURE_PAGE || GameUpdateSource.entries.any { it.page == url }) { "Unknown game page" }
+        require(GameUpdateSource.entries.any { it.page == url }) { "Unknown game page" }
         val page = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
         if (url == GameUpdateSource.GooglePlay.page &&
             runCatching { context.startActivity(Intent(page).setPackage("com.android.vending")) }.isSuccess) return

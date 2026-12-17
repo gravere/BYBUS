@@ -53,8 +53,8 @@ struct ResultAnnouncerWait {
 struct BattleRosterCadence {
     int controller = 0;
     long long at = 0;
-    bool defer(bool background, int active_controller, bool settlement, long long now) {
-        if (!background || !active_controller || settlement) {
+    bool defer(bool reduce_roster, int active_controller, bool settlement, long long now) {
+        if (!reduce_roster || !active_controller || settlement) {
             controller = 0;
             return false;
         }

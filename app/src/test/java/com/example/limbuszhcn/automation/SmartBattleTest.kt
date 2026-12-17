@@ -588,7 +588,8 @@ class SmartBattleTest {
         assertEquals("领航已调整 1 个行动",SmartBattle.startLabel(current,frame(battle,7)))
     }
     @Test fun partialReadingIsBoundedAndKeptHandsDoNotCountAsChanges() {
-        val current=state(auto.copy(rules=emptyList()))
+        // A real policy that has no match in this hand still needs data.
+        val current=state(auto.copy(rules=listOf(standardRules.first{it.family==SmartFamily.Middle})))
         val battle=board(row(10115)).put("tactics",false)
         assertTrue(SmartBattle.next(current,frame(battle),10000).handled)
         assertFalse(SmartBattle.next(current,frame(battle,6),11600).handled)
@@ -609,7 +610,12 @@ class SmartBattleTest {
         assertNull(SmartBattle.next(current,frame(battle,6),1600).action)
         assertEquals(12,SmartBattle.next(current,frame(battle,7),2600).action?.control?.id)
         assertFalse(current.getJSONObject("smartInput").getBoolean("quick"))
-        assertFalse(SmartBattle.next(current,frame(battle,8),4400).handled)
+        // A still-visible explicit skill is not permission to start the old P choice.
+        val held=SmartBattle.next(current,frame(battle,8),4400)
+        assertTrue(held.handled);assertNull(held.action)
+        assertNull(SmartBattle.next(current,frame(battle,9),8300).action)
+        assertEquals("paused",current.optString("status"))
+        assertFalse(current.getJSONObject("smartHand").optBoolean("repaired"))
         val already=state(normal)
         SmartBattle.next(already,frame(battle),1000)
         hand.put("picked",12)
@@ -624,6 +630,163 @@ class SmartBattleTest {
         val focused=state(normal)
         SmartBattle.next(focused,frame(battle.put("focused",true)),1000)
         assertFalse(focused.getJSONObject("smartInput").optBoolean("quick"))
+    }
+
+    @Test fun bothVenuesRetainAnAlreadySelectedEquivalentCardAndNeverToggleIt() {
+        for(focused in listOf(false,true))for(tier in 2..3) {
+            val r=row(10115).put("picked",12)
+            val cards=r.getJSONArray("hand")
+            repeat(2){cards.getJSONObject(it).put("tier",tier).put("skill",1011500+tier)}
+            val b=board(r).put("focused",focused).put("endEnabled",true)
+            val rule=SmartRule(identity=10115,move=if(tier==2)SmartMove.Second else SmartMove.Third,
+                encounter=if(focused)CruiseEgoEncounter.Focused else CruiseEgoEncounter.Normal)
+            for(order in listOf(rule,rule.copy(move=SmartMove.Keep,specificSkill=1011500+tier))) {
+                val opts=auto.copy(rules=listOf(order))
+                val s=state(opts).put("battlePhase","ready")
+                assertTrue(SmartPlanner.plan(b,opts).isEmpty())
+                assertEquals("start",CruiseBattle.next(s,frame(b),1000)?.purpose)
+                assertFalse(s.has("smartInput"))
+                assertEquals(1,s.getJSONObject("smartHand").optInt("orders"))
+            }
+        }
+    }
+
+    @Test fun regularReconnectionUsesTheRuleInsteadOfTheOriginalOrAlternateCard() {
+        val first=row(10115);val tail=row(10315,2)
+        val b=board(first,tail).put("focused",false).put("endEnabled",true)
+        val s=state(auto.copy(rules=listOf(SmartRule(move=SmartMove.Second))))
+        fun step(g:Long,now:Long):CruiseBattle.Action? {
+            val f=frame(b,g)
+            val c=listOf(11,21,22,23).map{CruiseControl(it,"Battle/$it",emptyList(),it*15.0,500.0,"battle_smart_skill")}
+            return CruiseBattle.next(s,f.copy(controls=f.controls+c),now)
+        }
+        assertEquals(12,step(1,1000)?.control?.id)
+        first.put("picked",12);tail.put("picked",0);b.put("selectedAll",false)
+        assertEquals(22,step(2,1400)?.control?.id)
+        // Unity rebinds the hand and the first receipt only opened the drawer.
+        tail.getJSONArray("hand").getJSONObject(1).put("id",23)
+        assertEquals(23,step(3,3100)?.control?.id)
+        val link=s.getJSONObject("smartHand").getJSONArray("links").getJSONObject(1)
+        assertEquals(1031502,link.getInt("skill"))
+        assertFalse(link.has("alternate"))
+        assertNull(step(4,3400))
+        tail.put("picked",23);b.put("selectedAll",true)
+        assertEquals("start",step(5,3600)?.purpose)
+        assertTrue(s.getString("smartEvidence").contains("confirmed=2"))
+    }
+
+    @Test fun recycledControlCannotFalselyConfirmAndUndoTheRuleAtStart() {
+        val r=row(10115)
+        val b=board(r).put("focused",false).put("endEnabled",true)
+        val s=state(auto.copy(rules=listOf(SmartRule(move=SmartMove.Second))))
+        fun step(g:Long,now:Long):CruiseBattle.Action? {
+            val f=frame(b,g)
+            return CruiseBattle.next(s,f.copy(controls=f.controls+
+                CruiseControl(17,"Battle/17",emptyList(),200.0,100.0,"battle_smart_skill")),now)
+        }
+        assertEquals(12,step(1,1000)?.control?.id)
+        val h=s.getJSONObject("smartHand")
+        val cards=r.getJSONArray("hand")
+        cards.getJSONObject(0).put("id",12)
+        cards.getJSONObject(1).put("id",17)
+        r.put("picked",12)
+        assertFalse(com.lody.virtual.client.automation.LimbusSmartInput.ordersMatch(b,h))
+        assertNull(step(2,1400))
+        assertEquals(17,step(3,2600)?.control?.id)
+        r.put("picked",17)
+        assertEquals("start",step(4,2900)?.purpose)
+        assertTrue(com.lody.virtual.client.automation.LimbusSmartInput.ordersMatch(b,h))
+        r.put("picked",12)
+        assertFalse(com.lody.virtual.client.automation.LimbusSmartInput.ordersMatch(b,h))
+        assertNull(step(5,3300))
+        assertFalse(h.optBoolean("repaired"))
+    }
+
+    @Test fun focusedThirdSkillBindsTwoDistinctLiveSlotsAndHonorsTheChosenEnemy() {
+        for(role in listOf("battle_smart_skill","battle_ego_slot")) {
+            val r=row(10115).put("targetAction",52)
+            r.getJSONArray("hand").getJSONObject(1).put("tier",3).put("skill",1011503)
+            val enemy=JSONObject().put("action",52).put("control",402)
+            val b=board(r).put("focused",true).put("endEnabled",true)
+                .put("defenseTargets",JSONArray().put(enemy))
+            val s=state(auto.copy(rules=listOf(SmartRule(identity=10115,move=SmartMove.Third,encounter=CruiseEgoEncounter.Focused))))
+            fun sample(g:Long):CruiseFrame {
+                val base=frame(b,g)
+                val controls=base.controls.map{if(it.id==12)it.copy(role=role,y=650.0)else it}
+                base.raw.put("width",1600).put("height",720).put("controls",JSONArray(controls.map{
+                    JSONObject().put("id",it.id).put("role",it.role).put("x",it.x).put("y",it.y)
+                        .put("located",true).put("enabled",true).put("centered",true)}))
+                return base.copy(controls=controls)
+            }
+            val f=sample(1)
+            assertEquals(12,CruiseBattle.next(s,f,1000)?.control?.id)
+            val input=s.getJSONObject("smartInput")
+            assertEquals(402,input.getInt("slotEnd"))
+            assertTrue(com.lody.virtual.client.automation.LimbusSmartInput.canLink(f.raw,input))
+            enemy.put("control",404)
+            assertFalse(com.lody.virtual.client.automation.LimbusSmartInput.canLink(f.raw,input))
+            enemy.put("control",402)
+            b.put("selectedAll",false);r.put("targetAction",0)
+            assertNull(CruiseBattle.next(s,sample(2),1500))
+            r.put("picked",12).put("targetAction",52);b.put("selectedAll",true)
+            assertEquals("start",CruiseBattle.next(s,sample(3),1800)?.purpose)
+        }
+    }
+
+    @Test fun focusedEnemyMayBecomeAvailableOnlyAfterOpeningTheWantedCard() {
+        val r=row(10115).put("targetAction",52)
+        val b=board(r).put("focused",true)
+        val current=state(auto.copy(rules=listOf(SmartRule(move=SmartMove.Second))))
+        assertEquals(12,SmartBattle.next(current,frame(b),1000).action?.control?.id)
+        b.put("selectedAll",false)
+        r.put("picked",0).put("targetAction",0)
+        assertNull(SmartBattle.next(current,frame(b,6),2700).action)
+        b.put("defenseTargets",JSONArray().put(JSONObject().put("action",52).put("control",402)))
+        assertEquals(402,SmartBattle.next(current,frame(b,7),2950).action?.control?.id)
+        assertEquals(12,current.getJSONObject("smartInput").getInt("sourceControl"))
+        b.put("selectedAll",true);r.put("picked",12).put("targetAction",52)
+        assertFalse(SmartBattle.next(current,frame(b,8),3250).handled)
+        assertEquals(1,current.getJSONObject("smartHand").getInt("confirmed"))
+    }
+
+    @Test fun alreadyCorrectPriorityInTheTailCannotBeSwappedForAnAlternative() {
+        val first=row(10115)
+        val tail=row(10315,2).put("picked",22)
+        val b=board(first,tail).put("focused",false)
+        val s=state(auto.copy(rules=listOf(SmartRule(move=SmartMove.Second))))
+        assertEquals(12,SmartBattle.next(s,frame(b),1000).action?.control?.id)
+        first.put("picked",12);tail.put("picked",0);b.put("selectedAll",false)
+        val next=frame(b,6)
+        val f=next.copy(controls=next.controls+listOf(21,22).map {
+            CruiseControl(it,"Battle/$it",emptyList(),it*15.0,600.0,"battle_smart_skill") })
+        assertEquals(22,SmartBattle.next(s,f,1400).action?.control?.id)
+        assertFalse(s.getJSONObject("smartInput").has("alternate"))
+        val p=JSONObject().put("id","e").put("purpose",SmartBattle.PURPOSE)
+        val r=JSONObject().put("id","e").put("attempted",false).put("delivered",false).put("reason","occluded")
+        for(i in 1..2) {
+            assertTrue(SmartBattle.rejected(s,p,r))
+            assertEquals(22,SmartBattle.next(s,f.copy(generation=6L+i),1400L+800*i).action?.control?.id)
+        }
+        tail.put("picked",22);b.put("selectedAll",true)
+        assertFalse(SmartBattle.next(s,f.copy(generation=9),3400).handled)
+        assertFalse(s.getJSONObject("smartHand").optBoolean("usedAlternate"))
+    }
+
+    @Test fun theSecondViewCanArriveLaterThanTheGamesSelectedAllFlag() {
+        val r=row(10115)
+        val cards=r.getJSONArray("hand")
+        val delayed=cards.remove(1)
+        val b=board(r).put("endEnabled",true).put("focused",false)
+        val order=SmartRule(move=SmartMove.Second,identity=10115)
+        val s=state(auto.copy(rules=listOf(order)))
+        assertNull(CruiseBattle.next(s,frame(b),1000))
+        assertFalse(s.has("smartHand"))
+        val other=state(auto.copy(rules=listOf(order.copy(identity=10315))))
+        assertEquals("start",CruiseBattle.next(other,frame(b),1000)?.purpose)
+        cards.put(delayed)
+        assertEquals(12,CruiseBattle.next(s,frame(b,6),1240)?.control?.id)
+        r.put("picked",12)
+        assertEquals("start",CruiseBattle.next(s,frame(b,7),1480)?.purpose)
     }
 
     @Test fun exportCodeRoundtrip() {

@@ -39,10 +39,11 @@ internal object CruiseConfigExport {
         require((FormationCode.read(code) as? FormationRead.Known)?.formation?.usable==true){"请先同步完整编队再导出"}
         team.put("team_code",code).put("use_team_code",true)
         val warnings=mutableListOf<String>()
+        if(plan.strategy.possibilityGifts.isNotEmpty())warnings+="全面的可能性饰品顺序仅保存在 BYBUS 格式中。"
         if(plan.strategy.picks!=MirrorPicks())warnings+="分层商店、饰品与苦难顺序、通用卡包和重开规则仅保存在 BYBUS 格式中。"
         if(!aalc) {
             // Older importers clamp adversity to 15. Schema 3 prevents silently weakening a full run.
-            val version=if(plan.strategy.picks!=MirrorPicks())15 else if(plan.strategy.guide!=null||plan.battleOptions.smart.floors.isNotEmpty()||plan.battleOptions.helmMode!=HelmMode.Legacy)14 else if(plan.battleOptions.smart.guardTurns!=0||plan.strategy.preferShop)13 else if(plan.hardFromFloor>0||plan.battleOptions.hasSoloUnstable())12 else if(plan.battleOptions.smart!=SmartPolicy())11 else if(plan.battleOptions.egoRules.any{it.allowUnstableOverclock||it.shortage!=CruiseEgoShortage.Skip})10 else if(plan.strategy.hasAdvancedStartBuffs)9 else if(plan.battleOptions.egoRules.any{it.ignoreSanityThreshold})8 else if(plan.battleOptions.egoRules.isNotEmpty()||plan.battleOptions.accelerateEgo||plan.strategy.fusionGoals.isNotEmpty())7 else if(plan.expSkip>0||plan.threadSkip>0||plan.strategy.selectedSystems.size>1)6 else if(plan.strategy.shop.skillPersonalities!=null)5 else if(plan.floorConstraints!=null)4 else if(plan.constraintTarget()>15||plan.strategy.manualStartBuffs)3 else if(plan.strategy.shop.usesSpecificRules())2 else 1
+            val version=if(plan.strategy.possibilityGifts.isNotEmpty()||plan.strategy.picks.needsSplitShopFormat)16 else if(plan.strategy.picks!=MirrorPicks())15 else if(plan.strategy.guide!=null||plan.battleOptions.smart.floors.isNotEmpty()||plan.battleOptions.helmMode!=HelmMode.Legacy)14 else if(plan.battleOptions.smart.guardTurns!=0||plan.strategy.preferShop)13 else if(plan.hardFromFloor>0||plan.battleOptions.hasSoloUnstable())12 else if(plan.battleOptions.smart!=SmartPolicy())11 else if(plan.battleOptions.egoRules.any{it.allowUnstableOverclock||it.shortage!=CruiseEgoShortage.Skip})10 else if(plan.strategy.hasAdvancedStartBuffs)9 else if(plan.battleOptions.egoRules.any{it.ignoreSanityThreshold})8 else if(plan.battleOptions.egoRules.isNotEmpty()||plan.battleOptions.accelerateEgo||plan.strategy.fusionGoals.isNotEmpty())7 else if(plan.expSkip>0||plan.threadSkip>0||plan.strategy.selectedSystems.size>1)6 else if(plan.strategy.shop.skillPersonalities!=null)5 else if(plan.floorConstraints!=null)4 else if(plan.constraintTarget()>15||plan.strategy.manualStartBuffs)3 else if(plan.strategy.shop.usesSpecificRules())2 else 1
             val root=JSONObject().put("format","bybus-cruise").put("version",version).put("name",profile.name)
                 .put("team",team).put("plan",plan.json()).put("policy",policy)
             if(profile.remark.isNotEmpty())root.put("remark",CruiseTeamLabels.normalize(profile.remark))
@@ -124,8 +125,10 @@ internal object CruiseConfigExport {
         "skill_replacement skill_replacement_select skill_replacement_mode ignore_shop max_keyword_refresh max_normal_refresh remark_name "+
         "use_custom_theme_pack_weight custom_theme_pack_weight use_team_code team_code").split(' ').toSet()
     fun read(root:JSONObject):AalcImportResult {
-        require(root.optString("format")=="bybus-cruise"&&root.optInt("version") in 1..15){"巡航配置版本不支持，请更新 BYBUS"}
+        require(root.optString("format")=="bybus-cruise"&&root.optInt("version") in 1..16){"巡航配置版本不支持，请更新 BYBUS"}
         val plan=CruisePlanSettings.parse(root.getJSONObject("plan"));plan.plan()
+        require(root.getInt("version")>=16||plan.strategy.possibilityGifts.isEmpty()){"随机饰品顺序需要新版巡航格式"}
+        require(root.getInt("version")>=16||!plan.strategy.picks.needsSplitShopFormat){"分层商店独立操作需要新版巡航格式"}
         require(root.getInt("version")>=15||plan.strategy.picks==MirrorPicks()){"分层商店和选取规则需要新版巡航格式"}
         require(root.getInt("version")>=14 || (plan.strategy.guide==null && plan.battleOptions.smart.floors.isEmpty() && plan.battleOptions.helmMode==HelmMode.Legacy)){"分层与全局领航需要新版巡航格式"}
         require(root.getInt("version")>=13||plan.battleOptions.smart.guardTurns==0&&!plan.strategy.preferShop){"守备回合或路线组合需要新版巡航格式"}

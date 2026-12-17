@@ -40,7 +40,10 @@ class Cruise184PresentationTest {
                 selectedTab=0,onSelect={},onDelete={},onImport={},onFile={},onCode={},onExport={},onEdit={},
                 onGameSync={},onGameRefresh={},onClear={},onRemark={})
             else if(stage==3)com.example.limbuszhcn.BybusDialog({stage=2},
-                title={Text("确认导入")},text={CruiseImportPreview(AalcImportResult(AalcImportKind.Team,samples[0].configuration,emptyList(),1))},
+                title={Text("确认导入")},text={
+                    val result=AalcImportResult(AalcImportKind.Team,samples[0].configuration,emptyList(),1)
+                    CruiseImportPreview(result,AalcTeamTemplate.preparePreview(result))
+                },
                 confirmButton={TextButton({stage=2}){Text("导入")}},dismissButton={TextButton({stage=2}){Text("取消")}})
             else Column(Modifier.fillMaxWidth().padding(16.dp)) {
                 CruiseStartSteps(false,true,{},{},{})

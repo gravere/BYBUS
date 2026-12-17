@@ -2,8 +2,8 @@ package com.lody.virtual.client.automation;
 
 import android.app.Activity;
 import android.app.Dialog;
-import android.content.ClipData;
-import com.lody.virtual.client.hook.proxies.clipboard.ClipBoardStub;
+import android.text.Editable;
+import android.view.inputmethod.BaseInputConnection;
 import android.text.InputType;
 import android.view.View;
 import android.view.ViewGroup;
@@ -94,13 +94,20 @@ final class LimbusTeamCodeInput {
         }
         return result;
     }
-    static boolean paste(Activity activity,EditText editor,String code) {
-        if(editor==null||editor!=editor(activity)||code.isEmpty()||code.length()>8192||!code.matches("[A-Za-z0-9+/=]+"))return false;
-        // Automation pastes into the guest editor, never into the device clipboard.
-        ClipBoardStub.cachePrivateClip(ClipData.newPlainText("BYBUS 编队",code));
-        editor.selectAll();
-        if(!editor.onTextContextMenuItem(android.R.id.paste)||!code.contentEquals(editor.getText()))return false;
-        editor.onEditorAction(EditorInfo.IME_ACTION_DONE);
-        return true; // The planner must still read the actual TMP input text before confirmation.
+    static String fill(Activity activity,EditText field,String code) {
+        return LimbusTeamCodeWriter.commit(new LimbusTeamCodeWriter.Editor() {
+            @Override public boolean current() {
+                return field!=null && field==editor(activity) && field.hasWindowFocus();
+            }
+            @Override public CharSequence read() { return field.getText(); }
+            @Override public void replace(String value) {
+                // Use the EditText's own filters and Unity TextWatcher. Calling
+                // the OEM paste menu can read a different clipboard or throw.
+                Editable text=field.getText();
+                BaseInputConnection.removeComposingSpans(text);
+                text.replace(0,text.length(),value);
+            }
+            @Override public void done() { field.onEditorAction(EditorInfo.IME_ACTION_DONE); }
+        },code);
     }
 }

@@ -81,8 +81,8 @@ static void jni_nativeRequestLimbusFrameLimit(JNIEnv *, jclass, jint limit) {
 static void jni_nativeLimbusBackgroundAudio(JNIEnv *, jclass, jboolean muted) {
     limbus_automation::background_audio(muted == JNI_TRUE);
 }
-static jstring jni_nativeReadLimbusAutomation(JNIEnv *env, jclass, jint leaseMillis, jint targetId) {
-    limbus_automation::request_observation(leaseMillis, targetId);
+static jstring jni_nativeReadLimbusAutomation(JNIEnv *env, jclass, jint leaseMillis, jint targetId, jint endpointId) {
+    limbus_automation::request_observation(leaseMillis, targetId, endpointId);
     const std::string state = limbus_automation::snapshot();
     return env->NewStringUTF(state.c_str());
 }
@@ -246,7 +246,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *_vm, void *) {
             {"unpackLimbusCrunch", "([BIIIZ)[B", (void *) jni_unpackLimbusCrunch},
             {"nativeConfigureLimbusAutomation", "(Z)V", (void *) jni_nativeConfigureLimbusAutomation},
             {"nativeLimbusBackgroundAudio", "(Z)V", (void *) jni_nativeLimbusBackgroundAudio},
-            {"nativeReadLimbusAutomation", "(II)Ljava/lang/String;", (void *) jni_nativeReadLimbusAutomation},
+            {"nativeReadLimbusAutomation", "(III)Ljava/lang/String;", (void *) jni_nativeReadLimbusAutomation},
             {"nativeLimbusAutomationInputFrame", "(I)J", (void *) jni_nativeLimbusAutomationInputFrame},
             {"nativeLimbusBattleFeatures", "(I[I)V", (void *) jni_nativeLimbusBattleFeatures},
             {"nativeReverseRedirectedPath",            "(Ljava/lang/String;)Ljava/lang/String;",                      (void *) jni_nativeReverseRedirectedPath},

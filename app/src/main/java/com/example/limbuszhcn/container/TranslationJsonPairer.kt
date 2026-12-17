@@ -415,6 +415,11 @@ internal object TranslationJsonPairer {
             belongsTo(path, "Bufs") -> "@buf:$id"
             belongsTo(path, "BuffAbilities") -> "@buff-ability:$id"
             belongsTo(path, "RailwayDungeonBuff") -> "@railway-buff:$id"
+            belongsTo(path, "DungeonStartBuffs") -> "@start-buff:$id"
+            sourceTableName(path).startsWith("BgmLyrics_") -> {
+                val song=sourceTableName(path).removePrefix("BgmLyrics_").removeSuffix(".json")
+                if(song.isNotEmpty() && id.toIntOrNull()?.let{it>=0}==true) "@lyrics:$song/$id" else id
+            }
             belongsTo(path, "BattleKeywords") -> "@battle-keyword:$id"
             belongsTo(path, "SkillTag") -> "@skill-tag:$id"
             belongsTo(path, "EgoGiftCategory") -> "@gift-category:$id"

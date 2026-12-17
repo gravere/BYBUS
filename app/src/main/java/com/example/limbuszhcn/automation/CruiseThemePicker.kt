@@ -9,6 +9,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -25,8 +27,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.limbuszhcn.SourceTabs
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 import kotlinx.coroutines.Dispatchers
@@ -72,7 +72,50 @@ import kotlinx.coroutines.withContext
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** Route preferences can fall back to all packs when a floor is missing. Event lookup is strict. */
+internal fun matchesThemePack(id:Int, theme:CruiseTheme?, query:String, hard:Boolean?, floor:Int):Boolean {
+    val term=query.trim()
+    if(term.isNotEmpty() && theme?.name?.contains(term,true)!=true && theme?.english?.contains(term,true)!=true &&
+        !id.toString().contains(term.removePrefix("#")))return false
+    if(hard==null && floor==0)return true
+    if(theme==null)return false
+    fun available(difficult:Boolean)=theme.floors(difficult).let{if(floor==0)it.isNotEmpty() else floor in it}
+    return if(hard==null)available(false)||available(true) else available(hard)
+}
+
+/** Shared pack search, difficulty and floor controls. A route always edits one concrete floor. */
+@Composable internal fun CruiseThemeFilters(
+    query:String, onQuery:(String)->Unit, hard:Boolean?, floor:Int,
+    allowAll:Boolean=false, floorState:LazyListState=rememberLazyListState(),
+    onFloor:((Boolean?,Int)->Unit)?=null
+) {
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+        if(onFloor!=null) {
+            val options=if(allowAll)listOf(null,false,true) else listOf(false,true)
+            SourceTabs(options,hard,{when(it){null->"全部";true->"困难";false->"普通"}},"卡包难度",{mode->
+                val max=CruiseFloorThemes.maximum(mode!=false)
+                onFloor(mode,if(allowAll&&floor>max)0 else floor.coerceAtMost(max))
+            })
+            val start=if(allowAll)0 else 1
+            val end=CruiseFloorThemes.maximum(hard!=false)
+            LaunchedEffect(floor,end) {
+                if(floorState.layoutInfo.visibleItemsInfo.none{it.index==floor-start})floorState.scrollToItem(floor-start)
+            }
+            LazyRow(state=floorState,horizontalArrangement=Arrangement.spacedBy(7.dp),
+                modifier=Modifier.fillMaxWidth().testTag("theme-floor-list")) {
+                items((start..end).toList(),key={it}) {n->
+                    FilterChip(floor==n,{onFloor(hard,n)},modifier=Modifier.testTag("theme-floor-$n"),
+                        label={Text(if(n==0)"全部楼层" else "第 $n 层",maxLines=1,softWrap=false)})
+                }
+            }
+        }
+        OutlinedTextField(query,{onQuery(it.take(100))},Modifier.fillMaxWidth().testTag("theme-search"),
+            singleLine=true,textStyle=MaterialTheme.typography.bodyMedium,
+            placeholder={Text("搜索卡包名称或编号")},shape=RoundedCornerShape(16.dp),
+            trailingIcon=if(query.isEmpty())null else {{TextButton(onClick={onQuery("")}){Text("清空")}}})
+    }
+}
+
 @Composable internal fun CruiseThemePicker(value:MirrorStrategy,onDismiss:()->Unit,onChange:(MirrorStrategy)->Unit) {
     val context=LocalContext.current
     var hard by rememberSaveable{mutableStateOf(true)}
@@ -83,7 +126,7 @@ import kotlinx.coroutines.withContext
     var busy by remember{mutableStateOf(true)}
     var error by remember{mutableStateOf<String?>(null)}
     var updateNotice by remember{mutableStateOf<String?>(null)}
-    var selectedId by remember{mutableIntStateOf(0)}
+    var selectedId by rememberSaveable{mutableIntStateOf(0)}
     var shared by rememberSaveable{mutableStateOf(false)}
     val key=CruiseFloorThemes.key(hard,floor)
     val selected=if(shared)value.picks.common else value.floorThemes[key].orEmpty()
@@ -97,8 +140,9 @@ import kotlinx.coroutines.withContext
         if(shared) {onChange(value.copy(picks=value.picks.copy(common=ids)));return}
         onChange(value.copy(floorThemes=value.floorThemes.toMutableMap().apply{if(ids.isEmpty())remove(key)else put(key,ids)}))}
     val exactFloorAvailable=!shared&&catalog.any{floor in it.floors(hard)}
-    val visible=remember(catalog,hard,floor,query,shared){catalog.filter{(!exactFloorAvailable||floor in it.floors(hard))&&
-        (query.isBlank()||it.name.contains(query,true)||it.english.contains(query,true)||it.id.toString().contains(query))}}
+    val visible=remember(catalog,hard,floor,query,shared){
+        catalog.filter{matchesThemePack(it.id,it,query,hard.takeIf{exactFloorAvailable},if(exactFloorAvailable)floor else 0)}
+    }
     CruiseFullScreenDialog(onDismiss) {
         Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
             Box(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
@@ -106,12 +150,9 @@ import kotlinx.coroutines.withContext
                     Box(Modifier.padding(horizontal=20.dp)){CruiseHeader("主题卡包",onDismiss){TextButton(onDismiss){Text("完成")}}}
                     Column(Modifier.padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                         SourceTabs(listOf(false,true),shared,{if(it)"通用备选"else"逐层优先"},"选择顺序",{shared=it;selectedId=0;query=""})
-                        if(!shared)SourceTabs(listOf(false,true),hard,{if(it)"困难"else"普通"},"卡包难度",{hard=it;floor=floor.coerceAtMost(CruiseFloorThemes.maximum(it));selectedId=0})
-                        if(!shared)LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {items((1..CruiseFloorThemes.maximum(hard)).toList()) {n->
-                            FilterChip(floor==n,{floor=n;selectedId=0},label={Text("第 $n 层",maxLines=1,softWrap=false)})
-                        }}
-                        OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,textStyle=MaterialTheme.typography.bodyMedium,
-                            placeholder={Text("搜索卡包名称或编号")},shape=RoundedCornerShape(16.dp))
+                        CruiseThemeFilters(query,{query=it},hard,floor,onFloor=if(shared)null else {mode,n->
+                            hard=requireNotNull(mode);floor=n;selectedId=0
+                        })
                     }
                     LazyVerticalGrid(GridCells.Adaptive(132.dp),Modifier.weight(1f).testTag("theme-grid"),contentPadding=PaddingValues(20.dp),
                         verticalArrangement=Arrangement.spacedBy(10.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {

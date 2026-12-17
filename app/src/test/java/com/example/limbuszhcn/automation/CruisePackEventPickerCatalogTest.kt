@@ -6,6 +6,51 @@ import org.junit.Test
 import java.io.File
 
 class CruisePackEventPickerCatalogTest {
+    @Test fun allEventPacksUseTheSameNamesAndFloorMatrixAsTheRoutePicker() {
+        val catalog=CruiseThemeCatalog.parse(JSONObject(File("src/main/assets/automation/theme-catalog.json").readText()))
+        for(pack in catalog) {
+            assertTrue(matchesThemePack(pack.id,pack,"",null,0))
+            assertTrue(matchesThemePack(pack.id,pack,"  #${pack.id}",null,0))
+            assertTrue(matchesThemePack(pack.id,pack,pack.name,null,0))
+            assertTrue(matchesThemePack(pack.id,pack,pack.english.uppercase(),null,0))
+            assertFalse(matchesThemePack(pack.id,pack,"not-a-pack-xxx",null,0))
+            for(hard in listOf(true,false,null)) {
+                val floors=when(hard){null->pack.normal+pack.hard;true->pack.hard;false->pack.normal}
+                assertEquals(hard==null||floors.isNotEmpty(),matchesThemePack(pack.id,pack,"",hard,0))
+                for(n in 1..15)assertEquals(floors.contains(n),matchesThemePack(pack.id,pack,pack.name,hard,n))
+            }
+        }
+        assertTrue(matchesThemePack(98765,null,"#98765",null,0))
+        assertFalse(matchesThemePack(98765,null,"98765",true,1))
+    }
+
+    @Test fun everySharedStageIsReachableAndItsExceptionsRoundTrip() {
+        val base=File("src/main/assets/automation")
+        val membership=CruisePackEventCatalog.parseMembership(JSONObject(File(base,"pack-event-catalog.json").readText()))
+        val links=CruisePackEventCatalog.parseStageLinks(JSONObject(File(base,"pack-event-stages.json").readText()))
+        val counts=CruisePackEventCatalog.sharedCounts(membership)
+        assertEquals(110,counts.size)
+        assertEquals(4145,counts.values.sum())
+        for((event,n) in counts)assertEquals(n,membership.values.count{event in it})
+        val ids=membership.values.flatten().toSet()+links.keys+links.values.flatten()
+        val options=listOf(CruisePackEventCatalog.Option("通过"),CruisePackEventCatalog.Option("离开"))
+        val rows=ids.associateWith{CruisePackEventCatalog.Event(it,"同名",options)}
+        val all=membership.keys.associateWith{key->CruisePackEventCatalog.groupsForPack(key,membership,links,rows)
+            .flatMap{it.stages}.map{it.event.id}.toSet()}
+        val shared=CruisePackEventChoices.SHARED
+        val expected=ids.filter{event->all.values.count{event in it}>1}.toSet()
+        val stages=CruisePackEventCatalog.groupsForPack(shared,mapOf(shared to counts.keys.toList()),links,rows)
+            .flatMap{it.stages}.map{it.event.id}.toSet()
+        assertEquals(expected,stages)
+        val bulk=stages.map { CruisePackEventChoice(shared,it,"通过") } +
+            all.entries.take(10).map { CruisePackEventChoice(it.key,it.value.first(),"离开") }
+        assertEquals(bulk,CruiseEventShare.preview(CruiseEventShare.export(bulk)))
+        assertEquals(bulk,MirrorStrategy.parse(MirrorStrategy(eventChoices=bulk).json()).eventChoices)
+        assertThrows(IllegalArgumentException::class.java) {
+            CruisePackEventChoices.validate((1..CruisePackEventChoices.LIMIT+1).map{CruisePackEventChoice(shared,it,"选项")})
+        }
+    }
+
     @Test fun packagedPackIndexUsesExactEventIdsAndDoesNotBorrowFromAnotherPack() {
         val base = File("src/main/assets/automation")
         val packs = CruiseThemeCatalog.parse(JSONObject(File(base, "theme-catalog.json").readText()))

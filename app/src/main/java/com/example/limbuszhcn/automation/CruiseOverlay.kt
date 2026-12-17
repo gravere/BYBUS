@@ -44,6 +44,7 @@ internal class CruiseOverlay(private val context:Context) {
     private var details=false
     private var resolutionMenu=false
     private var tasksMenu=false
+    private var reviewOnOpen=false
     private var modsMenu=false
     private var tasksView:CruiseOverlayTasks?=null
     private var detailList:LinearLayout?=null
@@ -53,10 +54,13 @@ internal class CruiseOverlay(private val context:Context) {
     private val ink=Color.rgb(30,73,60)
     private fun dp(n:Int)=(n*context.resources.displayMetrics.density+.5f).toInt()
     fun update(state:JSONObject,visible:Boolean=gameVisible) {
+        if(tasksMenu && !CruiseRecovery.unfinished(task) && CruiseRecovery.unfinished(state)) {
+            tasksMenu=false;reviewOnOpen=false;details=false
+        }
         task=state
         gameVisible=visible
         if(!CruiseSettings(context).enabled||!prefs.getBoolean("overlay_enabled",true)||!Settings.canDrawOverlays(context)) {close();return}
-        if(!visible){setVisible(false);return}
+        if(!visible){tasksView?.dismissReview();setVisible(false);return}
         val metrics=android.util.DisplayMetrics().also {wm.defaultDisplay.getRealMetrics(it)}
         screenW=metrics.widthPixels;screenH=metrics.heightPixels
         val collapsed=prefs.getBoolean("overlay_collapsed",false)
@@ -135,7 +139,7 @@ internal class CruiseOverlay(private val context:Context) {
         } else {title=text("巡航",14f).apply{typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)};info.addView(title)}
         if(!collapsed) {subtitle=text("准备中",12f).apply{setTextColor(0xFF56675F.toInt());setPadding(0,dp(5),0,0)};info.addView(subtitle)}
         bar.addView(info,if(horizontal||collapsed||details)LinearLayout.LayoutParams(0,-2,1f) else LinearLayout.LayoutParams(-1,-2))
-        info.contentDescription="查看巡航任务进度"
+        info.contentDescription=if(CruiseRecovery.unfinished(task))"查看巡航任务进度" else "展开巡航选项"
         info.setOnClickListener {
             savePosition()
             details=if(collapsed)!CruiseRecovery.unfinished(task) else !details
@@ -163,11 +167,21 @@ internal class CruiseOverlay(private val context:Context) {
         if(!collapsed) {
             val actions=LinearLayout(context).apply {orientation=if(horizontal||details)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL;gravity=Gravity.CENTER}
             if(CruiseRecovery.unfinished(task)) {
-            toggle=button("pause","暂停巡航") {task?.let {if(it.optString("status")=="paused") {
-                if(!CruiseService.resume(context))Toast.makeText(context,"游戏画面尚未就绪，请先返回游戏",Toast.LENGTH_SHORT).show()
-            } else CruiseService.pause(context,"已暂停")}}
-            actions.addView(toggle)
-            actions.addView(button("stop","结束巡航"){CruiseService.end(context) })
+                toggle=button("pause","暂停巡航") {task?.let {if(it.optString("status")=="paused") {
+                    if(!CruiseService.resume(context))Toast.makeText(context,"游戏画面尚未就绪，请先返回游戏",Toast.LENGTH_SHORT).show()
+                } else CruiseService.pause(context,"已暂停")}}
+                actions.addView(toggle)
+                actions.addView(button("stop","结束巡航"){CruiseService.end(context) })
+            } else if(!tasksMenu) {
+                actions.addView(text("开始巡航",13f).apply {
+                    gravity=Gravity.CENTER
+                    setTypeface(typeface,Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    background=GradientDrawable().apply{cornerRadius=dp(13).toFloat();setColor(0xFF276149.toInt())}
+                    setOnClickListener { showTasks(review=true) }
+                },LinearLayout.LayoutParams(dp(88),dp(40)).apply {
+                    if(actions.orientation==LinearLayout.HORIZONTAL)marginEnd=dp(6) else bottomMargin=dp(6)
+                })
             }
             actions.addView(text("领航",13f).apply {
                 isSingleLine=true
@@ -206,7 +220,9 @@ internal class CruiseOverlay(private val context:Context) {
                 content.addView(row,LinearLayout.LayoutParams(-1,dp(46)).apply{topMargin=dp(6)})
             }
             if(tasksMenu) {
-                val pane=CruiseOverlayTasks(context,{tasksMenu=false;task?.let{update(it)}},::openTasks)
+                val pane=CruiseOverlayTasks(context,{tasksMenu=false;task?.let{update(it)}},::openTasks,
+                    reviewOnOpen&&!CruiseRecovery.unfinished(task))
+                reviewOnOpen=false
                 tasksView=pane
                 content.addView(pane,LinearLayout.LayoutParams(-1,-2))
             } else if(resolutionMenu) {
@@ -230,7 +246,7 @@ internal class CruiseOverlay(private val context:Context) {
                 menu("返回任务") {resolutionMenu=false;task?.let{update(it)}}
             } else {
                 menu(if(smartMode()!=null)"关闭战斗领航" else "开启战斗领航") {toggleHelm()}
-                menu("任务设置") {tasksMenu=true;task?.let{update(it)}}
+                menu("任务设置") {showTasks(review=false)}
                 menu("Mod 与背景音乐") {modsMenu=true;task?.let{update(it)}}
                 menu("游戏画面") {resolutionMenu=true;task?.let{update(it)}}
                 menu("关闭悬浮窗") {
@@ -259,6 +275,12 @@ internal class CruiseOverlay(private val context:Context) {
             }
             runCatching{wm.updateViewLayout(box,p)}
         }}
+    }
+    private fun showTasks(review:Boolean) {
+        if(review && CruiseRecovery.unfinished(task))return
+        details=true;tasksMenu=true;resolutionMenu=false;modsMenu=false
+        reviewOnOpen=review
+        task?.let{update(it)}
     }
     private fun openTasks(tab:Int,profile:String?) {
         runCatching { context.startActivity(Intent(context,AutomationActivity::class.java).putExtra("tab",tab).apply{profile?.let{putExtra("edit_profile",it)}}

@@ -28,6 +28,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         saved.scripted -> saved.guardLabel()
         value.fixedGuard -> if(saved.enabled)"固定防御优先" else "仅固定防御"
         !saved.enabled -> "未启用"
+        saved.rules.isEmpty() -> if(value.egoRules.isEmpty())"沿用游戏选招" else "游戏选招 · 指定 E.G.O"
         else -> saved.rules.count { it.enabled && it.family == SmartFamily.Personal }.let {
             if (it > 0) "智能选招 · $it 条自定义规则" else "智能选招 · ${saved.rules.count { r -> r.enabled }} 条规则"
         }
@@ -129,6 +130,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                             }
                             Text(when {
                                 !canAdd -> "已到 64 条上限。可修改现有规则，或删除一条自定义规则。"
+                                draft.rules.isEmpty() -> "沿用游戏选招。守备计划和指定 E.G.O 单独生效，可继续添加规则。"
                                 personal == 0 && !showAll -> "目前使用内置策略。套用常用打法，或点「新规则」自己搭配。"
                                 else -> "按编号优先执行第一条可用规则。"
                             }, style = MaterialTheme.typography.bodyMedium, color = C.Muted)
@@ -145,7 +147,13 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                         }
                         if (!showAll) item("defaults") { CruisePanel {
                             val builtin = draft.rules.filter { it.family != SmartFamily.Personal }
-                            RuleDisclosure(CruiseIcon.Library, "内置策略与排序",
+                            if (builtin.isEmpty() && draft.rules.size+standardRules.size<=64) {
+                                RuleDisclosure(CruiseIcon.Library, "添加通用领航规则",
+                                    "排在自定义规则之后，保留指定 E.G.O 和守备计划", false) {
+                                    draft = draft.copy(rules = draft.rules + standardRules)
+                                    showAll = true
+                                }
+                            } else RuleDisclosure(CruiseIcon.Library, "内置策略与排序",
                                 "启用 ${builtin.count { it.enabled }} / ${builtin.size} · 全部顺序", false) {
                                 showAll = true
                                 scope.launch { list.scrollToItem(2) }

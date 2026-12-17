@@ -4,6 +4,7 @@ import com.example.limbuszhcn.mods.ModStore.Kind
 import com.example.limbuszhcn.mods.UnityArchive.ObjectInfo
 import com.example.limbuszhcn.mods.UnityArchive.Source
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -23,7 +24,7 @@ internal object PortableSkin {
     private const val SPRITE = 213
     private const val ATLAS = 687078895
     private val unit = Regex("1(?:0[1-9]|1[0-2])[0-9]{2}")
-    private val frameName = Regex("[A-Za-z0-9_., -]{1,116}")
+    private val frameName = Regex("[A-Za-z0-9_.,~ -]{1,116}")
     private data class Sprite(val ref: Long, val name: String, val key: List<Long>, val atlas: Long,
                               val w: Int, val h: Int, val x: Float, val y: Float, val ppu: Float, val texture: Long)
     private data class Region(val page: Long, val left: Int, val bottom: Int, val w: Int, val h: Int,
@@ -47,8 +48,10 @@ internal object PortableSkin {
         val (b,f) = fields(obj)
         val rect=f.getValue("m_Rect").first
         val pivot=f.getValue("m_Pivot").first
-        val w=b.getFloat(rect+8).roundToInt()
-        val h=b.getFloat(rect+12).roundToInt()
+        // Packed meshes can occupy a fractional rectangle. Retain the last
+        // partially covered row and column when sizing the destination.
+        val w=kotlin.math.ceil(b.getFloat(rect+8)).toInt()
+        val h=kotlin.math.ceil(b.getFloat(rect+12)).toInt()
         val ppu=b.getFloat(f.getValue("m_PixelsToUnits").first)
         val x=b.getFloat(pivot);val y=b.getFloat(pivot+4)
         require(w in 32..2048 && h in 32..2048 &&
@@ -69,6 +72,15 @@ internal object PortableSkin {
         return List(count) { b.local(span.first+4+it*12) }
     }
 
+    private fun Source.tracks(clip:ObjectInfo,refs:List<Long>):Map<Int,List<SpriteMotion.Key>> {
+        val ranges=mutableMapOf<String,IntRange>()
+        val (b,_)=fields(clip){name,span->
+            if(name=="genericBindings" || name=="m_StreamedClip" || name=="m_StartTime" || name=="m_StopTime")
+                require(ranges.put(name,span)==null)
+        }
+        return SpriteMotion.decode(b,ranges.getValue("genericBindings"),ranges.getValue("m_StreamedClip"),refs,
+            b.getFloat(ranges.getValue("m_StartTime").first),b.getFloat(ranges.getValue("m_StopTime").first))
+    }
     private fun Source.regions(id:Long): Map<List<Long>,Region> {
         val o=objects.getValue(id)
         require(o.classId==ATLAS && o.size<=4*1024*1024)
@@ -117,7 +129,7 @@ internal object PortableSkin {
                 }
                 rgb
             }
-            10,12 -> UnityTexture.decodeDxt(bytes,w,h,1,format==12)
+            10,12,28,29 -> UnityTexture.decodeBlocks(bytes,w,h,1,format)
             34,in 45..59 -> {
                 val block=if(format<48)4 else intArrayOf(4,5,6,8,10,12)[(format-48)%6]
                 val stride=if(format<47)8 else 16
@@ -303,18 +315,35 @@ internal object PortableSkin {
         }
     }
 
-    private fun Source.rendererAxes(root:Long,poses:Set<Long>):Axes? {
-        // Qualify by the controller's real pose and the actual container root.
-        // A bundle may include several other appearances with identically named sprites.
-        val renderers=table.objects.filter { it.classId==212 && it.size in 1..65536 }
+    private data class BoundRenderer(val component:Long,val owner:Long,val axes:Axes)
+
+    private fun Source.boundRenderer(root:Long,poses:Set<Long>,same:BoundRenderer?=null):BoundRenderer? {
+        // The rig's explicit reference wins. Idle sprites with the same name
+        // may belong to different forms, and the inspector pose may never play.
+        val bodies=links(objects.getValue(root),"m_Component").mapNotNull { objects[it] }
+            .filter { it.classId==114 && it.size in 1..131072 }.mapNotNull { component ->
+                runCatching {
+                    val (b,f)=fields(component)
+                    require(b.local(f.getValue("m_GameObject").first)==root)
+                    b.local(f.getValue("sprenderer_charactermotion").first).takeIf { objects[it]?.classId==212 }
+                }.getOrNull()
+            }.distinct()
+        if(bodies.size>1)return null
+        val body=bodies.singleOrNull()
+        val renderers=table.objects.filter { it.classId==212 && it.size in 1..65536 && (body==null || body==it.pathId) }
         if(renderers.size>256)return null
         val matches=renderers.mapNotNull { render -> runCatching {
+            if(same!=null && render.pathId!=same.component)return@runCatching null
             val (r,props)=fields(render)
-            if(r.local(props.getValue("m_Sprite").first) !in poses)return@runCatching null
+            if(body==null && same==null && r.local(props.getValue("m_Sprite").first) !in poses)return@runCatching null
             fun sign(key:String)=if(r.get(props.getValue(key).first).toInt()==0) 1f else -1f
             var axes=Axes(sign("m_FlipX"),sign("m_FlipY"))
-            var go=r.local(props.getValue("m_GameObject").first)
-            var transform=links(objects.getValue(go),"m_Component").first()
+            val owner=r.local(props.getValue("m_GameObject").first)
+            if(same!=null && owner!=same.owner)return@runCatching null
+            var go=owner
+            val components=links(objects.getValue(go),"m_Component")
+            require(render.pathId in components)
+            var transform=components.first()
             repeat(18) {
                 val obj=objects.getValue(transform)
                 require(obj.classId==4 && obj.size in 1..262144)
@@ -328,7 +357,7 @@ internal object PortableSkin {
                 val scale=fields.getValue("m_LocalScale").first
                 val pos=fields.getValue("m_LocalPosition").first
                 axes=axes.parent(b.getFloat(scale),b.getFloat(scale+4),b.getFloat(pos),b.getFloat(pos+4))
-                if(go==root)return@runCatching axes
+                if(go==root)return@runCatching BoundRenderer(render.pathId,owner,axes)
                 transform=b.local(fields.getValue("m_Father").first)
                 val parent=objects.getValue(transform)
                 require(parent.classId==4 && parent.size in 1..262144)
@@ -338,6 +367,19 @@ internal object PortableSkin {
             null
         }.getOrNull() }
         return matches.singleOrNull()
+    }
+
+    // A skin may retain the prefab, controller and even its inspector sprite,
+    // but change the renderer transform and animate different sprite references.
+    // Resolve the body once in the stock hierarchy and compare that exact node.
+    private fun sharedAxes(base:Source,mod:Source,id:String,originalPoses:Set<Long>):Axes? {
+        if(originalPoses.isEmpty())return null
+        val (path,stock)=base.bindings().entries.singleOrNull { it.value.id==id } ?: return null
+        val replacement=mod.bindings()[path] ?: return null
+        if(stock!=replacement || base.controller(stock).pathId!=mod.controller(replacement).pathId)return null
+        val from=base.boundRenderer(stock.root,originalPoses) ?: return null
+        val to=mod.boundRenderer(replacement.root,emptySet(),from) ?: return null
+        return to.axes.relativeTo(from.axes)
     }
 
     // A different prefab is more than its sprite frames. Verify the actual
@@ -396,9 +438,9 @@ internal object PortableSkin {
             }
         }
         val axes=runCatching {
-            val from=base.rendererAxes(stock.root,map.keys)?:return@runCatching null
-            val to=mod.rendererAxes(replacement.root,clips.values.flatten().toSet())?:return@runCatching null
-            to.relativeTo(from)
+            val from=base.boundRenderer(stock.root,map.keys)?:return@runCatching null
+            val to=mod.boundRenderer(replacement.root,clips.values.flatten().toSet())?:return@runCatching null
+            to.axes.relativeTo(from.axes)
         }.getOrNull()
         return Redirect(stock.id,map,axes)
     }
@@ -549,7 +591,11 @@ internal object PortableSkin {
                     save(Kind.PORTRAIT,name,ModPortraitImage.png(img.data,0,img.w,img.h))
                 }
                 val styling=JSONObject()
-                val frames=collect(base,mod,id,redirected?.frames.orEmpty())
+                val tracks=JSONArray()
+                val originalPoses=hashSetOf<Long>()
+                val frames=collect(base,mod,id,redirected?.frames.orEmpty(),tracks,originalPoses)
+                val axes=if(redirected!=null)redirected.axes else
+                    runCatching { sharedAxes(base,mod,id,originalPoses) }.getOrNull() ?: Axes()
                 for((page,group) in frames.entries.groupBy { it.value.region.page }) {
                     val objectInfo=mod.objects[page] ?: continue
                     val texture=runCatching { mod.pixels(objectInfo,decoder) }.getOrNull() ?: continue
@@ -563,57 +609,105 @@ internal object PortableSkin {
                         val zoom=max(target.w.toDouble()/original.w,target.h.toDouble()/original.h)*original.ppu/target.ppu
                         styling.put(key,JSONObject().put("scale",zoom).put("offset_x",(original.x-target.x)*original.w)
                             .put("offset_y",(original.y-target.y)*original.h)
-                            .put("placement",redirected?.axes?.placement(target.w,target.h,target.ppu,target.x,target.y)))
+                            .put("placement",axes?.placement(target.w,target.h,target.ppu,target.x,target.y)))
                         save(Kind.FRAME,"$id/$key.png",ModPortraitImage.png(pixels,0,target.w,target.h))
                     }
                 }
                 if(output.isEmpty())return emptyList()
                 val style=Files.createTempFile(root,"style-", ".json")
-                ModStore.writeJson(style,JSONObject().put("frame",styling).put("portableVisuals",true))
+                val resolved=JSONArray()
+                for(i in 0 until tracks.length()) {
+                    val row=tracks.getJSONArray(i)
+                    if(styling.has(row.getString(4)))resolved.put(row)
+                }
+                ModStore.writeJson(style,JSONObject().put("frame",styling).put("portableVisuals",true)
+                    .apply { if(resolved.length()>0)put("motionTracks",resolved) })
                 output+=SkinPack.Part(Kind.STYLE,"$id/style.json",style)
             }
         }
         return output
     }
 
-    private fun collect(base:Source,mod:Source,id:String,redirected:Map<Long,Set<Long>>):Map<String,Frame> {
+    private fun collect(base:Source,mod:Source,id:String,redirected:Map<Long,Set<Long>>,tracks:JSONArray,originalPoses:MutableSet<Long>):Map<String,Frame> {
+        val spans=mutableMapOf<Long,MutableList<SpriteMotion.Span>>()
+        var spanCount=0
         val mapped=linkedMapOf<Long,MutableSet<Long>>()
         for((key,value) in redirected)mapped[key]=value.toMutableSet()
-        if(redirected.isEmpty()) for (old in base.table.objects.filter { it.classId==CLIP }.take(1024)) {
+        // Some appearances use standalone sprites; an atlas label cannot prove
+        // ownership. Trace the actual prefab -> Animator -> controller -> clips.
+        val owned=if(redirected.isNotEmpty())emptySet() else runCatching {
+            val bindings=base.bindings().values.filter{it.id==id}.distinct()
+            require(bindings.size<=16)
+            bindings.flatMap { base.links(base.controller(it),"m_AnimationClips") }.toSet()
+        }.getOrDefault(emptySet())
+        if(redirected.isEmpty()) for (old in base.table.objects.filter {
+            it.classId==CLIP && (owned.isEmpty() || it.pathId in owned)
+        }.take(1024)) {
             val updated=mod.objects[old.pathId] ?: continue
             if (updated.classId!=CLIP || base.name(old)!=mod.name(updated)) continue
             val before=runCatching { base.references(old) }.getOrNull() ?: continue
             val after=runCatching { mod.references(updated) }.getOrNull() ?: continue
-            if(before.size!=after.size || before==after)continue
+            if(before==after)continue
+            val paired=runCatching {
+                SpriteMotion.pair(base.name(old),base.tracks(old,before),mod.tracks(updated,after))
+            }.getOrNull()
+            if(paired!=null) {
+                for(span in paired) {
+                    require(++spanCount<=8192){"战斗动作关键帧过多"}
+                    spans.getOrPut(span.source){mutableListOf()}.add(span)
+                    mapped.getOrPut(span.source){linkedSetOf()}.add(span.target)
+                }
+                continue
+            }
+            // Without binding information only a single replacement is unambiguous.
+            if(before.size!=1 || after.size!=1)continue
             before.zip(after).forEach { (a,b) ->
                 if(a!=b && base.objects[a]?.classId==SPRITE && mod.objects[b]?.classId==SPRITE)
                     mapped.getOrPut(a){linkedSetOf()}.add(b)
             }
         }
         val atlases=mutableMapOf<Long,Map<List<Long>,Region>>()
-        val unique=linkedMapOf<String,MutableList<Frame>>()
+        val byPose=linkedMapOf<String,MutableList<Frame>>()
         for ((oldId,choices) in mapped.entries.take(768)) {
-            val newId=choices.singleOrNull() ?: continue
             val old=runCatching { base.sprite(oldId) }.getOrNull() ?: continue
             if(!frameName.matches(old.name))continue
             if(old.atlas!=0L) {
                 val stockAtlas=base.objects[old.atlas] ?: continue
                 if(stockAtlas.classId!=ATLAS||!base.name(stockAtlas).startsWith("${id}_"))continue
-            } else if(redirected.isEmpty()||base.objects[old.texture]?.classId!=TEXTURE)continue
-            val replacement=runCatching { mod.sprite(newId) }.getOrNull() ?: continue
-            val region=if (replacement.atlas==0L) {
-                // Loose sprites use their own texture, not an atlas region. Require
-                // the entire canvas to match before accepting a local reference.
-                if(mod.objects[replacement.texture]?.classId!=TEXTURE)continue
-                Region(replacement.texture,0,0,replacement.w,replacement.h,0,0,0,false)
-            } else {
-                val page=atlases.getOrPut(replacement.atlas) { runCatching { mod.regions(replacement.atlas) }.getOrDefault(emptyMap()) }
-                page[replacement.key] ?: continue
+            } else if((redirected.isEmpty() && owned.isEmpty()) || base.objects[old.texture]?.classId!=TEXTURE)continue
+            for(newId in choices) {
+                val replacement=runCatching { mod.sprite(newId) }.getOrNull() ?: continue
+                val region=if (replacement.atlas==0L) {
+                    if(mod.objects[replacement.texture]?.classId!=TEXTURE)continue
+                    Region(replacement.texture,0,0,replacement.w,replacement.h,0,0,0,false)
+                } else {
+                    val page=atlases.getOrPut(replacement.atlas) { runCatching { mod.regions(replacement.atlas) }.getOrDefault(emptyMap()) }
+                    page[replacement.key] ?: continue
+                }
+                originalPoses+=old.ref
+                byPose.getOrPut(old.name){mutableListOf()}.add(Frame(old,replacement,region))
             }
-            unique.getOrPut(old.name) { mutableListOf() }.add(Frame(old,replacement,region))
         }
-        return unique.mapNotNull { (name,frames) ->
-            if (frames.map { it.sprite.key }.distinct().size==1) name to frames.first() else null
-        }.toMap()
+        // The renderer exposes a name, not a Unity path id. The same name can
+        // belong to independent sprites on different forms of one character.
+        val result=linkedMapOf<String,Frame>()
+        for ((pose,frames) in byPose) {
+            val alternatives=frames.groupBy { it.sprite.ref }
+            if(alternatives.size==1) {
+                result[pose]=frames.first()
+                continue
+            }
+            for((target,variants) in alternatives) {
+                val uses=variants.flatMap { spans[it.old.ref].orEmpty() }.filter { it.target==target }.distinct()
+                if(uses.isEmpty())continue
+                require(result.size<768)
+                val key="motion_"+result.size
+                require(key !in byPose)
+                result[key]=variants.first()
+                for(use in uses)tracks.put(JSONArray().put(pose).put(use.clip)
+                    .put(use.from.toDouble()).put(use.until.toDouble()).put(key))
+            }
+        }
+        return result
     }
 }

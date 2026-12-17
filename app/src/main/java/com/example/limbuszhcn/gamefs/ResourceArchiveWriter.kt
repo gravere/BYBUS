@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.gamefs
 
+import com.example.limbuszhcn.update.toLowerHex
 import java.io.DataOutputStream
 import java.io.OutputStream
 import java.nio.file.Files
@@ -22,7 +23,7 @@ internal class ResourceArchiveWriter(
     private val roots = roots.mapValues { it.value.toAbsolutePath().normalize() }
     private data class Entry(val name: String, val path: Path, val size: Long, val modified: Long, val key: Any?)
 
-    fun write(output: OutputStream): ResourceTransferResult {
+    fun write(output: OutputStream, apks: List<Path> = emptyList()): ResourceTransferResult {
         require(version > 0 && roots.isNotEmpty()) { "游戏资源来源无效" }
         val entries = mutableListOf<Entry>()
         roots.toSortedMap().forEach { (alias, root) ->
@@ -48,10 +49,16 @@ internal class ResourceArchiveWriter(
         val total = entries.sumOf { it.size }
         require(entries.isNotEmpty() && total in 1..64L * 1024 * 1024 * 1024) { "原版尚无可导入的资源，或资源超过迁移上限" }
         val hashes = mutableListOf<String>()
+        var packageBytes = 0L
         var copied = 0L
         var lastReport = 0L
-        ZipOutputStream(output.buffered()).use { zip ->
+        ZipOutputStream(output.buffered(256 * 1024)).use { zip ->
             zip.setLevel(Deflater.NO_COMPRESSION)
+            if (apks.isNotEmpty()) {
+                packageBytes = OriginalGameArchive.write(zip, version, apks, total, ::checkCancelled) { bytes, size ->
+                    progress(ResourceTransferProgress("正在保存原版安装包", bytes, size + total))
+                }
+            }
             zip.putNextEntry(ZipEntry("migration.properties"))
             Properties().apply {
                 setProperty("format", "limbus-resources-v1")
@@ -81,12 +88,12 @@ internal class ResourceArchiveWriter(
                         copied += count
                         val now = System.nanoTime()
                         if (now - lastReport >= 200_000_000L) {
-                            progress(ResourceTransferProgress("正在迁出资源", copied, total)); lastReport = now
+                            progress(ResourceTransferProgress("正在迁出资源", packageBytes + copied, packageBytes + total)); lastReport = now
                         }
                     }
                 }
                 require(actual == entry.size && unchanged(entry)) { "复制期间原版资源发生变化，请重试" }
-                hashes += digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                hashes += digest.digest().toLowerHex()
                 zip.closeEntry()
             }
             // Check the entire snapshot again before producing the final commit manifest.
@@ -97,8 +104,8 @@ internal class ResourceArchiveWriter(
             entries.forEachIndexed { i, entry -> index.writeUTF(entry.name); index.writeLong(entry.size); index.writeUTF(hashes[i]) }
             zip.closeEntry()
         }
-        progress(ResourceTransferProgress("迁出完成", copied, total))
-        return ResourceTransferResult(entries.size, copied, sourceVersion = version)
+        progress(ResourceTransferProgress("迁出完成", packageBytes + copied, packageBytes + total))
+        return ResourceTransferResult(entries.size + apks.size, packageBytes + copied, sourceVersion = version)
     }
 
     private fun unchanged(entry: Entry): Boolean {

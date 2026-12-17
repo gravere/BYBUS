@@ -351,6 +351,12 @@ public class PackageParserEx {
         } else {
             ai.nativeLibraryDir = VEnvironment.getAppLibDirectory(ai.packageName).getPath();
         }
+        if (ps.appMode == InstalledAppInfo.MODE_APP_COPY_APK &&
+                com.lody.virtual.helper.compat.PrivateGameSource.GAME.equals(ai.packageName)) {
+            com.lody.virtual.helper.compat.PrivateGameSource source =
+                    com.lody.virtual.helper.compat.PrivateGameSource.read(VirtualCore.get().getContext());
+            if (source != null) source.apply(ai);
+        }
         if (ps.appMode == InstalledAppInfo.MODE_APP_USE_OUTSIDE_APK) {
             ApplicationInfo outside = null;
             try {

@@ -2,6 +2,7 @@ package com.example.limbuszhcn.automation
 
 import org.json.JSONObject
 import kotlin.math.max
+import java.util.IdentityHashMap
 
 /** Forecast the observable part of a clash, not skill scripts. One failed roll
  * takes one die out of the clash. Cracked dice can still contribute to damage.
@@ -9,8 +10,45 @@ import kotlin.math.max
 internal object CruiseSmartClash {
     data class Forecast(val win:Double,val incoming:Double,val outgoing:Double)
 
-    private data class Side(
-        val rolls:List<Map<Int,Double>>,
+    // Two sorted runs (tails and heads) merge in O(k), even for negative
+    // scales. Collapse equal powers, never the coin count or the unclamped value.
+    private class Roll(val power:IntArray,val mass:DoubleArray,val size:Int) {
+        fun add(scale:Int,p:Double):Roll? {
+            val capacity=minOf(size*2,96)
+            val values=IntArray(capacity)
+            val weights=DoubleArray(capacity)
+            var tails=0
+            var heads=0
+            var n=0
+            while(tails<size || heads<size) {
+                if(n==capacity)return null
+                val a=if(tails<size)power[tails] else Int.MAX_VALUE
+                val b=if(heads<size)power[heads]+scale else Int.MAX_VALUE
+                values[n]=minOf(a,b)
+                if(a<=b)weights[n]+=mass[tails++]*(1-p)
+                if(b<=a)weights[n]+=mass[heads++]*p
+                n++
+            }
+            return Roll(values,weights,n)
+        }
+
+        // P(A > B). Strict comparison leaves ties out, including distinct
+        // negative powers that both resolve to zero. Reverse for P(B > A).
+        fun beats(other:Roll,modifier:Int):Double {
+            var below=0.0
+            var win=0.0
+            var j=0
+            for(i in 0 until size) {
+                val score=power[i].coerceAtLeast(0)+modifier
+                while(j<other.size && other.power[j].coerceAtLeast(0)<score)below+=other.mass[j++]
+                win+=mass[i]*below
+            }
+            return win
+        }
+    }
+
+    private class Side(
+        val rolls:List<Roll>,
         val damage:DoubleArray,
         val level:Int?
     )
@@ -24,7 +62,26 @@ internal object CruiseSmartClash {
         return a.length() in 1..12 && a.length()==card.optInt("coins")&&(0 until a.length()).any{a.optInt(it)==grade}
     }
 
+    // Rules, cover and ally planning can ask for the same distribution.
+    // Only share immutable observations during this synchronous decision.
+    private class Entry(val sanity:Int,val green:Boolean,val value:Side?)
+    private val current=ThreadLocal<IdentityHashMap<JSONObject,Entry>>()
+    fun <T> decide(block:()->T):T {
+        if(current.get()!=null)return block()
+        current.set(IdentityHashMap())
+        return try { block() } finally { current.remove() }
+    }
+
     private fun side(card:JSONObject,sanity:Int,opposedByGreen:Boolean):Side? {
+        val memo=current.get()?:return build(card,sanity,opposedByGreen)
+        val previous=memo[card]
+        if(previous!=null&&previous.sanity==sanity&&previous.green==opposedByGreen)return previous.value
+        val value=build(card,sanity,opposedByGreen)
+        if(memo.size<128)memo[card]=Entry(sanity,opposedByGreen,value)
+        return value
+    }
+
+    private fun build(card:JSONObject,sanity:Int,opposedByGreen:Boolean):Side? {
         val n=card.optInt("coins")
         val base=card.optInt("power",-1)
         val scales=card.optJSONArray("scales")
@@ -32,8 +89,8 @@ internal object CruiseSmartClash {
         if(n !in 1..12||sanity !in -45..45||base !in 0..200||
             (scales!=null&&scales.length()!=n)||(grades!=null&&grades.length()!=n))return null
         val p=(50+sanity)*.01
-        val mass=ArrayList<Map<Int,Double>>(n+1)
-        mass+=mapOf(base to 1.0)
+        val mass=ArrayList<Roll>(n+1)
+        mass+=Roll(intArrayOf(base),doubleArrayOf(1.0),1)
         val hits=DoubleArray(n+1)
         var expected=base.toDouble()
         var residual=0
@@ -41,13 +98,7 @@ internal object CruiseSmartClash {
             val sign=scales?.optInt(i-1,101)?:card.optInt("scale",101)
             val grade=grades?.optInt(i-1,-1)?:if(i==1&&card.optBoolean("red"))2 else 1
             if(sign !in -100..100||grade!=1&&grade!=2&&grade!=99)return null
-            val powers=mutableMapOf<Int,Double>()
-            for((value,probability) in mass.last()) {
-                powers[value]=(powers[value]?:0.0)+probability*(1-p)
-                powers[value+sign]=(powers[value+sign]?:0.0)+probability*p
-            }
-            if(powers.size>96)return null
-            mass+=powers
+            mass+=mass.last().add(sign,p)?:return null
             expected+=p*sign
             hits[i]=hits[i-1]+expected.coerceAtLeast(0.0)
             if(grade==99||grade==2&&!opposedByGreen)residual++
@@ -80,12 +131,8 @@ internal object CruiseSmartClash {
         for(i in n downTo 1)for(j in m downTo 1) {
             val path=odds[i][j]
             if(path==0.0)continue
-            var win=0.0
-            var loss=0.0
-            for((x,p) in a.rolls[i])for((y,q) in b.rolls[j]) {
-                val cmp=x.coerceAtLeast(0)+modifier-y.coerceAtLeast(0)
-                if(cmp>0)win+=p*q else if(cmp<0)loss+=p*q
-            }
+            val win=a.rolls[i].beats(b.rolls[j],modifier)
+            val loss=b.rolls[j].beats(a.rolls[i],-modifier)
             if(win+loss<1e-10)return null
             odds[i][j-1]+=path*win/(win+loss)
             odds[i-1][j]+=path*loss/(win+loss)

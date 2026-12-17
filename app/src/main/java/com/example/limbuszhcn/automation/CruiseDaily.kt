@@ -26,8 +26,10 @@ internal object CruiseDaily {
         if(tab!=null)return CruisePlanRunner.send(s,f,tab,"打开${if(exp)"经验" else "纺锤"}采光",now)
         return CruisePlanRunner.goDrive(s,f,"daily",now)
     }
-    fun stages(f:CruiseFrame,exp:Boolean)=CruisePlanRunner.data(f,
-        if(exp)"MainUI.ExpDungeonItem" else "MainUI.ThreadDungeonSelectStageButton")
+    private const val EXP="MainUI.ExpDungeonItem"
+    private const val THREAD="MainUI.ThreadDungeonSelectStageButton"
+    fun hasStages(f:CruiseFrame)=f.models(EXP).isNotEmpty() || f.models(THREAD).isNotEmpty()
+    fun stages(f:CruiseFrame,exp:Boolean)=CruisePlanRunner.data(f,if(exp)EXP else THREAD)
         .filter{!it.optBoolean("skip")&&it.optInt("stage")>0}.sortedBy{it.optInt("stage")}
 
     fun number(stage:JSONObject,exp:Boolean):Int? = if(exp)

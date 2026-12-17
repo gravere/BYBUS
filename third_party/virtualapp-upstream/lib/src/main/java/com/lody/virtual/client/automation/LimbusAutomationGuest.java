@@ -68,6 +68,7 @@ public final class LimbusAutomationGuest {
     private static WeakReference<Activity> foreground = new WeakReference<>(null);
     private static long activityGeneration;
     private static final LimbusObservationPayload payloadCache=new LimbusObservationPayload();
+    private static final LimbusPollTask pollTask=new LimbusPollTask();
     private static String lastWindowState;
     private static String lastParkReport="";
     private static String lastPayload;
@@ -150,11 +151,11 @@ public final class LimbusAutomationGuest {
         foreground.clear(); final long id = ++activityGeneration;
         if (polling != null) polling.cancel(false);
         stopCommands();
-        polling = null; payloadCache.clear();lastWindowState=null;lastPayload=null;
+        polling = null; pollTask.clear();payloadCache.clear();lastWindowState=null;lastPayload=null;
         worker.execute(() -> {
             synchronized (LimbusAutomationGuest.class) {
                 if (id != activityGeneration || foreground.get() != null) return;
-                NativeEngine.nativeReadLimbusAutomation(0, 0);
+                NativeEngine.nativeReadLimbusAutomation(0, 0, 0);
                 NativeEngine.nativeLimbusBattleFeatures(0,null);
                 writeStatus("game_not_foreground");
             }
@@ -221,7 +222,7 @@ public final class LimbusAutomationGuest {
                 long now = SystemClock.elapsedRealtime();
                 requested = json.optInt("schema") == 1 && until > now && until-now <= 15*60_000L;
             }
-            JSONObject task = read(dir, "cruise.json");
+            JSONObject task = readPollTask(dir);
             String phase = task == null ? "" : task.optString("status");
             boolean running=LimbusCruiseLifecycle.active(phase);
             Activity current;
@@ -255,7 +256,7 @@ public final class LimbusAutomationGuest {
                 // A stale host observation lease must not keep a parked Unity scene active.
                 synchronized (LimbusAutomationGuest.class) {
                     if(id!=activityGeneration)return;
-                    NativeEngine.nativeReadLimbusAutomation(0,0);
+                    NativeEngine.nativeReadLimbusAutomation(0,0,0);
                     NativeEngine.nativeLimbusAutomationInputFrame(0);
                     NativeEngine.nativeLimbusBattleFeatures(0,null);
                     nextPollAt=SystemClock.elapsedRealtime()+1000;
@@ -271,20 +272,13 @@ public final class LimbusAutomationGuest {
             synchronized(LimbusAutomationGuest.class) {lastParkReport="";}
             requested = running || requested || "paused".equals(phase);
             JSONObject battleOptions=task==null?null:task.optJSONObject("battleOptions");
+            if (!LimbusHelmCapture.usesOrders(task)) battleOptions=null;
             JSONArray egoRules=battleOptions==null?null:battleOptions.optJSONArray("egoRules");
             int[] selectedEgos=new int[egoRules==null?0:Math.min(24,egoRules.length())*2];
             for(int i=0;i<selectedEgos.length/2;i++){JSONObject rule=egoRules.optJSONObject(i);
                 if(rule!=null){selectedEgos[2*i]=rule.optInt("identity");selectedEgos[2*i+1]=rule.optInt("ego");}}
             JSONObject helm=battleOptions==null?null:battleOptions.optJSONObject("smart");
-            int tactics=0;
-            if(helm!=null&&helm.optBoolean("enabled")) {
-                tactics=4;
-                if(helm.has("floors") || task.has("helmBase"))tactics|=16;
-                if(helm.optInt("guardTurns")!=0) {
-                    if(helm.optInt("guardGift")>0)tactics|=8;
-                    if(helm.optInt("guardFloor")>0)tactics|=16;
-                }
-            }
+            int tactics=LimbusHelmCapture.flags(task,helm);
             int parts=running&&selectedEgos.length>0&&LimbusEgoInput.observeRoseParts(task)?32:0;
             NativeEngine.nativeLimbusBattleFeatures(running&&battleOptions!=null?
                 ((egoRules!=null&&egoRules.length()>0?1:0)|(battleOptions.optBoolean("accelerateEgo")?2:0)|
@@ -297,7 +291,9 @@ public final class LimbusAutomationGuest {
                 candidate.optLong("expires") >= SystemClock.elapsedRealtime() ? candidate.optInt("control") : 0;
             synchronized (LimbusAutomationGuest.class) {
                 if (id != activityGeneration || foreground.get() == null) return;
-                payload = NativeEngine.nativeReadLimbusAutomation(2000, requested ? target : -1);
+                payload = NativeEngine.nativeReadLimbusAutomation(2000, requested ? target : -1,
+                    requested && target!=0 && ("battle_ego_slot".equals(candidate.optString("purpose")) ||
+                        "battle_smart".equals(candidate.optString("purpose"))) ? candidate.optInt("slotEnd") : 0);
             }
             if (payload == null || payload.length() > 512*1024) return;
             LimbusObservationPayload.Frame captured=payloadCache.read(payload,SystemClock.elapsedRealtime(),SystemClock.uptimeMillis());
@@ -347,6 +343,14 @@ public final class LimbusAutomationGuest {
         }
     }
 
+    private static JSONObject readPollTask(File dir) {
+        try {
+            File file = new File(dir,"cruise.json");
+            return pollTask.read(file.isFile() && file.length() <= 512 * 1024 ?
+                    new AtomicFile(file).readFully() : null);
+        } catch (Exception ignored) { pollTask.clear(); return null; }
+    }
+
     private static JSONObject read(File dir, String name) {
         try {
             File file = new File(dir, name);
@@ -387,7 +391,7 @@ public final class LimbusAutomationGuest {
         final long stoppedGeneration=++activityGeneration;
         if (polling != null) polling.cancel(false);
         stopCommands();
-        polling = null; foreground.clear(); lastPayload = null; payloadCache.clear();lastWindowState=null;directory = null;
+        polling = null; foreground.clear(); lastPayload = null; pollTask.clear();payloadCache.clear();lastWindowState=null;directory = null;
         main.post(() -> {
             synchronized (LimbusAutomationGuest.class) {
                 if(activityGeneration!=stoppedGeneration)return;
@@ -411,6 +415,7 @@ public final class LimbusAutomationGuest {
         // Wait for the render thread's hit test of this exact target, without queuing past expiry.
         if (request.optLong("expires") >= SystemClock.elapsedRealtime() &&
             (frame.optBoolean("truncated") || frame.optInt("hitTestTarget") != request.optInt("control") ||
+             frame.optInt("hitTestEnd") != request.optInt("slotEnd") ||
              frame.optLong("capturedElapsed") < request.optLong("createdAt"))) return;
         String id = request.optString("id");
         synchronized (LimbusAutomationGuest.class) {
@@ -499,6 +504,11 @@ public final class LimbusAutomationGuest {
                             !battle.optBoolean("turnKnown") || !battle.optBoolean("selectedAll") || !battle.optBoolean("endEnabled") ||
                             battle.optInt("controllerId") != request.optInt("battleController") ||
                             battle.optInt("round", -1) != request.optInt("battleRound")) return;
+                    if (request.optBoolean("verifySkillOrders")) {
+                        rejection="battle_order_changed";
+                        JSONObject hand=task.optJSONObject("smartHand");
+                        if(hand==null || hand.optInt("orders")<=0 || !LimbusSmartInput.ordersMatch(battle,hand)) return;
+                    }
                     if (request.optBoolean("guardStartRetry") &&
                             !request.optString("guardChain").equals(LimbusSmartInput.guardChain(battle))) return;
                 }
@@ -514,9 +524,9 @@ public final class LimbusAutomationGuest {
                     }
                     if(matches!=1||codeEditor==null||code.isEmpty()||code.length()>8192||!code.matches("[A-Za-z0-9+/=]+"))return;
                     attempted=true;
-                    boolean delivered;
-                    try{injecting=true;delivered=LimbusTeamCodeInput.paste(activity,codeEditor,code);}finally{injecting=false;}
-                    reportInput(dir,id,delivered,true,delivered?"delivered":"team_code_input_failed");scheduled=true;
+                    rejection="team_code_write_failed";
+                    try{injecting=true;rejection=LimbusTeamCodeInput.fill(activity,codeEditor,code);}finally{injecting=false;}
+                    reportInput(dir,id,"delivered".equals(rejection),true,rejection);scheduled=true;
                     return;
                 }
                 rejection = "surface_not_ready";
@@ -587,10 +597,17 @@ public final class LimbusAutomationGuest {
                       purpose.equals("plan_scroll_name")&&target.optString("role").equals("formation_name_scroll"))))return;
                 if(!Double.isFinite(dragX)||Math.abs(dragX)>.35 || (dragX!=0 &&
                     (drag!=0 || !purpose.equals("plan_scroll_daily") || !target.optString("role").equals("daily_scroll"))))return;
-                final boolean dragging=drag!=0||dragX!=0;
-                final float endX=x+(float)dragX*surface.getWidth();
+                // Never turn a failed skill link into a swipe on the battlefield.
+                final boolean linking=request.optInt("slotEnd")!=0;
+                final JSONObject endpoint=!linking ? null : purpose.equals("battle_smart")
+                        ? LimbusSmartInput.linkEndpoint(frame,request) : LimbusEgoInput.linkEndpoint(frame,request);
+                rejection="skill_slot_changed";
+                if(linking&&(endpoint==null||drag!=0||dragX!=0||holdMillis!=0))return;
+                final boolean dragging=linking||drag!=0||dragX!=0;
+                final float endX=linking?location[0]+(float)(endpoint.optDouble("x")*surface.getWidth()/width):x+(float)dragX*surface.getWidth();
                 if(endX<location[0]||endX>=location[0]+surface.getWidth())return;
-                final float endY=y+(float)drag*surface.getHeight();
+                final float endY=linking?location[1]+(float)(endpoint.optDouble("y")*surface.getHeight()/height):y+(float)drag*surface.getHeight();
+                if(!Float.isFinite(endX)||!Float.isFinite(endY))return;
                 if(endY<location[1]||endY>=location[1]+surface.getHeight())return;
                 if(purpose.equals("plan_scroll_fusion")||purpose.equals("plan_scroll_observation")||purpose.equals("plan_scroll_shop")||
                     purpose.equals("plan_scroll_theme")||purpose.equals("plan_scroll_opening_category")||purpose.equals("plan_scroll_formation")) {
@@ -691,6 +708,7 @@ public final class LimbusAutomationGuest {
                         if (guardTap && SystemClock.uptimeMillis() - downAt >= 180) valid = false;
                         int action=valid&&downAccepted?
                             (egoSpeed?pacing.nextAnimation(clock,gameFrame,egoAnimationTarget,liveAnimation):
+                                linking?pacing.nextSlotLink(clock,gameFrame):
                                 quickCard&&gameFrame>=firstFrame?LimbusGestureFrames.UP:pacing.next(clock,gameFrame,backgroundHold)):
                             LimbusGestureFrames.CANCEL;
                         if(action==LimbusGestureFrames.WAIT) {

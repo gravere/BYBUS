@@ -18,11 +18,18 @@
 
 ## 开始使用
 
-**先装官方游戏，再从 BYBUS 启动。** 请使用运行 Android 8.0 或更高版本的 64 位 ARM 手机或平板。安装前可查看[设备要求](docs/android-runtime-portability.md)。
+在 Android 8.0 及以上的 64 位 ARM 手机或平板上安装 [BYBUS-Android.apk](https://github.com/gravere/BYBUS/releases/latest/download/BYBUS-Android.apk)。[查看设备要求](docs/android-runtime-portability.md)
 
-1. 安装官方《边狱巴士》，保留原版即可。无需先打开原版或在里面下载资源。
-2. 安装 [BYBUS-Android.apk](https://github.com/gravere/BYBUS/releases/latest/download/BYBUS-Android.apk)，打开 BYBUS，按首页提示准备[都市零协会](https://github.com/LocalizeLimbusCompany/LocalizeLimbusCompany)中文包。
-3. 在 BYBUS 中启动游戏，登录游戏账号，完成首次资源下载。以后也从 BYBUS 进入。
+**已装官方游戏的老用户可以直接覆盖更新 BYBUS，沿用「跟随系统」，无需重新导入。**
+
+| 想怎么更新游戏 | 如何开始 |
+| --- | --- |
+| **跟随系统**，从应用商店更新 | 手机保留官方《边狱巴士》，直接从 BYBUS 启动。下次启动时跟随桌面原版的版本。 |
+| **独立副本**，只更新 BYBUS 里的游戏 | 打开「设置与工具 → 游戏更新 → 运行方式」。已有原版就点「从桌面创建副本」，也可选「导入独立安装包」。以后点「检查本体更新」。 |
+
+两种方式共用 BYBUS 内的登录状态和游戏资源。切回「跟随系统」前，请先把桌面原版更新到与副本相同或更高的版本。[查看切换和增量更新说明](docs/multichannel-game-updates.md)
+
+初次使用时，按首页提示准备[都市零协会](https://github.com/LocalizeLimbusCompany/LocalizeLimbusCompany)中文包，再从 BYBUS 启动游戏、登录账号并下载缺少的资源。
 
 **只想用中文玩，到这里就可以了。** Mod、AI 翻译和巡航都按需开启。BYBUS 本身不提供网络加速，按应用加速时请选择 **BYBUS**。
 
@@ -92,7 +99,7 @@
 | 需要更新的内容 | 在「设置与工具」中打开 |
 | --- | --- |
 | BYBUS | 「应用更新」，也可以下载[完整 APK](https://github.com/gravere/BYBUS/releases/latest/download/BYBUS-Android.apk)覆盖安装 |
-| 官方游戏 | 「游戏更新」，按提示更新原版 |
+| 官方游戏 | 跟随系统时更新桌面原版，独立副本在「游戏更新」里检查本体更新 |
 | 汉化包 | 「汉化 → 汉化源与更新」 |
 
 <details>
@@ -100,7 +107,9 @@
 
 ### 资源备份与迁移
 
-「数据迁移 → 迁出」将游戏资源保存为 ZIP。在新设备中选「迁入」，缺少的文件由游戏补齐。已 Root 的设备还可从本机原版导入资源。**资源包不代替账号绑定**，换机前请先确认存档能找回。汉化包可从「管理当前汉化源」单独导出。
+在「数据迁移」中选择「完整游戏」，把原版安装包和已下载的资源一起保存为 ZIP。新设备已有游戏本体时，选「仅资源」即可。两种 ZIP 都可在新设备的 BYBUS 中直接导入，无需解压。
+
+**迁移包不含账号、汉化、Mod 或任务配置。** 换机前请确认账号已绑定。汉化包可从「管理当前汉化源」单独导出。已 Root 的设备还可从本机原版导入资源。
 
 - 游戏启动或汉化异常时先导出诊断，再尝试「修复」。修复会关闭游戏，保留账号和已下载的游戏资源。
 - 在「游戏与账号 → 游戏方向」选择跟随游戏、自动横屏、横屏或反向横屏，重启游戏后生效。

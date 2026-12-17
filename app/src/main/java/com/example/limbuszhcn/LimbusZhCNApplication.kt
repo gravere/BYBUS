@@ -127,7 +127,7 @@ class LimbusZhCNApplication : Application() {
                 "bundle" -> mods?.resolveBundle(path)
                 "detail-portrait" -> mods?.detailPortrait()
                 "skin-fx-report" -> null.also { mods?.reportEffects(path) }
-                "skin-generation","skin-voices","skin-voice","skin-units","skin-frame","skin-dialogue","skin-raw","skin-fx-index","skin-fx-spec","skin-effect","skin-texture","skin-spine" ->
+                "skin-generation","skin-voices","skin-voice","skin-units","skin-poses","skin-motion","skin-frame","skin-dialogue","skin-raw","skin-fx-index","skin-fx-spec","skin-effect","skin-texture","skin-spine" ->
                     mods?.current?.skins?.request(kind,path)
                 "portrait-generation" -> mods?.portraitKey
                 "portrait-receipt-token" -> mods?.portraitReceiptToken()

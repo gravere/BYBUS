@@ -33,7 +33,8 @@ internal data class MirrorStrategy(
     val preferShop:Boolean=false,
     val guide:MirrorGuide?=null, val guideBattle:CruiseBattleOptions?=null,
     val rabbitReserve:Boolean=false,
-    val picks:MirrorPicks=MirrorPicks()
+    val picks:MirrorPicks=MirrorPicks(),
+    val possibilityGifts:List<Int> = emptyList()
 ) {
     // Legacy Shop meant "one shop, then a low-risk route".
     val travelMode get()=if(route==CruiseRoute.Shop)CruiseRoute.Short else route
@@ -59,6 +60,7 @@ internal data class MirrorStrategy(
         require(themeThreshold in -1000000..1000000&&themeRefreshLimit in 0..99)
         require(startBuffs.size<=10&&startBuffs.distinct()==startBuffs&&startBuffs.all{it in 100..109})
         require(startBuffLevels.keys.all{it in startBuffs} && startBuffLevels.values.all{it in 2..3})
+        require(possibilityGifts.size<=200&&possibilityGifts.distinct()==possibilityGifts&&possibilityGifts.all{it>0})
         require(observedGifts.size<=16&&observedGifts.distinct()==observedGifts&&observedGifts.all{it>0})
         require(observationBudget in 0..100000)
         require(purchasePriority.size<=200&&purchasePriority.distinct()==purchasePriority&&purchasePriority.all{it>0})
@@ -79,9 +81,13 @@ internal data class MirrorStrategy(
         .put("purchasePriority",JSONArray(purchasePriority)).put("systems",JSONArray(systems.map{it.name}))
         .put("fusionGoals",JSONArray(fusionGoals.map{it.json()}))
         .apply {
+            if(possibilityGifts.isNotEmpty())put("possibilityGifts",JSONArray(possibilityGifts))
             if(picks!=MirrorPicks())put("picks",picks.json())
             guide?.let{put("guide",it.name)}
-            guideBattle?.let{put("guideBattle",it.json())}
+            guideBattle?.let{options->
+                // A missing smart field identifies a pre-unification export.
+                put("guideBattle",options.json().apply{if(!has("smart"))put("smart",options.smart.json())})
+            }
             if(guide==MirrorGuide.Rabbit&&rabbitReserve)put("rabbitReserve",true)
             if(preferShop)put("preferShop",true)
             if(eventChoices.isNotEmpty())put("eventChoices",JSONArray(eventChoices.map{it.json()}))
@@ -108,11 +114,16 @@ internal data class MirrorStrategy(
             if(o==null)return MirrorStrategy()
             fun ids(k:String)=o.optJSONArray(k)?.let{a->require(a.length()<=200);(0 until a.length()).map{a.getInt(it).also{v->require(v>0)}}.toSet()}.orEmpty()
             val weights=o.optJSONObject("themeWeights")?.let{a->require(a.length()<=500);a.keys().asSequence().associate{k->k.toInt() to a.getInt(k).coerceIn(-1000,1000)}}.orEmpty()
+            val themes=CruiseFloorThemes.parse(o.optJSONObject("floorThemes"))
+            // Upgrade only the shipped preset. A manually reordered list is intentional.
+            val floors=if(o.optString("guide")==MirrorGuide.Rabbit.name &&
+                themes["normal:4"]==listOf(1119,1017,1313))
+                themes+("normal:4" to listOf(1017,1313)) else themes
             return MirrorStrategy(MirrorSystem.valueOf(o.optString("system","Any")),CruiseRoute.valueOf(o.optString("route","Events")),
                 o.optBoolean("buy"),o.optInt("reserve",100),o.optInt("spendLimit",1000),o.optInt("maxPurchases",6),
                 FusionPolicy.valueOf(o.optString("fusion","Off")),o.optInt("maxFusions",3),o.optBoolean("protectUpgraded",true),ids("protectedGifts"),ids("preferredGifts"),weights,
                 o.optJSONArray("themeRules")?.let(CruiseThemeRules::parse).orEmpty(),o.optInt("themeThreshold"),o.optInt("themeRefreshLimit"),
-                CruiseFloorThemes.parse(o.optJSONObject("floorThemes")),CruiseShopOptions.parse(o.optJSONObject("shop")),
+                floors,CruiseShopOptions.parse(o.optJSONObject("shop")),
                 o.optJSONArray("startBuffs")?.let{a->require(a.length()<=10);(0 until a.length()).map(a::getInt)}?:listOf(100,103,104),
                 o.optBoolean("useAvailableSubstitutes"),o.optBoolean("skipGiftObservation"),
                 o.optJSONArray("observedGifts")?.let{a->require(a.length()<=16);(0 until a.length()).map(a::getInt)}.orEmpty(),
@@ -120,10 +131,18 @@ internal data class MirrorStrategy(
                 o.optJSONArray("purchasePriority")?.let{a->require(a.length()<=200);(0 until a.length()).map(a::getInt)}.orEmpty(),
                 o.optJSONArray("systems")?.let{a->require(a.length()<=10);(0 until a.length()).map{MirrorSystem.valueOf(a.getString(it))}.toSet()}.orEmpty(),
                 o.optJSONArray("fusionGoals")?.let{a->require(a.length()<=20);(0 until a.length()).map{CruiseFusionGoal.parse(a.getJSONObject(it))}}.orEmpty(),
+                possibilityGifts=if(!o.has("possibilityGifts")) emptyList() else o.getJSONArray("possibilityGifts").let { a ->
+                    require(a.length()<=200)
+                    (0 until a.length()).map{i->
+                        val id=a.get(i)
+                        require((id is Int||id is Long)&&(id as Number).toLong() in 1L..Int.MAX_VALUE.toLong()){"随机饰品编号无效"}
+                        (id as Number).toInt()
+                    }
+                },
                 picks=MirrorPicks.parse(o.optJSONObject("picks")),
                 preferShop=o.optBoolean("preferShop"),
                 guide=if(o.has("guide"))MirrorGuide.valueOf(o.getString("guide")) else null,
-                guideBattle=o.optJSONObject("guideBattle")?.let(CruiseBattleOptions::parse),
+                guideBattle=HelmBattle.saved(o.optString("guide"),o.optJSONObject("guideBattle")),
                 rabbitReserve=o.optString("guide")==MirrorGuide.Rabbit.name&&o.opt("rabbitReserve")==true,
                 eventChoices=CruisePackEventChoices.parse(o.optJSONArray("eventChoices")),
                 startBuffLevels=o.optJSONObject("startBuffLevels")?.let { levels ->

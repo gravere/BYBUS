@@ -38,10 +38,21 @@ class CruisePackEventPresentationTest {
                 listOf(PatchFileEntry(eventFile.name, eventFile.name, eventFile.name, eventFile.length(), hash))).toJson())
             val value = mutableStateOf(MirrorStrategy())
             compose.setContent {
-                LimbusZhCNTheme { CruisePackEventOption(value.value, true) { value.value = it } }
+                LimbusZhCNTheme {
+                    val page=androidx.compose.runtime.remember { mutableStateOf<MirrorPage?>(null) }
+                    CruisePackEventOption(value.value, true) { page.value=MirrorPage.Events }
+                    MirrorEditorPage(page.value,CruisePlanSettings(strategy=value.value),emptySet(),{page.value=null}) {
+                        value.value=it.strategy
+                    }
+                }
             }
             compose.onNodeWithTag("pack-event-open").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithText("选择卡包").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("pack-event-theme-grid").performScrollToNode(hasTestTag("theme-search"))
+            compose.onNodeWithContentDescription("卡包难度：普通").performClick()
+            compose.onNodeWithTag("theme-floor-list").performScrollToKey(5)
+            compose.onNodeWithTag("theme-floor-5").performClick()
+            compose.onNodeWithTag("theme-search").performTextReplacement("1129")
             compose.waitUntil(10_000) {
                 runCatching {
                     compose.onNodeWithTag("pack-event-theme-grid").performScrollToKey(1129)
@@ -56,6 +67,14 @@ class CruisePackEventPresentationTest {
             compose.onNodeWithTag("pack-event-choice-97112302-1").performClick().assertIsSelected()
             compose.runOnIdle { assertEquals(emptyList<CruisePackEventChoice>(), value.value.eventChoices) }
             compose.onNodeWithTag("pack-event-save").performClick()
+            compose.onNodeWithTag("pack-event-list").assertExists()
+            compose.onNodeWithTag("pack-event-event-971123").assertExists()
+            compose.onNodeWithTag("pack-event-save").performClick()
+            compose.onNodeWithTag("pack-event-theme-grid").performScrollToNode(hasTestTag("theme-search"))
+            compose.onNodeWithTag("theme-search").assertTextContains("1129")
+            compose.onNodeWithTag("theme-floor-5").assertIsSelected()
+            compose.onNodeWithTag("pack-event-save").performClick()
+            compose.onNodeWithTag("pack-event-theme-grid").assertDoesNotExist()
             compose.runOnIdle {
                 assertEquals(listOf(
                     CruisePackEventChoice(1129, 971123, "进入后续阶段"),

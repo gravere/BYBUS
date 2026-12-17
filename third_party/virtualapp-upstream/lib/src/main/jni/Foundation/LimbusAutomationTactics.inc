@@ -3,6 +3,10 @@
 extern std::atomic<int32_t> battle_features;
 std::atomic<int32_t> smart_observation{0};
 
+// Host scripted turns only consume live hand bindings and link targets.
+// Mirrors LimbusHelmCapture.LINKS_ONLY. No Unity reference outlives capture_defense.
+constexpr int32_t kHelmLinksOnly=64;
+
 void tactics_status(std::ostringstream &out,void *unit) {
     void *list=formation_list(unit,"GetActivatedBuffModels","BuffModel");
     int32_t count=0;
@@ -29,6 +33,21 @@ void tactics_status(std::ostringstream &out,void *unit) {
 
 // Read the current skill, not its localized text or a color sampled from the UI.
 // Keep the per-coin order. A skill can mix intact, unbreakable and excision coins.
+// A unit can own several speed slots. Walk its buff list just once in
+// this capture. An incomplete read remains retryable even in the same frame.
+struct TacticsStatusFrame {
+    std::vector<std::pair<void*,std::string>> values;
+    void append(std::ostringstream &out,void *unit) {
+        if(!unit)return;
+        for(const auto &row:values)if(row.first==unit){out<<row.second;return;}
+        std::ostringstream text;
+        tactics_status(text,unit);
+        auto encoded=text.str();
+        out<<encoded;
+        if(!encoded.empty()&&values.size()<64)values.emplace_back(unit,std::move(encoded));
+    }
+};
+
 bool tactics_enum(void *o,const char *method,const char *type,int32_t &v) {
     return o&&api.value(api.method(api.object_class(o),method,"",type,false,true),o,v);
 }
@@ -257,7 +276,7 @@ void tactics_helpers(std::ostringstream &out,void *enemy,void *slots,Method item
     out<<']';
 }
 
-void tactics_threats(std::ostringstream &out,void *action,void *unit,bool full) {
+void tactics_threats(std::ostringstream &out,void *action,void *unit,bool full,bool detail) {
     add_get_int(out,action,"GetCurrentSpeed","speed");
     add_get_int(out,action,"NumberOfAttackActionTargetingThisAsMainByOnlyEnemy","incoming");
     if(!full)return;
@@ -283,6 +302,7 @@ void tactics_threats(std::ostringstream &out,void *action,void *unit,bool full) 
         auto actor=get_ref(source,"get_UnitModel","BattleUnitModel");
         add_get_int(out,skill,"GetID","skill");
         add_get_int(out,actor,"get_InstanceID","actor");
+        if(!detail){out<<'}';continue;}
         tactics_roll(out,skill,actor,unit);
         add_get_int(out,actor,"get_Mp","sanity");
         add_get_bool(out,actor,"HasMp","hasSanity");
@@ -310,7 +330,7 @@ bool tactics_order(void *sin,bool &marked) {
     return api.value(api.method(api.object_class(action),"HasSystemAbility",type,"System.Boolean",false,true),action,marked,args);
 }
 
-template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,void *unit,void *selected,void *portrait,void *def,bool full,Emit emit) {
+template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,void *unit,void *selected,void *portrait,void *def,bool full,bool detail,TacticsStatusFrame &effects,Emit emit) {
     add_get_int(out,unit,"GetUnitID","identity");
     add_get_int(out,unit,"get_Mp","sanity");
     add_get_int(out,unit,"get_Hp","hp");
@@ -318,11 +338,11 @@ template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,voi
     bool forced=true,locked=true,eroded=false;
     auto active=get_ref(slot,"get_SinAction","SinActionModel");
     auto own=get_ref(active,"get_CurrentBattleAction","BattleActionModel");
-    auto enemy=full?get_ref(own,"GetMainTargetSinAction","SinActionModel"):nullptr;
+    auto enemy=full&&detail?get_ref(own,"GetMainTargetSinAction","SinActionModel"):nullptr;
     auto target=get_ref(enemy,"get_UnitModel","BattleUnitModel");
     auto target_move=get_ref(enemy,"get_CurrentBattleAction","BattleActionModel");
-    tactics_threats(out,active,unit,full);
-    if(full) {
+    tactics_threats(out,active,unit,full,detail);
+    if(full&&detail) {
         add_get_int(out,unit,"GetShield","shield");
         add_get_bool(out,unit,"HasMp","hasSanity");
         add_get_bool(out,target,"IsBreak","targetStaggered");
@@ -359,9 +379,9 @@ template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,voi
     int mapped_count=0;
     auto current=get_ref(picked_sin,"GetSkill","SkillModel");
     int32_t selected_color=0;
-    if(current&&api.value(api.method(api.object_class(current),"GetAttributeType","","ATTRIBUTE_TYPE",false,true),current,selected_color)&&
+    if(detail&&current&&api.value(api.method(api.object_class(current),"GetAttributeType","","ATTRIBUTE_TYPE",false,true),current,selected_color)&&
        enum_is(selected_color,"ATTRIBUTE_TYPE","VIOLET"))out<<",\"pickedColor\":7";
-    tactics_status(out,unit);
+    if(detail)effects.append(out,unit);
     out<<",\"hand\":[";
     int emitted=0;
     for(const char *getter:{"get_FirstSinSlot","get_SecondSinSlot"}) {
@@ -376,21 +396,21 @@ template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,voi
         if(emitted++)out<<',';
         if(sin && sin==picked_sin) { mapped_id=id_of(card); ++mapped_count; }
         out<<"{\"id\":"<<id_of(card)<<",\"skill\":"<<skill_id<<",\"tier\":"<<tier;
-        if(api.value(api.method(api.object_class(skill),"GetAttributeType","","ATTRIBUTE_TYPE",false,true),skill,attr)) {
+        if(detail&&api.value(api.method(api.object_class(skill),"GetAttributeType","","ATTRIBUTE_TYPE",false,true),skill,attr)) {
             int key=0;
             for(auto color:{"CRIMSON","SCARLET","AMBER","SHAMROCK","AZURE","INDIGO","VIOLET"}) {
                 ++key;
                 if(enum_is(attr,"ATTRIBUTE_TYPE",color)){out<<",\"color\":"<<key;break;}
             }
         }
-        if(full) {
+        if(full&&detail) {
             tactics_roll(out,skill,unit,target);
             bool duel=false;
             if(tactics_pair(get_ref(sin,"GetBattleActionModel","BattleActionModel"),"CanDuel",target_move,duel))
                 out<<",\"duel\":"<<(duel?"true":"false");
         }
         bool marked=false;
-        if(tactics_order(sin,marked))out<<",\"ordered\":"<<(marked?"true":"false");
+        if(detail&&tactics_order(sin,marked))out<<",\"ordered\":"<<(marked?"true":"false");
         out<<'}';
         // capture_ego publishes the same two Unity objects for chain restoration.
         // A second entry with an identical ID and path makes hit testing ambiguous.

@@ -45,7 +45,7 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
     val order = mutableStateOf(originalOrder)
     val picked = mutableIntStateOf(-1)
     val error = mutableStateOf<String?>(null)
-    val themePicker = mutableStateOf(false)
+    val mirrorPage = mutableStateOf<MirrorPage?>(null)
     fun changed() = remark.value != profile.remark || nameParts.value != originalParts ||
         order.value != originalOrder || plan.value != initial ||
         (team.value !== original && team.value.toString() != original.toString())
@@ -63,7 +63,7 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
     var order by draft.order
     var picked by draft.picked
     var error by draft.error
-    var themePicker by draft.themePicker
+    var mirrorPage by draft.mirrorPage
     var discarding by remember(draft){mutableStateOf(false)}
     fun back() {
         if(!busy) { if(draft.changed()) discarding=true else onDismiss() }
@@ -139,9 +139,10 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
                         }}
                         item("strategy"){CruisePanel {
                             SectionTitle(CruiseIcon.Maze,"路线与饰品")
-                            MirrorStrategyOptions(plan.strategy,true,identities.values.filter{it>0}){plan=plan.copy(strategy=it)}
-                            MirrorPickOptions(plan.strategy,true,CruiseFloorThemes.maximum(plan.hard)){plan=plan.copy(strategy=it)}
-                            FilledTonalButton({themePicker=true},Modifier.fillMaxWidth()) {
+                            MirrorStrategyOptions(plan.strategy,true,identities.values.filter{it>0},{mirrorPage=MirrorPage.Events}){plan=plan.copy(strategy=it)}
+                            MirrorPickOptions(plan.strategy,true,CruiseFloorThemes.maximum(plan.hard),
+                                CruiseTeamChoices.skippedShops(team),{mirrorPage=MirrorPage.Shop}){plan=plan.copy(strategy=it)}
+                            FilledTonalButton({mirrorPage=MirrorPage.Packs},Modifier.fillMaxWidth()) {
                                 Text("逐层卡包与通用备选",style=MaterialTheme.typography.bodyMedium)
                             }
                         }}
@@ -163,14 +164,7 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
                             ToggleOption("自定义战斗奖励",team.optBoolean("reward_cards"),true){put("reward_cards",it)}
                             if(team.optBoolean("reward_cards"))ChoiceChips("优先获取",listOf("星光 → 饰品 → 费用","星光 → 费用 → 饰品","费用 → 饰品 → 星光","饰品 → 费用 → 星光"),team.optInt("reward_cards_select")){put("reward_cards_select",it)}
                         }}
-                        item("shops"){CruisePanel {
-                            SectionTitle(CruiseIcon.Plans,"分层设置")
-                            Text("跳过这些楼层的商店",style=MaterialTheme.typography.bodyMedium)
-                            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {(0 until if(plan.hard)15 else 5).forEach {floor->
-                                val selected=CruiseTeamChoices.skipShop(team,floor)
-                                FilterChip(selected,{put("ignore_shop",JSONArray(List(15){if(if(it==floor)!selected else CruiseTeamChoices.skipShop(team,it))1 else 0}))},label={Text("${floor+1} 层")})
-                            }}
-                        }}
+
                     }
                 }
             }
@@ -180,7 +174,8 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
         title={Text("放弃本次修改？")},
         confirmButton={TextButton(onDismiss,enabled=!busy){Text("放弃修改",color=C.Error)}},
         dismissButton={TextButton({discarding=false}){Text("继续编辑")}})
-    if(themePicker)CruiseThemePicker(plan.strategy,{themePicker=false}){plan=plan.copy(strategy=it)}
+    MirrorEditorPage(mirrorPage,plan,CruiseTeamChoices.skippedShops(team),{mirrorPage=null},
+        {skips->put("ignore_shop",JSONArray((1..15).map{if(it in skips)1 else 0}))}){plan=it}
 }
 
 @OptIn(ExperimentalLayoutApi::class)

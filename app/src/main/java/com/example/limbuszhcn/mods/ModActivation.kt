@@ -141,13 +141,23 @@ internal class ModActivation(
         val appearances=entries.filter{it.second.kind==ModStore.Kind.APPEARANCE}
             .map{AndroidAppearance.parse(it.second.target).first()}
         require(appearances.distinct().size==appearances.size){"同一人格只能同时启用一份完整战斗外观"}
+        // A complete sprite pack owns its own animation and geometry. Joining
+        // two packs by filename can pair one pack's style with another's frames.
+        // Keep independent overlays, audio, translations and portraits composable.
+        val visuals = setOf(ModStore.Kind.STYLE,ModStore.Kind.FX,ModStore.Kind.FRAME,ModStore.Kind.SPINE)
+        val owners = entries.filter { it.second.kind==ModStore.Kind.FRAME }
+            .groupBy({it.second.target.substringBefore('/')},{it.first.id})
+            .mapValues { it.value.distinct() }
         val skins = entries.filter { (_,asset,_) ->
             asset.kind in SkinPack.kinds || (asset.kind==ModStore.Kind.WAVE && AudioModImport.playable(asset.target))
         }.filter { it.second.kind!=ModStore.Kind.SHARED || it.first.shared }
             // Older imports may still contain the flattened fallback for this unit.
             // Keep portraits, voice and text, but never overlay two sets of battle art.
-            .filterNot { (_,asset,_) -> asset.target.substringBefore('/') in appearances &&
-                asset.kind in setOf(ModStore.Kind.STYLE,ModStore.Kind.FX,ModStore.Kind.FRAME,ModStore.Kind.SPINE) }
+            .filterNot { (pkg,asset,_) ->
+                val unit = asset.target.substringBefore('/')
+                val packs = owners[unit].orEmpty()
+                asset.kind in visuals && (unit in appearances || (pkg.id in packs && pkg.id != packs.last()))
+            }
             .associateBy { bindingKey(it.second) }.values
         val regularEntries = entries.filterNot { BattleSidecarQaProfile.reserved(it.second) || it.second.kind in SkinPack.kinds }
         val needsBase = regularEntries.any { (_, asset, _) -> when (asset.kind) {

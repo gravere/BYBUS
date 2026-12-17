@@ -1,0 +1,39 @@
+package com.example.limbuszhcn.automation
+
+import org.json.JSONObject
+
+/** A single review in the game window. The app's one-time settlement allowance never carries across. */
+internal class CruiseOverlayStart private constructor(
+    val teamName:String,
+    val policy:String,
+    val settings:CruisePlanSettings,
+    val plan:AutomationPlan,
+    private val previousId:String,
+    private val roster:String
+) {
+    companion object {
+        fun prepare(next:CruisePresetSelection.Draft,team:AutomationProfile?,previous:JSONObject?):CruiseOverlayStart {
+            require(previous==null || previous.optString("status") in setOf("ended","done")) { "请先继续或结束当前巡航" }
+            require(team!=null && team.id==next.profile && CruiseTeamBinding.real(team)) { "请先在任务设置中选择编队" }
+            require(!team.configuration.has(CruiseTeamChanges.SAVED)) { "请先确认游戏编队的变动" }
+            require(next.policy in setOf("damage","winrate")) { "请重新选择战斗策略" }
+            val settings=CruiseTeams.effective(team,next.plan)
+            return CruiseOverlayStart(team.displayName,next.policy,settings,
+                CruiseSettlementConsent.freeze(settings.plan(team.id),0,false),
+                previous?.optString("id").orEmpty(),CruiseTeams.resolve(team).toString())
+        }
+    }
+
+    // Validate the same team and frozen plan under CruiseService's start lock.
+    fun validate(next:CruisePresetSelection.Draft,team:AutomationProfile?,previous:JSONObject?) {
+        require(previous==null || previous.optString("status") in setOf("ended","done")) { "请先继续或结束当前巡航" }
+        require(previous?.optString("id").orEmpty()==previousId) { "上次任务已变化，请重新确认" }
+        require(previous?.optString("status")!="done" || !previous.has("earningsStart") ||
+            !previous.has("plan") || previous.optBoolean("earningsSettled")) { "正在统计上一轮收益，请稍后再试" }
+        require(team!=null && team.id==plan.profileId && next.profile==team.id &&
+            !team.configuration.has(CruiseTeamChanges.SAVED) && CruiseTeams.resolve(team).toString()==roster &&
+            policy==next.policy && CruiseTeams.effective(team,next.plan).json().toString()==settings.json().toString()) {
+            "队伍或任务设置已变化，请重新核对"
+        }
+    }
+}

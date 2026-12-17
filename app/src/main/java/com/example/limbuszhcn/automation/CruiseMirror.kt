@@ -45,6 +45,16 @@ internal object CruiseMirror {
             return exitAtFloor(s,f,step,now)
         val strategy=CruiseTreatment.strategy(step.options.optJSONObject("strategy"),s.optJSONObject("teamSnapshot"))
         if(CruiseObservation.present(s,f))return CruiseObservation.next(s,f,strategy,now)
+        // The first-floor popup can coexist with the theme selector behind it.
+        val offers=CruisePlanRunner.data(f,PossibilityGifts.PANEL)
+        if(offers.isNotEmpty() && PossibilityGifts.active(s,f,strategy)) {
+            val offer=offers.singleOrNull()?:return CruisePlanRunner.waitOrPause(s,now,"等待随机饰品页面稳定")
+            return PossibilityGifts.next(s,f,offer,strategy,now)
+        }
+        if(strategy.possibilityGifts.isNotEmpty() && (s.optInt("mirrorFloor")>0 ||
+            s.has("selectedStage") || s.optBoolean("seenBattle") || CruiseShop.present(f) ||
+            s.has("expectedBattleEntry")))
+            s.put(PossibilityGifts.CLOSED,true)
         if(CruiseStartBuffs.present(f))return CruiseStartBuffs.next(s,f,strategy,now)
         CruisePlanRunner.data(f,"MainUI.SelectEgoGiftCategorySetUIPanel").singleOrNull()?.let {panel->
             s.remove("startBuffConfirm")
@@ -171,7 +181,7 @@ internal object CruiseMirror {
         }
         if(themes.isNotEmpty()||CruisePlanRunner.data(f,"MirrorDungeonSelectThemeUIPanel").isNotEmpty())
             return CruiseThemes.next(s,f,themes,strategy,step.options.optBoolean("hard"),now,CruiseDifficulty.from(step.options))
-        val gifts=CruisePlanRunner.data(f,"MainUI.SelectEgoGiftPanel").singleOrNull()
+        val gifts=offers.singleOrNull()
         if(gifts!=null) {
             // Keyword text is itself a tap target. Close only a foreground, reversible
             // dismissal under a keyword overlay before deciding whether the card was selected.
@@ -181,7 +191,7 @@ internal object CruiseMirror {
             if(!gifts.has("maximum")||!gifts.has("selectedCount"))return CruisePlanRunner.stop(s,"无法核对饰品选择数量")
             if(gifts.getInt("selectedCount")>=gifts.getInt("maximum"))
                 return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,gifts,"confirm"),"确认饰品",now)
-            val items=CruisePlanRunner.data(f,"MainUI.SelectEgoGiftScrollViewItem")
+            val items=CruisePlanRunner.data(f,PossibilityGifts.ITEM)
             val gift=items.filter{it.has("selected")&&!it.optBoolean("selected")}
                 .sortedWith(CruiseEnemyBuffRisk.giftOrder(strategy))
                 .firstNotNullOfOrNull{CruisePlanRunner.button(f,it,"select")}
@@ -233,6 +243,7 @@ internal object CruiseMirror {
             val node=planned?:candidates.firstOrNull()
             if(node!=null) {
                 val action=CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,node,"enter"),if(planned!=null)"按整层路线前进" else "前往下一节点",now)
+                if(action!=null && strategy.possibilityGifts.isNotEmpty())s.put(PossibilityGifts.CLOSED,true)
                 if(action!=null&&rabbitRoute)s.put("guideRoute",JSONObject()
                     .put("floor",routeFloor+1).put("theme",theme).put("planned",planned!=null)
                     .put("choices",candidates.size).put("encounter",node.optInt("encounter",-1))

@@ -47,24 +47,19 @@ internal enum class MirrorGuide(val title:String) {
             skipGiftObservation=!rabbit||observation==0, observedGifts=if(rabbit&&observation>0)listOf(9068,9705) else emptyList(),
             observationBudget=if(rabbit)observation else 0, themeRefreshLimit=if(rabbit)3 else 1,
             // MD8. Check the whole encounter pool, including hardAbBattlePool.
-            // Leave the Knight for the next floor, avoid the Spiral and long reserve waves.
+            // Avoid the Knight on floor four and long reserve waves.
             floorThemes=if(rabbit)mapOf(
                 "normal:1" to listOf(1003,1001,1006),
                 "normal:2" to listOf(1101,1004,1003),
                 "normal:3" to listOf(1306,1309,1312),
-                "normal:4" to listOf(1119,1017,1313),
+                "normal:4" to listOf(1017,1313),
                 "hard:5" to listOf(1109,1112,1111))
                 else mapOf("normal:1" to listOf(1001,1003,1006,1009),"normal:2" to listOf(1101)))
     }
 
-    fun battle()=when(this){
-        Rabbit -> CruiseBattleOptions(accelerateEgo=true,egoRules=listOf(
-            CruiseEgoRule(10212,20211,toTurn=9,maxUses=3,mode=CruiseEgoMode.StableOverclock,soloUnstable=true,
-                ignoreSanityThreshold=true,shortage=CruiseEgoShortage.SafeAwakening)))
-        Thrill -> CruiseBattleOptions(smart=SmartPolicy(enabled=true,rules=emptyList(),guardTurns=-1,guardGift=9060))
-    }
+    fun battle()=HelmBattle.preset(this)
 
-    fun task(observation:Int,observePacks:Boolean=false):CruisePlanSettings= CruisePlanSettings(mirror=true,hard=false,
+    fun task(observation:Int,observePacks:Boolean=this==Rabbit):CruisePlanSettings= CruisePlanSettings(mirror=true,hard=false,
         hardFromFloor=if(this==Rabbit)5 else 0,endFloor=if(this==Rabbit)5 else 3,
         strategy=strategy(observation).let { plan->
             if(this==Rabbit&&observePacks)plan.copy(picks=plan.picks.copy(
@@ -120,11 +115,19 @@ internal enum class MirrorGuide(val title:String) {
         fun update(s:JSONObject,now:Long) {
             val index=s.optInt("planStep")
             val step=s.optJSONObject("plan")?.optJSONArray("steps")?.optJSONObject(index)
-            if(s.optInt("guideStep",-1)==index && s.has("mirrorGuide"))return
+            if(s.optInt("guideStep",-1)==index && s.has("mirrorGuide")) {
+                // Resume an older saved run only at a safe turn boundary.
+                if(!s.optBoolean("guideHelm")&&!s.has("pending")&&!s.has("egoIntent")&&!s.has(CruiseBattleReceipt.KEY)) {
+                    HelmBattle.upgradeRunning(s)
+                }
+                return
+            }
             val raw=step?.takeIf{it.optString("job")=="Mirror"}?.optJSONObject("options")?.optJSONObject("strategy")
             if(!s.has("mirrorGuide")&&raw?.has("guide")!=true)return
             if(s.has("pending")||s.has("egoIntent")||s.has(CruiseBattleReceipt.KEY))return
             SmartBattle.finished(s)
+            HelmHollow.clear(s)
+            s.remove("guideHelm")
             s.remove("helmBase");s.remove("helmFloor");s.remove("floorReadAt");s.remove("smartNext")
             if(s.has("mirrorGuide")){
                 s.put("battleOptions",s.remove("beforeGuideBattle"))
@@ -142,7 +145,7 @@ internal enum class MirrorGuide(val title:String) {
             s.put("beforeGuideBattle",s.optJSONObject("battleOptions")?:JSONObject())
                 .put("beforeGuidePolicy",s.optString("policy","winrate")).put("policy","winrate")
                 .put("beforeGuideTeam",team).put("teamSnapshot",local)
-                .put("mirrorGuide",guide.name).put("guideStep",index)
+                .put("mirrorGuide",guide.name).put("guideStep",index).put("guideHelm",true)
                 .put("battleOptions",(strategy.guideBattle?:guide.battle()).freeze().json())
                 .put("guideStartedAt",now)
         }

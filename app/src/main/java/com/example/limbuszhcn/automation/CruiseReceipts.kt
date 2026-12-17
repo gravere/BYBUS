@@ -13,7 +13,7 @@ internal object CruiseReceipts {
         if (purpose !in setOf("select", "start") || receipt.optString("id") != pending.optString("id") ||
             receipt.optBoolean("delivered") || !receipt.has("attempted") || receipt.optBoolean("attempted") ||
             receipt.optString("reason") !in setOf("target_missing", "target_disabled", "target_unlocated",
-                "capture_incomplete", "expired", "hit_test_pending") || frame.pid != pending.optInt("pid") ||
+                "capture_incomplete", "expired", "hit_test_pending", "battle_order_changed") || frame.pid != pending.optInt("pid") ||
             frame.generation < pending.optLong("generation") || frame.raw.optBoolean("truncated") ||
             !(frame.raw.optBoolean("focused") || frame.raw.optBoolean("privateDisplay")) ||
             !battle.optBoolean("active") || !battle.optBoolean("turnKnown") ||
@@ -194,7 +194,7 @@ internal object CruiseReceipts {
                 }
             }
             if(pending.optString("purpose")=="plan_reward") {
-                state.remove("rewardMission"); state.remove("claimSent"); state.remove("claimObserved")
+                state.remove("rewardMission"); state.remove("claimSent"); state.remove("claimObserved"); state.remove("passClaim")
             }
         }
         state.remove("pending")

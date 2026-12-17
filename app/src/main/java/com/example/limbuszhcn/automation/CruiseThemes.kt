@@ -176,7 +176,12 @@ internal object CruiseThemes {
         // while any card on the chosen difficulty is still loading.
         if(cards.isEmpty()||cards.size!=wanted.size||f.raw.optBoolean("truncated")||
             wanted.any{it.optInt("theme")<=0})return CruisePlanRunner.waitOrPause(s,now,"等待主题包就绪")
-        var best=cards.minWith(compareBy<Pair<JSONObject,CruiseControl>>{(m,_)->CruiseFloorThemes.rank(m.optInt("theme"),preferred)}
+        // This encounter used to win all risk ties. Keep it available only
+        // as a last resort on F4, unless the player has explicitly ranked it.
+        val avoidKnight=strategy.guide==MirrorGuide.Rabbit && selectingFloor==4 &&
+            1119 !in preferred && 1119 !in strategy.picks.common && 1119 !in strategy.themeWeights
+        val candidates=if(avoidKnight)cards.filterNot {it.first.optInt("theme")==1119}.ifEmpty {cards} else cards
+        var best=candidates.minWith(compareBy<Pair<JSONObject,CruiseControl>>{(m,_)->CruiseFloorThemes.rank(m.optInt("theme"),preferred)}
             .thenByDescending{(m,c)->strategy.themeScore(m.optInt("theme"),c.labels,hard)}
             .thenBy{(m,_)->if(strategy.guide==MirrorGuide.Rabbit)RabbitThemes.risk(m.optInt("theme")) else 0})
         val score=strategy.themeScore(best.first.optInt("theme"),best.second.labels,hard)
@@ -224,9 +229,9 @@ internal object CruiseThemes {
                     // Draw once, not once per frame. Avoid known failed encounters
                     // when there is an alternative, without changing user priorities.
                     val keep=s.optJSONObject("packDraw")?.takeIf{it.optString("visit")==visit}?.optInt("theme")
-                    val eligible=if(strategy.guide==MirrorGuide.Rabbit)cards.filterNot{
+                    val eligible=if(strategy.guide==MirrorGuide.Rabbit)candidates.filterNot{
                         RabbitThemes.avoid(it.first.optInt("theme"))
-                    }.ifEmpty{cards} else cards
+                    }.ifEmpty{candidates} else candidates
                     best=eligible.firstOrNull{it.first.optInt("theme")==keep}?:eligible.random()
                     s.put("packDraw",JSONObject().put("visit",visit).put("theme",best.first.optInt("theme")))
                 }

@@ -50,53 +50,17 @@ import org.json.JSONObject
                         }
                     }
                 }
-                if (plan.refill || plan.boxes || plan.daily || plan.mirror) {
+                val review = remember(plan,openingWarning,settlementLimit) {
+                    cruiseResourceReview(plan,openingWarning,settlementLimit)
+                }
+                if (review.isNotEmpty()) {
                     HorizontalDivider(color = C.Line)
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (plan.refill) {
-                            ResourceRow("狂气上限", "${plan.lunacyLimit}", warning = true)
-                            ResourceRow("今日兑换上限", "${plan.refillTarget} 次")
+                        review.forEach { line ->
+                            if(line.value!=null)ResourceRow(line.label,line.value,line.warning)
+                            else Text(line.label,style=MaterialTheme.typography.bodySmall,
+                                color=if(line.warning)C.Error else C.Muted)
                         }
-                        if(plan.boxes)ResourceRow("启动时使用盒子","${plan.boxCount} 个",true)
-                        if (plan.daily || plan.mirror) ResourceRow(if(plan.automaticModules)"预计消耗模块" else "模块使用上限",
-                            if (plan.unlimitedMirror() && plan.automaticModules) "补给不足即停" else if(plan.automaticModules)"最多 ${plan.moduleBudget()} 个" else "${plan.moduleBudget()} 个")
-                        if(plan.mirror&&!plan.saveRewards) {
-                            val supply=plan.mirrorSupply
-                            if(supply.boxes)ResourceRow("循环补给 · 盒子",if(supply.boxLimit==0)"不限" else "最多 ${supply.boxLimit} 个",true)
-                            if(supply.lunacy)ResourceRow("循环补给 · 狂气",if(supply.refillLimit==0)"不限次数" else "最多 ${supply.refillLimit} 次",true)
-                        }
-                        if(plan.mirror) {
-                            val picks=plan.strategy.picks
-                            if(picks.packBudget>0)ResourceRow(if(picks.line2Only)"第五层补选 2 号线" else "卡包观测",
-                                if(picks.packPerFloor>0)"每层 ≤ ${picks.packPerFloor} · 每局 ≤ ${picks.packBudget} 星芒"
-                                else "最多 ${picks.packBudget} 星芒",true)
-                            if(picks.restartLimit>0) {
-                                ResourceRow("重试仍失败","不领奖，最多重开 ${picks.restartLimit} 次",true)
-                                Text("重开会放弃本局奖励。饰品和主题观测额度按新局重新计算。",style=MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-                        if(plan.mirror)plan.strategy.guide?.let{guide->
-                            ResourceRow("镜牢专用策略",guide.title)
-                            if(guide==MirrorGuide.Rabbit)ResourceRow("连续战",if(plan.strategy.rabbitReserve)"后备增援" else "仅兔浮")
-                            if(plan.strategy.observedGifts.isNotEmpty())
-                                ResourceRow("每轮饰品观测","最多 ${plan.strategy.observationBudget} 星芒",true)
-                            if((plan.strategy.guideBattle?:guide.battle()).hasSoloUnstable())
-                                Text("仅单人允许不稳定超频，可能透支罪孽资源。",color=C.Muted,style=MaterialTheme.typography.bodySmall)
-                        }
-                        if (plan.mirror) ResourceRow("镜像迷宫奖励", if (plan.saveRewards)
-                            if(plan.endFloor%5!=0)"保留探索，不结算" else "保留，不结算"
-                            else if(plan.endFloor%5!=0)"第 ${plan.endFloor} 层后提前结算" else "通关后领取")
-                        if (plan.mirror&&!plan.strategy.manualStartBuffs) {
-                            val spend=plan.strategy.spendStartStarlight
-                            ResourceRow("开局星芒补差",if(spend)"消耗库存星芒（仅补差额）" else "不消耗库存星芒",spend)
-                            if(!spend)Text(openingWarning ?: "按本局编队的免费星芒选恩惠。若点数不够，BYBUS 会在开局提醒，不扣库存。",
-                                style=MaterialTheme.typography.bodySmall,color=if(openingWarning==null)C.Muted else C.Error)
-                        }
-                        if(settlementLimit>0 && plan.mirror && (!plan.saveRewards || plan.existingMirror==ExistingMirrorAction.Claim))
-                            ResourceRow("本次领奖", "最多扣 $settlementLimit 星芒",true)
-                        if (plan.mirror) ResourceRow("已有探索",plan.existingMirror.title,plan.existingMirror==ExistingMirrorAction.Discard)
-                        if (plan.mirror && !plan.saveRewards) ResourceRow("每周加成",
-                            if (plan.weeklyBonus == 0) "不使用" else "每轮 ${plan.weeklyBonus} 次")
                     }
                 }
                 profile?.let {

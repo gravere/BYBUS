@@ -983,9 +983,10 @@ std::string capture_models(const std::string &paths) {
         add_get_bool(s,data,"IsShowDeckPanel","showDeck");
         int32_t entry_type=0;
         bool mirror_formation=false;
+        bool daily_formation=false;
         if(data&&api.value(api.method(api.object_class(data),"GetStageType","","ENTER_STAGE_TYPE",false,true),data,entry_type)) {
-            if(enum_is(entry_type,"ENTER_STAGE_TYPE","EXP_DUNGEON"))s<<",\"dailyKind\":\"exp\"";
-            if(enum_is(entry_type,"ENTER_STAGE_TYPE","THREAD_DUNGEON"))s<<",\"dailyKind\":\"thread\"";
+            if(enum_is(entry_type,"ENTER_STAGE_TYPE","EXP_DUNGEON")){s<<",\"dailyKind\":\"exp\"";daily_formation=true;}
+            if(enum_is(entry_type,"ENTER_STAGE_TYPE","THREAD_DUNGEON")){s<<",\"dailyKind\":\"thread\"";daily_formation=true;}
             mirror_formation=enum_is(entry_type,"ENTER_STAGE_TYPE","MIRROR_DUNGEON");
         }
         int32_t dungeon_type=0;
@@ -994,6 +995,8 @@ std::string capture_models(const std::string &paths) {
         if(mirror_formation)s<<",\"mirrorFormation\":true";
         void *stage=get_ref(data,"GetStageStaticData","StageStaticData");
         add_get_int(s,stage,"get_ID","stage");add_get_int(s,stage,"get_StaminaCost","cost");
+        // The daily stage may cap the deployed front line, but allow a full chain roster.
+        if(daily_formation&&stage)add_get_bool(s,stage,"IsPlayerBatonPassOn","dailyBatonPass");
         // Only the battle formation screen can authorize a reduced lineup.
         // Use the current save, never the previous map click or account stock.
         if(mirror_formation&&stage) {
@@ -1449,6 +1452,14 @@ std::string capture_models(const std::string &paths) {
     if(paths.find("BattlePass")!=std::string::npos)visible_models(out,"MainUI.BattlePassUIPopup",[](std::ostringstream &s,void *o){
         add_active_object(s,o,"passMissionRoot","missionsVisible");add_active_object(s,o,"battlePassInfoRoot","passVisible");
         add_button(s,o,"btn_getAllReward","claim");add_button(s,o,"backButton","close");
+        // A visible but disabled button is filtered out of CruiseFrame.controls.
+        // Keep explicit proof separate from a missing, offscreen or covered control.
+        bool claim_enabled=false;
+        void *claim=button_field(o,"btn_getAllReward");
+        if(claim&&visible(claim)&&api.value(interactable,claim,claim_enabled))
+            s<<",\"claimEnabled\":"<<(claim_enabled?"true":"false");
+        add_bool(s,o,"_isWaitingCloseExRewardPopup","waitingExtraReward");
+        add_get_bool(s,o,"get_IsUsingReceiveAllButton","usingReceiveAll");
         add_button(s,o,"missionInfoButton","missions");add_button(s,o,"passInfoButton","pass");
         add_button(s,o,"dailyMissionButton","daily");add_button(s,o,"weeklyMissionButton","weekly");
         add_button(s,o,"seasonMissionButton","season");

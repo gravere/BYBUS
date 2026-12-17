@@ -238,6 +238,47 @@ class SkinPackTest {
         assertEquals(name,p.assets.single().target)
     }
 
+    // Original Windows package with a reused prefab/controller, duplicate
+    // idle names, and a negative X on the motion renderer, not on the atlas.
+    @Test fun sharedRigFlipSurvivesPoseDeduplicationAndActivation() {
+        val archive=System.getenv("BYBUS_SHARED_FLIP_PACK")?.let(::File)
+        Assume.assumeTrue(archive?.isFile==true)
+        val store=ModStore(tmp.newFolder().toPath())
+        val source=checkNotNull(archive)
+        val item=store.import(source.inputStream(),source.name).item
+        val frames=item.assets.filter { it.kind==ModStore.Kind.FRAME }
+        val style=item.assets.single { it.kind==ModStore.Kind.STYLE }
+        val data=ModStore.readObject(store.assetPath(item,style)).getJSONObject("frame")
+        val preview=SkinPlacement.preview(store,item,frames.first().target.substringBefore('/'))
+        assertTrue(data.has("idle")&&data.has("move"))
+        assertEquals(frames.size,data.length())
+        store.select(item.id,true)
+        ModActivation(store).prepare(emptyMap(),"509")
+        val runtime=ModRuntime.open(store.root)!!.skins
+        for(frame in frames) {
+            val input=frame.target.removeSuffix(".png")
+            val pose=input.substringAfter('/')
+            val placement=data.getJSONObject(pose).getJSONObject("placement")
+            assertTrue(pose,placement.getDouble("width")<0 && placement.getDouble("height")>0)
+            val expected=preview.getValue(frame.target)
+            assertEquals(placement.getDouble("width"),expected.width,0.0)
+            assertEquals(placement.getDouble("height"),expected.height,0.0)
+            val wire=runtime.request("skin-frame",input)!!.substringAfter("|G")
+            assertEquals(listOf(expected.width,expected.height,expected.x,expected.y),wire.split(',').map { it.toDouble() })
+        }
+    }
+
+    @Test fun displayAndBattleUseValidatedSignedGeometry() {
+        fun pose(w:Double,h:Double,x:Double=0.5)=SkinPlacement.read(JSONObject().put("placement",
+            JSONObject().put("width",w).put("height",h).put("x",x).put("y",0.0)))
+        assertEquals(SkinPlacement(-1.34,4.0,0.5,0.0),pose(-1.34,4.0))
+        assertEquals(SkinPlacement(1.34,-4.0,0.5,0.0),pose(1.34,-4.0))
+        assertNull(pose(-97.0,1.0))
+        assertNull(pose(0.0,1.0))
+        assertNull(pose(-2.0,1.0,5.0))
+        assertNull(SkinPlacement.read(JSONObject()))
+    }
+
     @Test fun rendererAxesAreRelativeToTheBoundPrefab() {
         val base=PortableSkin.Axes().parent(.5f,.5f,0f,0f)
         val authored=PortableSkin.Axes().parent(-1f,1f,0f,0f).parent(.5f,.5f,0f,0f)

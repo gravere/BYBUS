@@ -16,7 +16,7 @@ internal data class MirrorPicks(
     val packPerFloor:Int=0
 ) {
     init {
-        require(shops.all{it.key in 1..15&&it.value in 0..ALL})
+        require(shops.all{it.key in 1..15&&ShopAction.valid(it.value)})
         require(listOf(opening,gifts).all{it.distinct()==it&&MirrorSystem.Any !in it})
         require(hardships.distinct()==hardships)
         require(common.size<=200&&common.distinct()==common&&common.all{it in 1..1_000_000})
@@ -32,7 +32,15 @@ internal data class MirrorPicks(
     }
 
     fun mask(floor:Int)=shops[floor]?:ALL
-    fun set(floor:Int,mask:Int)=copy(shops=if(mask==ALL)shops-floor else shops+(floor to mask))
+    val needsSplitShopFormat get()=shops.values.any{it>ALL}
+    // An explicit choice of all actions remains editable and visible.
+    fun set(floor:Int,mask:Int)=copy(shops=shops+(floor to mask))
+    fun follow(floor:Int)=copy(shops=shops-floor)
+    fun copyShop(source:Int,targets:Set<Int>):MirrorPicks {
+        require(source in 1..15 && targets.all{it in 1..15})
+        val rule=shops[source]
+        return copy(shops=if(rule==null)shops-targets else shops+targets.associateWith{rule})
+    }
     fun restrict(base:MirrorStrategy,index:Int,skip:Boolean):MirrorStrategy {
         val mask=when {
             skip->0
@@ -41,18 +49,21 @@ internal data class MirrorPicks(
             else->0
         }
         if(mask==ALL)return base
-        val buy=mask and BUY!=0
-        val fuse=mask and FUSE!=0
+        val actions=ShopAction.decode(mask)
+        val buy=ShopAction.Buy in actions
+        val refresh=ShopAction.Refresh in actions
+        val fuse=ShopAction.Fuse in actions
         val options=base.shop
         return base.copy(buy=base.buy&&buy,
             fusion=if(fuse)base.fusion else FusionPolicy.Off,
             fusionGoals=if(fuse)base.fusionGoals else emptyList(),
             shop=options.copy(
-                enhance=options.enhance&&(mask and ENHANCE!=0),
-                refreshLimit=if(buy)options.refreshLimit else 0,
-                keywordRefreshLimit=if(buy)options.keywordRefreshLimit else 0,
-                heal=options.heal&&(mask and OTHER!=0),sellSpare=options.sellSpare&&(mask and OTHER!=0),
-                skillExchange=if(mask and OTHER==0)SkillExchange.Off else options.skillExchange))
+                enhance=options.enhance&&ShopAction.Enhance in actions,
+                refreshLimit=if(refresh)options.refreshLimit else 0,
+                keywordRefreshLimit=if(refresh)options.keywordRefreshLimit else 0,
+                heal=options.heal&&ShopAction.Heal in actions,
+                sellSpare=options.sellSpare&&ShopAction.Sell in actions,
+                skillExchange=if(ShopAction.Exchange !in actions)SkillExchange.Off else options.skillExchange))
     }
     fun firstCategory(panel:JSONObject):MirrorSystem? {
         val list=panel.optJSONArray("categories")?:return opening.firstOrNull()
@@ -80,7 +91,6 @@ internal data class MirrorPicks(
         const val ENHANCE=4
         const val OTHER=8
         const val ALL=15
-        val staged=mapOf(1 to BUY,2 to BUY,3 to (FUSE or ENHANCE),4 to (FUSE or ENHANCE))
         fun parse(raw:JSONObject?):MirrorPicks {
             if(raw==null)return MirrorPicks()
             fun <T> list(key:String,max:Int,read:(JSONArray,Int)->T):List<T> {
@@ -91,7 +101,10 @@ internal data class MirrorPicks(
             }
             val shop=raw.optJSONObject("shops")
             return MirrorPicks(shop?.let{obj->require(obj.length()<=15);obj.keys().asSequence().associate{
-                require(it==it.toInt().toString());it.toInt() to obj.getInt(it)
+                require(it==it.toInt().toString())
+                val mask=obj.getInt(it)
+                require(obj.get(it).toString()==mask.toString() && ShopAction.valid(mask))
+                it.toInt() to ShopAction.encode(ShopAction.decode(mask))
             }}.orEmpty(),list("opening",10){r,i->MirrorSystem.valueOf(r.getString(i))},
                 list("gifts",10){r,i->MirrorSystem.valueOf(r.getString(i))},
                 list("hardships",Hardship.entries.size){r,i->Hardship.valueOf(r.getString(i))},

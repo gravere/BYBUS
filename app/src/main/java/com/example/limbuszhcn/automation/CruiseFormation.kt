@@ -7,25 +7,51 @@ internal object CruiseFormation {
     private fun portraits(f:CruiseFrame)=CruisePlanRunner.data(f,"MainUI.FormationPersonalityUI")
         .filter{it.optBoolean("hasData")}
 
+    private fun daily(m:JSONObject)=when(m.optString("dailyKind")) {
+        "exp","thread"->true
+        else->false
+    }
+
+    private fun hasDailyBench(m:JSONObject):Boolean {
+        if(!daily(m)||m.opt("battle")!=true||m.optBoolean("mirrorFormation"))return false
+        // A new stage must explicitly support chain participation. Older snapshots
+        // without the getter can only authorize the larger total reported by the panel.
+        return when(m.opt("dailyBatonPass")) {
+            true->true
+            null->m.optInt("maximum")>m.optInt("activeMaximum")
+            else->false
+        }
+    }
+
     private fun maximum(m:JSONObject):Int {
         val total=m.optInt("maximum",-1)
         val active=m.optInt("activeMaximum",-1)
-        // Daily stages have no reserve deployment. Mirror reinforcement encounters
-        // retain the game's larger total limit, independently of front-line slots.
-        return if(m.optString("dailyKind") in setOf("exp","thread") && active in 1..12 && total in 1..12)
-            minOf(total,active) else total
+        if(!daily(m)||active !in 1..12||total !in 1..12)return total
+        if(!hasDailyBench(m))return minOf(total,active)
+        // Some versions print 7/7 even with a reserve line. A distinct total
+        // (including a smaller-than-twelve limit) always wins over this fallback.
+        return if(total==active && m.opt("dailyBatonPass")==true)12 else total
     }
 
-    // In chain battles some participant labels report just the active formation.
-    // Never infer a bench from the label alone or count the UI's cached deck size.
+    // A chain label can describe only the front line. Never use the cached deck
+    // size for this: cross-check the typed roster, distinct slots and their order.
     internal fun verifiedCount(m:JSONObject,items:List<JSONObject>):Int? {
         val count=items.count{it.optBoolean("selected")}
         if(m.has("dataSelectedCount")&&m.optInt("dataSelectedCount",-1)!=count)return null
-        if(m.optInt("selectedCount",-1)==count)return count
         val active=m.optInt("activeMaximum",-1)
-        if(m.opt("battle")!=true||m.opt("mirrorFormation")!=true||m.opt("showDeck")!=false||
-            m.optInt("dataSelectedCount",-1)!=count||active !in 1 until count||count>maximum(m)||
-            m.optInt("frontSelectedCount",-1)!=active||m.has("selectedCount")||items.size!=12)return null
+        val chain=hasDailyBench(m)
+        val exact=m.optInt("selectedCount",-1)==count
+        if(exact && !m.has("frontSelectedCount") && !(chain&&count>active))return count
+        if(m.opt("battle")!=true||m.optInt("dataSelectedCount",-1)!=count||
+            active !in 1..12||count>maximum(m)||items.size!=12)return null
+        if(chain) {
+            if(m.has("frontSelectedCount")){
+                if(m.has("selectedCount")||m.optInt("frontSelectedCount",-1)!=minOf(active,count))return null
+            } else if(!exact&&(m.optInt("maximum")!=active||count<=active||m.optInt("selectedCount",-1)!=active))return null
+            if(items.any{it.opt("selected") !is Boolean||it.opt("blocked") !is Boolean}||
+                items.mapNotNull{CruiseSinners.index(it.optInt("identity"))}.distinct().size!=12)return null
+        } else if(daily(m)||m.opt("mirrorFormation")!=true||m.opt("showDeck")!=false||
+            active>=count||m.optInt("frontSelectedCount",-1)!=active||m.has("selectedCount"))return null
         val selected=ordered(items)?:return null
         if(selected.any{it.opt("blocked")!=false}||selected.map{it.optInt("order")}!=(1..count).toList()||
             selected.mapNotNull{CruiseSinners.index(it.optInt("identity"))}.distinct().size!=count)return null
@@ -118,7 +144,8 @@ internal object CruiseFormation {
         val selected=items.filter{it.optBoolean("selected")}
         s.put("formationCheck",JSONObject().put("maximum",limit).put("activeMaximum",m.optInt("activeMaximum",-1))
             .put("selected",selected.size).put("dataSelected",dataCount).put("displaySelected",m.optInt("selectedCount",-1))
-            .put("dailyKind",m.optString("dailyKind"))
+            .put("dailyKind",m.optString("dailyKind")).put("dailyBatonPass",m.opt("dailyBatonPass"))
+            .put("panelMaximum",m.optInt("maximum",-1)).put("frontSelected",m.optInt("frontSelectedCount",-1))
             .put("blocked",items.count{it.optBoolean("blocked")}).put("visible",items.size))
         // A saved mirror roster can exceed a daily stage's cap. Some game builds
         // suppress/clamp the label in this invalid state; the typed selected roster

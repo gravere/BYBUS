@@ -63,6 +63,9 @@ internal object CruiseEgo {
             .put("equipReady",flag(choice,"equipReady")).put("overclockPreview",flag(choice,"previewOverclock"))
             .put("cardEnabled",choice?.let{it.optInt("control")!=0}).put("retriedCard",intent.optBoolean("retriedCard"))
             .put("previewMatches",LimbusEgoInput.previewMatches(choice,intendedMode))
+            .put("confirmedForm",intent.optString("confirmedPreview")==intendedMode)
+            .put("ordinaryStillSelected",LimbusEgoInput.ordinaryStillSelected(intent,slot))
+            .put("nextCastMode",rule?.let{LimbusEgoInput.resolveMode(candidate,it.json())})
             .put("liveMode",rule?.let{LimbusEgoInput.resolveMode(choice,it.json())})
             .put("equippedKnown",flag(candidate,"equippedKnown")).put("equipped",flag(candidate,"equipped"))
             .put("equippedSlot",number(candidate,"equippedSlot")).put("equippedSkill",number(candidate,"equippedSkill"))
@@ -81,110 +84,22 @@ internal object CruiseEgo {
             .put("target",target).put("targetControl",targetControl).put("targetCount",targets.size)
             .put("targetVisible",targetControl!=0&&f.controls.any{it.id==targetControl&&it.role=="battle_defense_target"})
             .put("targetSent",intent.optBoolean("targetSent")).put("aimRetried",intent.optBoolean("aimRetried"))
+            .put("slotLink",intent.optInt("slotEnd")!=0)
             .put("aimReceipt",intent.has("targetAt")).put("lastPurpose",purpose)
             .put("lastDelivered",if(purpose!=null)flag(input,"delivered") else null)
         s.put("egoTimeout",evidence)
         runCatching{PersistentDiagnosticLog.info("BybusCruise","EgoTimeout $evidence")}
     }
     fun acceleration(s:JSONObject,f:CruiseFrame):CruiseBattle.Action? {
-        if(!CruiseBattleOptions.parse(s.optJSONObject("battleOptions")).accelerateEgo)return null
+        if(s.optJSONObject("battleOptions")?.optBoolean("accelerateEgo")!=true)return null
         val id=f.raw.optJSONObject("battle")?.optInt("egoAnimation")?:0
         val control=f.controls.singleOrNull{it.id==id&&it.role=="battle_ego_hold"}?:return null
         s.put("label","播放 E.G.O · 长按加速")
         return CruiseBattle.Action(control,"battle_ego_speed",holdMs=900)
     }
-    private val rabbitDefault by lazy { MirrorGuide.Rabbit.battle().freeze() }
-    private val retryRabbitDefault by lazy {
-        rabbitDefault.copy(egoRules=listOf(rabbitDefault.egoRules.single().copy(shortage=CruiseEgoShortage.Retry)))
-    }
-    // Recognize only the shipped short/long templates. Never shorten a user's custom rule.
-    private val rabbitDefaults by lazy {
-        listOf(rabbitDefault,retryRabbitDefault).flatMap { opts ->
-            listOf(opts,opts.copy(egoRules=listOf(opts.egoRules.single().copy(toTurn=4))))
-        }
-    }
-    internal fun skipSoloRepeat(s:JSONObject,battle:JSONObject,options:CruiseBattleOptions,used:Int):Boolean {
-        if(used<=0||MirrorGuide.active(s)!=MirrorGuide.Rabbit||options !in rabbitDefaults)return false
-        val enemies=battle.optInt("enemyCount")
-        if(enemies in 2..64)return false
-        // The Knight's second phase can expose one body while a guest is present.
-        // This only permits another check. The live card still decides the form.
-        val lineup=s.optJSONObject("rabbitLineup")
-        if(options!=rabbitDefault||enemies!=1||battle.optInt("round") !in 2..3||
-            lineup?.optInt("verified")!=1)return true
-        val ego=battle.optJSONObject("ego")?:return true
-        if(lineup.optInt("stage")==2068201&&ego.optInt("theme")==1119)return false
-        // A lone survivor at the final boss still needs a clash. The old
-        // single-target shortcut used a normal skill even with full stock.
-        // Only reconsider an explicitly affordable, stable cast while solo.
-        if(s.optInt("mirrorFloor",-1)!=4||lineup.optInt("stage")<=0||
-            lineup.opt("ordinary")!=false||lineup.opt("elite")!=false||
-            ego.opt("encounterKnown")!=true||ego.opt("focused")!=true)return true
-        return rows(ego.optJSONArray("slots")).none { slot->
-            val over=rows(slot.optJSONArray("candidates")).singleOrNull{it.optInt("id")==20211}
-                ?.optJSONObject("overclock")
-            slot.optInt("identity")==10212&&!LimbusEgoInput.isForcedSlot(slot)&&
-                over?.opt("confirmedSolo")==true&&over.opt("stable")==true&&
-                over.opt("resourceAvailable")==true&&over.opt("available")==true
-        }
-    }
-
-    // Empty Hollow's first Awakening loads five rounds and does not hit.
-    // Its next Awakening spends the rounds against the still unbroken body.
-    // Keep the wire rule identical for planner, live selector and DOWN. Only
-    // substitute the built-in guide in this battle, never the stored plan.
-    private val loadedShot by lazy {
-        rabbitDefault.copy(egoRules=listOf(rabbitDefault.egoRules.single().copy(
-            mode=CruiseEgoMode.Awakening,soloUnstable=false,shortage=CruiseEgoShortage.Skip)))
-    }
-
-    // One enemy body, not one part. The boss can have several targetable parts.
-    // An empty Awakening cannot hit. Do not start it late or on an unaffordable
-    // opener. Only spend the following turn after the same fight credited it.
-    private fun finalShot(s:JSONObject,battle:JSONObject,lineup:JSONObject,ego:JSONObject,ours:Boolean):Boolean {
-        if(s.optInt("mirrorFloor",-1)!=4||lineup.opt("ordinary")!=false||lineup.opt("elite")!=false||
-            lineup.optInt("stage")<=0||ego.opt("encounterKnown")!=true||ego.opt("focused")!=true||
-            ego.optInt("theme")<=0||battle.optInt("controllerId")==0)return false
-        val same=ours&&s.optInt("rabbitLoadController")==battle.optInt("controllerId")&&
-            s.optInt("rabbitLoadStage")==lineup.optInt("stage")
-        if(battle.optInt("round")==2) {
-            val ledger=s.optJSONObject("egoLedger")?:return false
-            return same&&ledger.optInt("creditedRound")==1&&ledger.optJSONObject("uses")?.optInt("0")==1
-        }
-        if(same)return true
-        return rows(ego.optJSONArray("slots")).any { slot->
-            val base=rows(slot.optJSONArray("candidates")).singleOrNull{it.optInt("id")==20211}
-                ?.optJSONObject("awakening")
-            slot.optInt("identity")==10212&&!LimbusEgoInput.isForcedSlot(slot)&&slot.optInt("selected")==0&&
-                base?.opt("available")==true&&base.opt("resourceAvailable")==true&&
-                base.opt("friendlyFire")==false&&(base.opt("sanityAfter") as? Int)?.let{it in 0..45}==true
-        }
-    }
-
-    internal fun activeOptions(s:JSONObject,battle:JSONObject):CruiseBattleOptions {
-        val current=CruiseBattleOptions.parse(s.optJSONObject("battleOptions"))
-        if(s.has("egoIntent")||!battle.optBoolean("active")||!battle.optBoolean("turnKnown"))return current
-        val ours=s.optBoolean("rabbitLoadedShot")&&current==loadedShot
-        fun clearLoad(){s.remove("rabbitLoadedShot");s.remove("rabbitLoadController");s.remove("rabbitLoadStage")}
-        if(!ours)clearLoad()
-        if(!ours&&current!=rabbitDefault)return current
-        val lineup=s.optJSONObject("rabbitLineup")
-        val live=battle.optJSONObject("ego")
-        val load=MirrorGuide.active(s)==MirrorGuide.Rabbit&&
-            lineup?.optInt("verified")==1&&live!=null&&battle.optInt("round") in 1..2&&
-            (battle.optInt("enemyCount")==1&&(lineup.optInt("stage")==2068201&&live.optInt("theme")==1119||
-                finalShot(s,battle,lineup,live,ours))||
-                // Roses can spawn on turn two. Keep the credited shot and
-                // let the live target picker aim at the confirmed flesh part.
-                battle.optInt("round")==2&&battle.optInt("enemyCount") in 2..64&&
-                live.optInt("theme")==1109&&lineup.optInt("stage")==2067035&&finalShot(s,battle,lineup,live,ours))
-        if(load)s.put("rabbitLoadedShot",true).put("rabbitLoadController",battle.optInt("controllerId"))
-            .put("rabbitLoadStage",lineup?.optInt("stage")) else clearLoad()
-        if(ours==load)return current
-        val resolved=if(load)loadedShot else rabbitDefault
-        s.put("battleOptions",resolved.json())
-        return resolved
-    }
+    internal fun activeOptions(s:JSONObject,battle:JSONObject)=HelmHollow.resolve(s,battle)
+    internal fun skipSoloRepeat(s:JSONObject,battle:JSONObject,options:CruiseBattleOptions,used:Int):Boolean =
+        options.egoRules.singleOrNull()?.let{HelmHollow.skipRepeat(s,battle,it,used)}==true
 
     // Only steer an actual target-picker link. No synthetic tap on a random
     // corrosion. If either part cannot be confirmed, preserve the game's link.
@@ -210,6 +125,8 @@ internal object CruiseEgo {
 
     fun next(s:JSONObject,f:CruiseFrame,now:Long):Decision {
         val battle=f.raw.optJSONObject("battle")?:return Decision(false)
+        if(!s.has("egoIntent") && (s.optJSONObject("battleOptions")?.optJSONArray("egoRules")?.length()?:0)==0)
+            return Decision(false)
         val options=activeOptions(s,battle)
         val rules=options.egoRules
         if(rules.isEmpty())return Decision(false)
@@ -416,6 +333,27 @@ internal object CruiseEgo {
                     }
                     intent.put("chainSent",next).put("linkSteps",intent.optInt("linkSteps")+1)
                     if(phase!="restoring")intent.put("phase","chaining")
+                    // Focused: the player card and the enemy action are one
+                    // gesture. Only bind ids here; the guest resolves geometry
+                    // for BOTH after Unity has performed the fresh hit tests.
+                    if(link.reason=="focused" && !intent.optBoolean("guideRose") &&
+                        control.role=="battle_ego_slot" && intent.optInt("target")!=0 &&
+                        intent.optBoolean("confirmDelivered") && intent.has("aimController") &&
+                        slot?.optInt("selectedSkill",-1)==0 && battle.opt("selectedAll")==false) {
+                        val end=FocusedGuard.targets(f,battle).singleOrNull{it.optInt("action")==intent.optInt("target")}?.optInt("control")?:0
+                        if(end!=0&&LimbusEgoInput.canLinkSlots(f.raw,intent,policy,next,end)) {
+                            intent.put("slotEnd",end).put("aimAction",intent.optInt("target")).put("aimControl",end)
+                            s.put("label","连接双方技能槽")
+                        } else if(intent.optBoolean("slotLinkRequired")||policy.optBoolean("soloUnstable")&&intent.optString("mode")=="UnstableOverclock") {
+                            intent.remove("chainSent")
+                            intent.put("linkSteps",intent.optInt("linkSteps")-1)
+                            return if(age>8000)examinedPause("slotsUnavailable","敌我技能槽尚未就绪，已暂停") else wait("核对敌我技能槽")
+                        }
+                    }
+                    if(intent.has("slotEnd")) {
+                        intent.put("slotLinkRequired",true)
+                        return act(control,"battle_ego_slot")
+                    }
                     s.put("label",if(phase=="restoring")"恢复普通技能链" else "连接 E.G.O 技能链")
                     return act(control,"battle_ego_slot")
                 }
@@ -530,7 +468,33 @@ internal object CruiseEgo {
                 age in 420..6500&&captured>intent.optLong("targetAt")&&captured<=now&&
                 LimbusEgoInput.sameUnlinkedAim(f.raw,intent,rule.json(),intent.optInt("aimControl"))
             if(!retryAim)intent.remove("aimSample")
+            // Delivery only confirms UP. Re-read the live selected skill above.
+            // A failed link can be repeated once after two fresh, stationary
+            // samples, without re-equipping the E.G.O or tapping a stale enemy.
+            if(intent.has("slotEnd")) {
+                val end=intent.optInt("slotEnd")
+                val source=intent.optInt("chainSent")
+                if(retryAim&&LimbusEgoInput.canLinkSlots(f.raw,intent,rule.json(),source,end)) {
+                    val from=f.controls.singleOrNull{it.id==source&&it.role=="battle_ego_slot"}
+                    val to=f.controls.singleOrNull{it.id==end&&it.role=="battle_defense_target"}
+                    if(from!=null&&to!=null) {
+                        val prior=intent.optJSONObject("aimSample")
+                        if(prior!=null&&captured>prior.optLong("at")&&
+                            kotlin.math.abs(prior.optDouble("sx")-from.x)<=2&&kotlin.math.abs(prior.optDouble("sy")-from.y)<=2&&
+                            kotlin.math.abs(prior.optDouble("tx")-to.x)<=2&&kotlin.math.abs(prior.optDouble("ty")-to.y)<=2) {
+                            intent.put("aimRetried",true)
+                            intent.remove("aimSample")
+                            s.put("label","重新连接双方技能槽")
+                            return act(from,"battle_ego_slot")
+                        }
+                        intent.put("aimSample",JSONObject().put("at",captured).put("sx",from.x).put("sy",from.y)
+                            .put("tx",to.x).put("ty",to.y))
+                    } else intent.remove("aimSample")
+                } else intent.remove("aimSample")
+                return if(age>8000)examinedPause("slotLinkUnconfirmed","技能槽未连线，已暂停") else wait("核对 E.G.O 连线")
+            }
             if(phase in setOf("selecting","confirming","chaining","restoring")&&ego.optBoolean("focused")&&!ego.optBoolean("open")&&
+                !LimbusEgoInput.ordinaryStillSelected(intent,slot)&&
                 ((!intent.optBoolean("targetSent")&&!intent.optBoolean("aimRetried"))||retryAim)&&(aiming||age>=600)) {
                 val aim=if(retryAim)intent.optInt("aimAction") else focusedTarget(s,f,battle,ego,intent)
                 val target=rows(battle.optJSONArray("defenseTargets")).singleOrNull{it.optInt("action")==aim}
@@ -580,25 +544,20 @@ internal object CruiseEgo {
         val recommendation by lazy(LazyThreadSafetyMode.NONE) {
             if(ledger.optInt("skipComboRound",-1)==round)null else SmartCombo.choose(battle,options,firstAuto,uses,done,s.optJSONObject("smartHand"))
         }
-        val rose=focused==true&&theme==1109&&LimbusEgoInput.observeRoseParts(s)&&
-            (battle.optInt("enemyCount")==1&&options==rabbitDefault||
-                round==2&&options==loadedShot&&s.optBoolean("rabbitLoadedShot"))
         for((i,configured) in rules.withIndex()) {
             val key=i.toString()
             val auto=if(i>=firstAuto){recommendation?.takeIf{it.index==i}?:continue} else null
             val rule=auto?.rule?:configured
             if(done.has(key)||uses.optInt(key)>=rule.maxUses||!rule.matches(round,theme,focused,deferred.optBoolean(key)))continue
-            if(skipSoloRepeat(s,battle,options,uses.optInt(key)))continue
+            if(HelmHollow.skipRepeat(s,battle,rule,uses.optInt(key)))continue
+            val rose=focused==true&&theme==1109&&HelmHollow.aimsAtCore(s,battle,i,rule)
             // One E.G.O per identity per round. Defense has priority in explicitly defensive turns.
             val options=slots.filter{it.optInt("identity")==rule.identity&&(auto==null||auto.action==it.optInt("action"))}
             if(options.any{it.optInt("selected")!=0}){done.put(key,"occupied");continue}
             val eligible=options.filter{row->defenses.none{it.optInt("action")==row.optInt("action")&&it.optBoolean("selectedDefense")}}
             val candidates=eligible.filter{!com.lody.virtual.client.automation.LimbusEgoInput.isForcedSlot(it)}
             // Models follow the speed queue, not necessarily their on-screen order.
-            val availableSlots=if(rule.ego==20211 && MirrorGuide.active(s)==MirrorGuide.Rabbit)
-                candidates.sortedBy{row->f.controls.singleOrNull{it.id==row.optInt("portrait")&&it.role=="battle_defense_portrait"}
-                    ?.x?:Double.POSITIVE_INFINITY}
-                else candidates
+            val availableSlots=HelmHollow.ordered(s,f,rule,candidates)
             fun candidateFor(row:JSONObject)=rows(row.optJSONArray("candidates")).singleOrNull{it.optInt("id")==rule.ego}
             val slot=availableSlots.firstOrNull{usable(candidateFor(it),rule)}?:availableSlots.firstOrNull()
             if(slot==null&&eligible.isNotEmpty()){
@@ -685,7 +644,11 @@ internal object CruiseEgo {
             result.optLong("at")>intent.optLong("linkedAt"))intent.put("targetAt",result.optLong("at"))
         if(p.optString("purpose")=="battle_ego_slot"&&intent!=null&&result.optBoolean("delivered")&&
             p.optInt("control")==intent.optInt("chainSent")&&p.optInt("control")!=0) {
+            if(intent.has("slotEnd")&&(!result.optBoolean("attempted")||p.optString("id").isEmpty()||
+                p.optString("id")!=result.optString("id")||p.optInt("slotEnd")!=intent.optInt("slotEnd")||
+                result.optLong("at")<=0))return true
             intent.put("linkedTap",p.optInt("control")).put("linkedAt",result.optLong("at"))
+            if(intent.has("slotEnd"))intent.put("targetSent",true).put("targetAt",result.optLong("at"))
         }
         if(p.optString("purpose")=="battle_ego_slot"&&intent!=null&&
             result.opt("attempted")==true&&result.opt("delivered")==false&&
@@ -727,7 +690,10 @@ internal object CruiseEgo {
                         put("blockedCount",if(optInt("blockedLink")==blocked)optInt("blockedCount")+1 else 1)
                         put("blockedLink",blocked)
                     }else{remove("blockedLink");remove("blockedCount")}
-                    remove("chainSent")
+                    if(has("slotEnd")&&!optBoolean("aimRetried")) {
+                        remove("slotEnd");remove("aimControl");remove("aimAction")
+                    }
+                    if(!has("slotEnd"))remove("chainSent")
                 }
             }
         }

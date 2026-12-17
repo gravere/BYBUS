@@ -25,7 +25,12 @@ class CruiseThemeRefreshTest {
         val plan=MirrorStrategy.parse(old.json())
         assertEquals(160,plan.observationBudget);assertTrue(plan.picks.line2Only)
         assertEquals(20,plan.picks.packBudget)
-        assertEquals(0,MirrorGuide.Rabbit.task(160).strategy.picks.packBudget)
+        for(gifts in listOf(0,160)) {
+            val preset=MirrorGuide.Rabbit.task(gifts).strategy.picks
+            assertEquals(100,preset.packBudget)
+            assertEquals(20,preset.packPerFloor)
+            assertEquals(0,MirrorGuide.Rabbit.task(gifts,false).strategy.picks.packBudget)
+        }
         assertEquals(0,MirrorGuide.Thrill.task(0,true).strategy.picks.packBudget)
         fun begin(card:Int=1112,floor:Int=4,count:String="0/3",spent:Int=0):JSONObject?{
             val s=JSONObject().put("packSpent",spent)
@@ -61,7 +66,9 @@ class CruiseThemeRefreshTest {
         assertEquals(1,pick(guide.copy(floorThemes=mapOf("normal:4" to listOf(1124))),1124,1313))
         assertEquals(1,pick(guide.copy(themeWeights=mapOf(1124 to 9)),1124,1104))
         assertTrue(RabbitThemes.risk(1113)>RabbitThemes.risk(1109))
-        assertEquals(1,pick(guide,1119,1124))
+        assertEquals(3,pick(guide,1119,1124))
+        assertEquals(3,pick(guide,1119,1017))
+        assertEquals(1,pick(guide.copy(floorThemes=mapOf("normal:4" to listOf(1119))),1119,1017))
         assertEquals(1,pick(guide.copy(floorThemes=mapOf("normal:4" to listOf(1103,1124)))))
         assertEquals(1,pick(guide.copy(themeWeights=mapOf(1103 to 2))))
         assertEquals(1,pick(MirrorStrategy()))

@@ -67,7 +67,17 @@ internal object CruiseMirrorScenes {
         val confirms=CruisePlanRunner.data(f,"ChoiceEvent.ChoiceConfirmButton").filter{it.optBoolean("opened")}
             .mapNotNull{CruisePlanRunner.button(f,it,"confirm")}.distinctBy{it.id}
         val skip=skipControl(f,controller)
-        val restricted=CruisePackEventChoices.restricted(eventChoices,controller)
+        val root=controller.optJSONArray("root")?.let { p->(0 until p.length()).joinToString("/"){p.optString(it)} }.orEmpty()
+        val resultSections=CruisePlanRunner.data(f,"ChoiceEvent.ResultSectionUI")
+        val section=resultSections.singleOrNull()
+        val resultText=dialogue(f,controller,"event_result_dialogue")
+        val resultPhase=controller.optBoolean("resultVisible")||resultText!=null
+        val options=choices.filter{CruisePlanRunner.button(f,it,"select")!=null}.sortedBy{it.optInt("index")}
+        val judging=!resultPhase && controller.optString("eventType")=="COIN_EVENT" &&
+            controller.optBoolean("judgementVisible") && options.isEmpty()
+        // A branch receipt only owns its option confirmation. A later roll on
+        // the same event id belongs to the judgement controller.
+        val restricted=!judging && CruisePackEventChoices.restricted(eventChoices,controller)
         val packChoiceTx=CruisePackEventChoices.current(s,f,controller)
         fun waitForConfiguredChoice():CruiseBattle.Action? {
             s.put("label","等待核对卡包指定事件选项")
@@ -77,11 +87,13 @@ internal object CruiseMirrorScenes {
         val signature=controller.optInt("event").toString()+":"+controller.optInt("mirrorPack")+":"+
             choices.joinToString("|"){it.optInt("index",-1).toString()+":"+it.optInt("select")+":"+it.optString("text")}+
             ":"+controller.optInt("instance")+":"+controller.optString("eventType")+":"+controller.optBoolean("judgementVisible")+
-            ":"+controller.optBoolean("canSelectPersonality")+":"+people.joinToString(","){it.optBoolean("selected").toString()}+
+            ":"+controller.optBoolean("canSelectPersonality")+":"+people.joinToString(","){
+                it.optInt("select").toString()+"."+it.optBoolean("selected")+"."+it.optBoolean("blocked",true)
+            }+
             ":"+controller.optInt("selectedPeople",-1)+":"+controller.optBoolean("judgementReady")+
             ":"+controller.optBoolean("participantsVisible")+
             ":"+confirms.joinToString(","){it.id.toString()}+
-            ":"+controller.optBoolean("resultVisible")+":"+(skip?.id?:0)+
+            ":"+controller.optBoolean("resultVisible")+":"+section?.opt("blocked")+":"+(skip?.id?:0)+
             ":"+f.controls.filter{it.role in setOf("event_continue","event_dialogue","event_result_dialogue")}.joinToString("|"){it.id.toString()+it.role+it.labels.joinToString()}
         if(s.optString("eventState")!=signature) {
             s.put("eventState",signature).put("eventSince",now).put("eventGeneration",f.generation).put("eventFrameAt",f.elapsed)
@@ -92,37 +104,44 @@ internal object CruiseMirrorScenes {
         f.controls.singleOrNull{it.role=="event_continue"}?.let {
             return CruisePlanRunner.send(s,f,it,"继续事件结果",now)
         }
-        dialogue(f,controller,"event_result_dialogue")?.let {
-            val section=CruisePlanRunner.data(f,"ChoiceEvent.ResultSectionUI").singleOrNull()
-            if(section?.optBoolean("blocked",true)==true)
+        if(resultPhase) {
+            if(resultSections.size>1 || section?.optBoolean("blocked",true)==true)
                 return CruisePlanRunner.waitOrPause(s,now,"等待事件结果显示")
-            val root=controller.optJSONArray("root")?.let {p->(0 until p.length()).joinToString("/"){p.optString(it)}}.orEmpty()
-            // Results can keep the old judgement fields and the narrative visible. Once the
-            // result opens its normal Continue button, another touch on the text does nothing.
-            // Match ownership and typed readiness, never the translated button caption.
-            val confirm=confirms.singleOrNull()?.takeIf {button->
-                root.isNotBlank()&&button.path.startsWith("$root/")&&section?.has("blocked")==true
+            // An empty result has no dialogue surface. Require a live, unblocked result,
+            // an opened confirm and ownership by this controller even in that case.
+            val confirm=confirms.singleOrNull()?.takeIf {
+                root.isNotBlank() && it.path.startsWith("$root/") && section?.opt("blocked")==false
             }
             if(confirm!=null)return CruisePlanRunner.send(s,f,confirm,"继续事件结果",now)
+            if(resultText==null)return CruisePlanRunner.waitOrPause(s,now,"等待事件结果就绪")
             if(skip!=null)return CruisePlanRunner.send(s,f,skip,"跳过结果说明",now)
-            return CruisePlanRunner.send(s,f,it,"继续判定结果说明",now)
+            return advanceText(s,f,resultText,section,"继续判定结果说明",now)
         }
-        if(controller.optBoolean("resultVisible"))
-            return CruisePlanRunner.waitOrPause(s,now,"等待事件结果就绪")
         if(restricted && confirms.isNotEmpty()) {
             val confirm=confirms.singleOrNull()
             if(confirm!=null && CruisePackEventChoices.canConfirm(packChoiceTx,f,confirm,controller))
                 return CruisePlanRunner.send(s,f,confirm,"确认卡包指定事件选项",now,CruisePackEventChoices.CONFIRM)
-                    ?.also { packChoiceTx!!.put("phase","confirm") }
+                    ?.also { packChoiceTx!!.put("phase","confirm").put("confirmId",confirm.id)
+                        .put("confirmGeneration",f.generation).put("confirmPath",confirm.path) }
             return waitForConfiguredChoice()
         }
-        if(restricted && packChoiceTx!=null)return waitForConfiguredChoice()
-        val options=choices.filter{CruisePlanRunner.button(f,it,"select")!=null}.sortedBy{it.optInt("index")}
+        if(restricted && packChoiceTx!=null && packChoiceTx.optString("phase")!="retry") {
+            if(options.isEmpty() && packChoiceTx.optString("phase") in setOf("selected","confirmed") &&
+                f.generation>packChoiceTx.optLong("generation") && f.elapsed>packChoiceTx.optLong("elapsed")) {
+                dialogue(f,controller)?.let { return advanceText(s,f,it,
+                    CruisePlanRunner.data(f,"ChoiceEvent.ChoiceSectionUI").singleOrNull(),"继续事件说明",now) }
+                if(skip!=null)return CruisePlanRunner.send(s,f,skip,"跳过事件说明",now)
+            }
+            return waitForConfiguredChoice()
+        }
         val available=options.mapNotNull { row -> CruisePlanRunner.button(f,row,"select")?.let { row to it } }
         when(val override=CruisePackEventChoices.resolve(eventChoices,controller,available)) {
-            is CruisePackEventChoices.Decision.Select ->
+            is CruisePackEventChoices.Decision.Select -> {
+                if(packChoiceTx!=null && !CruisePackEventChoices.sameRetry(packChoiceTx,f,override.control))
+                    return waitForConfiguredChoice()
                 return CruisePlanRunner.send(s,f,override.control,"选择卡包指定事件选项",now,CruisePackEventChoices.SELECT)
                     ?.also { CruisePackEventChoices.markSelection(s,f,controller,override.control,now) }
+            }
             CruisePackEventChoices.Decision.Unavailable -> return waitForConfiguredChoice()
             CruisePackEventChoices.Decision.Default -> Unit
         }
@@ -137,8 +156,7 @@ internal object CruiseMirrorScenes {
             return CruisePlanRunner.send(s,f,button,if(guide==null)"选择首个可读事件选项" else "选择速刷事件选项",now)
         }
         // Portraits remain alive and clickable during dialogue. They are not judgement choices then.
-        if(options.isEmpty() && controller.optString("eventType")=="COIN_EVENT" &&
-            controller.optBoolean("judgementVisible")) {
+        if(judging) {
             if(controller.optBoolean("judgementReady") && controller.optInt("selectedPeople")>0 && confirms.size==1)
                 return CruisePlanRunner.send(s,f,confirms.single(),"开始事件判定",now)
             val selectable=people.filter{controller.optBoolean("canSelectPersonality")&&it.has("success")&&it.has("selected")&&!it.optBoolean("blocked",true)&&!it.optBoolean("selected")}
@@ -151,18 +169,49 @@ internal object CruiseMirrorScenes {
                 // Battle events may expose only their bound Skip control while the
                 // narrative scroll box has no tappable surface. Skip does not depend
                 // on a separately captured dialogue rectangle.
-                (skip?:dialogue(f,controller))?.let {
-                    return CruisePlanRunner.send(s,f,it,if(skip!=null)"跳过事件说明" else "展开事件判定",now)
-                }
+                if(skip!=null)return CruisePlanRunner.send(s,f,skip,"跳过事件说明",now)
+                dialogue(f,controller)?.let { return advanceText(s,f,it,
+                    CruisePlanRunner.data(f,"ChoiceEvent.ChoiceSectionUI").singleOrNull(),"展开事件判定",now) }
             }
             s.put("label","等待事件判定就绪")
             return if(now-s.optLong("eventSince",now)>CruiseWaitClock.RESPONSE_LIMIT)CruisePlanRunner.stop(s,"判定选项尚未就绪，进度已保留") else null
         }
         if(confirms.size==1)return CruisePlanRunner.send(s,f,confirms.single(),"继续事件",now)
         if(options.isEmpty()&&skip!=null)return CruisePlanRunner.send(s,f,skip,"跳过事件说明",now)
-        dialogue(f,controller)?.let { return CruisePlanRunner.send(s,f,it,"继续事件说明",now) }
+        dialogue(f,controller)?.let {
+            return advanceText(s,f,it,CruisePlanRunner.data(f,"ChoiceEvent.ChoiceSectionUI").singleOrNull(),"继续事件说明",now)
+        }
         s.put("label","等待事件继续")
         return if(now-s.optLong("eventSince",now)>CruiseWaitClock.RESPONSE_LIMIT)CruisePlanRunner.stop(s,"事件暂时无法继续，进度已保留") else null
+    }
+
+    // Successive pages can reuse the exact same button, path and label.
+    // Only a typed narrative surface is repeatable. Never re-arm a choice or confirm.
+    private fun advanceText(s:JSONObject,f:CruiseFrame,button:CruiseControl,section:JSONObject?,
+                            label:String,now:Long):CruiseBattle.Action? {
+        val boxes=listOf("scenario","judgement","result").mapNotNull { section?.optJSONObject(it) }
+            .filter { it.optBoolean("visible") && it.optBoolean("textVisible",true) }
+        if(boxes.any{it.optBoolean("blocked")})return CruisePlanRunner.waitOrPause(s,now,"等待事件文字显示")
+        val page=boxes.joinToString("/") {
+            val text=it.optString("text")
+            text.length.toString()+"."+text.hashCode()
+        }
+        val last=s.optJSONObject("planNavigation")
+        val touch=f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L
+        var repeats=0
+        if(last!=null && last.optString("scene")==f.scene && last.optInt("id")==button.id &&
+            last.optString("dialogue")==button.role && last.optInt("pid")==f.pid &&
+            !s.has("pending") && !f.raw.optBoolean("touchActive") && !f.raw.optBoolean("displayTransition") &&
+            f.generation>last.optLong("generation") && f.elapsed>last.optLong("elapsed") &&
+            touch==last.optLong("touch") && boxes.isNotEmpty() && boxes.all{it.opt("blocked")==false}) {
+            val changed=page!=last.optString("page")
+            repeats=if(changed)0 else last.optInt("repeats")+1
+            if(repeats<=2 && now-last.optLong("at") >= (if(changed)350L else 1600L)) s.remove("planNavigation")
+        }
+        return CruisePlanRunner.send(s,f,button,label,now)?.also {
+            s.getJSONObject("planNavigation").put("dialogue",button.role).put("page",page).put("repeats",repeats)
+                .put("generation",f.generation).put("elapsed",f.elapsed).put("touch",touch).put("pid",f.pid)
+        }
     }
 
     private fun skipControl(f:CruiseFrame,controller:JSONObject):CruiseControl? {

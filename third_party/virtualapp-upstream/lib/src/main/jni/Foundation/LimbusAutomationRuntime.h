@@ -11,7 +11,7 @@ void request_frame_limit(int limit);
 void background_audio(bool muted);
 void battle_feature_flags(int flags,const std::vector<int32_t> &rules);
 void initialize(const limbus_runtime::Symbols &symbols);
-void request_observation(int lease_millis, int target_id);
+void request_observation(int lease_millis, int target_id, int endpoint_id);
 // Positive lease briefly defers capture; -1 reads atomics; 0 releases the lease.
 int64_t input_frame(int lease_millis);
 std::string snapshot();

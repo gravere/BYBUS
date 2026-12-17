@@ -168,6 +168,10 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
      */
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
+        if (activity instanceof IncompleteProviderActivity) {
+            super.callActivityOnCreate(activity, null);
+            return;
+        }
         checkActivityCallback();
         ActivityInfo targetInfo = applyStubActivityRecord(activity);
         if (targetInfo == null) {
@@ -700,6 +704,8 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
                 }
                 ClassLoader appClassLoader = getTargetActivityClassLoader(record.info.applicationInfo);
                 record.intent.setExtrasClassLoader(appClassLoader);
+                Activity failure = providerFailure(record.intent);
+                if (failure != null) return failure;
                 try {
                     appClassLoader.loadClass(record.info.name);
                 } catch (ClassNotFoundException error) {
@@ -714,10 +720,44 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
                 return activity;
             }
         }
+        Activity failure = providerFailure(intent);
+        if (failure != null) return failure;
         try {
             return super.newActivity(cl, className, intent);
         } catch (ClassNotFoundException e) {
             return root.newActivity(cl, className, intent);
+        }
+    }
+
+    // Only an explicit host launch carries this one-shot return channel. An unrelated
+    // service, sign-in window or already running battle cannot request a restart.
+    private static Activity providerFailure(Intent intent) {
+        if (!VClient.get().hasIncompleteGameProvider() || intent == null || intent.getComponent() == null
+                || !LIMBUS_PACKAGE.equals(intent.getComponent().getPackageName())
+                || !LIMBUS_PACKAGE.equals(VClient.get().getCurrentPackage())) return null;
+        Bundle sender = intent.getBundleExtra("_VA_|_sender_");
+        if (sender == null) return null;
+        IUiCallback result = IUiCallback.Stub.asInterface(BundleCompat.getBinder(sender, "_VA_|_ui_callback_"));
+        if (result == null) return null;
+        intent.removeExtra("_VA_|_sender_");
+        return new IncompleteProviderActivity(result);
+    }
+
+    private static final class IncompleteProviderActivity extends Activity {
+        private final IUiCallback reply;
+
+        IncompleteProviderActivity(IUiCallback reply) {
+            this.reply = reply;
+        }
+
+        @Override protected void onCreate(Bundle state) {
+            super.onCreate(null);
+            finish();
+            try {
+                reply.onGameProviderClassMissing(LIMBUS_PACKAGE, VUserHandle.myUserId());
+            } catch (RemoteException error) {
+                Log.w("LimbusVA", "Host closed during game initialization");
+            }
         }
     }
 

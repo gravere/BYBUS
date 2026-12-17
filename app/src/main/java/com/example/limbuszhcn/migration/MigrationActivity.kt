@@ -45,7 +45,8 @@ internal data class MigrationState(val busy: Boolean = false, val copied: Long =
     val done: Boolean = false, val message: String = "正在读取旧版数据…", val ready: Boolean = false,
     val pending: Boolean = false, val hasLegacy: Boolean = false,
     val operation: MigrationOperation = MigrationOperation.Inspect, val failed: Boolean = false,
-    val progressFiles: Boolean = false, val canExport: Boolean = false, val notice: String? = null) {
+    val progressFiles: Boolean = false, val canExport: Boolean = false, val notice: String? = null,
+    val completeGame: Boolean = false) {
     fun shouldInspectOnEntry(restoring: Boolean) = done && !busy && !restoring
 }
 
@@ -126,11 +127,11 @@ internal class MigrationModel private constructor(application: Application) {
 
     private fun cleanupExport() = exportState.recover { deleteExportDocument(Uri.parse(it)) }
 
-    fun exportResources(uri: Uri) {
+    fun exportResources(uri: Uri, complete: Boolean = false) {
         if (state.busy) return
         runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
         exportCancelled.set(false)
-        state = state.copy(busy = true, done = false, failed = false, operation = MigrationOperation.Export,
+        state = state.copy(busy = true, done = false, failed = false, operation = MigrationOperation.Export, completeGame = complete,
             copied = 0, total = 0, progressFiles = false, notice = null, message = "正在准备迁出资源…")
         executor.execute {
             var writerEntered = false
@@ -148,12 +149,18 @@ internal class MigrationModel private constructor(application: Application) {
                         check(status.available) { "容器暂不可用，请重新检测" }
                         stopOwnedContainerProcesses()
                         if (exportCancelled.get()) throw CancellationException("已取消迁出")
+                        val packages = if (complete) {
+                            publish(state.copy(message = "正在核验原版签名与分包"))
+                            val local = com.example.limbuszhcn.container.LocalContainerRuntime(context.filesDir.toPath().resolve("container-workspace"))
+                            verifyPackages(local.importedSplitApkPaths().map { File(it).toPath() }, version)
+                        } else emptyList()
                         val descriptor = checkNotNull(context.contentResolver.openFileDescriptor(uri, "wt")) { "无法写入所选位置" }
                         input = descriptor
                         val copied = ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output ->
-                            resourceTransfer(version, { exportCancelled.get() || Thread.currentThread().isInterrupted }) { update ->
+                            val transfer = resourceTransfer(version, { exportCancelled.get() || Thread.currentThread().isInterrupted }) { update ->
                                 publish(state.copy(copied = update.bytes, total = update.total, message = update.phase))
-                            }.exportResources(output)
+                            }
+                            if (complete) transfer.exportGame(output, packages) else transfer.exportResources(output)
                         }
                         input = null
                         exportState.complete() // Success only after the ZIP and its output descriptor are closed.
@@ -174,7 +181,7 @@ internal class MigrationModel private constructor(application: Application) {
             }
             result.onSuccess { copied ->
                 publish(state.copy(busy = false, done = true, copied = copied.bytes, total = copied.bytes,
-                    message = "资源包已保存"))
+                    message = if (complete) "完整游戏包已保存" else "资源包已保存"))
             }.onFailure { error ->
                 if (!writerEntered) {
                     // The file picker already created an empty document, even if another
@@ -260,7 +267,19 @@ internal class MigrationModel private constructor(application: Application) {
         }
     }
 
+    private fun verifyPackages(paths: List<java.nio.file.Path>, version: Long): List<java.nio.file.Path> {
+        val verifier = com.example.limbuszhcn.update.GameApkSet
+        val parts = paths.map { verifier.read(it, Build.VERSION.SDK_INT) }
+        val base = verifier.validate(parts, null, Build.VERSION.SDK_INT)
+        require(base.version == version) { "游戏程序与清单版本不一致" }
+        return com.example.limbuszhcn.container.orderGameFiles(parts).map { it.path }
+    }
+
     private fun prepareGame() {
+        if (runtime.status().importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE) {
+            com.example.limbuszhcn.container.GameLaunchCompatibility(context).requireApproved()
+            return
+        }
         val installed = AndroidInstalledGameImporter(context.packageManager,
             File(context.filesDir, "container-imports")).copyInstalledGame()
         runtime.importGame(GameImportRequest(installed.splitApkPaths, installed.versionCode, "installed"))
@@ -348,32 +367,42 @@ internal class MigrationModel private constructor(application: Application) {
         }
     }
 
-    fun importResources(uri: Uri, prepareTarget: Boolean) {
+    fun importResources(uri: Uri, prepareTarget: Boolean, complete: Boolean = false) {
         if (state.busy || state.pending) return
         state = state.copy(busy = true, done = false, failed = false, copied = 0, total = 0,
-            operation = MigrationOperation.Resources, progressFiles = false, message = "正在准备导入资源…")
+            operation = MigrationOperation.Resources, completeGame = complete, progressFiles = false, message = "正在准备导入资源…")
         executor.execute {
             runCatching {
                 OperationLock.run(context.filesDir.toPath()) {
                     check(!MigrationAccess.preferences(context).getBoolean("pending", false)) { "请先完成上次迁移" }
                     try {
-                        if (prepareTarget) prepareGame()
+                        if (prepareTarget && !complete) prepareGame()
                         stopOwnedContainerProcesses()
                         check(MigrationAccess.preferences(context).edit().putBoolean("resource_pending", true)
                             .putBoolean("pending", true).commit()) { "无法保存导入状态，请释放空间后重试" }
                         val descriptor = checkNotNull(context.contentResolver.openFileDescriptor(uri, "r")) { "无法读取所选资源包" }
                         input = descriptor
                         val result = ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { stream ->
-                            resourceTransfer { update ->
+                            val transfer = resourceTransfer { update ->
                                 publish(state.copy(busy = true, pending = true, copied = update.bytes, total = update.total,
                                     progressFiles = update.phase == "正在合并资源", message = update.phase))
-                            }.importResources(stream)
+                            }
+                            if (complete) {
+                                val game = com.example.limbuszhcn.container.IndependentGame(context)
+                                transfer.importGame(stream, validate = { staged ->
+                                    val ordered = verifyPackages(staged.apks, staged.version)
+                                    require(staged.version >= (runtime.status().importedVersionCode ?: 0L)) { "游戏包版本较旧，不能降级导入" }
+                                    game.validateArchive(ordered.map { it.toString() })
+                                }, commit = { staged ->
+                                    game.import(runtime, staged.apks.map { it.toString() }, staged.version)
+                                })
+                            } else transfer.importResources(stream)
                         }
                         input = null
                         TranslationRedirectGate(context).close()
                         clearResourcePending()
                         publish(MigrationState(done = true, copied = result.bytes, total = result.bytes,
-                            operation = MigrationOperation.Resources,
+                            operation = MigrationOperation.Resources, completeGame = complete,
                             message = "已导入 ${result.files} 个资源文件，保留 ${result.keptExisting} 个已有文件。进入游戏后登录并补齐版本差异；原资源包未改动。"))
                     } catch (error: Throwable) {
                         runCatching { input?.close() }; input = null
@@ -427,6 +456,7 @@ open class MigrationActivity : ComponentActivity() {
                 val state = model.state
                 var confirmation by rememberSaveable { mutableStateOf<ConfirmedOperation?>(null) }
                 var selectedResource by rememberSaveable { mutableStateOf<String?>(null) }
+                var wholeGame by rememberSaveable { mutableStateOf(false) }
                 var exportDestination by rememberSaveable { mutableStateOf<String?>(null) }
                 val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
                     exportDestination = uri?.toString()
@@ -435,19 +465,24 @@ open class MigrationActivity : ComponentActivity() {
                     val destination = exportDestination
                     if (destination != null && !state.busy) {
                         exportDestination = null
-                        model.exportResources(Uri.parse(destination))
+                        model.exportResources(Uri.parse(destination), wholeGame)
                     }
                 }
                 val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                     if (uri != null) {
                         selectedResource = uri.toString()
-                        confirmation = ConfirmedOperation.ImportResources
+                        confirmation = if (wholeGame) ConfirmedOperation.ImportGame else ConfirmedOperation.ImportResources
                     }
                 }
                 BackHandler { leaveMigration() }
                 MigrationScreen(state = state, onBack = ::leaveMigration, onRefresh = model::refresh,
                     onMigrate = { confirmation = ConfirmedOperation.Migrate },
-                    onSelectFile = { runCatching { picker.launch(arrayOf("application/zip", "application/octet-stream")) }.onFailure(model::pickerFailed) },
+                    onImportGame = {
+                        wholeGame = true
+                        runCatching { picker.launch(arrayOf("application/zip", "application/octet-stream")) }.onFailure(model::pickerFailed)
+                    },
+                    onExportGame = { confirmation = ConfirmedOperation.ExportGame },
+                    onSelectFile = { wholeGame = false; runCatching { picker.launch(arrayOf("application/zip", "application/octet-stream")) }.onFailure(model::pickerFailed) },
                     onOpenLegacy = {
                         packageManager.getLaunchIntentForPackage(MigrationArchive.LEGACY)?.let(::startActivity)
                     }, onFinish = ::leaveMigration,
@@ -462,13 +497,16 @@ open class MigrationActivity : ComponentActivity() {
                         if (!state.busy) when (operation) {
                             ConfirmedOperation.Migrate -> model.start(prepareTarget())
                             ConfirmedOperation.ImportRootResources -> model.importRootResources()
-                            ConfirmedOperation.ExportResources -> runCatching { exportPicker.launch("BYBUS-resources.zip") }.onFailure(model::pickerFailed)
-                            ConfirmedOperation.ImportResources -> resource?.let {
+                            ConfirmedOperation.ExportResources, ConfirmedOperation.ExportGame -> {
+                                wholeGame = operation == ConfirmedOperation.ExportGame
+                                runCatching { exportPicker.launch(if (wholeGame) "Limbus-Game.zip" else "BYBUS-resources.zip") }.onFailure(model::pickerFailed)
+                            }
+                            ConfirmedOperation.ImportGame, ConfirmedOperation.ImportResources -> resource?.let {
                                 val uri = Uri.parse(it)
                                 // Selecting a document is not consent to retain access after
                                 // cancelling the confirmation. The worker releases this grant.
                                 runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-                                model.importResources(uri, prepareTarget())
+                                model.importResources(uri, prepareTarget(), operation == ConfirmedOperation.ImportGame)
                             }
                             else -> Unit
                         }

@@ -75,6 +75,7 @@ internal data class SmartRule(
         require(effect.matches(Regex("[A-Za-z0-9_]{0,72}"))&&minStacks in 0..999&&minCount in 0..999)
         require(color>0||move!=SmartMove.Affinity&&need==0)
     }
+    val explicitAttack get()=specificSkill>0 || move==SmartMove.First || move==SmartMove.Second || move==SmartMove.Third
     fun appliesTo(deployed:Set<Int>)=atLeast==0||lineup.filter{it in deployed}.distinctBy{it/100}.size>=atLeast
     fun json()=JSONObject().apply {
         if(lineup.isNotEmpty()){put("lineup",JSONArray(lineup));put("atLeast",atLeast)}
@@ -215,9 +216,9 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
             }
         })
     companion object {
-        fun readSchedule(o:JSONObject,rules:List<SmartRule>,enabled:Boolean=o.optBoolean("enabled"))=
+        fun readSchedule(o:JSONObject,rules:List<SmartRule>,enabled:Boolean=o.optBoolean("enabled"),includeFloors:Boolean=true)=
             SmartPolicy(enabled,rules,o.optInt("guardTurns"),o.optInt("guardIdentity"),
-                o.optInt("guardFloor"),o.optInt("guardLastFloor"),o.optInt("guardGift"),o.optInt("guardFirstTurn",1),readFloors(o))
+                o.optInt("guardFloor"),o.optInt("guardLastFloor"),o.optInt("guardGift"),o.optInt("guardFirstTurn",1),if(includeFloors)readFloors(o) else emptyMap())
         private fun readFloors(o:JSONObject):Map<Int,SmartPolicy> {
             if(!o.has("floors"))return emptyMap()
             val rows=o.getJSONArray("floors")

@@ -105,6 +105,8 @@ class MainActivity : ComponentActivity() {
             val appUpdater = model.appUpdater
             val packagePicker = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenMultipleDocuments(), model::preparePackageUpdate)
+            val privatePicker = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenMultipleDocuments(), model::prepareIndependent)
             val pendingPack = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }
             val replacingPack = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }
             val iconTarget = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }
@@ -257,8 +259,13 @@ class MainActivity : ComponentActivity() {
                     onOpenGamePage = { url -> runCatching { com.example.limbuszhcn.update.GameStores.openPage(this, url) }.onFailure(model::showError) },
                     onOpenInstallSource = { runCatching { com.example.limbuszhcn.update.GameStores.openSource(this, state.installSource) }.onFailure(model::showError) },
                     onImportGame = { packagePicker.launch(arrayOf("*/*")) },
+                    onImportPrivate = { privatePicker.launch(arrayOf("*/*")) },
+                    onChangeGameMode = model::switchGameSource,
+                    onCheckIndependent = model::checkIndependentGame,
+                    onDownloadIndependent = model::downloadIndependentGame,
+                    onCancelIndependent = model::cancelIndependentDownload,
                     onInstallGame = {
-                        if (!packageManager.canRequestPackageInstalls()) {
+                        if (state.gameInstallReview?.independent != true && !packageManager.canRequestPackageInstalls()) {
                             runCatching { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                                 android.net.Uri.parse("package:$packageName"))) }.onFailure(model::showError)
                         } else model.installPackageUpdate()
@@ -608,8 +615,7 @@ class MainActivity : ComponentActivity() {
                         cacheRoot = filesDir.toPath().resolve("translation-cache"),
                         storage = containerRuntime.storage(),
                         installedApkPaths = {
-                            AndroidInstalledGameImporter(packageManager, File(filesDir, "container-imports"))
-                                .copyInstalledGame().splitApkPaths
+                            com.example.limbuszhcn.container.IndependentGame(applicationContext).activePaths()
                         }
                     ).refreshActiveRedirects()
                     Log.i(TAG, "Debug intent refreshed translation redirects version=${summary.version} files=${summary.writtenFiles}")

@@ -30,8 +30,9 @@ import kotlinx.coroutines.withContext
 
 @Composable internal fun EventRuleExchange(draft:List<CruisePackEventChoice>,apply:(List<CruisePackEventChoice>)->Unit) {
     RuleExchange(draft,"事件规则",CruiseEventShare.MAX_LENGTH,draft.isNotEmpty(),
-        "仅包含卡包、事件阶段和所选选项。",CruiseEventShare::export,{text,_->CruiseEventShare.preview(text)},{
-            Text("${it.distinctBy{r->r.pack}.size} 个卡包 · ${it.size} 个选项",style=MaterialTheme.typography.titleSmall)
+        "包含通用规则和单包例外，按事件阶段匹配。",CruiseEventShare::export,{text,_->CruiseEventShare.preview(text)},{
+            val shared=it.count { r->r.pack==CruisePackEventChoices.SHARED }
+            Text("通用 $shared 条 · 单包 ${it.size-shared} 条",style=MaterialTheme.typography.titleSmall)
         },{"将替换当前草稿的事件选项，保留路线与卡包优先级。"},apply)
 }
 

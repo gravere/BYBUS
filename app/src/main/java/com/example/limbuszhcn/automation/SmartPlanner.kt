@@ -96,7 +96,12 @@ internal object SmartPlanner {
         return e?.optInt("action")?:0
     }
     @JvmOverloads
-    fun plan(b:JSONObject,p:SmartPolicy,visibleOrder:List<JSONObject>?=null,held:Set<Int> = emptySet()):List<Pick> {
+    fun plan(b:JSONObject,p:SmartPolicy,visibleOrder:List<JSONObject>?=null,held:Set<Int> = emptySet(),
+             orders:MutableMap<Int,Pick>?=null):List<Pick> =
+        CruiseSmartClash.decide { evaluate(b,p,visibleOrder,held,orders) }
+
+    private fun evaluate(b:JSONObject,p:SmartPolicy,visibleOrder:List<JSONObject>?,held:Set<Int>,
+                         orders:MutableMap<Int,Pick>?):List<Pick> {
         val all=visibleOrder?:activeSlots(b)
         if(!p.enabled||!b.optBoolean("tactics")||!b.optBoolean("turnKnown")||!b.optBoolean("defenseComplete")||
             all.isEmpty()||all.size!=b.optInt("slotCount")||all.any{it.optInt("action")==0}||
@@ -287,15 +292,25 @@ internal object SmartPlanner {
                     return@mapIndexedNotNull base.copy(guard=true,source=why,target=t)
                 val c=when(r.move) {
                     SmartMove.Adaptive,SmartMove.Response->choice
-                    SmartMove.Keep->if(r.specificSkill==0)picked else hand.singleOrNull{it.optInt("skill")==r.specificSkill}
+                    SmartMove.Keep->if(r.specificSkill==0)picked else
+                        picked?.takeIf{it.optInt("skill")==r.specificSkill}?:hand.firstOrNull{it.optInt("skill")==r.specificSkill}
+                    SmartMove.First,SmartMove.Second,SmartMove.Third->picked?.takeIf{it.optInt("tier")==r.move.ordinal}
+                        ?:best(hand,r.move,r.color,sp)
                     SmartMove.Clash->bestClash?.first
                     else->best(hand,r.move,r.color,sp)
                 }?:continue
                 if(CruiseSmartClash.forbidden(c))continue
                 if(r.family!=SmartFamily.Personal&&c!==picked&&c.optInt("skill")/100==id&&
                     !SmartAllies.safeCost(c.optInt("skill"),row,all))continue
+                val pick=base.copy(skill=c.getInt("skill"),target=t,source=why,control=c.getInt("id"),cover=cover)
+                // A satisfied explicit order also owns this slot when a neighbouring
+                // edit breaks the chain. It is an invariant, not another gesture.
+                if(action !in held && r.explicitAttack) {
+                    free.remove(action)
+                    orders?.put(action,pick)
+                }
                 if(c===picked&&(t==0||t==row.optInt("targetAction")))return@mapIndexedNotNull null
-                return@mapIndexedNotNull base.copy(skill=c.getInt("skill"),target=t,source=why,control=c.getInt("id"),cover=cover)
+                return@mapIndexedNotNull pick
             }
             null
         }

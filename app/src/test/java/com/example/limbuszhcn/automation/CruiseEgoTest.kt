@@ -260,6 +260,113 @@ class CruiseEgoTest {
         assertEquals(CruiseEgoMode.StableOverclock,selected())
     }
 
+    // The native capture deliberately omits enemyCount while auto-select is
+    // still linking. Reproduce that intervening frame through the real turn loop.
+    @Test fun roseOpenerSurvivesThePartialSecondTurnHand() {
+        val s=state().put("mirrorGuide","Rabbit").put("mirrorFloor",4)
+            .put("rabbitLineup",JSONObject().put("stage",2067035).put("verified",1).put("ordinary",false).put("elite",false))
+            .put("battleOptions",MirrorGuide.Rabbit.battle().freeze().json())
+        fun rose(g:Long,round:Int,selected:Int=0,ready:Boolean=true):CruiseFrame {
+            val f=frame(g,round=round,selected=selected,theme=1109)
+            val battle=f.raw.getJSONObject("battle").put("selectedAll",ready)
+            if(ready)battle.put("enemyCount",round)
+            val slot=battle.getJSONObject("ego").getJSONArray("slots").getJSONObject(0).put("identity",10212)
+            val card=slot.getJSONArray("candidates").getJSONObject(0).put("id",20211)
+            card.getJSONObject("awakening").put("resourceAvailable",true).put("canEquip",true)
+            card.put("overclock",JSONObject().put("known",true).put("available",false).put("unstableAvailable",true)
+                .put("stable",false).put("confirmedSolo",true).put("friendlyFire",true))
+            return if(ready)f else f.copy(controls=f.controls.filterNot{it.role=="battle_start"})
+        }
+        assertEquals("battle_ego_open",CruiseBattle.next(s,rose(1,1),1000)?.purpose)
+        assertEquals("Awakening",s.getJSONObject("egoIntent").getString("mode"))
+        assertNull(CruiseBattle.next(s,rose(2,1,20211),2000))
+        assertEquals("start",CruiseBattle.next(s,rose(3,1,20211),3000)?.purpose)
+        CruiseEgo.transitioned(s)
+        assertEquals(1,s.getJSONObject("egoLedger").getJSONObject("uses").getInt("0"))
+        val linking=rose(4,2,ready=false)
+        assertNull(CruiseBattle.next(s,linking,4000))
+        val fresh=JSONObject(s.toString())
+        assertEquals("battle_ego_open",CruiseBattle.next(fresh,rose(5,2),5000)?.purpose)
+        assertEquals("Awakening",fresh.getJSONObject("egoIntent").getString("mode"))
+        val intent=fresh.getJSONObject("egoIntent")
+        assertTrue(intent.getBoolean("guideRose"))
+        val loaded=rose(6,2)
+        val b=loaded.raw.getJSONObject("battle").put("selectedAll",false)
+        val card=b.getJSONObject("ego").getJSONArray("slots").getJSONObject(0)
+            .getJSONArray("candidates").getJSONObject(0)
+        card.put("equippedKnown",true).put("equipped",true).put("equippedMode","Awakening")
+            .put("equippedSlot",13).put("equippedSkill",2021112).put("awakeId",2021111)
+        intent.put("phase","chaining").put("chainSent",13).put("linkedTap",13).put("confirmDelivered",true)
+        // The previous target was the summoned flower. Only the bound flesh is preferred.
+        val targets=JSONArray()
+        listOf(102701,102601,102602).forEachIndexed{i,type->
+            targets.put(JSONObject().put("action",40+i).put("control",22+i).put("enemyUnit",type))
+        }
+        b.put("defenseTargets",targets)
+        val controls=(22..24).map{CruiseControl(it,"Enemy/$it",emptyList(),500.0,150.0,"battle_defense_target")}
+        val aim=CruiseBattle.next(fresh,loaded.copy(controls=loaded.controls+controls),6000)
+        assertEquals("battle_ego_target",aim?.purpose)
+        assertEquals(24,aim?.control?.id)
+        val cmd=JSONObject().put("control",24).put("purpose","battle_ego_target")
+            .put("battleController",1).put("battleRound",2).put("holdMs",0)
+        assertTrue(LimbusEgoInput.allowed(fresh,loaded.raw,cmd))
+        targets.getJSONObject(2).put("enemyUnit",102701)
+        assertFalse(LimbusEgoInput.allowed(fresh,loaded.raw,cmd))
+    }
+
+    @Test fun equippedSoloCorrosionMustReplaceTheOrdinarySkillBeforeAiming() {
+        val s=state(HelmHollow.cast)
+        val f=frame(g=4,round=2).let{it.copy(controls=it.controls+
+            CruiseControl(13,"BattleUI/13",emptyList(),100.0,100.0,"battle_ego_slot")+
+            CruiseControl(22,"Enemy/22",emptyList(),500.0,150.0,"battle_defense_target"))}
+        val b=f.raw.getJSONObject("battle")
+        b.put("defenseTargets",JSONArray().put(JSONObject().put("action",40).put("control",22)))
+        val ego=b.getJSONObject("ego")
+        val slot=ego.getJSONArray("slots").getJSONObject(0).put("identity",10212)
+            .put("selectedSkill",1021203).put("mode","Unknown")
+        val forecast=JSONObject().put("known",true).put("available",true).put("stable",true)
+            .put("resourceAvailable",true).put("confirmedSolo",true).put("friendlyFire",false).put("sanityAfter",-3)
+            .put("forecastOk",true).put("predictedUnstable",false)
+        val hand=handRow(0).put("selectedSkill",1021203)
+        ego.put("chain",JSONArray().put(hand))
+        val card=slot.getJSONArray("candidates").getJSONObject(0).put("id",20211).put("equippedKnown",true)
+            .put("equipped",true).put("equippedSlot",13).put("equippedSkill",2021121).put("equippedMode","Unknown")
+            .put("awakeId",2021111).put("erosionId",2021121).put("overclock",forecast)
+        val intent=JSONObject().put("rule",0).put("mode","UnstableOverclock").put("action",30)
+            .put("confirmedPreview","UnstableOverclock").put("confirmDelivered",true).put("target",40)
+            .put("aimController",1).put("aimRound",2).put("phase","confirming").put("sentAt",3000L)
+        intent.put("chain",JSONArray(ego.getJSONArray("chain").toString()))
+        s.put("egoLedger",JSONObject().put("scope","0:0:1:1").put("round",2).put("uses",JSONObject()).put("done",JSONObject()))
+            .put("egoIntent",intent)
+        assertEquals("StableOverclock",LimbusEgoInput.resolveMode(card,HelmHollow.cast.json()))
+        val wrong=JSONObject(s.toString())
+        wrong.getJSONObject("egoIntent").remove("confirmedPreview")
+        assertNull(CruiseBattle.next(wrong,f,4000))
+        assertFalse(wrong.getJSONObject("egoIntent").has("targetSent"))
+        val link=CruiseBattle.next(s,f,4000)
+        assertEquals("battle_ego_slot",link?.purpose)
+        assertEquals(13,link?.control?.id)
+        val cmd=JSONObject().put("purpose","battle_ego_slot").put("control",13).put("battleController",1).put("battleRound",2)
+        fun allowed()=LimbusEgoInput.allowed(s,f.raw,cmd)
+        assertTrue(allowed())
+        forecast.put("confirmedSolo",false);assertFalse(allowed());forecast.put("confirmedSolo",true)
+        card.put("equippedSkill",2021111);assertFalse(allowed());card.put("equippedSkill",2021121)
+        intent.put("aimController",2);assertFalse(allowed());intent.put("aimController",1)
+        hand.put("selectedControl",42);assertFalse(allowed());hand.put("selectedControl",100)
+        forecast.put("forecastOk",false);assertFalse(allowed());forecast.put("forecastOk",true)
+        val target=JSONObject(cmd.toString()).put("purpose","battle_ego_target").put("control",22)
+        assertFalse(LimbusEgoInput.allowed(s,f.raw,target))
+        assertNull(CruiseBattle.next(s,f.copy(generation=5,elapsed=5000),5000))
+        assertFalse(intent.has("targetSent"))
+        // An ordinary selection never counted as E.G.O. Only the live linked
+        // corrosion with the confirmed preview can release the Start button.
+        assertFalse(s.getJSONObject("egoLedger").getJSONObject("done").has("0"))
+        slot.put("selected",20211).put("selectedSkill",2021121)
+        assertNull(CruiseBattle.next(s,f.copy(generation=6,elapsed=6000),6000))
+        assertEquals("selected",s.getJSONObject("egoLedger").getJSONObject("done").getString("0"))
+        assertEquals("start",CruiseBattle.next(s,f.copy(generation=7,elapsed=7000),7000)?.purpose)
+    }
+
     @Test fun knightLoadsThenFiresBeforeStaggerWithoutChangingUserRules() {
         val original=MirrorGuide.Rabbit.battle().freeze()
         val lineup=JSONObject().put("stage",2068201).put("verified",1)
@@ -381,6 +488,100 @@ class CruiseEgoTest {
         assertTrue(allowed());assertFalse(original())
         live.getJSONObject(2).getJSONArray("choices").getJSONObject(0).put("skill",1030101)
         assertFalse(allowed())
+    }
+
+    @Test fun focusedSoloCorrosionLinksTwoLiveSlotsAndRetriesOnceWithoutCastingAgain() {
+        // Equipped with a generic form, resources already reserved. No enemy
+        // action has been linked yet, despite a valid prediction and preview.
+        val r=MirrorGuide.Rabbit.battle().egoRules.single()
+        val s=state(r)
+        val source=26943544
+        val target=-6486940
+        val controller=26943398
+        val f=frame()
+        val b=f.raw.getJSONObject("battle").put("controllerId",controller).put("selectedAll",false)
+        val slot=b.getJSONObject("ego").getJSONArray("slots").getJSONObject(0)
+            .put("identity",10212).put("action",1).put("selectedSkill",0)
+        val over=JSONObject().put("missingAction",true).put("confirmedSolo",true).put("availabilityKnown",true)
+            .put("available",false).put("stable",false).put("forecastOk",true).put("predictedUnstable",true)
+            .put("sanityAfter",-31).put("resourceAvailable",false)
+        val card=slot.getJSONArray("candidates").getJSONObject(0).put("id",20211).put("equippedKnown",true)
+            .put("equipped",true).put("equippedMode","Unknown").put("equippedSkill",2021121).put("equippedSlot",source)
+            .put("awakeId",2021111).put("erosionId",2021121).put("overclock",over)
+        val enemy=JSONObject().put("action",2).put("control",target)
+        b.put("defenseTargets",JSONArray().put(enemy).apply {
+            for(i in 3..7)put(JSONObject().put("action",i).put("control",target-i))
+        })
+        b.getJSONArray("defenseSlots").getJSONObject(0).put("action",1).put("targetAction",2)
+        val intent=JSONObject().put("rule",0).put("phase","confirming").put("confirmDelivered",true)
+            .put("confirmedPreview","UnstableOverclock").put("mode","UnstableOverclock")
+            .put("action",1).put("target",2).put("aimRound",1).put("aimController",controller).put("sentAt",1000)
+        s.put("egoIntent",intent).put("egoLedger",JSONObject().put("scope","0:0:1:"+controller)
+            .put("round",1).put("uses",JSONObject()).put("done",JSONObject()))
+        fun step(t:Long,x:Double=500.0):CruiseBattle.Action? {
+            f.raw.put("capturedElapsed",t)
+            val hand=CruiseControl(source,"Battle/Hand",emptyList(),420.0,680.0,"battle_ego_slot")
+            val foe=CruiseControl(target,"Enemy/Slot",emptyList(),x,150.0,"battle_defense_target")
+            return CruiseEgo.next(s,f.copy(elapsed=t,generation=t,controls=f.controls+hand+foe),t).action
+        }
+        assertEquals(source,step(1180)?.control?.id)
+        assertEquals(target,intent.optInt("slotEnd"))
+        val cmd=JSONObject().put("id","drag").put("purpose","battle_ego_slot").put("control",source)
+            .put("slotEnd",target).put("battleController",controller).put("battleRound",1)
+        fun allowed()=LimbusEgoInput.allowed(s,f.raw,cmd)
+        assertTrue(allowed())
+        fun changed(row:JSONObject,key:String,value:Any) {
+            val old=row.get(key)
+            row.put(key,value)
+            assertFalse(key,allowed())
+            row.put(key,old)
+        }
+        changed(over,"confirmedSolo",false);changed(over,"predictedUnstable",false)
+        changed(b,"round",2);changed(b,"controllerId",777);changed(slot,"selectedSkill",2021111)
+        changed(card,"equippedSkill",2021111);changed(enemy,"action",5)
+        changed(cmd,"slotEnd",0);changed(enemy,"control",target+1)
+        val delivered=JSONObject().put("id","drag").put("at",1350).put("attempted",true).put("delivered",true)
+        s.put("pending",cmd)
+        CruiseEgo.receipt(s,delivered)
+        assertNull(step(1520))
+        assertNull(step(1910))
+        assertNull(step(2020,575.0)) // changed position starts a new observation
+        assertEquals(source,step(2140,575.0)?.control?.id)
+        assertTrue(intent.optBoolean("aimRetried"))
+        CruiseEgo.receipt(s,delivered.put("at",2280))
+        assertNull(step(2960));assertNull(step(3110))
+        assertFalse(s.getJSONObject("egoLedger").getJSONObject("done").has("0"))
+        slot.put("selected",20211).put("selectedSkill",2021121).put("mode","Unknown")
+        b.put("selectedAll",true)
+        assertNull(step(3220))
+        assertEquals("selected",s.getJSONObject("egoLedger").getJSONObject("done").getString("0"))
+        assertFalse(s.has("egoIntent"))
+    }
+
+    @Test fun bothEndsNeedFreshUniqueHitsAndAFullFrameAtDestination() {
+        fun button(id:Int,role:String,x:Double)=JSONObject().put("id",id).put("role",role).put("enabled",true)
+            .put("located",true).put("centered",true).put("hittable",true).put("x",x).put("y",150)
+        val source=button(81,"battle_ego_slot",90.0)
+        val end=button(-9,"battle_defense_target",770.0)
+        val controls=JSONArray().put(source).put(end)
+        val raw=JSONObject().put("controls",controls).put("width",1000).put("height",500)
+            .put("hitTestTarget",81).put("hitTestEnd",-9)
+        val req=JSONObject().put("control",81).put("slotEnd",-9).put("purpose","battle_ego_slot")
+        fun endpoint()=LimbusEgoInput.linkEndpoint(raw,req)
+        assertSame(end,endpoint())
+        raw.put("hitTestEnd",0);assertNull(endpoint());raw.put("hitTestEnd",-9)
+        end.put("hittable",false);assertNull(endpoint());end.put("hittable",true)
+        end.put("x",1100);assertNull(endpoint());end.put("x",700)
+        raw.put("touchActive",true);assertNull(endpoint());raw.put("touchActive",false)
+        assertSame(end,endpoint())
+        controls.put(end);assertNull(endpoint())
+        val frames=com.lody.virtual.client.automation.LimbusGestureFrames(0,1,true)
+        assertEquals(0,frames.nextSlotLink(20,2))
+        for(i in 3L..5L)assertEquals(1,frames.nextSlotLink(i*20,i))
+        assertEquals(1f,frames.fraction(),0f)
+        assertEquals(0,frames.nextSlotLink(130,5))
+        assertEquals(2,frames.nextSlotLink(145,6))
+        assertEquals(3,com.lody.virtual.client.automation.LimbusGestureFrames(0,1,true).nextSlotLink(1800,1))
     }
 
     @Test fun focusedShotRequiresTwoNewUnlinkedSamplesAndRetriesOnlyTheEnemyOnce() {
@@ -561,10 +762,11 @@ class CruiseEgoTest {
         }
     }
     @Test fun rosePartPreferenceUsesBothLiveBindingsAndNeverAppliesToCustomOrUnidentifiedEncounters() {
-        fun sample(part:Int=102602,stage:Int=2067035,custom:Boolean=false,changed:Boolean=false,
+        fun sample(part:Int=102602,stage:Int=2067035,custom:Boolean=false,changed:Boolean=false,speed:Boolean=true,
                    otherClaimed:Boolean=false):Int? {
             val defaults=MirrorGuide.Rabbit.battle().freeze()
-            val setting=if(custom)defaults.copy(accelerateEgo=false) else defaults
+            val setting=if(custom)defaults.copy(egoRules=listOf(defaults.egoRules.single().copy(maxUses=1)))
+                else defaults.copy(accelerateEgo=speed)
             val s=state().put("mirrorGuide","Rabbit").put("battleOptions",setting.json())
                 .put("rabbitLineup",JSONObject().put("stage",stage).put("verified",1))
             val f=frame(theme=1109)
@@ -599,6 +801,7 @@ class CruiseEgoTest {
         assertEquals(22,sample(1026))
         assertEquals(22,sample(stage=2068201))
         assertEquals(22,sample(custom=true))
+        assertEquals(23,sample(speed=false))
         assertEquals(22,sample(otherClaimed=true))
     }
 

@@ -179,6 +179,7 @@ void *g_rpg_dialogue_text_class = nullptr;
 void *g_buf_text_class = nullptr;
 void *g_buff_ability_text_class = nullptr;
 void *g_railway_buff_text_class = nullptr;
+void *g_start_buff_text_class = nullptr;
 void *g_battle_keyword_text_class = nullptr;
 void *g_skill_tag_text_class = nullptr;
 void *g_gift_category_text_class = nullptr;
@@ -1177,6 +1178,8 @@ void translate_object_string_fields(void *instance, bool story_dialog = false,
         // keyword names. A formatted sentence no longer has a stable source key.
         else if (g_buff_ability_text_class && klass == g_buff_ability_text_class)
             stable_id = "@buff-ability:" + stable_id;
+        else if (g_start_buff_text_class && klass == g_start_buff_text_class)
+            stable_id = "@start-buff:" + stable_id;
         else if (g_railway_buff_text_class && klass == g_railway_buff_text_class)
             stable_id = "@railway-buff:" + stable_id;
         else if (g_battle_keyword_text_class && klass == g_battle_keyword_text_class)
@@ -1420,7 +1423,7 @@ struct LocalizedTableHook {
 constexpr size_t kLocalizedTableSlots = 32;
 LocalizedTableHook g_localized_tables[3][kLocalizedTableSlots]; // reference, int32, list
 std::unordered_set<void *> g_localized_models;
-enum class LocalizedModelScope : uint8_t { Generic, Tutorial };
+enum class LocalizedModelScope : uint8_t { Generic, Tutorial, UserInterface, RailwayBuff };
 limbus_managed::Registry<LocalizedModelScope> g_prepared_models(g_gc, 131072);
 limbus_managed::Registry<LocalizedModelScope> g_localized_table_scopes(g_gc, 256);
 struct LocalizedTableLoad {
@@ -1455,8 +1458,10 @@ void prepare_localized_model(void *value, LocalizedModelScope scope = LocalizedM
     if (prepared || !ensure_tmp_font()) return;
     auto root = limbus_managed::retain(g_gc, value);
     if (!root) return;
-    const auto id = scope == LocalizedModelScope::Tutorial ? read_text_object_id(value) : std::string();
-    translate_object_graph(value, nullptr, id.empty() ? std::string() : "@tutorial:" + id);
+    const auto id = scope == LocalizedModelScope::Generic ? std::string() : read_text_object_id(value);
+    const char *prefix = scope == LocalizedModelScope::Tutorial ? "@tutorial:" :
+                         scope == LocalizedModelScope::UserInterface ? "@ui:" : "@railway-buff:";
+    translate_object_graph(value, nullptr, id.empty() ? std::string() : prefix + id);
     pthread_mutex_lock(&g_font_state_lock);
     g_prepared_models.put(value, 0, scope);
     pthread_mutex_unlock(&g_font_state_lock);
@@ -1546,7 +1551,7 @@ LocalizedModelScope discover_localized_table_scope(void *table) {
     void *owner = g_object_get_class(table);
     bool candidate = false;
     for (const auto &entry : g_localized_loads)
-        candidate |= entry.owner == owner && entry.scope == LocalizedModelScope::Tutorial;
+        candidate |= entry.owner == owner && entry.scope != LocalizedModelScope::Generic;
     if (!candidate) return LocalizedModelScope::Generic;
     void *data = nullptr;
     binding.static_value(binding.data_instance, &data);
@@ -1846,6 +1851,26 @@ void *replacement_skill_level(void *instance, int32_t level, const void *method)
 }
 // Static conversion has one explicit reference argument, not an instance plus
 // that argument. Preserve identity before the UI model becomes an unscoped string.
+// Resolve the full line at acquisition, before the karaoke renderer starts
+// revealing prefixes. The stock lookup must run first to retain vocal selection.
+using LyricsLookup = void *(*)(void *,void *,int32_t,int32_t *,const void *);
+LyricsLookup g_original_lyrics_lookup = nullptr;
+void *replacement_lyrics_lookup(void *self,void *song,int32_t index,int32_t *vocal,const void *method) {
+    auto *line=g_original_lyrics_lookup(self,song,index,vocal,method);
+    if(!line||!song||index<0||index>65535||!g_string_length||!g_string_chars||
+       g_string_length(line)<=0||!ensure_tmp_font())return line;
+    std::string name;
+    const auto n=g_string_length(song);
+    if(n<=0||n>160||!utf16_to_utf8(g_string_chars(song),n,&name))return line;
+    const std::string prefix="BgmLyrics_";
+    if(name.compare(0,prefix.size(),prefix)==0)name.erase(0,prefix.size());
+    if(name.empty()||name.find_first_of("/\\\x1f")!=std::string::npos)return line;
+    auto *translated=translate_managed_string(line,"@lyrics:"+name+"/"+std::to_string(index),"content");
+    static std::atomic<bool> hit{false};
+    if(translated!=line&&!hit.exchange(true))append_native_metadata("font-state.log","lyrics=resolved_before_display");
+    return translated;
+}
+
 acquisition0_fn g_original_ui_text_implicit = nullptr;
 void *replacement_ui_text_implicit(void *data, const void *method) {
     if (!data || missing_localized_model(data)) {
@@ -6153,6 +6178,7 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
     const char *ruby_class_names[] = {"CustomRubyTextMeshProUGUI", "RubyTextMeshProUGUI", "RubyTextMeshPro"};
     void *rpg_format_class = nullptr;
     void *ui_text_data_class = nullptr;
+    void *lyrics_table_class = nullptr;
     void *ui_loader_class = nullptr, *ui_parameter_loader_class = nullptr;
     void *localize_resource_class = nullptr, *text_asset_class = nullptr, *rpg_localize_resource_class = nullptr;
     const void *get_language_method = nullptr;
@@ -6249,6 +6275,10 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
             g_buf_text_class = class_from_name(image, "", "TextData_Buf");
         if (!g_buff_ability_text_class)
             g_buff_ability_text_class = class_from_name(image, "", "TextData_BuffAbility");
+        if (!lyrics_table_class)
+            lyrics_table_class = class_from_name(image, "", "BgmLyricsJsonDataList");
+        if (!g_start_buff_text_class)
+            g_start_buff_text_class = class_from_name(image, "", "TextData_DungeonStartBuffs");
         if (!g_railway_buff_text_class)
             g_railway_buff_text_class = class_from_name(image, "", "TextData_RailwayDungeonBuff");
         if (g_battle_keyword_text_class == nullptr)
@@ -6464,8 +6494,14 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                     const char *field_name = field_get_name(field.first);
                     const bool tutorial = field_name && strcmp(field_name, "_tutorialDesc") == 0 &&
                             table_models.at(target.owner) == ui_text_data_class;
-                    g_localized_loads.push_back({field.first, target.owner, target.method,
-                            tutorial ? LocalizedModelScope::Tutorial : LocalizedModelScope::Generic});
+                    // Multiple tables instantiate the same generic TextData_UI.
+                    // Qualify each record by its owning TextDataSet field, never by id alone.
+                    auto scope = tutorial ? LocalizedModelScope::Tutorial : LocalizedModelScope::Generic;
+                    if (field_name && table_models.at(target.owner) == ui_text_data_class) {
+                        if (!strcmp(field_name,"_uiList")) scope=LocalizedModelScope::UserInterface;
+                        if (!strcmp(field_name,"_railwayDungeonBuffText")) scope=LocalizedModelScope::RailwayBuff;
+                    }
+                    g_localized_loads.push_back({field.first, target.owner, target.method, scope});
                     if (tutorial) {
                         // table_targets already checks the closed model return,
                         // instance ABI and exact System.String GetData argument.
@@ -8052,6 +8088,23 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
             snprintf(tutorial_bindings, sizeof(tutorial_bindings), "start_tutorial_bindings text=%d position=%d",
                      g_original_start_tutorial_text != nullptr, g_original_start_tutorial_position != nullptr);
             append_native_metadata("font-state.log", tutorial_bindings);
+            const auto lyrics=find_method_by_signature(lyrics_table_class,"GetLyricsData",
+                    "System.String,System.Int32,System.Int32&");
+            uint32_t lyrics_flags=0;
+            if(lyrics && method_get_class && method_is_generic && !method_is_generic(lyrics) &&
+               method_get_class(lyrics)==lyrics_table_class && !(method_get_flags(lyrics,&lyrics_flags)&0x0010u)) {
+                char *result=type_get_name(method_get_return_type(lyrics));
+                const bool string_result=result&&!strcmp(result,"System.String");
+                if(result)il2cpp_free(result);
+                void *pointer=nullptr;
+                memcpy(&pointer,lyrics,sizeof(pointer));
+                if(string_result&&pointer&&!acquisition_pointers.count(pointer)&&has_inline_hook_space(lyrics_table_class,pointer)){
+                    hook_limbus_owned_function(pointer,reinterpret_cast<void *>(replacement_lyrics_lookup),
+                            reinterpret_cast<void **>(&g_original_lyrics_lookup));
+                    if(g_original_lyrics_lookup)acquisition_pointers.insert(pointer);
+                }
+            }
+            append_native_metadata("font-state.log",g_original_lyrics_lookup?"lyrics_lookup=1":"lyrics_lookup=0");
             const void *implicit_method = find_method_by_signature(
                     ui_text_data_class, "op_Implicit", "TextData_UI");
             uint32_t implicit_flags = 0;

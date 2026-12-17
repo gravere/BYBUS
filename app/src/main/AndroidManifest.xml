@@ -14,7 +14,6 @@
         <package android:name="com.example.limbuszhcn" />
         <package android:name="com.android.vending" />
         <package android:name="com.uptodown" />
-        <package android:name="com.apkpure.aegon" />
         <package android:name="com.qooapp.qoohelper" />
         <package android:name="com.taptap" />
         <package android:name="com.taptap.global" />

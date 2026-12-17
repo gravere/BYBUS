@@ -114,6 +114,21 @@ public final class LimbusGestureFrames {
         return UP;
     }
 
+    // A battle link is not an inertial scroll. Let the game receive DOWN,
+    // leave the source, enter the target and hold its centre for a frame.
+    public int nextSlotLink(long now,long currentFrame) {
+        if(finished||!dragging||settleScroll||frame<0||currentFrame<frame||now<at||now-started>=TIMEOUT_MS) {
+            finished=true;
+            return CANCEL;
+        }
+        if(currentFrame-frame<(step==0?2:1))return WAIT;
+        frame=currentFrame;
+        at=now;
+        if(step==12){finished=true;return UP;}
+        step=step==0?2:step==2?7:12;
+        return MOVE;
+    }
+
     public float fraction() {
         if(!settleScroll)return step/12f;
         // Ease out, then keep the endpoint through several rendered frames before

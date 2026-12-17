@@ -46,6 +46,72 @@ public final class LimbusSmartInput {
         return linked > 0 ? key.toString() : null;
     }
 
+    /** Cards can move to the other hand view when the drawer closes.
+     * The Unity view id is only a control, not proof of the selected skill. */
+    public static boolean orderedSkill(JSONObject row, JSONObject order) {
+        if (row==null || order==null || row.optInt("action")==0 || row.optInt("action")!=order.optInt("action") ||
+                row.optInt("identity")<=0 || row.optInt("identity")!=order.optInt("identity") ||
+                order.optInt("skill")<=0 || row.optBoolean("selectedDefense")) return false;
+        JSONObject card=unique(row,"hand","id",row.optInt("picked"));
+        return card!=null && card.optInt("skill")==order.optInt("skill");
+    }
+
+    public static boolean ordersMatch(JSONObject battle, JSONObject hand) {
+        if (hand==null || hand.optInt("orders")==0) return true;
+        JSONArray links=hand.optJSONArray("links");
+        if (links==null || battle==null || !battle.optBoolean("selectedAll") || !battle.optBoolean("defenseComplete") ||
+                battle.optBoolean("focused")!=hand.optBoolean("focused")) return false;
+        int count=0;
+        for(int i=0;i<links.length();i++) {
+            JSONObject order=links.optJSONObject(i);
+            if (order==null || !order.optBoolean("ordered")) continue;
+            JSONObject row=unique(battle,"defenseSlots","action",order.optInt("action"));
+            if (!orderedSkill(row,order)) return false;
+            if (battle.optBoolean("focused") && order.optInt("preferred")!=0 &&
+                    row.optInt("targetAction")!=order.optInt("preferred")) return false;
+            count++;
+        }
+        return count==hand.optInt("orders");
+    }
+
+    /** Re-resolve both slots on the same frame. Never turn a missing target
+     * into a drag towards a screen coordinate or attack from another hand. */
+    public static boolean canLink(JSONObject frame, JSONObject input) {
+        JSONObject b=frame.optJSONObject("battle");
+        if (b==null || input==null || !b.optBoolean("active") || !b.optBoolean("turnKnown") ||
+                !b.optBoolean("tactics") || !b.optBoolean("defenseComplete") || !b.optBoolean("focused") ||
+                frame.optBoolean("truncated") || frame.optBoolean("touchActive") || frame.optBoolean("displayTransition") ||
+                !"card".equals(input.optString("stage")) || input.optInt("skill")<=0 || input.optBoolean("quick")) return false;
+        int start=input.optInt("control"), end=input.optInt("slotEnd");
+        JSONObject row=unique(b,"defenseSlots","action",input.optInt("action"));
+        JSONObject target=unique(b,"defenseTargets","action",input.optInt("target"));
+        if (start==0 || end==0 || start==end || row==null || !row.optBoolean("playable") ||
+                row.optBoolean("selectedDefense") || row.optInt("identity")!=input.optInt("identity") ||
+                row.optInt("picked",-1)!=input.optInt("picked",-2) ||
+                target==null || unique(b,"defenseTargets","control",end)!=target) return false;
+        JSONObject card=unique(row,"hand","id",start);
+        if (card==null || card.optInt("skill")!=input.optInt("skill")) return false;
+        JSONObject source=unique(frame,"controls","id",start), dest=unique(frame,"controls","id",end);
+        if (source==null || dest==null || !"battle_defense_target".equals(dest.optString("role")) ||
+                !("battle_smart_skill".equals(source.optString("role")) || "battle_ego_slot".equals(source.optString("role")))) return false;
+        for (JSONObject slot : new JSONObject[]{source,dest}) {
+            double x=slot.optDouble("x"), y=slot.optDouble("y");
+            if (!slot.optBoolean("enabled") || !slot.optBoolean("located") || !slot.optBoolean("centered") ||
+                    !(x>=0 && y>=0 && x<frame.optInt("width") && y<frame.optInt("height"))) return false;
+        }
+        return source.optDouble("x")!=dest.optDouble("x") || source.optDouble("y")!=dest.optDouble("y");
+    }
+
+    static JSONObject linkEndpoint(JSONObject frame, JSONObject request) {
+        JSONObject input=request.optJSONObject("smartInput");
+        if (!"battle_smart".equals(request.optString("purpose")) || !canLink(frame,input) ||
+                request.optInt("control")!=input.optInt("control") || request.optInt("slotEnd")!=input.optInt("slotEnd") ||
+                frame.optInt("hitTestTarget")!=input.optInt("control") || frame.optInt("hitTestEnd")!=input.optInt("slotEnd")) return null;
+        JSONObject source=unique(frame,"controls","id",input.optInt("control"));
+        JSONObject dest=unique(frame,"controls","id",input.optInt("slotEnd"));
+        return source.optBoolean("hittable") && dest.optBoolean("hittable") ? dest : null;
+    }
+
     static boolean matches(JSONObject task, JSONObject frame, JSONObject request, JSONObject hit) {
         JSONObject opts=task.optJSONObject("battleOptions");
         JSONObject smart=opts==null?null:opts.optJSONObject("smart");
@@ -60,6 +126,9 @@ public final class LimbusSmartInput {
         String stage=input.optString("stage"), role=hit.optString("role");
         if (!stage.equals(desired.optString("stage")) || desired.optBoolean("quick")!=input.optBoolean("quick")) return false;
         if (desired.optBoolean("rearm")!=input.optBoolean("rearm")) return false;
+        if (desired.optInt("sourceControl")!=input.optInt("sourceControl") ||
+                desired.optInt("slotEnd")!=input.optInt("slotEnd") || request.optInt("slotEnd")!=input.optInt("slotEnd") ||
+                input.optInt("slotEnd")!=0 && !canLink(frame,input)) return false;
         if (input.optBoolean("quick") && (!stage.equals("card") || !battle.has("focused") ||
             battle.optBoolean("focused"))) return false;
         if (input.optBoolean("quick") && (battle.optBoolean("selectedAll")
@@ -75,6 +144,12 @@ public final class LimbusSmartInput {
             // A late target tap must not redirect a newly confirmed defense.
             if (input.optInt("skill")==0 && (!row.optBoolean("equipped") ||
                 row.optInt("targetAction")!=0 && row.optBoolean("selectedDefense"))) return false;
+            if(input.optInt("sourceControl")!=0) {
+                JSONObject source=unique(row,"hand","id",input.optInt("sourceControl"));
+                if(input.optInt("skill")<=0 || source==null || source.optInt("skill")!=input.optInt("skill") ||
+                        row.optBoolean("selectedDefense") || !row.has("picked") || row.optInt("picked")!=input.optInt("picked") ||
+                        row.optInt("targetAction")!=0 || frame.optBoolean("touchActive")) return false;
+            }
             JSONObject target=unique(battle,"defenseTargets","action",input.optInt("target"));
             return target!=null && target.optInt("control")==id && role.equals("battle_defense_target") &&
                 battle.optBoolean("focused") && !battle.optBoolean("selectedAll");

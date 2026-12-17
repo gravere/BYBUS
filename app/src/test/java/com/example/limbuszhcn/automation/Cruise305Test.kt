@@ -12,6 +12,26 @@ class Cruise305Test {
         AutomationStep(AutomationJob.Mirror,1,JSONObject().put("existingMirror","Discard"))),AutomationBudget(0,0)).json())
         .put("existingMirrorTx",JSONObject().put("pid",12).put("mode","Discard").put("hard",true).put("phase","ending"))
 
+    @Test fun newRunEntranceInvalidatesOnlyAnUnsentStaleLobbyLookup() {
+        val lobby=JSONObject().put("type","Cruise.MirrorSave").put("running",true).put("hard",false)
+        val panel=JSONObject().put("type","MainUI.MirrorDungeonEntranceScrollUIPanel").put("running",false)
+            .put("entryConfirm",22).put("entryCancel",23).put("enter",21)
+        val c=listOf(21,22,23).map { CruiseControl(it,"Entrance/$it",emptyList(),100.0,100.0) }
+        for(phase in listOf("new","navigate","discardSent")) {
+            val s=ending()
+            if(phase=="new")s.remove("existingMirrorTx") else s.getJSONObject("existingMirrorTx").put("phase",phase)
+                .put("modulesBefore",12).put("sentAt",4900)
+            assertNull(CruiseExistingMirror.next(s,frame(lobby,panel,controls=c),5000))
+            assertEquals(phase!="discardSent",s.optBoolean("existingMirrorChecked"))
+            assertFalse(s.has("planNavigation"))
+        }
+        val s=ending()
+        s.getJSONObject("existingMirrorTx").put("phase","navigate")
+        panel.put("running",true)
+        assertNull(CruiseExistingMirror.next(s,frame(lobby,panel,controls=c),5000))
+        assertFalse(s.optBoolean("existingMirrorChecked"))
+    }
+
     @Test fun endingReturnsFromLobbyButOnlyTheRealEntranceCompletesPreflight() {
         for(pid in listOf(12,15)) {
             val s=ending()

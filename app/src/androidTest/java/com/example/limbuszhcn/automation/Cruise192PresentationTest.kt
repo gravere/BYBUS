@@ -38,10 +38,14 @@ class Cruise192PresentationTest {
         val code=FormationCode.write(Formation("bitset-553",(1..12).map{i->FormationMember(i,10000+i*100+1,if(i==1)1 else 0,List(5){0})}))
         val team=JSONObject().put("team_code",code).put("use_team_code",true).put("_gameFormationId",0)
         val profile=AutomationProfile("ui","破裂",AalcImportKind.Team,1,team,emptyList())
-        compose.setContent{LimbusZhCNTheme{CruiseTeamEditor(profile,CruisePlanSettings(hard=true),{}){_,value,_->saved=value}}}
-        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("15 层"))
-        compose.onNodeWithText("15 层").assertIsDisplayed().performClick()
+        val draft=CruiseTeamDraft(profile,CruisePlanSettings(hard=true))
+        compose.setContent{LimbusZhCNTheme{CruiseTeamEditor(draft,false,{}){_,value,_->saved=value}}}
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("分层商店"))
+        compose.onNodeWithText("分层商店").performScrollTo().performClick()
+        compose.onAllNodesWithContentDescription("第 15 层")[0].performScrollTo().performClick()
+        compose.onNodeWithText("这支队伍始终跳过本层").performScrollTo().performClick()
         shot("shop-fifteen")
+        compose.onNodeWithText("完成").performClick()
         compose.onNodeWithText("保存").performClick()
         compose.runOnIdle{assertTrue(CruiseTeamChoices.skipShop(saved!!,14))}
     }

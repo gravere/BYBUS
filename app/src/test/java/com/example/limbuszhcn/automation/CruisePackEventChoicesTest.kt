@@ -35,6 +35,107 @@ class CruisePackEventChoicesTest {
         return CruiseMirrorScenes.event(state, frame.copy(generation = 2, elapsed = 101_500), 101_500, rules)
     }
 
+    @Test fun sharedChoicesUseTheExactStageAndAllowSinglePackExceptions() {
+        val shared=preference.copy(pack=CruisePackEventChoices.SHARED)
+        val rules=listOf(shared,preference.copy(text="步入浓雾。"))
+        assertEquals(21,next(frame(),rules)?.control?.id)
+        assertEquals(20,next(frame(packId=1403),rules)?.control?.id)
+        assertEquals(21,next(frame(eventId=event+1),rules)?.control?.id)
+        assertNull(next(frame(packId=null),rules))
+        assertNull(next(frame(owned=false),rules))
+        assertEquals(rules,CruiseEventShare.preview(CruiseEventShare.export(rules)))
+        assertEquals(rules,MirrorStrategy.parse(MirrorStrategy(eventChoices=rules).json()).eventChoices)
+        val other=preference.copy(event=event+1)
+        val original=rules+listOf(other,preference.copy(pack=1404))
+        val merged=CruisePackEventChoices.followShared(original,event)
+        assertEquals(listOf(shared,other),merged)
+        assertEquals(20,next(frame(),merged)?.control?.id)
+        assertEquals(original,CruisePackEventChoices.followShared(original,event+1))
+        assertEquals(4,original.size)
+        assertFalse(shared.json().has("pack"))
+        for(bad in listOf(shared.json().put("pack",pack), preference.json().put("pack",-1),
+            shared.json().put("shared",false),shared.json().apply{remove("shared")})) {
+            assertTrue(runCatching{CruisePackEventChoices.parse(JSONArray().put(bad))}.isFailure)
+        }
+        assertEquals(mapOf(event to 2),CruisePackEventCatalog.sharedCounts(
+            mapOf(1 to listOf(event,event+1,event+1),2 to listOf(event),-1 to listOf(event+1))))
+    }
+
+    @Test fun onlyOwnedReadyEmptyResultsAdvanceAndOnlyOnce() {
+        val f=frame(visible=emptyList())
+        val models=f.raw.getJSONArray("models")
+        val c=models.getJSONObject(0).put("resultVisible",true)
+        val section=JSONObject().put("type","ChoiceEvent.ResultSectionUI").put("blocked",false)
+        models.put(section).put(JSONObject().put("type","ChoiceEvent.ChoiceConfirmButton").put("confirm",50).put("opened",true))
+        val confirm=CruiseControl(50,"$root/active/Confirm",emptyList(),400.0,400.0)
+        val ready=f.copy(controls=listOf(confirm))
+        assertNull(next(ready.copy(controls=listOf(confirm.copy(path="Other/Confirm")))))
+        val s=JSONObject()
+        fun tick(i:Long)=CruiseMirrorScenes.event(s,ready.copy(generation=i,elapsed=100000+i*1800),100000+i*1800,listOf(preference))
+        assertNull(tick(1));assertEquals(50,tick(2)?.control?.id);assertNull(tick(3))
+        section.put("blocked",true)
+        assertNull(next(ready))
+        c.put("resultVisible",false)
+        assertNull(next(ready))
+    }
+
+    @Test fun matchingRuleCannotTrapAnActiveJudgementBehindAnOldSelection() {
+        val s=JSONObject()
+        val initial=frame()
+        val rules=listOf(preference)
+        CruiseMirrorScenes.event(s,initial,100000,rules)
+        val tap=CruiseMirrorScenes.event(s,initial.copy(generation=2,elapsed=101500),101500,rules)!!
+        val f=frame(visible=emptyList())
+        val models=f.raw.getJSONArray("models")
+        val controller=models.getJSONObject(0).put("eventType","COIN_EVENT").put("judgementVisible",true)
+            .put("canSelectPersonality",true).put("selectedPeople",0)
+        val pending=JSONObject().put("pid",7).put("generation",2).put("path",tap.control.path)
+            .put("control",tap.control.id).put("purpose",tap.purpose)
+        CruisePackEventChoices.receipt(s,pending,JSONObject().put("delivered",true))
+        val model=JSONObject().put("type","ChoiceEvent.PersonalityChoiceButton").put("select",45)
+            .put("success",.9).put("selected",false).put("blocked",false)
+        models.put(model)
+        val f1=f.copy(controls=listOf(CruiseControl(45,"$root/active/Person",emptyList(),400.0,400.0)))
+        fun tick(f:CruiseFrame,g:Long)=CruiseMirrorScenes.event(s,f.copy(generation=g,elapsed=100000+g*1500),100000+g*1500,rules)
+        assertNull(tick(f1,3));assertEquals(45,tick(f1,4)?.control?.id)
+        controller.put("selectedPeople",1).put("judgementReady",true)
+        model.put("selected",true)
+        models.put(JSONObject().put("type","ChoiceEvent.ChoiceConfirmButton").put("confirm",46).put("opened",true))
+        val f2=f1.copy(controls=f1.controls+CruiseControl(46,"$root/active/Confirm",emptyList(),480.0,500.0))
+        assertNull(tick(f2,5));assertEquals(46,tick(f2,6)?.control?.id);assertNull(tick(f2,7))
+    }
+
+    @Test fun nextNarrativePageCanReuseTheSameControlButIdenticalPageHasBoundedRetries() {
+        val f=frame(visible=emptyList()).copy(controls=listOf(CruiseControl(52,"$root/active/Story",emptyList(),400.0,400.0,"event_dialogue")))
+        val box=JSONObject().put("visible",true).put("blocked",false).put("text","第一页")
+        f.raw.getJSONArray("models").put(JSONObject().put("type","ChoiceEvent.ChoiceSectionUI").put("scenario",box))
+        val s=JSONObject()
+        fun tick(i:Long)=CruiseMirrorScenes.event(s,f.copy(generation=i,elapsed=100000+i*2000),100000+i*2000)
+        assertNull(tick(1));assertEquals(52,tick(2)?.control?.id)
+        assertNull(tick(2));assertEquals(52,tick(3)?.control?.id);assertEquals(52,tick(4)?.control?.id)
+        assertNull(tick(5));box.put("text","第二页");assertEquals(52,tick(6)?.control?.id)
+        box.put("blocked",true);assertNull(tick(7))
+    }
+
+    @Test fun onlyDefinitelyUntouchedSelectionCanBeResolvedAgain() {
+        val f=frame()
+        val s=JSONObject()
+        CruiseMirrorScenes.event(s,f,100000,listOf(preference))
+        val a=CruiseMirrorScenes.event(s,f.copy(generation=2,elapsed=101500),101500,listOf(preference))!!
+        val p=JSONObject().put("purpose",a.purpose).put("id","a").put("pid",7).put("generation",2)
+            .put("path",a.control.path).put("control",a.control.id)
+        val r=JSONObject().put("id","a").put("attempted",false).put("delivered",false).put("reason","occluded")
+        fun retry(f:CruiseFrame)=CruisePackEventChoices.recheckUntouched(s,f.copy(generation=3),p,r,102000)
+        assertFalse(retry(frame(packId=1403)))
+        r.put("attempted",true);assertFalse(retry(f))
+        r.put("attempted",false);assertTrue(retry(f))
+        s.put("pending",p)
+        CruiseReceipts.settle(s,r)
+        val updated=f.copy(generation=4,elapsed=103000)
+        assertEquals(a.control.id,CruiseMirrorScenes.event(s,updated,103000,listOf(preference))?.control?.id)
+        assertFalse(retry(f))
+    }
+
     @Test fun selectsSpecifiedSecondChoiceOnlyInMatchingLivePackAndEvent() {
         assertEquals(20, next(frame())?.control?.id)
         assertEquals(21, next(frame(packId = 1403))?.control?.id)
@@ -52,6 +153,18 @@ class CruisePackEventChoicesTest {
         assertNull(next(frame(1101,971001,entries.dropLast(2)),rules))
         assertNull(next(frame(owned=false),emptyList()))
         assertEquals(21,next(frame(visible=listOf("  " to 0,"选项" to 2,"???" to 1)),emptyList())?.control?.id)
+    }
+
+    @Test fun typedVisibleCaptionSurvivesMissingChildLabelsButNotAConflict() {
+        val f=frame()
+        val empty=f.copy(controls=f.controls.map{it.copy(labels=emptyList())})
+        assertEquals(20,next(empty)?.control?.id)
+        assertNull(next(empty.copy(controls=empty.controls.map{it.copy(labels=listOf("另一个选项"))})))
+        val model=f.raw.getJSONArray("models").getJSONObject(1)
+        model.put("instance",21)
+        assertNull(next(empty))
+        model.put("instance",20).put("text","???")
+        assertNull(next(empty))
     }
 
     @Test fun configuredChoiceWillNotSelectAReplacementOrAnUnownedButton() {
@@ -94,6 +207,30 @@ class CruisePackEventChoicesTest {
         assertNull(tick(afterManualTouch, 6))
         assertEquals(CruisePackEventChoices.CONFIRM, tick(confirm, 7)?.purpose)
         assertNull(tick(confirm, 8))
+        val p=JSONObject().put("id","confirm").put("pid",7).put("purpose",CruisePackEventChoices.CONFIRM)
+            .put("control",50).put("path",confirm.controls.single().path).put("generation",7)
+        s.put("pending",p)
+        assertTrue(CruiseReceipts.settle(s,JSONObject().put("id","confirm").put("delivered",true)))
+        val narration=frame(visible=emptyList()).copy(controls=listOf(
+            CruiseControl(60,"$root/active/Text",emptyList(),800.0,400.0,"event_dialogue")))
+        assertNull(tick(narration,9))
+        assertEquals(60,tick(narration,10)?.control?.id)
+        assertNull(tick(confirm,11));assertNull(tick(confirm,12))
+    }
+
+    @Test fun eventDiagnosticsExposePhaseButNeverScenarioOrCaptions() {
+        val f=frame()
+        val models=f.raw.getJSONArray("models")
+        models.put(JSONObject().put("type","ChoiceEvent.ResultSectionUI").put("blocked",false)
+            .put("scenario",JSONObject().put("text","PRIVATE_SCENARIO")))
+        val s=JSONObject().put("packEventChoiceTx",JSONObject().put("phase","retry").put("retries",2)
+            .put("path","PRIVATE_PATH"))
+        val snapshot=CruiseDiagnostics.snapshot(s,f.raw,null,null,101500)
+        val report=snapshot.getJSONObject("choiceEvent")
+        assertEquals("retry",report.getString("phase"));assertEquals(2,report.getInt("choices"))
+        assertFalse(report.getJSONObject("result").getBoolean("blocked"))
+        assertFalse(snapshot.toString().contains("PRIVATE"))
+        assertFalse(snapshot.toString().contains(preference.text))
     }
 
     @Test fun existingStrategyParsesAndConfiguredRulesRoundTrip() {

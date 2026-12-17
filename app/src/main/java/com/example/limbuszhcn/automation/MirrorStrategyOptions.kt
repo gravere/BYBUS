@@ -8,7 +8,7 @@ import androidx.compose.ui.unit.dp
 import com.example.limbuszhcn.DetailDisclosure
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun MirrorStrategyOptions(value:MirrorStrategy,editable:Boolean,identities:List<Int> = emptyList(),onChange:(MirrorStrategy)->Unit) {
+@Composable internal fun MirrorStrategyOptions(value:MirrorStrategy,editable:Boolean,identities:List<Int> = emptyList(),openEvents:()->Unit,onChange:(MirrorStrategy)->Unit) {
     Text("队伍体系",style=MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
         MirrorSystem.entries.filterNot{it==MirrorSystem.Any}.forEach { system->FilterChip(system in value.selectedSystems,{onChange(value.withSystem(system))},
@@ -45,7 +45,7 @@ import com.example.limbuszhcn.DetailDisclosure
             if(value.themeRules.isNotEmpty()||value.themeWeights.isNotEmpty())Text("已导入 ${value.themeRules.size+value.themeWeights.size} 条卡包优先级",style=MaterialTheme.typography.bodyMedium)
         } else if(value.floorThemes.isEmpty())Text("未指定卡包时，沿用通用规则。",style=MaterialTheme.typography.bodyMedium)
         if(value.floorThemes.isNotEmpty())Text("已设置 ${value.floorThemes.size} 组逐层卡包",style=MaterialTheme.typography.bodyMedium)
-        CruisePackEventOption(value,editable,onChange)
+        CruisePackEventOption(value,editable,openEvents)
     }
     DetailDisclosure("开局恩惠") {
         ToggleOption("开局暂停，手动选择",value.manualStartBuffs,editable){onChange(value.copy(manualStartBuffs=it))}
@@ -69,7 +69,19 @@ import com.example.limbuszhcn.DetailDisclosure
             }
             value.startBuffs.forEach { id ->
                 val current=value.startBuffLevels[id]?:1
-                Text(CruiseStartBuffs.names.getValue(id),style=MaterialTheme.typography.labelMedium)
+                if(id==109) {
+                    var choosing by remember { mutableStateOf(false) }
+                    FilledTonalButton({choosing=true},Modifier.fillMaxWidth(),enabled=editable,shape=MaterialTheme.shapes.large) {
+                        CruiseGlyph(CruiseIcon.Rewards)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("全面的可能性",style=MaterialTheme.typography.titleSmall)
+                            Text("第一层随机三级饰品 · $current 件",style=MaterialTheme.typography.bodySmall)
+                        }
+                        Text(if(value.possibilityGifts.isEmpty())"设置优先级" else "已排 ${value.possibilityGifts.size} 件",style=MaterialTheme.typography.labelLarge)
+                    }
+                    if(choosing)PossibilityGiftPicker(value,{choosing=false},onChange)
+                } else Text(CruiseStartBuffs.names.getValue(id),style=MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     listOf("基础","强化 +","强化 ++").forEachIndexed { index,label ->
                         FilterChip(current==index+1,{onChange(value.withStartBuffLevel(id,index+1))},

@@ -66,7 +66,7 @@ internal object CruiseDiagnostics {
         val out=JSONObject().put("schema",2).put("collectedElapsed",now)
             .put("task",select(task,"startedAt updatedAt planStep completedInStep mirrorFloor mirrorFloors turns",
                 "takeoverRequested","status"))
-        val capture=select(frame,"pid generation receivedElapsed capturedElapsed capturedMs width height totalControls visited queryMs walkBudgetMs walkMs hitTestMs captureMs controlsMs inventoryMs formationsMs modelsMs objectQueries objectQueryHits displayEpoch displayFrames displayLastFrameElapsed backgroundFrameLimit backgroundCpuPercent",
+        val capture=select(frame,"pid generation receivedElapsed capturedElapsed capturedMs width height totalControls visited queryMs walkBudgetMs walkMs hitTestMs captureMs handMs helmFlags controlsMs inventoryMs formationsMs modelsMs objectQueries objectQueryHits displayEpoch displayFrames displayLastFrameElapsed backgroundFrameLimit backgroundCpuPercent",
             "truncated focused privateDisplay displayTransition touchActive battleRosterDeferred audioMuteAvailable audioMuteRequested audioMuteKnown audioMuted unityAudioKnown unityAudioMuted","status truncatedReason displayState ioError")
         capture.put("present",frame!=null)
         if(frame?.has("receivedElapsed")==true)capture.put("ageMs",now-frame.optLong("receivedElapsed"))
@@ -88,8 +88,10 @@ internal object CruiseDiagnostics {
             capture.put("battle",summary)
         }
         task?.optJSONObject("smartHand")?.let { hand ->
-            out.put("helm", select(hand,"at preparing verified skipped confirmed linkAt linkRetries","logged partial repaired boardReady usedAlternate")
-                .put("planned",hand.optJSONArray("moves")?.length()?:0))
+            out.put("helm", select(hand,"at preparing verified skipped confirmed linkAt linkRetries orders orderWait","logged partial repaired boardReady usedAlternate")
+                .put("planned",hand.optJSONArray("moves")?.length()?:0)
+                .put("orderedAttempts",SmartPlanner.rows(hand.optJSONArray("links")).sumOf{it.optInt("sends").coerceIn(0,2)})
+                .put("pairedTarget",task.optJSONObject("smartInput")?.optInt("slotEnd")?.let{it!=0}==true))
         }
         task?.optJSONObject(ThrillTempo.KEY)?.let {
             out.put("thrill",select(it,"round since through","lure"))
@@ -176,7 +178,7 @@ internal object CruiseDiagnostics {
                     else -> 0
                 }))
         }
-        out.put("formation",select(task?.optJSONObject("formationCheck"),"maximum activeMaximum selected dataSelected displaySelected blocked visible wanted","","dailyKind"))
+        out.put("formation",select(task?.optJSONObject("formationCheck"),"maximum panelMaximum activeMaximum selected dataSelected displaySelected frontSelected blocked visible wanted","dailyBatonPass","dailyKind"))
         out.put("existingExploration",select(task?.optJSONObject("existingMirrorTx"),"pid at sentAt modulesBefore","hard","mode phase"))
         out.put("existingExplorationChecked",task?.optBoolean("existingMirrorChecked")==true)
         out.put("teamTransfer",select(task?.optJSONObject("teamTransferCheck"),"slot nameParts","namesReadable originalCodeMatches requestedCodeMatches"))
@@ -228,6 +230,23 @@ internal object CruiseDiagnostics {
         out.put("shopProgress",select(task?.optJSONObject("shopProgress"),"spent sold enhanced exchanged bought fused prepared rabbitFund blockedSaleGift fusionTarget fusionPool fusionScores fusionTiers fusionSlots fusionAllowed","sellDone enhanceDone fusionDone fusionInPool searchDebitOnly"))
         if(frame!=null) {
             val models=SmartPlanner.rows(frame.optJSONArray("models"))
+            models.singleOrNull{it.optString("type")=="ChoiceEvent.ChoiceEventController" && it.optBoolean("active")}?.let { event ->
+                // No captions, scenario text, role labels or UI paths leave the device.
+                val detail=select(event,"event mirrorPack selectedPeople",
+                    "resultVisible judgementVisible judgementReady participantsVisible canSelectPersonality")
+                    .put("coin",event.optString("eventType")=="COIN_EVENT")
+                    .put("choices",models.count{it.optString("type")=="ActionChoiceButton"})
+                    .put("confirms",models.count{it.optString("type")=="ChoiceEvent.ChoiceConfirmButton" && it.optBoolean("opened")})
+                    .put("navigation",select(task?.optJSONObject("planNavigation"),"repeats generation"))
+                val section=models.singleOrNull{it.optString("type")=="ChoiceEvent.ResultSectionUI"}
+                if(section!=null)detail.put("result",select(section,"","blocked"))
+                task?.optJSONObject("packEventChoiceTx")?.let{tx->
+                    val phase=tx.optString("phase")
+                    if(phase in setOf("select","selected","confirm","confirmed","retry"))detail.put("phase",phase)
+                    detail.put("retries",tx.optInt("retries").coerceIn(0,2))
+                }
+                out.put("choiceEvent",detail)
+            }
             if(task?.has("mirrorGuide")==true) {
                 task.optJSONObject("guideChoice")?.let{out.put("guideChoice",select(it,"floor event pack index"))}
                 task.optJSONObject("guideRoute")?.let{out.put("guideRoute",select(it,"floor theme choices encounter pressure","planned"))}
@@ -336,7 +355,7 @@ internal object CruiseDiagnostics {
             out.put("networkRetryControls",retry)
         }
         rows.singleOrNull{it.optString("type")=="MainUI.FormationUIPanel"}?.let {
-            out.put("liveFormation",select(it,"maximum activeMaximum selectedCount frontSelectedCount dataSelectedCount cachedSelectedCount waveCount rabbitHp rabbitSp","canStart battle mirrorFormation hasBoss ordinaryNode showDeck","dailyKind"))
+            out.put("liveFormation",select(it,"maximum activeMaximum selectedCount frontSelectedCount dataSelectedCount cachedSelectedCount waveCount rabbitHp rabbitSp","canStart battle mirrorFormation hasBoss ordinaryNode showDeck dailyBatonPass","dailyKind"))
         }
         val opening=(0 until minOf(models?.length()?:0,512)).mapNotNull{models?.optJSONObject(it)}
             .singleOrNull{it.optString("type")=="MainUI.SelectEgoGiftCategorySetUIPanel"}

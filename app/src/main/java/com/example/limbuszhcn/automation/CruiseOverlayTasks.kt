@@ -18,11 +18,12 @@ import android.widget.TextView
 import java.io.File
 import java.util.concurrent.Executors
 
-/** Game-overlay surface styled after the 1.2 Mod list. Only edits future runs. */
+/** The overlay edits only future tasks. Starting one requires the visible review page. */
 internal class CruiseOverlayTasks(
     context: Context,
     private val back: () -> Unit,
     private val openBybus: (Int,String?) -> Unit,
+    private var reviewOnOpen:Boolean=false,
 ) : LinearLayout(context) {
     private val app=context.applicationContext
     private val store=AutomationStore(File(app.filesDir,"automation"))
@@ -33,7 +34,12 @@ internal class CruiseOverlayTasks(
     private val errorColor=Color.rgb(162,59,52)
     private val rows=LinearLayout(context).apply { orientation=VERTICAL }
     private val status=label("正在读取快捷任务…",12f,muted)
-    private enum class Page { List, Edit }
+    private enum class Page { List, Edit, Review }
+    private val heading=label("任务设置",15f).apply{typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)}
+    private data class Review(val request:CruiseOverlayStart,val lines:List<CruiseReviewLine>)
+    private var review:Review?=null
+    private var lastPage=Page.List
+    private var returnToTop=false
     private enum class Field { Team, Policy, Mirror, Difficulty, Floor, HardFrom, Runs, Rewards, Daily, Exp, Thread, Battle, Missions, Pass, Mail }
     private var expandedChoice:Field?=null
     private var numberPage:Int?=null
@@ -62,30 +68,47 @@ internal class CruiseOverlayTasks(
         toolbar.addView(CruiseOverlayButton(context,"left","返回上一层",{
             if(!busy) when(page){
                 Page.List->back()
-                Page.Edit->{page=Page.List;message=null;render()}
+                Page.Edit,Page.Review->showList()
             }
         }),LayoutParams(dp(48),dp(48)))
-        toolbar.addView(label("任务设置",15f).apply{typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)},LayoutParams(0,-2,1f))
+        toolbar.addView(heading,LayoutParams(0,-2,1f))
         addView(toolbar,LayoutParams(-1,-2))
         addView(status.apply {setPadding(dp(8),dp(4),dp(8),dp(8));maxLines=3;ellipsize=TextUtils.TruncateAt.END},LayoutParams(-1,-2))
         addView(rows,LayoutParams(-1,-2))
     }
     override fun onAttachedToWindow(){ super.onAttachedToWindow();read() }
+    private fun showList(){
+        review=null;page=Page.List;message=null;error=false;render()
+    }
+    fun dismissReview(){
+        reviewOnOpen=false
+        if(page==Page.Review)showList()
+    }
     fun refreshVisibleList(){
         if(page==Page.List&&!busy){message=null;read()}
     }
     fun updateActive(value:Boolean){
         if(active==value)return
-        active=value;writeStatus()
+        active=value
+        if(active)dismissReview()
+        if(loaded)render() else writeStatus()
     }
     private fun writeStatus(){
-        status.text=if(busy)"正在保存或读取…" else message?:if(!loaded)"正在读取快捷任务…" else
-            if(active)"只设置下一次任务，不改变当前巡航。" else "选择已保存的快捷任务，或编辑任务和编队。"
+        heading.text=when(page){Page.Review->"确认巡航";Page.List->"任务设置";Page.Edit->"编辑任务"}
+        status.text=if(busy)"正在处理…" else message?:if(!loaded)"正在读取快捷任务…" else
+            if(active)"只设置下一次任务，不改变当前巡航。" else if(page==Page.Review)"核对队伍和消耗后开始。" else ""
+        status.visibility=if(status.text.isEmpty())GONE else VISIBLE
         status.setTextColor(if(error&&!busy)errorColor else muted)
     }
     private data class Data(val teams:List<AutomationProfile>,val entries:List<CruisePreset>)
     private fun snapshots()=Data(store.profiles().filter(CruiseTeamBinding::real),presets.list())
-    private fun read()=runIO({ snapshots() }){data->teams=data.teams;entries=data.entries;loaded=true}
+    private fun read()=runIO({ snapshots() }){data->
+        teams=data.teams;entries=data.entries;loaded=true
+        if(reviewOnOpen){
+            reviewOnOpen=false
+            if(!active && isShown)reviewNext()
+        }
+    }
     private fun <T> runIO(job:()->T,done:(T)->Unit) {
         if(busy)return
         busy=true;error=false;writeStatus()
@@ -94,7 +117,11 @@ internal class CruiseOverlayTasks(
             main.post {
                 busy=false
                 if(isAttachedToWindow) {
-                    result.onSuccess(done).onFailure{message=it.message?:"操作失败，请重试";error=true}
+                    result.onSuccess(done).onFailure{
+                        review=null
+                        if(page==Page.Review)page=Page.List
+                        message=it.message?:"操作失败，请重试";error=true;returnToTop=true
+                    }
                     render()
                 }
             }
@@ -113,10 +140,20 @@ internal class CruiseOverlayTasks(
         runIO({
             val current=presets.list().singleOrNull{it.id==value.id}?:error("快捷任务已被删除")
             applyNext(current)
-        }){message="已设为下一次：${value.name}";error=false}
+        }){message="已设为下一次：${value.name}";error=false;returnToTop=true}
     }
     private fun applyNext(preset:CruisePreset) {
         CruisePresetSelection.apply(app,preset,store.profiles())
+    }
+    private fun useDraft() {
+        val next=CruisePresetSelection.Draft(teamId,policy,draft)
+        runIO({
+            val team=store.profiles().singleOrNull{it.id==next.profile&&CruiseTeamBinding.real(it)}
+                ?:error("请先选择编队")
+            val effective=CruiseTeams.effective(team,next.plan)
+            effective.plan(team.id)
+            CruisePresetSelection.saveDraft(app,next.copy(plan=effective))
+        }) {page=Page.List;message="下一次任务已更新"}
     }
     private fun save() {
         val prior=editing;val plan=draft;val id=teamId;val mode=policy
@@ -133,11 +170,13 @@ internal class CruiseOverlayTasks(
     private fun render() {
         writeStatus()
         val window=generateSequence(parent){it.parent}.filterIsInstance<ScrollView>().firstOrNull()
-        val oldY=window?.scrollY?:0
+        val oldY=if(returnToTop || lastPage!=page)0 else window?.scrollY?:0
+        lastPage=page;returnToTop=false
         rows.removeAllViews()
         when(page) {
             Page.List->renderList()
             Page.Edit->renderEdit()
+            Page.Review->review?.let(::renderReview)
         }
         window?.post{if(isAttachedToWindow)window.scrollTo(0,oldY)}
     }
@@ -154,12 +193,86 @@ internal class CruiseOverlayTasks(
         orientation=VERTICAL;setPadding(dp(11),dp(9),dp(11),dp(9));background=surface(0xFFE8F2EC.toInt())
         rows.addView(this,LayoutParams(-1,-2).apply{topMargin=dp(6)})
     }
+    private fun reviewNext() {
+        if(active || !isShown)return
+        runIO({
+            val next=CruisePresetSelection.load(app)
+            val team=store.profiles().singleOrNull{it.id==next.profile}
+            val request=CruiseOverlayStart.prepare(next,team,CruiseService.snapshot(app))
+            val plan=request.settings
+            val opening=if(plan.mirror && !plan.strategy.spendStartStarlight) {
+                val raw=AutomationStore(File(app.filesDir,"automation-runtime")).read("snapshot.json")
+                CruiseStartBuffs.startupWarning(CruiseFrame.read(raw,android.os.SystemClock.elapsedRealtime()),plan.strategy)
+            } else null
+            val missing=CruiseInventory.missing(CruiseTeams.resolve(team),CruiseInventory.load(app)).size
+            Review(request,buildList {
+                addAll(cruiseResourceReview(plan,opening,0))
+                if(missing>0)add(CruiseReviewLine("有 "+missing+" 个人格未拥有，游戏内会使用初始人格。",warning=true))
+            })
+        }){result->
+            if(!active && isShown) {
+                review=result;page=Page.Review;message=null
+            }
+        }
+    }
+    private fun renderReview(value:Review) {
+        val request=value.request
+        val header=card()
+        header.addView(label(request.teamName,15f).apply{setTypeface(typeface,Typeface.BOLD)})
+        request.plan.steps.forEachIndexed { index, step->
+            val line=if(step.job==AutomationJob.Mirror && request.settings.hardFromFloor==0)
+                step.cruiseSummary()+" · "+request.settings.difficultyLabel() else step.cruiseSummary()
+            header.addView(label((index+1).toString()+"  "+line,13f).apply{setPadding(0,dp(6),0,0)})
+        }
+        action(header,"更换或调整任务",click=::showList)
+        if(value.lines.isNotEmpty()){
+            val details=card()
+            value.lines.forEach { line->
+                val color=if(line.warning)errorColor else ink
+                if(line.value==null)details.addView(label(line.label,12f,if(line.warning)errorColor else muted)
+                    .apply{setPadding(0,dp(5),0,dp(4))})
+                else {
+                    val row=LinearLayout(context).apply{orientation=HORIZONTAL;setPadding(0,dp(6),0,dp(6))}
+                    row.addView(label(line.label,13f,muted),LayoutParams(0,-2,1f))
+                    row.addView(label(line.value,13f,color).apply{gravity=Gravity.END},LayoutParams(0,-2,1.25f))
+                    details.addView(row,LayoutParams(-1,-2))
+                }
+            }
+        }
+        val controls=LinearLayout(context).apply{orientation=HORIZONTAL}
+        two(controls,"确认开始","取消",{
+            if(!active && isShown && review===value)runIO({
+                CruiseService.begin(app,request.policy,request.plan,overlayStart=request)
+            }) {
+                // Leave the task panel owned by the overlay until its active snapshot arrives.
+                // Going "back" here reopens the large settings menu on top of the running game.
+                review=null;message="正在开始巡航…"
+            }
+        },::showList)
+        primary(controls.getChildAt(0) as TextView)
+        rows.addView(controls,LayoutParams(-1,-2))
+    }
+    private fun primary(button:TextView){
+        button.background=surface(0xFF276149.toInt())
+        button.setTextColor(Color.WHITE)
+        button.setTypeface(button.typeface,Typeface.BOLD)
+    }
     private fun renderList(){
-        action(rows,"队伍配置  ›"){openBybus(1,CruisePresetSelection.load(app).profile)}
-        action(rows,"任务配置  ›"){openBybus(0,null)}
+        val next=CruisePresetSelection.load(app)
+        if(loaded) {
+            val current=card()
+            val name=teamName(next.profile)
+            current.addView(label("下一次 · "+(name?:"请选择编队"),14f).apply{setTypeface(typeface,Typeface.BOLD)})
+            current.addView(label(next.plan.summary(),12f,muted).apply{maxLines=3;ellipsize=TextUtils.TruncateAt.END})
+            val row=LinearLayout(context).apply{orientation=HORIZONTAL}
+            if(!active && name!=null) {
+                two(row,"开始巡航","调整任务",::reviewNext,{beginEdit(null)})
+                primary(row.getChildAt(0) as TextView)
+            } else action(row,if(name==null)"选择编队与任务" else "调整下一次任务"){beginEdit(null)}
+            current.addView(row,LayoutParams(-1,-2))
+        }
         section("已保存的快捷任务")
         if(loaded&&entries.isEmpty())rows.addView(label("暂无保存的快捷任务",13f,muted).apply{setPadding(dp(8),dp(5),0,dp(4))})
-        val next=CruisePresetSelection.load(app)
         entries.forEach { p ->
             val item=card()
             val applied=CruisePresetSelection.isApplied(next,p,teams.firstOrNull{it.id==p.profile})
@@ -170,7 +283,10 @@ internal class CruiseOverlayTasks(
             two(row,"设为下一次","编辑",{apply(p)},{beginEdit(p)})
             item.addView(row,LayoutParams(-1,-2))
         }
-        if(loaded)action(rows,"保存当前任务与编队"){beginEdit(null)}
+        section("更多设置 · 打开 BYBUS")
+        val more=LinearLayout(context).apply{orientation=HORIZONTAL}
+        two(more,"队伍配置","任务配置",{openBybus(1,next.profile)},{openBybus(0,null)})
+        rows.addView(more,LayoutParams(-1,-2))
         if(!busy&&!loaded)action(rows,"重新读取"){read()}
     }
     private fun two(row:LinearLayout,a:String,b:String,first:()->Unit,second:()->Unit){
@@ -284,7 +400,7 @@ internal class CruiseOverlayTasks(
         if(open)body(box)
     }
     private fun renderEdit(){
-        section(editing?.name?:"保存新快捷任务")
+        section(editing?.name?:"下一次任务")
         choice(rows,Field.Team,"编队",teamName(teamId)?:"请选择"){options->
             if(teams.isEmpty())options.addView(label("没有可用编队",13f,muted))
             teams.forEach { team -> option(options,team.displayName,team.id==teamId){
@@ -329,7 +445,8 @@ internal class CruiseOverlayTasks(
         switchChoice(rows,Field.Missions,"任务领奖",draft.missions){v->change{it.copy(missions=v)}}
         switchChoice(rows,Field.Pass,"通行证领奖",draft.pass){v->change{it.copy(pass=v)}}
         switchChoice(rows,Field.Mail,"邮箱领奖",draft.mail){v->change{it.copy(mail=v)}}
-        action(rows,if(editing==null)"保存任务与编队" else "保存修改",teamName(teamId)!=null){save()}
+        if(editing==null)primary(action(rows,"设为下一次",teamName(teamId)!=null){useDraft()})
+        action(rows,if(editing==null)"另存为快捷任务" else "保存修改",teamName(teamId)!=null){save()}
     }
     private companion object { val executor=Executors.newSingleThreadExecutor() }
 }

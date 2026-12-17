@@ -6,7 +6,9 @@ import org.json.JSONObject
 internal object CruiseDefense {
     data class Decision(val handled:Boolean,val action:CruiseBattle.Action?=null)
     fun next(s:JSONObject,f:CruiseFrame,now:Long):Decision {
-        val options=CruiseBattleOptions.parse(s.optJSONObject("battleOptions"))
+        val settings=s.optJSONObject("battleOptions")?:return Decision(false)
+        if(!settings.optBoolean("firstRoundDefense")&&settings.optInt("soloDefenseTurns")<=0)return Decision(false)
+        val options=CruiseBattleOptions.parse(settings)
         if(options.smart.scripted||!options.fixedGuard)return Decision(false)
         val b=f.raw.optJSONObject("battle")?:return Decision(false)
         if(!b.optBoolean("active")||f.controls.none{it.role=="battle_winrate"})return Decision(false)

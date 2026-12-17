@@ -40,7 +40,8 @@ class VirtualAppContainerRuntime(
         return if (bridge.available) {
             // 版本号相同并不代表运行时来源一致。应用更新或旧安装可能让 VirtualApp
             // 继续引用私有 base-1.apk，AppSealing 随后会在 PlayDone 后阻断标题页。
-            val requiresSourceResync = bridge.requiresInstalledSourceResync(LocalContainerRuntime.GAME_PACKAGE)
+            val requiresSourceResync = bridge.requiresInstalledSourceResync(LocalContainerRuntime.GAME_PACKAGE,
+                local.importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE)
             local.copy(
                 available = true,
                 message = local.message + if (requiresSourceResync) {
@@ -66,12 +67,14 @@ class VirtualAppContainerRuntime(
      */
     override fun importGame(request: GameImportRequest): GameImportResult {
         bridge.requireAvailable()
-        require(request.source == "installed" || request.splitApkPaths.size == 1) { "手动导入不支持 split APK" }
+        val independent = request.source == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE
+        require(request.source == "installed" || independent || request.splitApkPaths.size == 1) { "手动导入不支持 split APK" }
         val installed = if (request.source == "installed") {
             gameBuild.installedBuild().also { it.requireImportSource(request) }
         } else null
         stopGame()
         return fallback.importGame(request, bridge::referencedGameApkPaths) { prepared ->
+            if (independent) IndependentGame(context).validateArchive(prepared.splitApkPaths)
             val result = bridge.installBaseApk(prepared.splitApkPaths.first(), prepared.source == "installed")
             require(result.success && result.packageName == LocalContainerRuntime.GAME_PACKAGE) {
                 "游戏同步未完成，请在设置中运行修复：${result.error.orEmpty()}"
@@ -80,7 +83,7 @@ class VirtualAppContainerRuntime(
             val count = bridge.installNativeLibraries(LocalContainerRuntime.GAME_PACKAGE, prepared.splitApkPaths)
             require(count > 0) { "游戏启动文件缺失，请在设置中运行修复" }
             if (installed != null) {
-                gameBuild.requireUnchanged(installed)
+                gameBuild.requireUnchanged(installed, desktop = true)
                 require(!bridge.requiresInstalledSourceResync(LocalContainerRuntime.GAME_PACKAGE)) { "容器 APK 来源校验失败" }
             }
         }
@@ -133,7 +136,8 @@ class VirtualAppContainerRuntime(
         bridge.requireAvailable()
         val imported = fallback.status()
         require(!imported.requiresInstalledGameResync) { "上次游戏同步未完成，请在设置中运行修复后启动" }
-        val installed = if (imported.importSource == "installed") gameBuild.requireApproved() else null
+        val installed = if (imported.importSource == "installed" ||
+            imported.importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE) gameBuild.requireApproved() else null
         require(installed == null || installed.version == imported.importedVersionCode) { "游戏已更新，请重新启动以同步安装文件" }
         // Redirects must not survive into the next resource-validation pass.
         TranslationRedirectGate(context).close()
@@ -239,6 +243,13 @@ private class VirtualAppBridge(
             val cruise = com.example.limbuszhcn.automation.CruiseSettings(context)
             com.example.limbuszhcn.automation.CruiseRuntimeGate.write(context, cruise.enabled)
         }
+        launchWithProviderRecovery(stopIncomplete = {
+            Log.w(TAG, "Closing incomplete game process before Unity startup")
+            stopExistingGameProcess(packageName)
+        }) { launchOnce(packageName) }
+    }
+
+    private fun launchOnce(packageName: String): Boolean {
         removePreviousGameTasks(packageName)
         val intent = VirtualCore.get().getLaunchIntent(packageName, 0)
             ?: throw ContainerRuntimeUnavailableException("VirtualApp 未找到启动入口: $packageName")
@@ -248,9 +259,11 @@ private class VirtualAppBridge(
         VirtualCore.get().setUiCallback(intent, object : VirtualCore.UiCallback() {
             override fun onAppOpened(actualPackage: String?, userId: Int) = handoff.onAppOpened(actualPackage, userId)
             override fun isLaunched(actualPackage: String?, userId: Int): Boolean = handoff.isOpened(actualPackage, userId)
+            override fun onGameProviderClassMissing(actualPackage: String?, userId: Int) =
+                handoff.onProviderClassMissing(actualPackage, userId)
         })
         startVirtualActivity(intent, packageName)
-        handoff.await()
+        return handoff.await()
     }
 
     fun stopExistingGameProcess(packageName: String) {
@@ -493,10 +506,13 @@ private class VirtualAppBridge(
 
     // Read the registration itself. The source path can stay current while the
     // virtual package still holds the previous manifest after an in-place update.
-    fun requiresInstalledSourceResync(packageName: String): Boolean {
+    fun requiresInstalledSourceResync(packageName: String, independent: Boolean = false): Boolean {
         if (!isVirtualAppInstalled(packageName)) return true
         val installed = runCatching {
-            context.packageManager.getPackageInfo(packageName, 0).asRegistration()
+            if (independent) {
+                val source = requireNotNull(IndependentGame(context).selected())
+                GameRegistration(packageName, packageName, source.version.toInt(), source.base, source.paths.toList())
+            } else context.packageManager.getPackageInfo(packageName, 0).asRegistration()
         }.getOrNull() ?: return true
         val virtual = runCatching {
             VPackageManager.get().getPackageInfo(packageName, 0, 0)?.asRegistration()

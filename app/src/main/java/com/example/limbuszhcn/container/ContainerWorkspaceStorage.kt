@@ -286,7 +286,14 @@ class LocalContainerRuntime(
         val previous = committed?.getProperty("generation")?.let {
             if (it == id) committed.getProperty("previousGeneration") else it
         }
-        val prepared = request.copy(splitApkPaths = sources.map { splits.resolve(it.fileName).toString() })
+        val privateFiles = sources.map { splits.resolve(it.fileName) }
+        val paths = if (request.source == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE) {
+            // Verify the exact private bytes before attempting registration, even after recovery.
+            val ordered = sealGameSnapshot(privateFiles, metadata, android.os.Build.VERSION.SDK_INT)
+            AtomicFiles.properties(candidate.resolve("snapshot.properties"), metadata)
+            ordered
+        } else privateFiles.map { it.toString() }
+        val prepared = request.copy(splitApkPaths = paths)
         AtomicFiles.properties(repairFile, Properties().apply {
             setProperty("candidate", id)
             setProperty("phase", "installing")
@@ -309,13 +316,24 @@ class LocalContainerRuntime(
     internal fun compactSnapshots(): Long = ImportSnapshotReuse(workspaceRoot).compact(readMetadata())
 
     fun importedSplitApkPaths(): List<String> {
-        val generation = readMetadata()?.getProperty("generation")
+        val current = readMetadata()
+        val generation = current?.getProperty("generation")
         val splitDir = if (generation == null) workspaceRoot.resolve("splits") else {
             require(generation.matches(Regex("[0-9a-f-]{36}"))) { "Invalid import generation" }
             workspaceRoot.resolve("imports").resolve(generation).resolve("splits")
         }
         if (!splitDir.exists()) {
             return emptyList()
+        }
+        if (current?.getProperty("source") == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE) {
+            val count = current.getProperty("importedSplits")?.toIntOrNull() ?: return emptyList()
+            if (count !in 1..32) return emptyList()
+            return (0 until count).map { i ->
+                val name = current.getProperty("entry.$i") ?: return emptyList()
+                val file = splitDir.resolve(name)
+                if (file.parent != splitDir || !name.endsWith(".apk") || Files.isSymbolicLink(file)) return emptyList()
+                file.toAbsolutePath().normalize().toString()
+            }
         }
         return Files.list(splitDir).use { paths ->
             paths

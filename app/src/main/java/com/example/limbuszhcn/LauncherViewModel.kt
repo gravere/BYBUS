@@ -1,5 +1,7 @@
 package com.example.limbuszhcn
 
+import com.example.limbuszhcn.update.GameOffer
+
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -155,6 +157,11 @@ internal class LauncherViewModel(application: Application) : AndroidViewModel(ap
     fun checkGameUpdate() = coordinator.checkGameUpdate(force = true)
     fun requestGameUpdates() = coordinator.requestGameUpdates()
     fun preparePackageUpdate(uris: List<Uri>) = coordinator.preparePackageUpdate(uris)
+    fun checkIndependentGame() = coordinator.checkIndependentGame()
+    fun downloadIndependentGame(offer: GameOffer) = coordinator.downloadIndependentGame(offer)
+    fun cancelIndependentDownload() = coordinator.cancelIndependentDownload()
+    fun prepareIndependent(uris: List<Uri>) = coordinator.preparePackageUpdate(uris, independent = true)
+    fun switchGameSource(independent: Boolean) = coordinator.switchGameSource(independent)
     fun installPackageUpdate() = coordinator.installPackageUpdate()
     fun cancelPackageUpdate() = coordinator.cancelPackageUpdate()
     fun installConfirmationOpened() = coordinator.installConfirmationOpened()

@@ -46,7 +46,9 @@ int64_t audio_checked=0;
 Method audio_get=nullptr,audio_set=nullptr;
 Method volume_get=nullptr,volume_set=nullptr;
 std::atomic<int64_t> lease_until{0};
-std::atomic<int32_t> requested_target{0};
+// A slot link requests both raycasts in the same Unity frame. Publish the
+// pair together so two consecutive gestures cannot mix their endpoints.
+std::atomic<uint64_t> requested_pair{0};
 std::atomic<int64_t> input_until{0};
 std::atomic<int64_t> released_at{0};
 std::atomic<bool> fresh_target{false};
@@ -651,7 +653,9 @@ void refresh_outro_wait() {
 void capture() {
     const int64_t started=millis();
     CaptureObjectQueries queries;
-    const int32_t hit_target=requested_target.load();
+    const uint64_t pair=requested_pair.load();
+    const int32_t hit_target=static_cast<int32_t>(pair);
+    const int32_t hit_end=static_cast<int32_t>(pair >> 32);
     if(hit_target==-1) {
         std::ostringstream light;
         light<<"{\"schema\":1,\"status\":\"inventory\",\"inventory\":"<<capture_inventory()
@@ -678,7 +682,7 @@ void capture() {
         <<",\"unityAudioKnown\":"<<(unity_mixer.known?"true":"false")<<",\"unityAudioMuted\":"<<(unity_mixer.muted?"true":"false")
         <<",\"backgroundFrameLimit\":"<<background_frame_limit<<",\"backgroundCpuPercent\":"<<cruise_cpu.percent
         <<",\"generation\":"<<++generation<<",\"capturedMs\":"<<started
-        <<",\"width\":"<<width<<",\"height\":"<<height<<",\"hitTestTarget\":"<<hit_target
+        <<",\"width\":"<<width<<",\"height\":"<<height<<",\"hitTestTarget\":"<<hit_target<<",\"hitTestEnd\":"<<hit_end
         <<",\"geometry\":"<<geometry_capabilities()<<",\"controls\":[";
     int emitted=0,visited=0;
     std::string visible_paths;
@@ -714,7 +718,7 @@ void capture() {
             ++navigation_checks;
             json<<",\"navigationReachable\":"<<(enabled&&control_reachable(button)?"true":"false");
         }
-        if(id==hit_target) {
+        if(id==hit_target||(hit_end&&id==hit_end&&std::string(role)=="battle_defense_target")) {
             const auto hit_started=millis();
             std::string hit_path="[]",centre_hit_path="[]",hit_types="[]",hit_ancestors="[]";int samples=0;
             const bool hittable=located&&centered&&enabled&&
@@ -744,6 +748,7 @@ void capture() {
     };
     bool battle_found=false,selected_all=false,end_enabled=false,can_start=false;
     std::string defense_json;
+    int64_t hand_ms=0;
     int32_t active_slots=0,controller_id=0;
     void *controller=nullptr;
     // Resolve one live controller first. Cached instances can outnumber the live
@@ -834,8 +839,10 @@ void capture() {
         }
     }
     if(battle_found) {
+        const auto hand_started=millis();
         defense_json+=capture_defense(controller,selected_all,active_slots,emit,(battle_features.load()&1)!=0);
         defense_json+=capture_ego(controller,emit,ego_action);
+        hand_ms=millis()-hand_started;
         auto announcers=objects(api.klass("BattleUI.Announcer.AnnouncerUIController"));Root hold_announcers(announcers);
         if(hold_announcers.valid()&&length(announcers)<=2)for(int i=0;i<length(announcers);++i) {
             void *owner=element(announcers,i);if(!owner||!visible(owner))continue;
@@ -1161,7 +1168,10 @@ void capture() {
     }
     const auto controls_done=millis();
     static BattleRosterCadence roster;
-    const bool deferred=roster.defer(background_muted.load(),battle_found?controller_id:0,
+    // Do not serialize the whole roster every input in a foreground Helm
+    // fight either. Re-sample immediately at transitions and on result screens.
+    const bool helm=smart_observation.load()!=0 || (battle_features.load()&1)!=0;
+    const bool deferred=roster.defer(background_muted.load()||helm,battle_found?controller_id:0,
         truncated || visible_paths.find("BattleResult")!=std::string::npos ||
         visible_paths.find("Reward")!=std::string::npos || visible_paths.find("Formation")!=std::string::npos,started);
     const auto inventory_json=deferred?"null":capture_inventory();const auto inventory_done=millis();
@@ -1177,6 +1187,7 @@ void capture() {
         <<",\"walkBudgetMs\":"<<walk_allowance<<",\"walkMs\":"<<walk_elapsed
         <<",\"truncatedReason\":"<<quote(!truncated?"":walk_timed_out?"time_budget":"control_limit")
         <<",\"hitTestMs\":"<<hit_test_ms<<",\"captureMs\":"<<(millis()-started)
+        <<",\"handMs\":"<<hand_ms<<",\"helmFlags\":"<<smart_observation.load()
         <<",\"battleRosterDeferred\":"<<(deferred?"true":"false")
         <<",\"controlsMs\":"<<(controls_done-started)<<",\"inventoryMs\":"<<(inventory_done-controls_done)
         <<",\"formationsMs\":"<<(formations_done-inventory_done)<<",\"modelsMs\":"<<(models_done-formations_done)
@@ -1315,7 +1326,7 @@ void render(Method method) {
     // rescan the whole Unity hierarchy at high frequency while idle.
     const int64_t released=released_at.load();
     const bool recent= released>0 && now>=released && now-released<850;
-    const bool outro=outro_id.load() && requested_target.load()==outro_id.load();
+    const bool outro=outro_id.load() && static_cast<int32_t>(requested_pair.load())==outro_id.load();
     if(!fresh_target.exchange(false) && !(recent && released>=last_capture) &&
         now-last_capture<(outro?160:recent?220:750))return;
     last_capture=now;
@@ -1342,7 +1353,7 @@ void request_frame_limit(int limit) {
 void background_audio(bool muted) {background_muted.store(muted&&available.load());}
 void battle_feature_flags(int flags,const std::vector<int32_t> &rules) {
     {std::lock_guard<std::mutex> lock(ego_rules_lock);ego_requested_rules=rules.size()<=48?rules:std::vector<int32_t>{};}
-    smart_observation.store(available.load()&&(flags&4)?(flags&28):0);
+    smart_observation.store(available.load()&&(flags&4)?(flags&(28|kHelmLinksOnly)):0);
     battle_features.store(available.load()?(flags&(3|32)):0);if(!(flags&2))ego_animation_id=0;
 }
 int64_t input_frame(int lease) {
@@ -1353,11 +1364,12 @@ int64_t input_frame(int lease) {
     if(lease>0)input_until=millis()+std::min(lease,3400);
     return input_frames.load();
 }
-void request_observation(int lease, int target) {
+void request_observation(int lease, int target, int endpoint) {
     lease_until.store(available.load()&&lease>0?millis()+std::min(lease,5000):0);
     const int32_t next=available.load()&&lease>0?target:0;
-    const int32_t previous=requested_target.exchange(next);
-    if(next!=previous && next!=0 && next!=-1)fresh_target.store(true);
+    const uint64_t pair=static_cast<uint32_t>(next) |
+        (next&&next!=-1 ? static_cast<uint64_t>(static_cast<uint32_t>(endpoint))<<32 : 0);
+    if(requested_pair.exchange(pair)!=pair && next!=0 && next!=-1)fresh_target.store(true);
     if(lease<=0){released_at=0;fresh_target=false;}
 }
 std::string snapshot() {std::lock_guard<std::mutex> guard(result_lock);return result;}

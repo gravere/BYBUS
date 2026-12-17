@@ -20,11 +20,12 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
     catalog:org.json.JSONObject?=null,onReadCatalog:()->Unit={},
     settlementLimit:Int=0,onLimit:((Int)->Unit)?=null,onCheckRewards:(()->Unit)?=null,
     smartMembers:List<FormationMember> = emptyList(),teamHelm:CruiseBattleOptions?=null,
-    onEditHelm:(()->Unit)?=null,
+    onEditHelm:(()->Unit)?=null,teamSkips:Set<Int> = emptySet(),openMirrorPage:(MirrorPage)->Unit,
     onChange:(CruisePlanSettings)->Unit) {
     val daily:@Composable ()->Unit={
         TaskOption(CruiseIcon.Daily,"每日采光",value.daily,editable,{onChange(value.copy(daily=it))},
             "") {
+            Text("按队伍顺序参战。接替战会继续选择后备，其他关卡按当场人数上限出战。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Text("经验采光",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall,color=C.Accent)
                 TextButton(onReadCatalog,enabled=editable,contentPadding=PaddingValues(horizontal=8.dp)) {
@@ -51,10 +52,9 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
         TaskOption(CruiseIcon.Maze,"镜像迷宫",value.mirror,editable,{onChange(value.copy(mirror=it))},
             if(value.mirror)"${if(value.hardFromFloor>0)value.difficultyLabel()+" · ${value.endFloor} 层" else CruiseAdversity.label(value.hard,value.endFloor,value.constraintTarget())} · ${if(value.unlimitedMirror())"持续运行" else "${value.mirrorRuns} 轮"}" else "难度、层数与轮次") {
             MirrorGuidePicker(value,smartMembers,editable,onChange)
-            MirrorPickOptions(value.strategy,editable,CruiseFloorThemes.maximum(value.hard)){onChange(value.copy(strategy=it))}
-            var themePicker by remember { mutableStateOf(false) }
-            OutlinedButton({themePicker=true},Modifier.fillMaxWidth(),enabled=editable){Text("逐层卡包与通用备选")}
-            if(themePicker)CruiseThemePicker(value.strategy,{themePicker=false}){onChange(value.copy(strategy=it))}
+            MirrorPickOptions(value.strategy,editable,CruiseFloorThemes.maximum(value.hard),teamSkips,
+                {openMirrorPage(MirrorPage.Shop)}){onChange(value.copy(strategy=it))}
+            OutlinedButton({openMirrorPage(MirrorPage.Packs)},Modifier.fillMaxWidth(),enabled=editable){Text("逐层卡包与通用备选")}
             SourceTabs(listOf(false,true),value.hard,{if(it)"困难" else "普通"},"镜像迷宫难度",{if(editable)onChange(value.withMirrorFloors(hard=it))})
             CountOption("结束层数",value.endFloor,1..CruiseFloorThemes.maximum(value.hard),editable){onChange(value.withMirrorFloors(endFloor=it))}
             if(!value.hard&&value.endFloor>=2) {

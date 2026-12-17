@@ -13,6 +13,29 @@ import kotlin.io.path.writeText
 import kotlin.io.path.readText
 
 class LiveTranslationTest {
+    @Test fun cachedCombatTextUsesTableAndSongIdentity() {
+        fun line(text:String)="""{"dataList":[{"id":0,"content":"$text"}]}"""
+        fun buff(text:String)="""{"dataList":[{"id":"START","description":"$text"}]}"""
+        val released=ReleasedModelFields().apply {
+            add("JP_BgmLyrics_A.json",line("第一首"))
+            add("JP_BgmLyrics_B.json",line("第二首"))
+            add("JP_ChoiceEventUI.json",line("事件"))
+            add("JP_RailwayDungeonBuff.json",line("加成"))
+            add("JP_DungeonStartBuffs.json",buff("初始经费"))
+            add("JP_DungeonStartBuffs_MD6.json",buff("另一版本"))
+            add("JP_DungeonStartBuffs_MD7.json",buff("初始经费"))
+        }
+        val fields=released.fields()
+        assertEquals("第一首",fields["@lyrics:A/0\u001fcontent"])
+        assertEquals("第二首",fields["@lyrics:B/0\u001fcontent"])
+        assertEquals("事件",fields["@ui:0\u001fcontent"])
+        assertEquals("加成",fields["@railway-buff:0\u001fcontent"])
+        assertFalse(fields.containsKey("@start-buff:START\u001fdescription"))
+        assertEquals("初始经费",ReleasedModelFields().apply{
+            add("DungeonStartBuffs_MD7.json",buff("初始经费"))
+        }.fields()["@start-buff:START\u001fdescription"])
+    }
+
     @Test fun railwayChargeUsesTheActualCountParameter() {
         val table="en/EN_BuffAbilities.json"
         val source="""{"dataList":[{"id":"GiveBuffOnRoundStartToAllAlly","variation2":"Turn Start: Apply +{1} {0} Count to all allies"}]}"""
@@ -233,7 +256,7 @@ class LiveTranslationTest {
         assertEquals(10,store.read()?.catalogueRevision)
         assertNotNull(store.open())
         val rebuilt = prepare(names,skill)
-        assertEquals(29,rebuilt.read()?.catalogueRevision)
+        assertEquals(30,rebuilt.read()?.catalogueRevision)
         assertTrue(Files.readAllBytes(fonts).toString(Charsets.UTF_8)
             .contains("@legacy-skill-proof:@skill:2050111/level:3\u001fdesc"))
     }

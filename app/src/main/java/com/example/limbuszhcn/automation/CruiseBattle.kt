@@ -118,7 +118,7 @@ internal object CruiseBattle {
             state.remove("egoIntent");state.remove(CruiseBattleWait.KEY)
             state.put("battlePhase","ready")
         }
-        CruiseEgo.acceleration(state,frame)?.let {
+        HelmBattle.acceleration(state,frame)?.let {
             if(phase=="await_transition") {
                 CruiseDefense.transitioned(state);CruiseEgo.transitioned(state);SmartBattle.clear(state)
                 state.remove(CruiseBattleWait.KEY)
@@ -171,45 +171,8 @@ internal object CruiseBattle {
             state.put("battlePhase","ready").put("label","回合已变化，重新选招")
             return null
         }
-        if(state.has("egoIntent")) {val ego=CruiseEgo.next(state,frame,now);if(ego.handled)return ego.action}
-        val defense=CruiseDefense.next(state,frame,now)
-        if(defense.handled)return defense.action
-        val schedule=SmartBattle.schedule(state)
-        // An already-linked hand (manual input or resuming) belongs to the same turn.
-        // Do not issue P again and discard a guard the player or navigator has linked.
-        val openGuard=schedule!=null&&active&&battle!=null&&
-            (SmartBattle.pendingGuard(battle,schedule)!=null||OrdinaryGuard.pending(battle,schedule))
-        if(phase=="selecting"||openGuard||schedule!=null&&active&&selected&&frame.controls.any{it.role=="battle_start"}) {
-            if(phase!="selecting")state.put("battlePhase","selecting").put("phaseSince",now)
-            val smart=SmartBattle.next(state,frame,now)
-            if(smart.handled)return smart.action
-            if(schedule!=null&&(battle==null||!SmartBattle.canSubmit(state,battle))) {
-                if(!state.has("phaseSince"))state.put("phaseSince",now)
-                if(CruiseBattleWait.expired(state,frame,now,8000)) {
-                    SmartBattle.clear(state)
-                    state.put("status","paused").put("label","未确认守备与连线，已保留当前选招")
-                } else state.put("label","核对守备与连线")
-                return null
-            }
-            if(schedule==null||battle!=null&&schedule.guardThisTurn(battle)==false) {
-                val ego=CruiseEgo.next(state,frame,now);if(ego.handled)return ego.action
-            }
-            val start = CruiseNavigation.battleControl(frame, state.optString("policy", "winrate"), true)
-            if (start != null) {
-                state.put("label", SmartBattle.startLabel(state,frame))
-                return Action(start, "start")
-            }
-            if (CruiseBattleWait.expired(state, frame, now, 6000)) {
-                state.put("status", "paused").put("label", "选招尚未完成，请确认画面后继续")
-            } else state.put("label", "等待选招完成")
-            return null
-        }
-        val select = CruiseNavigation.battleControl(frame, state.optString("policy", "winrate"), false)
-        if (select != null) {
-            state.remove("manualScene"); state.remove("manualSince"); state.remove("manualGeneration")
-            state.put("label", "正在选择技能")
-            return Action(select, "select")
-        }
+        val decision=HelmBattle.turn(state,frame,now,battle,phase)
+        if(decision.handled)return decision.action
         val manual = manualStep(frame)
         if (manual != null) {
             // Scene construction briefly exposes pooled panels before the map finishes loading.

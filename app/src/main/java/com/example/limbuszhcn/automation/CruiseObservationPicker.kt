@@ -33,10 +33,16 @@ import kotlinx.coroutines.withContext
     }
 }
 
-@Composable internal fun CruiseObservationPicker(value:MirrorStrategy,onDismiss:()->Unit,onChange:(MirrorStrategy)->Unit) {
+@Composable internal fun CruiseObservationPicker(value:MirrorStrategy,onDismiss:()->Unit,onChange:(MirrorStrategy)->Unit) =
+    GiftPicker(value,false,onDismiss,onChange)
+
+@Composable internal fun PossibilityGiftPicker(value:MirrorStrategy,onDismiss:()->Unit,onChange:(MirrorStrategy)->Unit) =
+    GiftPicker(value,true,onDismiss,onChange)
+
+@Composable private fun GiftPicker(value:MirrorStrategy,priority:Boolean,onDismiss:()->Unit,onChange:(MirrorStrategy)->Unit) {
     val context=LocalContext.current
     var mode by rememberSaveable {mutableIntStateOf(if(value.skipGiftObservation)1 else if(value.observedGifts.isNotEmpty())2 else 0)}
-    var selected by rememberSaveable {mutableStateOf(value.observedGifts)}
+    var selected by rememberSaveable {mutableStateOf(if(priority)value.possibilityGifts else value.observedGifts)}
     var budget by rememberSaveable {mutableIntStateOf(value.observationBudget)}
     var category by rememberSaveable {mutableStateOf("")}
     var tier by rememberSaveable {mutableStateOf<Int?>(null)}
@@ -47,16 +53,20 @@ import kotlinx.coroutines.withContext
     var busy by remember{mutableStateOf(true)}
     var error by remember{mutableStateOf<String?>(null)}
     var reload by remember{mutableIntStateOf(0)}
+    fun load(saved:org.json.JSONObject?):List<CruiseGift> {
+        val all=CruiseGiftCatalog.load(context,saved,includeUnobserved=priority)
+        return if(priority)all.filter{!it.displayOnly&&!it.materialOnly&&(it.tierFilterKey==3||it.tierFilterKey==0)} else all
+    }
     LaunchedEffect(context,reload) {
         busy=true
         error=null
-        runCatching{withContext(Dispatchers.IO){val saved=CruiseGiftCatalog.saved(context);saved to CruiseGiftCatalog.load(context,saved)}}
+        runCatching{withContext(Dispatchers.IO){val saved=CruiseGiftCatalog.saved(context);saved to load(saved)}}
             .onSuccess{live=it.first;catalog=it.second}.onFailure{error="暂时无法读取饰品目录"}
         busy=false
     }
     val inventory=LocalCruiseInventory.current
     val knownMaximum=CruiseStarlight.maximum(inventory,live)
-    val maximum=knownMaximum?:16
+    val maximum=if(priority)200 else knownMaximum?:16
     val balance=CruiseStarlight.balance(inventory)
     val cost=CruiseStarlight.cost(inventory,selected.size)
     val remaining=if(balance!=null&&cost!=null)balance-cost else null
@@ -66,7 +76,7 @@ import kotlinx.coroutines.withContext
         if(saved?.toString()!=live?.toString()) {
             val changed=saved?.optJSONArray("gifts")?.toString()!=live?.optJSONArray("gifts")?.toString()
             live=saved
-            if(changed)runCatching{withContext(Dispatchers.IO){CruiseGiftCatalog.load(context,saved)}}.onSuccess{catalog=it}
+            if(changed)runCatching{withContext(Dispatchers.IO){load(saved)}}.onSuccess{catalog=it}
         }
     }
     val unavailable=remember(live,inventory?.optString("session")) {
@@ -79,22 +89,53 @@ import kotlinx.coroutines.withContext
     val visible=remember(catalog,category,query,onlySelected,selected,activeTier){
         CruiseGiftCatalog.visibleGifts(catalog,category,query,activeTier).filter{!onlySelected||it.id in selected}
     }
-    val canSave=mode!=2||CruiseObservationSelection.canSave(selected,inventory,knownMaximum,unavailable)
+    val canSave=priority||mode!=2||CruiseObservationSelection.canSave(selected,inventory,knownMaximum,unavailable)
     CruiseFullScreenDialog(onDismiss) {
         Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
             Box(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
                 Column(Modifier.widthIn(max=1040.dp).fillMaxSize()) {
-                    Box(Modifier.padding(horizontal=20.dp)){CruiseHeader("饰品观测",onDismiss) {
-                        TextButton({onChange(value.copy(skipGiftObservation=mode==1,observedGifts=if(mode==2)selected else emptyList(),observationBudget=if(mode==2)cost?:budget else budget));onDismiss()},enabled=canSave){Text("完成")}
+                    Box(Modifier.padding(horizontal=20.dp)){CruiseHeader(if(priority)"饰品优先级" else "饰品观测",onDismiss) {
+                        TextButton({onChange(if(priority)value.copy(possibilityGifts=selected) else value.copy(skipGiftObservation=mode==1,observedGifts=if(mode==2)selected else emptyList(),observationBudget=if(mode==2)cost?:budget else budget));onDismiss()},enabled=canSave){Text("完成")}
                     }}
-                    Box(Modifier.padding(horizontal=20.dp)){SourceTabs(listOf(0,1,2),mode,{listOf("沿用游戏","关闭","指定饰品")[it]},"饰品观测方式",{mode=it})}
-                    if(mode!=2) {
+                    if(!priority)Box(Modifier.padding(horizontal=20.dp)){SourceTabs(listOf(0,1,2),mode,{listOf("沿用游戏","关闭","指定饰品")[it]},"饰品观测方式",{mode=it})}
+                    if(!priority&&mode!=2) {
                         Text(if(mode==1)"本队巡航会关闭开局饰品观测。" else "保留游戏中的观测开关；观测选择由你完成。",
                             Modifier.padding(24.dp),style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                     } else {
                         Box(Modifier.padding(horizontal=20.dp)){GiftCatalogToolbar(busy){reload++}}
                         CruiseGiftSelectionGrid(Modifier.weight(1f).testTag("observation-grid")) {
-                            item("selection",span={GridItemSpan(maxLineSpan)}) {CruisePanel {
+                            if(priority) {
+                                item("priority",span={GridItemSpan(maxLineSpan)}) {
+                                    CruisePanel {
+                                        Text("全面的可能性 · 按顺序选取",style=MaterialTheme.typography.titleSmall,color=C.Accent)
+                                        Text("优先选择第一层刷出的三级饰品。没刷到就沿用本轮饰品规则，不额外消耗星芒。",style=MaterialTheme.typography.bodyMedium)
+                                        Row(verticalAlignment=Alignment.CenterVertically) {
+                                            Text("已排 ${selected.size} / $maximum",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
+                                            TextButton({onlySelected=!onlySelected},enabled=onlySelected||selected.isNotEmpty()){Text(if(onlySelected)"返回图鉴" else "调整顺序")}
+                                            TextButton({selected=emptyList();onlySelected=false},enabled=selected.isNotEmpty()){Text("清空")}
+                                        }
+                                    }
+                                }
+                                if(onlySelected) {
+                                    val byId=catalog.associateBy{it.id}
+                                    items(selected.size,key={i->"rank-${selected[i]}"},span={GridItemSpan(maxLineSpan)}) { i->
+                                        val id=selected[i]
+                                        val item=byId[id]
+                                        Surface(shape=RoundedCornerShape(18.dp),color=C.Panel) {
+                                            Row(Modifier.padding(horizontal=10.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,
+                                                horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                                                Text("${i+1}",style=MaterialTheme.typography.titleSmall,color=C.Accent)
+                                                if(item!=null)CruiseGiftPicture(item,Modifier.size(40.dp))
+                                                Text(item?.name?:"饰品 #$id",Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+                                                TextButton({selected=selected.toMutableList().apply{add(i-1,removeAt(i))}},
+                                                    enabled=i>0,contentPadding=PaddingValues(horizontal=6.dp)){Text("上移")}
+                                                IconButton({selected=selected-id;if(selected.isEmpty())onlySelected=false}){CruiseGlyph(CruiseIcon.Trash,C.Muted)}
+                                            }
+                                        }
+                                    }
+                                    return@CruiseGiftSelectionGrid
+                                }
+                            } else item("selection",span={GridItemSpan(maxLineSpan)}) {CruisePanel {
                                 Row(verticalAlignment=Alignment.CenterVertically) {
                                     Text("已选 ${selected.size} / ${knownMaximum?:"—"}",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall,
                                         color=if(selected.size>maximum)C.Error else C.Ink)
@@ -127,7 +168,7 @@ import kotlinx.coroutines.withContext
                                     item{FilterChip(category=="None",{category="None"},label={Text("通用")})}
                                 }
                             }
-                            item("tiers",span={GridItemSpan(maxLineSpan)}) {
+                            if(!priority)item("tiers",span={GridItemSpan(maxLineSpan)}) {
                                 CruiseGiftTierFilter(activeTier,{tier=it},includeUnknown=hasUnknownTier,
                                     maximumTier=maximumObservationTier)
                             }
@@ -137,12 +178,12 @@ import kotlinx.coroutines.withContext
                             items(visible,key={it.id}) {gift->
                                 val chosen=gift.id in selected
                                 val nextCost=CruiseStarlight.cost(inventory,selected.size+1)
-                                val enabled=CruiseObservationSelection.canChoose(selected,gift.id,inventory,knownMaximum,unavailable)
-                                CruiseSelectableGiftCard(gift, chosen, enabled, "已选", onClick = {
+                                val enabled=if(priority)chosen||selected.size<maximum else CruiseObservationSelection.canChoose(selected,gift.id,inventory,knownMaximum,unavailable)
+                                CruiseSelectableGiftCard(gift, chosen, enabled, if(priority)"第 ${selected.indexOf(gift.id)+1} 位" else "已选", onClick = {
                                     selected = if (chosen) selected - gift.id else selected + gift.id
                                 }) {
-                                    if(gift.id in unavailable)Text("当前不可观测",style=MaterialTheme.typography.labelSmall,color=C.Muted)
-                                    else if(!chosen&&selected.size<maximum&&nextCost!=null&&balance!=null&&nextCost>balance)
+                                    if(!priority&&gift.id in unavailable)Text("当前不可观测",style=MaterialTheme.typography.labelSmall,color=C.Muted)
+                                    else if(!priority&&!chosen&&selected.size<maximum&&nextCost!=null&&balance!=null&&nextCost>balance)
                                         Text("星芒不足",style=MaterialTheme.typography.labelSmall,color=C.Error)
                                 }
                             }

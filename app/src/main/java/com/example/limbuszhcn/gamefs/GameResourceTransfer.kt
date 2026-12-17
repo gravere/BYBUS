@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.gamefs
 
+import com.example.limbuszhcn.update.toLowerHex
 import java.io.*
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -8,15 +9,12 @@ import java.security.MessageDigest
 import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.CancellationException
-import java.util.zip.Deflater
-import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 
 data class ResourceTransferProgress(val phase: String, val bytes: Long, val total: Long)
 data class ResourceTransferResult(val files: Int, val bytes: Long, val keptExisting: Int = 0, val sourceVersion: Long)
 
-/** Resource-only, streaming migration. Existing resources and account data are never replaced. */
+/** Streaming resource migration with an optional signed game prefix. Existing resources and account data are never replaced. */
 class GameResourceTransfer(
     storage: GameStorage,
     private val stagingRoot: Path,
@@ -35,24 +33,50 @@ class GameResourceTransfer(
         ResourceArchiveWriter(roots, gameVersion, cancelled, progress).write(output)
     }
 
-    fun importResources(input: InputStream, validateSource: () -> Unit = {}): ResourceTransferResult = synchronized(LOCK) {
+    internal fun exportGame(output: OutputStream, apks: List<Path>): ResourceTransferResult = synchronized(LOCK) {
+        require(apks.isNotEmpty())
+        recoverUnlocked()
+        ResourceArchiveWriter(roots, gameVersion, cancelled, progress).write(output, apks)
+    }
+
+    fun importResources(input: InputStream, validateSource: () -> Unit = {}): ResourceTransferResult =
+        restore(input, validateSource, null, null)
+
+    internal fun importGame(input: InputStream, validate: (OriginalGameArchive.Staged) -> Unit,
+                            commit: (OriginalGameArchive.Staged) -> Unit): ResourceTransferResult =
+        restore(input, {}, validate, commit)
+
+    private fun restore(input: InputStream, validateSource: () -> Unit,
+                        verifyGame: ((OriginalGameArchive.Staged) -> Unit)?,
+                        activate: ((OriginalGameArchive.Staged) -> Unit)?): ResourceTransferResult = synchronized(LOCK) {
         recoverUnlocked()
         Files.createDirectories(stagingRoot)
         val stage = Files.createDirectory(stagingRoot.resolve("transfer-${UUID.randomUUID()}"))
         var committed = false
         try {
+            var stagedGame: OriginalGameArchive.Staged? = null
             var copied = 0L
             val actual = linkedMapOf<String, Entry>()
             var index: List<Entry>? = null
             var sourceVersion = 0L
             var total = 0L
             var count = 0
-            BufferedInputStream(input).use { source ->
+            BufferedInputStream(input, 256 * 1024).use { source ->
               // ZipInputStream stops at the central directory, before the producing process has
               // necessarily finished writing. Keep the pipe open until the bounded tail reaches EOF.
               val borrowed = object : FilterInputStream(source) { override fun close() = Unit }
               ZipInputStream(borrowed).use { zip ->
-                require(zip.nextEntry?.name == HEADER) { "不是有效的 Limbus 资源迁移包" }
+                if (verifyGame != null) {
+                    val original = OriginalGameArchive.read(zip, stage, ::checkCancelled) { done, size ->
+                        report("正在读取原版安装包", done, size)
+                    }
+                    report("正在校验签名和分包", original.bytes, original.bytes + (original.resourceBytes ?: 0L))
+                    verifyGame(original)
+                    stagedGame = original
+                }
+                val header = zip.nextEntry?.name
+                require(header != OriginalGameArchive.HEADER) { "这是完整游戏包，请选择「完整游戏」迁入" }
+                require(header == HEADER) { "不是有效的 Limbus 资源迁移包" }
                 val metadata = Properties().apply { load(ByteArrayInputStream(readBounded(zip, 16 * 1024))) }
                 require(metadata.getProperty("format") == FORMAT && metadata.getProperty("package") == PACKAGE) { "迁移包格式或游戏不匹配" }
                 total = metadata.getProperty("bytes")?.toLongOrNull() ?: -1
@@ -61,7 +85,10 @@ class GameResourceTransfer(
                 require(total in 1..MAX_BYTES && count in 1..MAX_FILES && sourceVersion > 0) { "迁移包大小或版本信息无效" }
                 // Android's NIO provider does not implement getFileStore. File uses
                 // the platform statvfs path and remains usable on all supported APIs.
-                require(stage.toFile().usableSpace > total + 64 * 1024 * 1024) { "空间不足：迁入前需要暂存并校验整份资源" }
+                require(stagedGame == null || stagedGame?.version == sourceVersion) { "游戏程序与资源版本不一致" }
+                require(stagedGame?.resourceBytes?.let { it == total } != false) { "游戏包与资源清单大小不一致" }
+                val apkBytes = stagedGame?.bytes ?: 0L
+                require(stage.toFile().usableSpace > total + apkBytes + 64 * 1024 * 1024) { "空间不足：迁入前需要暂存并校验整份资源" }
                 var entry = zip.nextEntry
                 while (entry != null) {
                     checkCancelled()
@@ -84,10 +111,10 @@ class GameResourceTransfer(
                             val size = Files.newOutputStream(target).use { output ->
                                 copy(zip, output, minOf(MAX_FILE_BYTES, total - copied)) { chunk, read ->
                                     digest.update(chunk, 0, read); copied += read
-                                    report("正在暂存并校验资源", copied, total)
+                                    report("正在暂存并校验资源", apkBytes + copied, apkBytes + total)
                                 }
                             }
-                            actual[name] = Entry(name, size, hex(digest.digest()))
+                            actual[name] = Entry(name, size, digest.digest().toLowerHex())
                         }
                         else -> error("迁移包包含非资源内容")
                     }
@@ -130,9 +157,14 @@ class GameResourceTransfer(
                     report("正在合并资源", added.toLong() + kept, expected.size.toLong())
                 }
             }
+            stagedGame?.let { game ->
+                checkCancelled()
+                report("正在启用独立副本", 0, 0)
+                requireNotNull(activate).invoke(game)
+            }
             Files.createFile(stage.resolve(COMPLETE))
             committed = true
-            ResourceTransferResult(added, copied, kept, sourceVersion)
+            ResourceTransferResult(added, copied + (stagedGame?.bytes ?: 0L), kept, sourceVersion)
         } finally {
             if (!committed) rollback(stage)
             deleteStage(stage)
@@ -189,15 +221,23 @@ class GameResourceTransfer(
         Files.walk(stage).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
     }
 
+    private val copyBuffer by lazy { ByteArray(128 * 1024) }
     private fun copy(input: InputStream, output: OutputStream, limit: Long, onBytes: (ByteArray, Int) -> Unit): Long {
-        val buffer = ByteArray(128 * 1024)
+        val buffer = copyBuffer
         var size = 0L
         while (true) {
             checkCancelled()
-            val count = input.read(buffer)
-            if (count < 0) break
+            // ZipInputStream often returns only a few hundred bytes per call. Batch the
+            // writes and digest updates, without a second allocation for every resource.
+            var count = 0
+            while (count < buffer.size) {
+                val read = input.read(buffer, count, buffer.size - count)
+                if (read < 0) break
+                require(read > 0 && size + count + read <= limit) { "资源数据超出声明大小或迁移上限" }
+                count += read
+            }
+            if (count == 0) break
             size += count
-            require(size <= limit) { "资源数据超出声明大小或迁移上限" }
             output.write(buffer, 0, count)
             onBytes(buffer, count)
         }
@@ -214,7 +254,6 @@ class GameResourceTransfer(
             progress(ResourceTransferProgress(phase, bytes, total)); lastProgress = now; lastPhase = phase
         }
     }
-    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
     companion object {
         private val LOCK = Any()

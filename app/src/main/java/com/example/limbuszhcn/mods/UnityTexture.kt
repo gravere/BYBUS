@@ -72,9 +72,7 @@ internal object UnityTexture {
             require(offset>=0&&length in 1..UnityArchive.MAX_BYTES&&nameSize in 1..4096&&nameSize<=stream.last-position-15)
             external(String(data,position+16,nameSize,Charsets.UTF_8),offset,length)
         }
-        val dxt5=format==12||format==29
-        val blocks=if(format==28||format==29)crunch(encoded,width,height,mips,dxt5)else encoded
-        val rgba=decodeDxt(blocks,width,height,mips,dxt5)
+        val rgba=decodeBlocks(encoded,width,height,mips,format,crunch)
         val head=data.copyOfRange(0,imageRange.first)
         ByteBuffer.wrap(head).order(b.order()).putInt(at("m_TextureFormat"),4).putInt(at("m_CompleteImageSize"),rgba.size)
         val out=ByteArrayOutputStream();out.write(head);out.write(ByteBuffer.allocate(4).order(b.order()).putInt(rgba.size).array());out.write(rgba)
@@ -85,6 +83,15 @@ internal object UnityTexture {
         }
         out.write(tail)
         return out.toByteArray()
+    }
+    // Whole-bundle conversion and portable atlas extraction must decode the
+    // same block formats. A crunched atlas is not a stream of raw DXT blocks.
+    fun decodeBlocks(encoded:ByteArray,w:Int,h:Int,mips:Int,format:Int,
+                     unpack:(ByteArray,Int,Int,Int,Boolean)->ByteArray = ::nativeCrunch):ByteArray {
+        require(format==10 || format==12 || format==28 || format==29)
+        val dxt5=format==12 || format==29
+        val data=if(format==28 || format==29) unpack(encoded,w,h,mips,dxt5) else encoded
+        return decodeDxt(data,w,h,mips,dxt5)
     }
     private fun nativeCrunch(bytes:ByteArray,w:Int,h:Int,mips:Int,dxt5:Boolean):ByteArray =
         requireNotNull(com.lody.virtual.client.NativeEngine.unpackLimbusCrunch(bytes,w,h,mips,dxt5)){"Crunch 纹理解码失败"}

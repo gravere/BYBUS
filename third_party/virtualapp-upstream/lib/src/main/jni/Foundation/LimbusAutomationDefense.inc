@@ -37,6 +37,8 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
     int32_t count=0;bool complete=get_int(list,"get_Count",count)&&count>0&&count<=64;
     Method item=list?api.method(api.object_class(list),"get_Item","System.Int32","BattleUI.Operation.NewOperationSinActionSlot"):nullptr;
     const bool tactics=observation!=0;
+    const bool detail=tactics&&full&&!(observation&kHelmLinksOnly);
+    TacticsStatusFrame effects;
     int emitted=0,unusable=0,blocked=0,staggered=0;
     std::ostringstream inactive;
     if(complete&&item)for(int i=0;i<count;++i) {
@@ -88,7 +90,7 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
             <<",\"unit\":"<<unit_id<<",\"evade\":"<<(kind_known&&enum_is(kind,"DEFENSE_TYPE","EVADE")?"true":"false")
             <<",\"portrait\":"<<id_of(portrait)<<",\"defense\":"<<id_of(def)
             <<",\"targetAction\":"<<target_id;
-        if(tactics)tactics_hand(out,slot,get_ref(action,"get_UnitModel","BattleUnitModel"),selected,portrait,def,full,emit);
+        if(tactics)tactics_hand(out,slot,get_ref(action,"get_UnitModel","BattleUnitModel"),selected,portrait,def,full,detail,effects,emit);
         out<<'}';
         // Pointer handlers are resolved as capability checks only. All actions use normal input.
         if(portrait&&api.method(api.object_class(portrait),"OnPointerUp","UnityEngine.EventSystems.PointerEventData","System.Void",false,true))
@@ -124,15 +126,16 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
             if(tactics){
                 add_get_int(out,enemy,"get_Hp","hp");
                 add_get_int(out,action,"GetCurrentSpeed","speed");
-                tactics_status(out,enemy);
-                if(full&&targets<=16&&complete)tactics_helpers(out,get_ref(action,"get_CurrentBattleAction","BattleActionModel"),list,item,count);
+                if(detail)effects.append(out,enemy);
+                if(full&&detail&&targets<=16&&complete)tactics_helpers(out,get_ref(action,"get_CurrentBattleAction","BattleActionModel"),list,item,count);
             }
             out<<'}';
             emit(rect,true,"battle_defense_target");
         }
     }
     out<<']';
-    if(tactics)out<<",\"tactics\":true,\"focused\":"<<(abnormal?"true":"false");
+    if(tactics)out<<",\"tactics\":true,\"focused\":"<<(abnormal?"true":"false")
+        <<",\"tacticsDetail\":"<<(detail?"true":"false");
     if(tactics&&abnormal&&!full)add_bool(out,controller,"_isDrawing","guardDrawing");
     return out.str();
 }

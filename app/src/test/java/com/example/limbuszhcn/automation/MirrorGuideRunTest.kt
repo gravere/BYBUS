@@ -23,7 +23,7 @@ class MirrorGuideRunTest {
         assertEquals(2,strategy.shop.enhancementTarget(9070))
         assertEquals(2,strategy.shop.enhancementTarget(9145))
         assertEquals(listOf(9070,9126,9065,9131),strategy.fusionGoals.map{it.gift})
-        assertEquals(MirrorPicks.BUY,MirrorPicks.staged[2])
+        assertEquals(setOf(1),strategy.picks.shops.keys)
     }
     @Test fun guideKeepsSinIncomeAndCanFinishMirrorOnTheNextVisit(){
         val mirror=gift(9070,4).put("maximum",2)

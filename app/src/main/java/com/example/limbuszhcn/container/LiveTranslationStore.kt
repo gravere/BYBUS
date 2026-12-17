@@ -168,7 +168,7 @@ internal class LiveTranslationStore(private val cache: Path) {
     companion object {
         // Covers typed model proof semantics as well as the wire shape. Existing
         // release files otherwise legitimately reuse a catalogue with old proofs.
-        private const val SCHEMA = 29
+        private const val SCHEMA = 30
         private const val OLDEST_COMPATIBLE_SCHEMA = 10
         const val MAX_JSON_BYTES = 16L * 1024 * 1024
         private val SHA = Regex("[0-9a-f]{64}")
@@ -211,7 +211,10 @@ internal class ReleasedModelFields {
                 "MainUIText.json" -> rawId in MIRROR_CONFIRM_MAIN_FIELDS
                 "MirrorDungeonUI_2.json" -> rawId in MIRROR_CONFIRM_REWARD_FIELDS
                 else -> false
-            }) "@mirror-confirm:$rawId" else rawId
+            }) "@mirror-confirm:$rawId" else if (row.field=="content" && !rawId.startsWith('@') &&
+                (file=="ChoiceEventUI.json" || file=="EventVerificationUIText.json" ||
+                    file=="MirrorDungeonUI.json" || file.startsWith("MirrorDungeonUI_") ||
+                    file=="MirrorDungeonRentalUI.json")) "@ui:$rawId" else rawId
             // Bare IDs occur in unrelated UI tables. Only a model namespace is usable.
             if (!id.startsWith('@') || id.length > 256 || '\u001f' in id) return@forEach
             if (row.field in TranslationTextPolicy.STRING_ARRAY_FIELDS) return@forEach

@@ -23,7 +23,7 @@ std::string ask(const std::string &input,const char *kind) {
     if(!a||!b)return {};
     auto r=static_cast<jstring>(jni.env->CallStaticObjectMethod(nativeEngineClass,m,a,b));
     const std::string_view request(kind);
-    const int limit=request=="portrait-targets"?65536:request=="skin-units"?8192:request=="skin-fx-index"?131072:(request=="skin-fx-spec"||request=="skin-effect")?8192:1024;
+    const int limit=request=="portrait-targets"?65536:request=="skin-units"?8192:request=="skin-poses"?65536:request=="skin-fx-index"?131072:(request=="skin-fx-spec"||request=="skin-effect")?8192:1024;
     if(!r||jni.env->ExceptionCheck()||jni.env->GetStringUTFLength(r)>limit)return {};
     auto v=jni.env->GetStringUTFChars(r,nullptr);
     if(!v)return {};
