@@ -64,12 +64,14 @@ internal object CruiseThemeCatalog {
                 val previous=events?:CruisePackEventCatalog.loadIndex(context)
                 val oldLinks=stages?:CruisePackEventCatalog.stageData(context)
                 lateinit var updated:JSONObject
-                val (rows,revision)=refreshFromSource(chosen,{updated=CruiseEventIndex.compile(it,previous)},CruiseCatalogSync::read)
+                val encounters=CruisePackEventCatalog.parseMembership(CruisePackEventCatalog.battleIndex(context).getJSONObject("encounters"))
+                val (rows,revision)=refreshFromSource(chosen,{updated=CruiseEventIndex.compile(it,previous,encounters)},CruiseCatalogSync::read)
                 val edges=runCatching { CruiseEventIndex.stages(oldLinks,CruiseCatalogSync::read) }
                 val links=edges.getOrDefault(oldLinks)
                 val snapshot=CruiseThemeFloorIndex.serialize(rows,revision).put("events",updated).put("stages",links)
                 CruiseCatalogSync.save(context,KEY,snapshot)
-                val eventCount=CruisePackEventCatalog.parseMembership(updated).values.flatten().toSet().size
+                val battle=updated.optJSONObject("battle")?.let(CruisePackEventCatalog::parseMembership).orEmpty()
+                val eventCount=CruisePackEventCatalog.addBattles(CruisePackEventCatalog.parseMembership(updated),battle).values.flatten().toSet().size
                 val added=rows.size-chosen.size
                 chosen=rows
                 events=updated

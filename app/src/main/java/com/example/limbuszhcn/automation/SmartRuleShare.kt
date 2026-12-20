@@ -10,8 +10,12 @@ internal object SmartRuleShare {
         .put("type", "bybus.helm.rules")
         .put("rules", policy.ruleRows()).toString()
 
+    /** Temporary ASCII frame, still bounded by the codec. The UI applies
+     * MAX_LENGTH to the chosen clipboard or file representation, not this frame. */
+    fun prepareClipboardSource(policy: SmartPolicy): String = CruiseShareCode.encodeRules(document(policy))
+
     fun export(policy: SmartPolicy): String =
-        CruiseShareCode.encodeRules(document(policy)).also { require(it.length <= MAX_LENGTH) }
+        prepareClipboardSource(policy).also { require(it.length <= MAX_LENGTH) }
 
     fun preview(text: String, current: SmartPolicy): SmartPolicy {
         require(text.length in 1..MAX_LENGTH)

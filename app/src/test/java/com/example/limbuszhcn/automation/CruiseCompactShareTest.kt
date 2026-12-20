@@ -40,7 +40,7 @@ class CruiseCompactShareTest {
         val plan=CruisePlanSettings(mirror=true,hard=true,endFloor=15,constraints=60,strategy=strategy)
         val document=CruiseConfigExport.build(profile,plan,"damage",false).text
         val code=CruiseShareCode.encode(document)
-        assertTrue(code.startsWith("BYBUS3:"))
+        assertTrue(code.startsWith("BYBUS3:") || code.startsWith("BYBUS4:"))
         assertTrue("Old=${legacy(document).length}, new=${code.length}",code.length<legacy(document).length*0.7)
         assertTrue(JSONObject(document).similar(JSONObject(CruiseShareCode.decode(code)!!.toString(Charsets.UTF_8))))
         for(input in listOf(code,packed(document.toByteArray()),legacy(document))) {
@@ -67,7 +67,7 @@ class CruiseCompactShareTest {
         }
         val bytes=Base64.getDecoder().decode(code.substringAfter(':'))
         bytes[bytes.lastIndex]=(bytes.last().toInt() xor 1).toByte()
-        assertThrows(IllegalArgumentException::class.java){CruiseShareCode.decode("BYBUS3:"+Base64.getEncoder().encodeToString(bytes))}
+        assertThrows(IllegalArgumentException::class.java){CruiseShareCode.decode(code.substringBefore(':')+":"+Base64.getEncoder().encodeToString(bytes))}
         assertThrows(IllegalArgumentException::class.java){CruiseShareCode.decode("BYBUS9:AAAA")}
     }
 }

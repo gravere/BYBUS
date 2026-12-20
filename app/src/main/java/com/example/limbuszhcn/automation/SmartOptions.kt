@@ -201,7 +201,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         change(p.copy(enabled=p.enabled || mode!=0,guardTurns=if(mode==1)p.guardTurns.takeIf{it>0}?:2 else mode,
             guardIdentity=if(mode==0)0 else p.guardIdentity,guardFirstTurn=if(mode==1)p.guardFirstTurn else 1,
             guardFloor=if(mode==0)0 else p.guardFloor,guardLastFloor=if(mode==0)0 else p.guardLastFloor,
-            guardGift=if(mode==0)0 else p.guardGift))
+            guardGift=if(mode==0)0 else p.guardGift,guardOpeningBattle=mode!=0&&p.guardOpeningBattle))
     }
     if(p.guardTurns==0) {
         Text("按实际出战、关卡和来袭逐槽选招。指定 E.G.O 优先于自动搭配。",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
@@ -228,7 +228,13 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             }
         }
     }
-    ToggleOption("限定镜像迷宫楼层",p.guardFloor>0,true){
+    ToggleOption("仅镜像迷宫首战",p.guardOpeningBattle,true){
+        change(p.copy(guardOpeningBattle=it,guardFloor=0,guardLastFloor=0))}
+    if(p.guardOpeningBattle) {
+        Text("只在第一层的第一场战斗执行。前面的商店和非战斗事件不计。",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
+        if(p.guardTurns!=5||p.guardFirstTurn!=1) OutlinedButton({change(p.copy(guardTurns=5,guardFirstTurn=1))}){
+            Text("设为首战前 5 回合")}
+    } else ToggleOption("限定镜像迷宫楼层",p.guardFloor>0,true){
         change(p.copy(guardFloor=if(it)1 else 0,guardLastFloor=if(it)5 else 0))}
     if(p.guardFloor>0) {
         CountOption("起始楼层",p.guardFloor,1..15,true){change(p.copy(guardFloor=it,guardLastFloor=maxOf(it,p.guardLastFloor)))}
@@ -315,6 +321,8 @@ internal fun ruleSummary(r:SmartRule)=buildList {
                     CountOption("拼点胜率门槛 %",r.threshold,0..100,true){update(r.copy(threshold=it))}
                 }
                 SmartFamily.Spider->{
+                    ToggleOption("小指良 · 视频速刷",r.spiderVideo,true){update(r.copy(spiderVideo=it))}
+                    if(r.spiderVideo)Text("普通镜牢按场上队友和行动槽切换。地狱鸡二层按手牌调招，关底只集火鸡爸。建议使用胜率选招并关闭固定守备和 E.G.O 规则。",color=C.Muted)
                     Text("断缘设为 0 层时，开局即可使用。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                     CountOption("断缘下限",r.threshold,0..maxOf(4,r.threshold),true){update(r.copy(threshold=it))}
                     CountOption("每回合残像步",r.limit.coerceAtMost(2),1..2,true){update(r.copy(limit=it))}

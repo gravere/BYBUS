@@ -36,9 +36,24 @@ internal object HelmBattle {
     fun turn(state:JSONObject,frame:CruiseFrame,now:Long,battle:JSONObject?,phase:String):Decision {
         val active=battle?.optBoolean("active")==true
         val selected=battle?.optBoolean("selectedAll")==true
-        if(state.has("egoIntent")) {val ego=CruiseEgo.next(state,frame,now);if(ego.handled)return Decision(true,ego.action)}
+        if(battle!=null&&BattleSlotTopology.waitForChange(state,frame,battle,now))return Decision(true)
+        // A visible E.G.O. selector/animation owns input even if the operation
+        // bar still reports yesterday's linked hand during the transition.
+        if(battle?.optInt("egoAnimation")?.let{it!=0}==true)return Decision(true)
+        if(state.has("egoIntent")) {
+            val ego=CruiseEgo.next(state,frame,now)
+            if(ego.handled)return Decision(true,ego.action)
+            val retained=state.optJSONObject("egoIntent")
+            if(retained!=null) {
+                if(CruiseWaitClock.elapsed(state,retained.optLong("sentAt",now),now)>8000)state.put("status","paused")
+                state.put("label","当前 E.G.O. 选择尚未确认")
+                return Decision(true)
+            }
+        }
+        if(battle?.optJSONObject("ego")?.optBoolean("open")==true)return Decision(true)
+        if(battle!=null&&BattleSlotTopology.incompleteBeforeEdit(state,frame,battle,now))return Decision(true)
         val useRules=usesPolicy(state)
-        if(useRules) {
+        if(useRules&&!state.has(BattleSlotTopology.RECOVERY)) {
             val defense=CruiseDefense.next(state,frame,now)
             if(defense.handled)return defense
         }
@@ -49,7 +64,7 @@ internal object HelmBattle {
             (SmartBattle.pendingGuard(battle,schedule)!=null||OrdinaryGuard.pending(battle,schedule))
         val linked=active && selected && battle?.optBoolean("endEnabled")==true &&
             SmartBattle.enabled(state) && frame.controls.count{it.role=="battle_start"}==1
-        if(phase=="selecting"||openGuard||linked||schedule!=null&&active&&selected&&frame.controls.any{it.role=="battle_start"}) {
+        if(phase=="selecting"||state.has(BattleSlotTopology.RECOVERY)||openGuard||linked||schedule!=null&&active&&selected&&frame.controls.any{it.role=="battle_start"}) {
             if(phase!="selecting")state.put("battlePhase","selecting").put("phaseSince",now)
             // Resolve any two-turn opener before reserving actions for the hand.
             if(useRules && battle!=null && schedule==null && selected && HelmHollow.tracks(state) &&
@@ -57,10 +72,12 @@ internal object HelmBattle {
                 HelmHollow.resolve(state,battle)
             val smart=SmartBattle.next(state,frame,now)
             if(smart.handled)return smart
-            if(schedule!=null&&(battle==null||!SmartBattle.canSubmit(state,battle))) {
+            if(battle==null||!SmartBattle.canSubmit(state,battle)) {
                 if(!state.has("phaseSince"))state.put("phaseSince",now)
                 if(CruiseBattleWait.expired(state,frame,now,8000)) {
-                    SmartBattle.clear(state)
+                    // Keep the unfinished intent and its delivery/correction budget.
+                    // Continue only grants readback time; clearing here made the same
+                    // incomplete hand impossible to reconcile, or a fresh plan on resume.
                     state.put("status","paused").put("label","未确认守备与连线，已保留当前选招")
                 } else state.put("label","核对守备与连线")
                 return Decision(true)
@@ -78,7 +95,10 @@ internal object HelmBattle {
             } else state.put("label", "等待选招完成")
             return Decision(true)
         }
-        val select = CruiseNavigation.battleControl(frame, state.optString("policy", "winrate"), false)
+        val spider=state.optJSONObject("battleOptions")?.optJSONObject("smart")
+        val videoP=battle?.has("spiderRun")==true &&
+            com.lody.virtual.client.automation.LimbusHelmCapture.spiderVideo(spider)
+        val select = CruiseNavigation.battleControl(frame, if(videoP)"winrate" else state.optString("policy", "winrate"), false)
         if (select != null) {
             state.remove("manualScene"); state.remove("manualSince"); state.remove("manualGeneration")
             state.put("label", "正在选择技能")

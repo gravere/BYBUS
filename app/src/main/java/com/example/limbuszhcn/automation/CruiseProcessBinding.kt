@@ -33,7 +33,7 @@ internal class CruiseProcessBinding(private val context:Context,private val writ
             } else if(connection!=null && binder?.isBinderAlive==true &&
                 pauseWindow.keep(pausedTask,pid,frame,window,now)) {
                 // Keep only this already connected service while the player responds.
-                // No wake lock, render lease, input, rebind, or deadline renewal.
+                // No wake lock, render lease, input or rebind while awaiting a decision.
                 if(state!="awaiting_user"){state="awaiting_user";publish(now)}
             } else close()
             return
@@ -52,12 +52,20 @@ internal class CruiseProcessBinding(private val context:Context,private val writ
         val slot=target?.processName?.let{CruiseProcessTarget.slot(context.packageName,it)}
         // Some ROMs temporarily omit a background process from this list. The
         // existing same-UID lease can still prove the exact PID; never bind by guess.
-        if(target==null && candidate==pid && pid>0 && binder!=null && probe(pid)) {
+        val missingFromList=processes.none{it.pid==candidate}
+        if(missingFromList && candidate==pid && pid>0 && binder!=null && probe(pid)) {
             state="bound";publish(now);return
+        }
+        // bindService() is asynchronous. A temporarily incomplete process list
+        // must not cancel the exact pending bind before its original deadline.
+        // No extra bind, deadline renewal or assumption of a successful lease.
+        if(CruiseBindingHandshake.awaitAlreadyRequested(missingFromList,candidate,pid,
+            connection!=null,binder!=null,boundAt,now)){
+            state="binding";publish(now);return
         }
         if(target==null||slot==null){release();state="game_missing";publish(now);return}
         if(pid!=target.pid||existing==null)release()
-        if(connection!=null&&binder==null&&now-boundAt>15_000)release()
+        if(connection!=null&&binder==null&&!CruiseBindingHandshake.inWindow(boundAt,now))release()
         pid=target.pid;importance=target.importance
         if(connection==null) {
             val expected=pid
@@ -119,25 +127,45 @@ internal class CruiseBackgroundPauseWindow {
     // A system may evict a paused game almost immediately after unbind.
     // Preserve only the verified existing Binder during an automatic pause.
     // The display is parked and no observing, wake lock or input is renewed.
-    companion object { const val MAX_WAIT_MS=30*60_000L }
+    // Ownership, not elapsed time, limits this connection. Releasing it on a
+    // timer can evict the guest even though its task is still waiting for help.
     private var task=""
     private var pid=0
     private var start=0L
 
-    fun reset(){task="";pid=0;start=0L}
+    // A foreground stall followed by Home used to release the guest immediately.
+    // The foreground evidence that armed the lease is not a user return.
+    private var beganInForeground=false
+    private var backgroundSince=0L
+    fun reset(){task="";pid=0;start=0L;beganInForeground=false;backgroundSince=0L}
     fun arm(id:String,boundPid:Int,frame:JSONObject?,now:Long) {
         if(pid!=0 || id.isBlank() || boundPid<=0 || frame==null || frame.optInt("pid")!=boundPid ||
-            !frame.optBoolean("privateDisplay") || frame.optBoolean("displayTransition") ||
+            frame.optBoolean("displayTransition") ||
             !frame.has("receivedElapsed") || now-frame.optLong("receivedElapsed") !in 0..5_000L)return
+        val foreground = frame.opt("privateDisplay")==false && frame.opt("focused")==true
+        if (!foreground && frame.opt("privateDisplay")!=true) return
+        beganInForeground=foreground
         task=id;pid=boundPid;start=now
     }
     fun keep(id:String,boundPid:Int,frame:JSONObject?,window:JSONObject?,now:Long):Boolean {
-        if(pid==0 || boundPid!=pid || id!=task || now-start !in 0 until MAX_WAIT_MS)return false
-        if(frame!=null && frame.optLong("receivedElapsed",-1)>=start &&
-            (frame.optInt("pid")!=pid || frame.optBoolean("focused")))return false
-        if(window!=null && window.optLong("observedElapsed",-1)>=start &&
-            (window.optInt("pid")!=pid || window.optBoolean("foreground")))return false
-        return true
+        if(pid==0 || boundPid!=pid || id!=task || now<start)return false
+        val scene=frame?.takeIf { it.optLong("receivedElapsed",-1)>=start }
+        val activity=window?.takeIf { it.optLong("observedElapsed",-1)>=start }
+        if (scene!=null && scene.optInt("pid")!=pid || activity!=null && activity.optInt("pid")!=pid)
+            return false
+        // Snapshot and window reports stop updating independently when the game
+        // parks. An old focused frame must not override a newer background report.
+        if (beganInForeground) {
+            val sceneTime=scene?.optLong("receivedElapsed") ?: -1L
+            val windowTime=activity?.optLong("observedElapsed") ?: -1L
+            if (scene?.opt("focused")==false && !scene.optBoolean("displayTransition"))
+                backgroundSince=maxOf(backgroundSince,sceneTime)
+            if (activity?.opt("foreground")==false)
+                backgroundSince=maxOf(backgroundSince,windowTime)
+            return backgroundSince==0L || !((scene?.opt("focused")==true && sceneTime>backgroundSince) ||
+                (activity?.opt("foreground")==true && windowTime>backgroundSince))
+        }
+        return scene?.optBoolean("focused")!=true && activity?.optBoolean("foreground")!=true
     }
 }
 
@@ -154,6 +182,17 @@ internal class CruiseBindingDrain {
             !frame.optBoolean("displayTransition")
         return !parked
     }
+}
+
+/** Reuse only the outstanding bind raised for a verified same-UID game process. */
+internal object CruiseBindingHandshake {
+    private const val TIMEOUT_MS=15_000L
+    fun inWindow(requestedAt:Long,now:Long):Boolean =
+        requestedAt>=0 && now>=requestedAt && now-requestedAt<TIMEOUT_MS
+    fun awaitAlreadyRequested(missingFromList:Boolean,candidate:Int,expected:Int,requested:Boolean,
+                              connected:Boolean,requestedAt:Long,now:Long):Boolean =
+        missingFromList && expected>0 && candidate==expected && requested && !connected &&
+            inWindow(requestedAt,now)
 }
 
 internal object CruiseProcessTarget {

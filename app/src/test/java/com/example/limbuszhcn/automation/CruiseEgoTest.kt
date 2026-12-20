@@ -432,6 +432,35 @@ class CruiseEgoTest {
             knight(11,3).raw.getJSONObject("battle").put("enemyCount",4)))
     }
 
+    @Test fun realNetworkOverlayFencesEgoSamplesAndRetainsTheOriginalIntent() {
+        val intent=JSONObject().put("action",17).put("skill",20901).put("phase","chaining")
+            .put("gapSample",1000).put("interruptedSample",1100)
+        val s=JSONObject().put("egoIntent",intent)
+        CruiseEgo.networkInterrupted(s)
+        assertTrue(intent.getBoolean("verifiedInterruption"))
+        assertFalse(intent.has("gapSample"));assertFalse(intent.has("interruptedSample"))
+        assertEquals(17,intent.getInt("action"));assertEquals(20901,intent.getInt("skill"))
+        assertEquals("chaining",intent.getString("phase"))
+    }
+
+    @Test fun delayedEgoReceiptCannotMutateTheNewPendingGesture() {
+        val intent=JSONObject().put("phase","confirming").put("interruptedAt",1200L)
+        val s=state().put("egoIntent",intent).put("pending",JSONObject().put("id","current")
+            .put("purpose","battle_ego_confirm").put("control",11))
+        val successful=JSONObject().put("attempted",true).put("delivered",true)
+        val rejected=JSONObject().put("attempted",false).put("delivered",false)
+        for(receipt in listOf(successful,rejected)) {
+            assertFalse(CruiseEgo.receipt(s,receipt))
+            assertFalse(CruiseEgo.receipt(s,receipt.put("id","beforeReconnect")))
+            assertEquals("confirming",intent.getString("phase"))
+            assertEquals(1200L,intent.getLong("interruptedAt"))
+            assertFalse(intent.has("confirmDelivered"))
+            assertFalse(intent.has("rejectedInputs"))
+        }
+        assertTrue(CruiseEgo.receipt(s,successful.put("id","current")))
+        assertTrue(intent.getBoolean("confirmDelivered"))
+    }
+
     @Test fun confirmationDeliveredDuringDisplaySwitchIsNotLostOrTransferredToAnotherProcess() {
         fun restore(pid:Int):Boolean {
             val s=state().put("egoIntent",JSONObject().put("phase","confirming")).put("pending",
@@ -556,6 +585,115 @@ class CruiseEgoTest {
         assertNull(step(3220))
         assertEquals("selected",s.getJSONObject("egoLedger").getJSONObject("done").getString("0"))
         assertFalse(s.has("egoIntent"))
+    }
+
+    private fun detachedSoloAfterSeparateTaps():Pair<JSONObject,CruiseFrame> {
+        // A focused corrosion was equipped; both the card
+        // and enemy tap were delivered, but the live action remained empty.
+        val s=state(MirrorGuide.Rabbit.battle().egoRules.single())
+        val f=frame()
+        val b=f.raw.getJSONObject("battle").put("controllerId",7478188).put("selectedAll",false)
+        val slot=b.getJSONObject("ego").getJSONArray("slots").getJSONObject(0)
+            .put("identity",10212).put("action",1).put("selected",0).put("selectedSkill",0)
+        val over=JSONObject().put("missingAction",true).put("confirmedSolo",true).put("availabilityKnown",true)
+            .put("available",false).put("stable",false).put("forecastOk",true).put("predictedUnstable",true)
+            .put("sanityAfter",7).put("resourceAvailable",false)
+        slot.getJSONArray("candidates").getJSONObject(0).put("id",20211).put("equippedKnown",true)
+            .put("equipped",true).put("equippedMode","Unknown").put("equippedSkill",2021121).put("equippedSlot",7478334)
+            .put("awakeId",2021111).put("erosionId",2021121).put("overclock",over)
+        b.put("defenseTargets",JSONArray().put(JSONObject().put("action",6).put("control",-2125736)))
+        val intent=JSONObject().put("rule",0).put("phase","chaining").put("confirmDelivered",true)
+            .put("confirmedPreview","UnstableOverclock").put("mode","UnstableOverclock")
+            .put("action",1).put("target",6).put("aimRound",1).put("aimController",7478188)
+            .put("chainSent",7478334).put("linkAction",1).put("linkSkill",2021121)
+            .put("linkedTap",7478334).put("linkedAt",1200).put("targetSent",true)
+            .put("aimAction",6).put("aimControl",-2125736).put("sentAt",1450)
+        s.put("egoIntent",intent).put("egoLedger",JSONObject().put("scope","0:0:1:7478188")
+            .put("round",1).put("uses",JSONObject()).put("done",JSONObject()))
+        val target=JSONObject().put("id","focus").put("purpose","battle_ego_target").put("control",-2125736)
+        s.put("pending",target)
+        CruiseEgo.receipt(s,JSONObject().put("id","focus").put("at",1500).put("attempted",true).put("delivered",true))
+        s.remove("pending")
+        return s to f.copy(controls=f.controls+
+            CruiseControl(7478334,"Battle/Hand",emptyList(),420.0,680.0,"battle_ego_slot")+
+            CruiseControl(-2125736,"Enemy/Slot",emptyList(),500.0,150.0,"battle_defense_target"))
+    }
+    @Test fun detachedSoloAfterSeparateTapsRecoversWithOneProvenPairNotAnotherEnemyTap() {
+        for(outcome in listOf("linked","unlinked","cancelled")) {
+            val (s,f)=detachedSoloAfterSeparateTaps()
+            val intent=s.getJSONObject("egoIntent")
+            fun step(t:Long,captured:Long=t,dx:Double=0.0):CruiseBattle.Action? {
+                f.raw.put("capturedElapsed",captured)
+                return CruiseEgo.next(s,f.copy(elapsed=t,generation=t,controls=f.controls.map{
+                    if(it.id==7478334)it.copy(x=it.x+dx) else it
+                }),t).action
+            }
+            assertNull(step(2100))
+            assertFalse(intent.has("slotEnd"))
+            assertNull(step(2200,2100)) // the same capture is not a second observation
+            assertNull(step(2300,dx=30.0)) // either end moving resets the pair sample
+            val retry=step(2450,dx=30.0)
+            assertEquals("battle_ego_slot",retry?.purpose)
+            assertEquals(7478334,retry?.control?.id)
+            assertEquals(-2125736,intent.optInt("slotEnd"))
+            assertTrue(intent.optBoolean("aimRetried"))
+            assertTrue(intent.optBoolean("pairedAfterTap"))
+            val cmd=JSONObject().put("id","pair").put("purpose","battle_ego_slot").put("control",7478334)
+                .put("slotEnd",-2125736).put("battleController",7478188).put("battleRound",1)
+            assertTrue(LimbusEgoInput.allowed(s,f.raw,cmd))
+            s.put("pending",cmd)
+            val receipt=JSONObject().put("id","pair").put("at",2600).put("attempted",true)
+                .put("delivered",outcome!="cancelled").put("reason",if(outcome=="cancelled")"touch_cancelled" else "delivered")
+            CruiseEgo.receipt(s,receipt);s.remove("pending")
+            assertNull(step(3100));assertNull(step(3400))
+            assertFalse(s.getJSONObject("egoLedger").getJSONObject("done").has("0"))
+            if(outcome=="linked") {
+                val b=f.raw.getJSONObject("battle").put("selectedAll",true)
+                b.getJSONObject("ego").getJSONArray("slots").getJSONObject(0)
+                    .put("selected",20211).put("selectedSkill",2021121).put("mode","Unknown")
+                assertNull(step(3500))
+                assertFalse(s.has("egoIntent"))
+                assertEquals("selected",s.getJSONObject("egoLedger").getJSONObject("done").getString("0"))
+            }else {
+                assertNull(step(11000))
+                assertEquals("paused",s.getString("status"))
+                assertEquals("slotLinkUnconfirmed",s.getJSONObject("egoTimeout").getString("reason"))
+            }
+        }
+    }
+    @Test fun pairRecoveryNeedsTheSameLiveActionBothControlsAndAMatchedTargetReceipt() {
+        for(k in listOf("controller","round","identity","skill","mode","target","sourceDuplicate","targetDuplicate",
+                "truncated","touch","transition","noReceipt","futureCapture","ordinarySelected","notSolo")) {
+            val (s,base)=detachedSoloAfterSeparateTaps()
+            val intent=s.getJSONObject("egoIntent")
+            val b=base.raw.getJSONObject("battle")
+            val slot=b.getJSONObject("ego").getJSONArray("slots").getJSONObject(0)
+            val card=slot.getJSONArray("candidates").getJSONObject(0)
+            var f=base
+            when(k) {
+                "controller"->b.put("controllerId",7478189)
+                "round"->b.put("round",2)
+                "identity"->slot.put("identity",10213)
+                "skill"->card.put("equippedSkill",2021111)
+                "mode"->intent.put("confirmedPreview","Awakening")
+                "target"->b.getJSONArray("defenseTargets").getJSONObject(0).put("control",-2125735)
+                "sourceDuplicate"->f=base.copy(controls=base.controls+base.controls.single{it.id==7478334})
+                "targetDuplicate"->f=base.copy(controls=base.controls+base.controls.single{it.id== -2125736})
+                "truncated"->f.raw.put("truncated",true)
+                "touch"->f.raw.put("touchActive",true)
+                "transition"->f.raw.put("displayTransition",true)
+                "noReceipt"->intent.remove("targetAt")
+                "ordinarySelected"->slot.put("selectedSkill",1021201)
+                "notSolo"->card.getJSONObject("overclock").put("confirmedSolo",false)
+            }
+            for(t in listOf(2100L,2300L)) {
+                f.raw.put("capturedElapsed",if(k=="futureCapture")t+1 else t)
+                val result=CruiseEgo.next(s,f.copy(elapsed=t,generation=t),t)
+                assertNull(k,result.action)
+                assertFalse(k,intent.has("slotEnd"))
+                assertFalse(k,intent.optBoolean("pairedAfterTap"))
+            }
+        }
     }
 
     @Test fun bothEndsNeedFreshUniqueHitsAndAFullFrameAtDestination() {
@@ -876,6 +1014,17 @@ class CruiseEgoTest {
             val result=CruiseBattle.next(blocked,next.copy(generation=5L+i,elapsed=3000L+i*500),3000L+i*500)
             assertEquals(if(i==1)20 else 21,result?.control?.id)
         }
+        val interrupted=JSONObject(s.toString())
+        interrupted.put("pending",JSONObject(request.toString()).put("id","interrupted"))
+        assertTrue(CruiseEgo.receipt(interrupted,JSONObject().put("id","interrupted").put("at",3100)
+            .put("reason","touch_cancelled").put("attempted",true).put("delivered",false)))
+        interrupted.remove("pending")
+        val recovering=interrupted.getJSONObject("egoIntent")
+        assertTrue(recovering.getBoolean("verifiedInterruption"))
+        recovering.put("blockedLink",20).put("blockedCount",2)
+        val recovered=CruiseBattle.next(interrupted,next.copy(generation=6,elapsed=3500),3500)
+        assertTrue(recovered==null||recovered.control.id==20)
+        assertFalse(recovering.getJSONArray("chain").getJSONObject(1).has("replacement"))
         val replacement=JSONObject(request.toString()).put("control",21)
         assertTrue(com.lody.virtual.client.automation.LimbusEgoInput.allowed(blocked,live.raw,replacement))
         alternate.put("ordinaryAttack",false)

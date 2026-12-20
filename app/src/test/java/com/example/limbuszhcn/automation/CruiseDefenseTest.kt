@@ -22,6 +22,54 @@ class CruiseDefenseTest {
         s.put("pending",JSONObject().put("id","test").put("purpose",purpose).put("createdAt",at))
         CruiseReceipts.settle(s,JSONObject().put("id","test").put("delivered",true))
     }
+    @Test fun temporaryMissingSlotDuringFixedGuardDoesNotCancelTheTurn() {
+        val s=state(CruiseBattleOptions(firstRoundDefense=true))
+        assertEquals(3,CruiseDefense.next(s,frame(),1000).action?.control?.id)
+        val waiting=frame(equipped=true).copy(generation=2)
+        waiting.raw.getJSONObject("battle").put("defenseSlots",JSONArray())
+        assertNull(CruiseDefense.next(s,waiting,1350).action)
+        assertEquals("running",s.getString("status"))
+        assertEquals(4,CruiseDefense.next(s,frame(equipped=true).copy(generation=3),1590).action?.control?.id)
+    }
+    @Test fun fixedGuardReceiptStartsItsWaitAfterCrossProcessDelivery() {
+        val s=state(CruiseBattleOptions(firstRoundDefense=true))
+        assertEquals(3,CruiseDefense.next(s,frame(),1000).action?.control?.id)
+        s.put("pending",JSONObject().put("id","slow").put("purpose","battle_defense").put("createdAt",1000))
+        CruiseReceipts.settle(s,JSONObject().put("id","slow").put("delivered",true).put("at",9500))
+        assertEquals(9500,s.getLong("defenseWaitingAt"))
+        assertNull(CruiseDefense.next(s,frame().copy(generation=2),9700).action)
+        assertEquals("running",s.getString("status"))
+        assertEquals(4,CruiseDefense.next(s,frame(equipped=true).copy(generation=3),9800).action?.control?.id)
+    }
+
+    @Test fun missingFixedGuardRowsDoNotRestartOrSpendTheDefenseBudget() {
+        val s=state(CruiseBattleOptions(soloDefenseTurns=2))
+        assertEquals(3,CruiseDefense.next(s,frame(),1000).action?.control?.id)
+        val round=s.getString("defenseRound")
+        fun partial(gen:Long)=frame().copy(generation=gen).also {
+            it.raw.getJSONObject("battle").put("defenseSlots",JSONArray()).put("defenseComplete",false).put("barRead",true)
+        }
+        assertNull(CruiseDefense.next(s,partial(2),1600).action)
+        assertNull(CruiseDefense.next(s,partial(3),8400).action)
+        assertEquals(round,s.getString("defenseRound"))
+        assertEquals(0,s.optInt("soloDefenseUsed"))
+        assertTrue(s.has("defenseWaiting"))
+        assertNull(CruiseDefense.next(s,frame().copy(generation=4),8500).action)
+        assertEquals("running",s.getString("status"))
+        assertEquals(4,CruiseDefense.next(s,frame(equipped=true).copy(generation=5),8600).action?.control?.id)
+    }
+
+    @Test fun missingFixedGuardRowsEventuallyPauseWithoutFallingBackToAttack() {
+        val s=state(CruiseBattleOptions(firstRoundDefense=true))
+        assertEquals(3,CruiseDefense.next(s,frame(),1000).action?.control?.id)
+        val f=frame().also{it.raw.getJSONObject("battle").put("defenseSlots",JSONArray())}
+        assertNull(CruiseDefense.next(s,f.copy(generation=2),1500).action)
+        assertNull(CruiseDefense.next(s,f.copy(generation=3),9501).action)
+        assertEquals("paused",s.getString("status"))
+        assertEquals(0,s.optInt("soloDefenseUsed"))
+        assertTrue(s.has("defenseWaiting"))
+    }
+
     @Test fun disabledOptionsLeaveNormalBattleUntouched(){
         assertFalse(CruiseDefense.next(state(CruiseBattleOptions()),frame(),1000).handled)
         assertFalse(CruiseDefense.next(state(CruiseBattleOptions(firstRoundDefense=true)),frame(round=2),1000).handled)
@@ -110,6 +158,99 @@ class CruiseDefenseTest {
         f.raw.getJSONObject("battle").put("defenseTargets",JSONArray().put(JSONObject().put("action",501).put("control",9)))
         return f.copy(controls=f.controls+CruiseControl(9,"Battle/Enemy",emptyList(),600.0,200.0,"battle_defense_target"))
     }
+    private fun focusedFixed(gen:Long,target:Int,guard:Boolean,ready:Boolean=target!=0)=
+        targetingFrame(target,generation=gen).also { f ->
+            val b=f.raw.getJSONObject("battle").put("focused",true).put("selectedAll",ready)
+            b.getJSONArray("defenseSlots").getJSONObject(0).put("selectedDefense",guard)
+                .put("identity",10115).put("playable",true).put("picked",if(guard)4 else 11)
+        }
+
+    @Test fun focusedFixedDefenseDoesNotStartWithADifferentTargetThanItSent() {
+        val s=state(CruiseBattleOptions(firstRoundDefense=true))
+        assertEquals(4,CruiseBattle.next(s,focusedFixed(1,501,false),1000)?.control?.id)
+        delivered(s,"battle_defense",1000)
+        assertEquals(9,CruiseBattle.next(s,focusedFixed(3,0,true),1600)?.control?.id)
+        assertEquals(501,s.getJSONObject("defenseInput").getInt("target"))
+        delivered(s,"battle_defense",1600)
+        assertNull(CruiseBattle.next(s,focusedFixed(4,502,true,ready=false),2100))
+        assertNull("Start must not accept the selected guard aimed at B",
+            CruiseBattle.next(s,focusedFixed(5,502,true),2400))
+        assertFalse(s.has("defenseStarted"));assertEquals(0,s.optInt("soloDefenseUsed"))
+        assertEquals("start",CruiseBattle.next(s,focusedFixed(6,501,true),2700)?.purpose)
+    }
+
+    @Test fun focusedFixedDefensePausesOnPersistentMismatchWithoutSpendingBudget() {
+        val s=state(CruiseBattleOptions(soloDefenseTurns=1))
+        assertEquals(4,CruiseBattle.next(s,focusedFixed(1,501,false),1000)?.control?.id)
+        delivered(s,"battle_defense",1000)
+        assertEquals(9,CruiseBattle.next(s,focusedFixed(3,0,true),1600)?.control?.id)
+        delivered(s,"battle_defense",1600)
+        assertNull(CruiseBattle.next(s,focusedFixed(4,502,true),2300))
+        assertEquals("running",s.getString("status"))
+        assertNull(CruiseBattle.next(s,focusedFixed(5,502,true),12500))
+        assertEquals("paused",s.getString("status"))
+        assertFalse(s.has("defenseStarted"));assertEquals(0,s.optInt("soloDefenseUsed"))
+        s.put("status","running")
+        CruiseDefense.resumed(s,60000,5)
+        assertNull(CruiseBattle.next(s,focusedFixed(6,502,true),61000))
+        assertEquals("running",s.getString("status"));assertFalse(s.has("defenseStarted"))
+        assertEquals("start",CruiseBattle.next(s,focusedFixed(7,501,true),61200)?.purpose)
+        assertEquals(0,s.optInt("soloDefenseUsed"))
+    }
+
+    @Test fun fixedGuardBeforeAnyExplicitTargetAllowsALegalAutomaticLinkAndAnOrdinaryNoTargetGuard() {
+        val focused=state(CruiseBattleOptions(firstRoundDefense=true))
+        assertEquals(4,CruiseBattle.next(focused,focusedFixed(1,501,false),1000)?.control?.id)
+        assertEquals(0,focused.getJSONObject("defenseInput").getInt("target")) // Card tap, not an aim.
+        delivered(focused,"battle_defense",1000)
+        assertEquals("start",CruiseBattle.next(focused,focusedFixed(2,502,true),1500)?.purpose)
+        val ordinary=state(CruiseBattleOptions(firstRoundDefense=true))
+        assertEquals(4,CruiseBattle.next(ordinary,frame(equipped=true),1000)?.control?.id)
+        delivered(ordinary,"battle_defense",1000)
+        val linked=frame(defense=true,equipped=true).copy(generation=2)
+        linked.raw.getJSONObject("battle").put("focused",false).getJSONArray("defenseSlots")
+            .getJSONObject(0).put("targetAction",0)
+        assertEquals("start",CruiseBattle.next(ordinary,linked,1500)?.purpose)
+    }
+
+    @Test fun focusedFixedGuardWithoutTargetCannotStartOrRetoggleItsCard() {
+        val s=state(CruiseBattleOptions(firstRoundDefense=true))
+        fun current(gen:Long)=targetingFrame(target=0,generation=gen).also {
+            it.raw.getJSONObject("battle").put("focused",true).put("selectedAll",true)
+                .getJSONArray("defenseSlots").getJSONObject(0).put("selectedDefense",true)
+        }
+        assertNull(CruiseBattle.next(s,current(1),1000))
+        assertFalse(s.has("defenseStarted"))
+        assertFalse(s.has("defenseInput"))
+        assertNull(CruiseBattle.next(s,current(2),4400))
+        assertEquals("running",s.getString("status"))
+        assertNull(CruiseBattle.next(s,current(3),4600))
+        assertEquals("paused",s.getString("status"))
+        assertEquals(0,s.optInt("soloDefenseUsed"))
+    }
+
+    @Test fun focusedFixedGuardFinishesPendingTargetWithoutSelectingTheCardAgain() {
+        val s=state(CruiseBattleOptions(firstRoundDefense=true))
+        fun current(gen:Long,target:Int,selected:Boolean)=targetingFrame(target,generation=gen).also {
+            val b=it.raw.getJSONObject("battle").put("focused",true).put("selectedAll",target!=0)
+            b.getJSONArray("defenseSlots").getJSONObject(0).put("selectedDefense",selected)
+                .put("identity",10115).put("playable",true).put("picked",if(selected)4 else 11)
+        }
+        assertEquals(4,CruiseBattle.next(s,current(1,501,false),1000)?.control?.id)
+        val card=s.getJSONObject("defenseInput")
+        assertEquals("card",card.getString("stage"));assertEquals(10115,card.getInt("identity"))
+        assertEquals(501,card.getInt("fromTarget"));assertEquals(0,card.getInt("target"))
+        delivered(s,"battle_defense",1000)
+        assertEquals(9,CruiseBattle.next(s,current(3,0,true),1600)?.control?.id)
+        val aim=s.getJSONObject("defenseInput")
+        assertEquals("target",aim.getString("stage"));assertEquals(501,aim.getInt("target"))
+        assertEquals(0,aim.getInt("fromTarget"));assertTrue(aim.getBoolean("selectedDefense"))
+        delivered(s,"battle_defense",1600)
+        assertNull(CruiseBattle.next(s,current(4,0,true),1700))
+        assertEquals("start",CruiseBattle.next(s,current(5,501,true),1900)?.purpose)
+        assertEquals(0,s.optInt("soloDefenseUsed"))
+    }
+
     @Test fun counterKeepsOriginalTargetAndWaitsForActualDefenseSelection(){
         val s=state(CruiseBattleOptions(true))
         assertEquals(4,CruiseBattle.next(s,targetingFrame(),1000)?.control?.id)

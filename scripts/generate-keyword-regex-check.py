@@ -28,6 +28,12 @@ for name in names:
         if re.search(r'(?<!\\)\$(?:[A-Za-z_]|\{)', value):
             continue
         label = name + ':' + str(text.count('\n', 0, match.start()) + 1)
+        # These Java script aliases compiled on desktop/newer test devices but
+        # crashed class initialization on a reporter's Android ICU. Stop even if
+        # the currently attached device happens to accept them. The production
+        # linkers use code-point UnicodeScript checks instead of regex aliases.
+        if re.search(r'\\[pP]\{Is(?:Han|Hangul|Hiragana|Katakana)\}', value):
+            raise SystemExit(label + ': Android-incompatible script regex alias')
         rows.append((label, base64.b64encode(value.encode()).decode()))
 assert len(rows) >= 20, 'Regex extraction unexpectedly incomplete'
 entries = ',\n'.join('{' + json.dumps(label) + ',' + json.dumps(value) + '}' for label, value in rows)
@@ -35,13 +41,17 @@ java = '''import java.util.Base64;
 import java.util.regex.Pattern;
 public final class KeywordRegexCheck {
   public static void main(String[] args) {
+    String sdk = "not-android";
+    try { sdk = String.valueOf(Class.forName("android.os.Build$VERSION").getField("SDK_INT").get(null)); }
+    catch (ReflectiveOperationException ignored) { }
+    System.out.println("Runtime: " + System.getProperty("java.vm.name") + "; Android SDK: " + sdk);
     String[][] rows = { ENTRIES };
     int failed = 0;
     for (String[] row : rows) {
       try { Pattern.compile(new String(Base64.getDecoder().decode(row[1]), java.nio.charset.StandardCharsets.UTF_8)); }
       catch (RuntimeException error) { failed++; System.out.println(row[0] + " " + error); }
     }
-    System.out.println("Android keyword regex: " + rows.length + " checked, " + failed + " failed");
+    System.out.println("Keyword regex: " + rows.length + " checked, " + failed + " failed");
     if (failed != 0) throw new AssertionError("Android regex compatibility failed");
   }
 }

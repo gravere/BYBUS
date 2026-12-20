@@ -20,7 +20,7 @@ class CruiseBackgroundLifecycleTest {
     private fun background(pid:Int=13)=JSONObject().put("pid",pid).put("receivedElapsed",10000L)
         .put("privateDisplay",true)
 
-    @Test fun automaticBackgroundPauseKeepsOnlyAnExistingLeaseWithAFixedDeadline() {
+    @Test fun automaticPauseKeepsOnlyItsExistingLeaseAcrossLongBackgroundSessions() {
         val w=CruiseBackgroundPauseWindow()
         assertFalse(w.keep("a",13,null,null,10000L))
         w.arm("a",13,background(),10000L)
@@ -31,9 +31,39 @@ class CruiseBackgroundLifecycleTest {
         // #138: the player returned ~10 min after the automatic pause.
         assertTrue(w.keep("a",13,null,null,610000L))
         assertTrue(w.keep("a",13,null,null,1809999L))
-        assertFalse(w.keep("a",13,null,null,1810000L))
+        assertTrue(w.keep("a",13,null,null,1810000L))
+        assertTrue(w.keep("a",13,null,null,86_410_000L))
+        assertTrue(w.keep("a",13,null,null,30L*86_400_000L))
+        assertFalse(w.keep("a",13,null,null,9999L))
+        assertFalse(w.keep("b",13,null,null,30L*86_400_000L))
+        w.reset()
+        assertFalse(w.keep("a",13,null,null,30L*86_400_000L))
     }
-    @Test fun noLeaseForWrongProcessForegroundOrStalePause() {
+    @Test fun shopPauseThenHomeRetainsSameGuestWhileTheForegroundSnapshotIsFrozen() {
+        val w=CruiseBackgroundPauseWindow()
+        val frame=background().put("privateDisplay",false).put("focused",true)
+        w.arm("shop",13,frame,10000L)
+        assertTrue(w.keep("shop",13,frame,null,15000L))
+        val home=JSONObject().put("pid",13).put("observedElapsed",20000L).put("foreground",false)
+        assertTrue(w.keep("shop",13,frame,home,20001L))
+        assertTrue(w.keep("shop",13,frame,null,850000L))
+        assertTrue(w.keep("shop",13,frame,null,1810000L))
+        assertTrue(w.keep("shop",13,frame,null,86_410_000L))
+        assertFalse(w.keep("shop",13,frame,home.put("observedElapsed",86_411_000L).put("foreground",true),86_411_000L))
+    }
+    @Test fun foregroundPauseCannotBindAnotherTaskOrGameOrSurviveAnExplicitReturn() {
+        val w=CruiseBackgroundPauseWindow()
+        val frame=background().put("privateDisplay",false).put("focused",true)
+        w.arm("shop",13,frame,10000L)
+        assertFalse(w.keep("other",13,frame,null,11000L))
+        assertFalse(w.keep("shop",14,frame,null,11000L))
+        assertFalse(w.keep("shop",13,background(14),null,11000L))
+        assertTrue(w.keep("shop",13,frame.put("focused",false).put("receivedElapsed",12000L),null,12000L))
+        assertFalse(w.keep("shop",13,frame.put("focused",true).put("receivedElapsed",14000L),null,14000L))
+        w.reset()
+        assertFalse(w.keep("shop",13,frame,null,15000L))
+    }
+    @Test fun noLeaseForWrongProcessMissingFocusOrStalePause() {
         for(f in listOf(null,background(14),background().put("privateDisplay",false),
             background().put("displayTransition",true),background().put("receivedElapsed",10))) {
             val w=CruiseBackgroundPauseWindow()

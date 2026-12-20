@@ -25,6 +25,21 @@ class PossibilityGiftsTest {
     private fun next(s:JSONObject,f:CruiseFrame,config:MirrorStrategy=strategy)=
         CruiseMirror.next(s,f,setup(config).plan().steps.single(),3000+f.generation)?.control?.id
 
+    @Test fun postEliteSingleGiftTakesPriorityOverStaleCombatWithoutEverGivingUp() {
+        fun tap(selected:Boolean,confirm:Int=44,agree:Boolean=true):Int? {
+            val f=offer(if(selected)setOf(9011) else emptySet(),floor=1,ids=listOf(9011))
+            val panel=f.raw.getJSONArray("models").getJSONObject(1)
+            panel.put("giveUp",3).put("confirm",confirm)
+            if(!agree)panel.put("selectedCount",0)
+            f.raw.put("battle",JSONObject().put("active",true))
+            return CruisePlanRunner.next(state(),f,3000)?.control?.id
+        }
+        assertEquals(1,tap(false))
+        assertEquals(44,tap(true))
+        assertNull(tap(true,3))
+        assertNull(tap(true,agree=false))
+    }
+
     @Test fun priorityWinsOnlyOnFirstFloorWithThatBuff() {
         assertEquals(3,next(state(),offer()))
         assertEquals(1,next(state(),offer(floor=1)))

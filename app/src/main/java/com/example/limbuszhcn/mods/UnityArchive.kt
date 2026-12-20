@@ -23,6 +23,7 @@ internal object UnityArchive {
     private const val MAX_STREAM_BYTES = ModStore.MAX_PACKAGE
     private const val MAX_INFLATED_WORK = 1536L * 1024 * 1024
     fun rewriteByteBudget(): Long = minOf(MAX_BYTES.toLong(), Runtime.getRuntime().maxMemory()/6)
+    internal class RewriteMemoryExceeded(message:String):IllegalArgumentException(message)
     data class Entry(val name: String, val flags: Int, val bytes: ByteArray)
     data class Bundle(val version: Int, val player: String, val engine: String, val entries: List<Entry>)
     data class Patch(val pathId: Long, val typeIndex: Int?, val bytes: ByteArray)
@@ -172,7 +173,9 @@ internal object UnityArchive {
     /** Only reads bounded archive metadata; an imported asset was fully checked by checkFile. */
     /** A desktop archive may expand to hundreds of MB. Keep only the metadata,
      * one UnityFS block and the currently requested object in memory. */
-    internal class Source(private val file: RandomAccessFile) {
+    internal class Source @JvmOverloads constructor(private val file: RandomAccessFile,
+        private val blockLimit: Int = 16*1024*1024) {
+        init { require(blockLimit in 1..16*1024*1024) }
         private fun read(at: Long, n: Int) = ByteArray(n).also { file.seek(at);file.readFully(it) }
         // Virtual address space only. Only requested bounded chunks will be
         // decoded, never an allocation the size of the entire desktop pack.
@@ -235,8 +238,11 @@ internal object UnityArchive {
             return range(offset.toInt(),size,stream)
         }
         private fun range(start:Int, count:Int, node:Node=this.node):ByteArray {
-            require(start >= 0 && count in 0..(16*1024*1024) && start.toLong()+count<=node.length)
-            val out = ByteArray(count)
+            require(count in 0..(16*1024*1024))
+            return ByteArray(count).also { readRange(start.toLong(), it, count, node) }
+        }
+        private fun readRange(start:Long, out:ByteArray, count:Int, node:Node) {
+            require(start >= 0 && start<=node.length && count in 0..out.size && count<=node.length-start)
             var done = 0
             while(done<count) {
                 val pos=node.offset+start+done
@@ -251,7 +257,8 @@ internal object UnityArchive {
                     file.readFully(out,done,n)
                 } else {
                     if(cached!=i) {
-                        require(b.size<=16*1024*1024 && b.packed<=16*1024*1024)
+                        if(b.size>blockLimit || b.packed>blockLimit)
+                            throw RewriteMemoryExceeded("UnityFS 数据块超出转换内存预算")
                         expanded += b.size
                         require(expanded<=MAX_INFLATED_WORK)
                         block = unpack(read(encoded[i],b.packed),b.size,b.flags)
@@ -261,9 +268,45 @@ internal object UnityArchive {
                 }
                 done+=n
             }
-            return out
         }
-        fun bytes(o:ObjectInfo)=range(o.start,o.size)
+        internal val fileVersion get() = archive.version
+        internal val filePlayer get() = archive.player
+        internal val fileEngine get() = archive.engine
+        internal fun entries() = archive.nodes.map { FileEntry(it.name, it.flags, it.length) }
+        internal fun readObject(o:ObjectInfo, offset:Int, sink:ByteArray, count:Int) {
+            require(offset>=0 && offset<=o.size && count in 0..o.size-offset)
+            readRange(o.start.toLong()+offset,sink,count,node)
+        }
+        internal fun resolveStream(path:String,offset:Long,count:Int):ByteArray {
+            val sidecar=node.name+".resS"
+            require(path==sidecar || path=="archive:/${node.name}/$sidecar") { "纹理未引用同一主 CAB 的 .resS" }
+            val chosen=archive.nodes.singleOrNull { it.name==sidecar }
+            requireNotNull(chosen) { "缺少纹理资源：$path" }
+            require(count in 1..16*1024*1024)
+            return ByteArray(count).also { readRange(offset,it,count,chosen) }
+        }
+        internal fun copyEntry(name:String,sink:OutputStream,buffer:ByteArray) {
+            require(buffer.isNotEmpty())
+            val chosen=archive.nodes.single { it.name==name }
+            var at=0L
+            while(at<chosen.length) {
+                val n=minOf(buffer.size.toLong(),chosen.length-at).toInt()
+                readRange(at,buffer,n,chosen)
+                sink.write(buffer,0,n);at+=n
+            }
+        }
+        internal fun readEntry(name:String,offset:Long,out:ByteArray,count:Int) =
+            readRange(offset,out,count,archive.nodes.single{it.name==name})
+        fun bytes(o:ObjectInfo):ByteArray {
+            val payloadLimit=16*1024*1024
+            if(o.size<=payloadLimit)return range(o.start,o.size)
+            // Unity's 16 MiB pixel window and the small serialized Texture2D
+            // header are separate budgets. Keep every other node and external
+            // stream at its old bound; only a row owned by this exact CAB gets
+            // the existing appearance preflight's 4 KiB header allowance.
+            require(o.classId==28 && o.size<=payloadLimit+4096 && objects[o.pathId]==o)
+            return ByteArray(o.size).also { readRange(o.start.toLong(),it,o.size,node) }
+        }
         fun name(o:ObjectInfo):String {
             val raw=range(o.start,minOf(o.size,168))
             val length=Reader(raw,table.little).int()
@@ -274,6 +317,13 @@ internal object UnityArchive {
     fun expandedSize(path: Path): Long = RandomAccessFile(path.toFile(), "r").use { file ->
         fun read(at: Long, count: Int) = ByteArray(count).also { file.seek(at); file.readFully(it) }
         layout(file.length(), ::read, MAX_STREAM_BYTES).total
+    }
+
+    /** Read only the bounded UnityFS directory, not the resource graph or shader bytes. */
+    fun cabHeaders(path:Path):List<String> = RandomAccessFile(path.toFile(),"r").use { file ->
+        fun read(at:Long,n:Int)=ByteArray(n).also{file.seek(at);file.readFully(it)}
+        layout(file.length(),::read,MAX_STREAM_BYTES).nodes.map{it.name}
+            .filter{it.matches(Regex("CAB-[a-fA-F0-9]{32}"))}
     }
 
     fun read(bytes: ByteArray): Bundle {
@@ -333,6 +383,7 @@ internal object UnityArchive {
         return bytes
     }
 
+    internal data class FileEntry(val name:String,val flags:Int,val length:Long)
     internal data class ObjectInfo(val pathId: Long, val type: Int, val classId: Int, val start: Int, val size: Int)
     internal class Serialized(val input: ByteArray, serializedSize: Long = input.size.toLong()) {
         val version: Int
@@ -394,6 +445,21 @@ internal object UnityArchive {
             val end=typeStarts.getOrNull(base.classes.size)?:tableAt
             return end-start==len && (0 until len).all{input[start+it]==base.input[oldStart+it]}
         }
+        // Some Unity exporters store the common "AABB" name in the local string
+        // pool. Only art schemas may differ in how a field name is encoded.
+        fun sameVisualSchema(base:Serialized):Boolean {
+            if (version!=22 || base.version!=22 || !little || !base.little ||
+                classes!=base.classes || classes.isEmpty()) return false
+            return classes.indices.all { i ->
+                if (sameTypeAt(base,i)) true
+                else if (classes[i] !in setOf(43,74,213) || trees[i]==null || base.trees[i]==null) false
+                else {
+                    val x=input.copyOfRange(typeStarts[i],typeStarts.getOrNull(i+1) ?: tableAt)
+                    val y=base.input.copyOfRange(base.typeStarts[i],base.typeStarts.getOrNull(i+1) ?: base.tableAt)
+                    AndroidVisualPair.sameArtType(x,y)
+                }
+            }
+        }
         fun scriptReferences():List<Long> {
             val r=Reader(input,little)
             r.skip(tableEnd)
@@ -434,6 +500,36 @@ internal object UnityArchive {
             return patches.any { patch ->
                 byId[patch.pathId]?.classId !in setOf(28, 213)
             }
+        }
+
+        /** Rebuild only the serialized header and metadata; rows use offsets into a disk body. */
+        internal fun filePatchPrefix(rows:List<ObjectInfo>, bodySize:Long):ByteArray {
+            require(rows.size in 1..100000 && bodySize in 1..MAX_STREAM_BYTES)
+            val meta=ByteArrayOutputStream();meta.write(input,headerSize,tableAt-headerSize)
+            val word=ByteBuffer.allocate(8).order(if(little)ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN)
+            fun number(value:Long,bytes:Int=4) {
+                if(bytes==8)word.putLong(0,value) else word.putInt(0,value.toInt())
+                meta.write(word.array(),0,bytes)
+            }
+            number(rows.size.toLong())
+            rows.forEach { row ->
+                require(row.type in classes.indices && classes[row.type]==row.classId)
+                require(row.start>=0 && row.size>=0 && row.start.toLong()+row.size<=bodySize)
+                while((headerSize+meta.size())%4!=0)meta.write(0)
+                number(row.pathId,8);number(row.start.toLong(),if(version>=22)8 else 4)
+                number(row.size.toLong());number(row.type.toLong())
+            }
+            meta.write(input,tableEnd,metaEnd-tableEnd)
+            require(meta.size()<=12*1024*1024) { "转换后的对象表过大" }
+            val dataOffset=(headerSize+meta.size()+15) and -16
+            val size=dataOffset+bodySize
+            require(size<=MAX_STREAM_BYTES)
+            val prefix=ByteArray(dataOffset);input.copyInto(prefix,0,0,headerSize)
+            meta.toByteArray().copyInto(prefix,headerSize)
+            val h=ByteBuffer.wrap(prefix)
+            if(version>=22) { h.putInt(20,meta.size());h.putLong(24,size);h.putLong(32,dataOffset.toLong()) }
+            else { h.putInt(0,meta.size());h.putInt(4,size.toInt());h.putInt(12,dataOffset) }
+            return prefix
         }
 
         fun patch(patches: List<Patch>, normalize: (Int, ByteArray) -> ByteArray = { _, b -> b },
@@ -610,6 +706,27 @@ internal object UnityArchive {
         }
     }
 
+    /** Writes the ordinary UnityFS layout used by [write], without allocating the body. */
+    internal fun fileBundlePrefix(version:Int,player:String,engine:String,entries:List<FileEntry>):ByteArray {
+        val total=entries.sumOf { it.length };require(total in 1..MAX_STREAM_BYTES && entries.size in 1..16384)
+        val meta=ByteArrayOutputStream();val m=DataOutputStream(meta)
+        m.write(ByteArray(16));m.writeInt(((total+131071)/131072).toInt())
+        var left=total
+        while(left>0) { val n=minOf(left,131072).toInt();m.writeInt(n);m.writeInt(n);m.writeShort(0);left-=n }
+        m.writeInt(entries.size);var at=0L
+        entries.forEach { e ->
+            require(e.length>=0);m.writeLong(at);m.writeLong(e.length);m.writeInt(e.flags)
+            m.write(e.name.toByteArray(Charsets.UTF_8));m.writeByte(0);at+=e.length
+        }
+        val out=ByteArrayOutputStream();val h=DataOutputStream(out)
+        fun text(s:String){h.write(s.toByteArray(Charsets.UTF_8));h.writeByte(0)}
+        text("UnityFS");h.writeInt(version);text(player);text(engine)
+        val lengthAt=out.size();h.writeLong(0);h.writeInt(meta.size());h.writeInt(meta.size());h.writeInt(64)
+        if(aligned(version,engine))while(out.size()%16!=0)h.writeByte(0)
+        meta.writeTo(out)
+        return out.toByteArray().also { ByteBuffer.wrap(it).putLong(lengthAt,it.size+total) }
+    }
+
     private fun hasResourceStreamPath(bytes:ByteArray):Boolean {
         // Serialized Unity stream names use UTF-8. Avoid a second copy of a large CAB.
         val suffix=".ress"
@@ -620,6 +737,41 @@ internal object UnityArchive {
         return false
     }
 
+    internal class AdaptCompatibility(private val target:Serialized,private val source:Serialized,
+        private val sameScript:(ObjectInfo,ObjectInfo)->Boolean) {
+        private val originals=target.objects.associateBy{it.pathId}
+        // MonoBehaviour class 114 is not a script identity. Check the exact
+        // serialized type definition and the ordered dependency tables.
+        val sameDependencies by lazy {
+            source.platform==target.platform && source.version==22 && source.engine==target.engine &&
+                source.classes==target.classes && source.scriptReferences()==target.scriptReferences() &&
+                source.externalTable().contentEquals(target.externalTable())
+        }
+        private val types=mutableMapOf<Int,Boolean>()
+        private fun compatible(index:Int)=types.getOrPut(index){sameDependencies && source.sameTypeAt(target,index)}
+        private val scripts by lazy { target.objects.filter { it.classId==114 && it.size>=28 }.groupBy { it.type } }
+        fun patches(rejectDroppedShader:Boolean=false):List<Pair<ObjectInfo,Int>> =
+            source.objects.mapNotNull { item ->
+                val existing=originals[item.pathId]
+                if(item.classId==48) {
+                    if(existing!=null) return@mapNotNull null
+                    if(!compatible(item.type)) {
+                        require(!rejectDroppedShader) { "新增着色器没有原版 Android 类型，不会部分启用整包" }
+                        return@mapNotNull null
+                    }
+                }
+                val type=existing?.also { require(it.classId==item.classId) { "资源对象类型不匹配" } }?.type
+                    ?: if(item.classId==114) {
+                        require(compatible(item.type) && item.size>=28 && scripts[item.type].orEmpty().any { old ->
+                            sameScript(old,item)
+                        }) { "新增组件与 Android 原包的脚本引用不匹配" }
+                        item.type
+                    } else target.classes.indices.singleOrNull { target.classes[it]==item.classId }
+                requireNotNull(type) { "新增资源对象的类型不唯一" }
+                item to type
+            }
+    }
+
     fun adapt(original: Bundle, incoming: Bundle): Bundle {
         require(incoming.engine == original.engine) { "Mod 的 Unity 版本与当前游戏不符" }
         val base=original.entries.mapIndexedNotNull { i,e->runCatching{Serialized(e.bytes)}.getOrNull()?.let{i to it} }
@@ -627,32 +779,10 @@ internal object UnityArchive {
         require(base.size==1&&patch.size==1) { "完整资源包需要唯一的对象表" }
         val (baseAt,target)=base.single();val (patchAt,source)=patch.single()
         require(target.platform==13&&source.version==target.version&&source.little==target.little)
-        val originals=target.objects.associateBy{it.pathId}
-        // All MonoBehaviours share class 114. The type index is portable only
-        // within the same serialized layout AND the same dependency tables.
-        val sameDependencies by lazy {
-            source.platform==target.platform && source.version==22 && source.engine==target.engine &&
-                source.classes==target.classes &&
-                source.scriptReferences()==target.scriptReferences() &&
-                source.externalTable().contentEquals(target.externalTable())
+        val compat=AdaptCompatibility(target,source) { old,item ->
+            (16 until 28).all { i -> target.input[old.start+i]==source.input[item.start+i] }
         }
-        // Repacking may reorder the string pool of unrelated mesh and sprite
-        // schemas. Compare the complete definition of the referenced type only.
-        val portableTypes=mutableMapOf<Int,Boolean>()
-        fun compatible(index:Int)=portableTypes.getOrPut(index){sameDependencies && source.sameTypeAt(target,index)}
-        val scripts by lazy { target.objects.filter { it.classId==114 && it.size>=28 }.groupBy { it.type } }
-        val patches=source.objects.filter{it.classId!=48 || it.pathId !in originals && compatible(it.type)}.map { item ->
-            val existing=originals[item.pathId]
-            val type=existing?.also{require(it.classId==item.classId){"资源对象类型不匹配"}}?.type
-                ?: if(item.classId==114) {
-                    // Serialized MonoBehaviour starts with m_GameObject, enabled
-                    // and padding, then the script PPtr. No new script identities.
-                    require(compatible(item.type) && item.size>=28 && scripts[item.type].orEmpty().any { old ->
-                        (16 until 28).all { i -> target.input[old.start+i]==source.input[item.start+i] }
-                    }) { "新增组件与 Android 原包的脚本引用不匹配" }
-                    item.type
-                } else target.classes.indices.singleOrNull { target.classes[it]==item.classId }
-            require(type!=null) { "新增资源对象的类型不唯一" }
+        val patches=compat.patches().map { (item,type) ->
             Patch(item.pathId,type,source.input.copyOfRange(item.start,item.start+item.size))
         }
         val output=target.patch(patches,external={name,offset,length->
@@ -668,7 +798,7 @@ internal object UnityArchive {
         // retained object omitted by the mod. Scan the final bytes in place.
         val stream=main.name+".resS"
         if(original.entries.size==2 && entries.containsKey(stream) && incoming.entries.size==1 &&
-            incoming.entries.single().name==main.name && sameDependencies && !hasResourceStreamPath(output))
+            incoming.entries.single().name==main.name && compat.sameDependencies && !hasResourceStreamPath(output))
             entries.remove(stream)
         entries[main.name]=main.copy(bytes=output)
         return original.copy(entries=entries.values.toList())

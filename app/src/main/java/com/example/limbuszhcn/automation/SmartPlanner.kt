@@ -9,7 +9,7 @@ internal object SmartPlanner {
     private val spiderAllies=setOf(10115,10215,10314,10614,10716,10814,10916,11015,11115)
     val middle=setOf(10306,10507,10715,10814,11012,11115)
     data class Pick(val action:Int,val identity:Int,val skill:Int=0,val guard:Boolean=false,
-        val target:Int=0,val source:String="",val slot:Int=0,val control:Int=0,val cover:Boolean=false)
+        val target:Int=0,val source:String="",val slot:Int=0,val control:Int=0,val cover:Boolean=false,val requireGuard:Boolean=false)
     fun rows(a:JSONArray?)=(0 until (a?.length()?:0)).mapNotNull{a?.optJSONObject(it)}
     private fun effects(row:JSONObject)=rows(row.optJSONArray("effects"))
     private fun has(row:JSONObject,key:String)=effects(row).any{it.optString("key")==key}
@@ -289,7 +289,7 @@ internal object SmartPlanner {
                     else->r.family.title
                 }
                 if(r.move==SmartMove.Defense||(r.move==SmartMove.Adaptive||r.move==SmartMove.Response)&&guard)
-                    return@mapIndexedNotNull base.copy(guard=true,source=why,target=t)
+                    return@mapIndexedNotNull base.copy(guard=true,source=why,target=t,requireGuard=r.move==SmartMove.Defense)
                 val c=when(r.move) {
                     SmartMove.Adaptive,SmartMove.Response->choice
                     SmartMove.Keep->if(r.specificSkill==0)picked else

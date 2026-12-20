@@ -7,6 +7,39 @@ internal object CruiseMirrorSummary {
     const val TYPE = "MainUI.MirrorDungeonFinishedPanel"
     fun present(f: CruiseFrame) = CruisePlanRunner.data(f, TYPE).isNotEmpty()
 
+    // An ended save has no active mirrorRun. Check the transition from the
+    // captured last floor on both owners, without relaxing active map matching.
+    fun clearedReturn(f:CruiseFrame,anchor:JSONObject):String? {
+        if(anchor.optInt("pid")!=f.pid || anchor.optInt("battle")==0 ||
+            anchor.opt("battleActive")!=true || anchor.optInt("mirrorDungeon")<=0 ||
+            f.models("MainUI.MirrorDungeonRewardPopup_Season4").isNotEmpty())return null
+        val map=f.models("Dungeon.Mirror.MirrorDungeonUIManager").singleOrNull()?:return null
+        val save=f.models("Cruise.MirrorSave").singleOrNull()?:return null
+        val floors=save.optInt("floors")
+        if(floors !in 1..15 || map.optInt("instance")==0)return null
+        val floor=floors-1
+        for(owner in listOf(save,map)) {
+            if(owner.opt("running")!=true || owner.opt("ended")!=true || owner.opt("cleared")!=true ||
+                owner.optInt("floor",-1)!=floor || owner.optInt("clearedFloor",-1)!=floor ||
+                owner.optInt("dungeon")!=anchor.optInt("mirrorDungeon") || owner.optInt("theme")<=0 ||
+                owner.opt("hard") !is Boolean || owner.opt("infinity") !is Boolean)return null
+            val run=listOf(floor,floor-1,owner.getInt("theme"),owner.getBoolean("hard"),owner.getBoolean("infinity"))
+                .joinToString(":")
+            if(anchor.optString("mirrorRun")!=run)return null
+        }
+        val results=f.models("MainUI.BattleResultUIPanel")
+        val summaries=f.models(TYPE)
+        if(results.size+summaries.size!=1)return null
+        val panel=(results+summaries).single()
+        if(panel.optInt("instance")==0)return null
+        if(results.isNotEmpty()) {
+            if(panel.opt("victory")!=true || panel.opt("defeat")!=false ||
+                CruisePlanRunner.button(f,panel,"confirm")==null)return null
+        } else if(panel.optInt("page",-1) !in 0..20 || panel.optInt("lastPage",-1) !in panel.getInt("page")..20 ||
+            panel.opt("nextAvailable") !is Boolean)return null
+        return "cleared:${map.optInt("instance")}:${panel.optInt("instance")}:${panel.optInt("page",-1)}"
+    }
+
     fun receipt(f: CruiseFrame): CruiseControl? {
         val panel = CruisePlanRunner.data(f, TYPE).singleOrNull() ?: return null
         val page = panel.optInt("page", -1)

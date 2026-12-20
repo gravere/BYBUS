@@ -2,12 +2,16 @@ package com.example.limbuszhcn.container
 
 import com.example.limbuszhcn.update.ExtractionRequest
 import com.example.limbuszhcn.update.TranslationArchiveExtractor
+import com.example.limbuszhcn.update.sha256
+import org.json.JSONObject
 import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry
 import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Properties
@@ -20,17 +24,20 @@ class CachedReleaseRecoveryTest {
     private val localize get() = temporary.root.toPath().resolve("Localize")
     private fun installer() = ContainerPatchInstaller(cache, ContainerWorkspaceStorage(localize))
 
-    private fun cached(version: String): Path {
+    private fun cached(version: String, extraTables: Map<String, String> = emptyMap()): Path {
         val archive = cache.resolve("downloads/LimbusLocalize_$version.7z")
         Files.createDirectories(archive.parent)
-        val content = """{"dataList":[{"id":1,"content":"罪人资料"}]}""".toByteArray()
+        val tables = mapOf("MainUIText.json" to """{"dataList":[{"id":1,"content":"罪人资料"}]}""") + extraTables
         SevenZOutputFile(archive.toFile()).use { output ->
-            output.putArchiveEntry(SevenZArchiveEntry().apply {
-                name = "LimbusCompany_Data/Lang/LLC_zh-CN/MainUIText.json"
-                size = content.size.toLong()
-            })
-            output.write(content)
-            output.closeArchiveEntry()
+            for ((table, text) in tables) {
+                val content = text.toByteArray(Charsets.UTF_8)
+                output.putArchiveEntry(SevenZArchiveEntry().apply {
+                    name = "LimbusCompany_Data/Lang/LLC_zh-CN/$table"
+                    size = content.size.toLong()
+                })
+                output.write(content)
+                output.closeArchiveEntry()
+            }
         }
         TranslationArchiveExtractor().extract(ExtractionRequest(archive, cache.resolve("patch-cache"), version))
         return archive
@@ -59,6 +66,86 @@ class CachedReleaseRecoveryTest {
         assertArrayEquals(original, Files.readAllBytes(localize.resolve("jp/JP_MainUIText.json")))
         assertEquals("opaque-account-and-settings-fixture", profile.readText())
     }
+
+    @Test fun offlineLaunchReplacesOnlyAnOlderProofCatalogueFromTheSameVerifiedArchive() {
+        val band = "@ui:event-very-high\u001fcontent"
+        val choiceLabels = """{"dataList":[{"id":"event_expected_success_rate_format","content":"预计成功率：{0}"}]}"""
+        val archive = cached("100", mapOf(
+            "ChoiceEventUI.json" to choiceLabels,
+            "SuccessRate.json" to """{"dataList":[{"id":"event-very-high","content":"极高"}]}""",
+        ))
+        val hash = archive.sha256()
+        resources()
+        val originals = mapOf(
+            localize.resolve("jp/JP_ChoiceEventUI.json") to
+                """{"dataList":[{"id":"event_expected_success_rate_format","content":"成功確率：{0}"}]}""",
+            localize.resolve("jp/JP_SuccessRate.json") to
+                """{"dataList":[{"id":"event-very-high","content":"極めて高い"}]}""",
+        )
+        originals.forEach { (path, text) -> path.writeText(text) }
+        val originalPath = localize.resolve("jp/JP_MainUIText.json")
+        val original = Files.readAllBytes(originalPath)
+        val firstLaunch = installer().verifyCachedForLaunch()
+        assertTrue(firstLaunch.pendingReason, firstLaunch.indexActivated)
+        val store = LiveTranslationStore(cache)
+        val descriptor = cache.resolve("translation-index/live-resources.json")
+        val fonts = cache.resolve("translation-index/live-fonts.bin")
+
+        // r30 and r31 have the same wire shape; only the source-scoped band
+        // did not exist in the user's r30 proof. Preserve all other data.
+        val (labels, fields) = readProofCatalogue(fonts)
+        val header = byteArrayOf(76, 90, 70, 67, 50, 0)
+        val retainedFields = fields - band
+        DataOutputStream(Files.newOutputStream(fonts)).use { output ->
+            fun write(text: String) {
+                val bytes = text.toByteArray(Charsets.UTF_8)
+                output.writeInt(bytes.size)
+                output.write(bytes)
+            }
+            output.write(header)
+            output.writeInt(labels.size)
+            labels.forEach(::write)
+            output.writeInt(retainedFields.size)
+            retainedFields.forEach { (key, value) -> write(key); write(value) }
+        }
+        val legacyHash = fonts.sha256()
+        descriptor.writeText(JSONObject(descriptor.readText()).put("schema", 30).put("fontHash", legacyHash).toString())
+        val retained = requireNotNull(store.read())
+        assertEquals(30, retained.catalogueRevision)
+        assertNotNull("old resource translator remains available", store.open())
+        assertNull(readProofCatalogue(fonts).second[band])
+
+        // Normal offline launch (not forced repair), with no replacement pack.
+        assertTrue(installer().verifyCachedForLaunch().indexActivated)
+        val startupProof = requireNotNull(store.read())
+        assertEquals("event odds recovered through the app's offline launch path", "极高", readProofCatalogue(fonts).second[band])
+        assertTrue(startupProof.catalogueRevision > 30)
+        assertEquals(retained.archive, startupProof.archive)
+        assertEquals(retained.version, startupProof.version)
+        assertEquals(retained.entries, startupProof.entries)
+        assertNotEquals(legacyHash, startupProof.fontHash)
+        assertEquals(hash, archive.sha256())
+        assertArrayEquals(original, Files.readAllBytes(originalPath))
+        originals.forEach { (path, text) -> assertEquals(text, path.readText()) }
+
+        assertTrue(installer().verifyCachedForLaunch().reusedIndex)
+        assertEquals(startupProof, store.read())
+    }
+
+    private fun readProofCatalogue(path: Path): Pair<List<String>, Map<String, String>> =
+        DataInputStream(Files.newInputStream(path)).use { input ->
+            val header = ByteArray(6).also(input::readFully)
+            assertArrayEquals(byteArrayOf(76, 90, 70, 67, 50, 0), header)
+            fun text(): String {
+                val bytes = ByteArray(input.readInt())
+                input.readFully(bytes)
+                return bytes.toString(Charsets.UTF_8)
+            }
+            val labels = List(input.readInt()) { text() }
+            val fields = (0 until input.readInt()).associate { text() to text() }
+            assertEquals(-1, input.read())
+            labels to fields
+        }
 
     @Test fun firstIndexCanBeBuiltFromCacheAfterResourcePreparationWithoutAnyNetwork() {
         cached("100")

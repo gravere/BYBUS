@@ -117,6 +117,19 @@ import com.example.limbuszhcn.DetailDisclosure
         }
         if(value.fusion!=FusionPolicy.Off||value.fusionGoals.isNotEmpty()) {
             if(value.fusionGoals.isEmpty())CountOption("每家最多合成",value.maxFusions,0..20,editable){onChange(value.copy(maxFusions=it))}
+            if(value.fusion!=FusionPolicy.Fixed || value.fusionGoals.isNotEmpty()) {
+                ToggleOption("保守合成 · 只用三件",value.fusionTriplesOnly,editable){
+                    onChange(value.copy(fusionTriplesOnly=it))}
+                Text(if(value.fusionTriplesOnly)"凑不齐三件就保留材料。固定配方按游戏要求。"
+                    else "优先三件。凑不齐时允许两件随机合成，成功率可能更低。",style=MaterialTheme.typography.bodyMedium)
+            }
+            ToggleOption("消耗星芒提高合成概率",value.fusionStars>0,editable){
+                onChange(value.copy(fusionStars=if(it)20 else 0))}
+            if(value.fusionStars>0) {
+                CountOption("每局合成星芒上限",value.fusionStars,1..1000,editable){onChange(value.copy(fusionStars=it))}
+                Text("仅在随机合成可提升概率且报价在额度内时启用。固定配方和超出额度的合成不花星芒。",
+                    style=MaterialTheme.typography.bodyMedium)
+            }
             ToggleOption("保留强化过的饰品",value.protectUpgraded,editable){onChange(value.copy(protectUpgraded=it))}
         }
     }
@@ -138,8 +151,23 @@ import com.example.limbuszhcn.DetailDisclosure
             if(enhancementPicker)CruiseEnhancementPicker(shop,{enhancementPicker=false}){onChange(value.copy(shop=it))}
             CountOption("每家最多强化",shop.maxEnhancements,1..30,editable){onChange(value.copy(shop=shop.copy(maxEnhancements=it)))}
         }
-        ToggleOption("出售低阶副体系饰品",shop.sellSpare,editable){onChange(value.copy(shop=shop.copy(sellSpare=it)))}
-        if(shop.sellSpare)CountOption("每家最多出售",shop.maxSales,1..30,editable){onChange(value.copy(shop=shop.copy(maxSales=it)))}
+        ToggleOption("出售闲置饰品",shop.sellSpare,editable){onChange(value.copy(shop=shop.copy(sellSpare=it)))}
+        if(shop.sellSpare) {
+            if(value.guide==MirrorGuide.Rabbit) {
+                Text("兔子洞只在经费不足时出售多余材料，优先保留合成所需的饰品。",style=MaterialTheme.typography.bodySmall)
+            } else {
+                Text(if(value.selectedSystems.isEmpty())"请先选择队伍体系，未选时不会自动出售。" else
+                    "只卖所选体系之外的饰品。已强化、锁定、指定保留和合成目标都不会出售。",style=MaterialTheme.typography.bodySmall)
+                Text("最高出售阶级",style=MaterialTheme.typography.labelLarge)
+                CruiseSegments(listOf("Ⅱ 阶","Ⅲ 阶","Ⅳ 阶"),shop.sellTierLimit-2,editable) {
+                    onChange(value.copy(shop=shop.copy(sellTierLimit=it+2)))
+                }
+                ToggleOption("也出售无体系饰品",shop.sellKeywordless,editable){onChange(value.copy(shop=shop.copy(sellKeywordless=it)))}
+                if(value.fusionGoals.isNotEmpty())Text(if(shop.customSale())"合成目标全部持有后才会出售。" else
+                    "当前沿用保守规则，设置了合成目标时暂停出售。",style=MaterialTheme.typography.bodySmall)
+            }
+            CountOption("每家最多出售",shop.maxSales,1..30,editable){onChange(value.copy(shop=shop.copy(maxSales=it)))}
+        }
         if(shop.heal||shop.enhance||shop.sellSpare||shop.skillExchange!=SkillExchange.Off||shop.refreshLimit+shop.keywordRefreshLimit>0) {
             NumberOption("至少保留费用",value.reserve,0..100000,editable){onChange(value.copy(reserve=it))}
             NumberOption("每家商店总支出上限",value.spendLimit,0..100000,editable){onChange(value.copy(spendLimit=it))}

@@ -21,15 +21,18 @@ internal object CruiseEventIndex {
         return if(probability>0) ids("specialEventPool") else emptyList()
     }
 
-    fun compile(tables:List<JSONObject>,previous:JSONObject):JSONObject {
+    fun compile(tables:List<JSONObject>,previous:JSONObject,encounters:Map<Int,List<Int>> = emptyMap()):JSONObject {
         val rows=tables.flatMap{it.getJSONArray("list").entries(500)}
         val byId=rows.associateBy{it.getInt("id")}
         require(byId.size==rows.size)
         val packs=JSONObject()
         val dedicated=JSONObject()
+        val battlePacks=JSONObject()
         for((id,row) in byId) {
             val events=linkedSetOf<Int>()
             val special=linkedSetOf<Int>()
+            val battles=linkedSetOf<Int>()
+            fun addEncounter(id:Int) { battles.addAll(encounters[id].orEmpty()) }
             val steps=row.getJSONArray("mapGenSequence").entries(32)
             require(steps.isNotEmpty())
             var fixed=false
@@ -39,6 +42,11 @@ internal object CruiseEventIndex {
                     "FILL_MAP_BY_THEMEFLOOR_MAPGENOPTION" -> {
                         val pool=byId.getValue(step.getInt("numberValue")).getJSONObject("mapGenOption")
                         events.addAll(pool.ids("eventPool"))
+                        if(encounters.isNotEmpty())for(key in listOf("bossPool","battlePool","abBattlePool","hardBattlePool","hardAbBattlePool")) {
+                            val ids=pool.optJSONArray(key)?:continue
+                            require(ids.length()<=2048)
+                            for(i in 0 until ids.length())addEncounter(ids.getInt(i))
+                        }
                         special.addAll(pool.special())
                         filled=true
                     }
@@ -48,11 +56,12 @@ internal object CruiseEventIndex {
                         for(node in nodes) if(node.getInt("encounterType")==3) {
                             val event=node.getInt("encounterId")
                             if(event>0)events.add(event)
-                        }
+                        } else addEncounter(node.optInt("encounterId"))
                         fixed=true
                     }
                     "FILL_EMPTY_EVENT","OVERRIDE_RANDOM_EVENT_BY_CURSE_EVENT" -> events.addAll(step.ids("numberList"))
-                    "FILL_EMPTY_BOSS","CREATE_EMPTY_MD4_FLOOR" -> Unit
+                    "FILL_EMPTY_BOSS" -> if(encounters.isNotEmpty())step.ids("numberList").forEach(::addEncounter)
+                    "CREATE_EMPTY_MD4_FLOOR" -> Unit
                     else -> error("Unsupported floor operation")
                 }
             }
@@ -60,9 +69,11 @@ internal object CruiseEventIndex {
             if(fixed)special.addAll(row.getJSONObject("mapGenOption").special().filter{it in events})
             events.addAll(special)
             packs.put(id.toString(),JSONArray(events.toList()))
+            if(battles.isNotEmpty())battlePacks.put(id.toString(),JSONArray(battles.sorted()))
             if(special.isNotEmpty())dedicated.put(id.toString(),JSONArray(special.sorted()))
         }
         val data=JSONObject().put("schema",1).put("dungeon",8).put("packs",packs).put("special",dedicated)
+        if(battlePacks.length()>0)data.put("battle",JSONObject().put("schema",1).put("dungeon",8).put("packs",battlePacks))
         val members=CruisePackEventCatalog.parseMembership(data)
         val old=CruisePackEventCatalog.parseMembership(previous)
         // Preserve the last complete mapping on truncated tables. User choices have separate storage.

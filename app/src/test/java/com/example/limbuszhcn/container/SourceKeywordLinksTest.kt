@@ -129,6 +129,19 @@ class SourceKeywordLinksTest {
         assertEquals(word.translation, LegacyKeywordMarkup(listOf(name, word, sibling)).restoreLive(word))
     }
 
+    @Test fun supplementaryAliasesStillRequireCorroborationAndDoNotMatchInsideCompoundWords() {
+        val han=String(Character.toChars(0x20000))
+        val name=TranslationIndexRecord("Localize/kr/KR_Bufs.json","NailPersonality","name",han,"尖钉","@buf:NailPersonality")
+        val r=row("kr","대상에게 ${han}이 5 이상 있으면, 피해량 +50%","若目标的尖钉 层数不低于5层，则伤害+50%")
+        val sibling=row("en","At 5 [NailPersonality], damage +50%",r.translation)
+        assertEquals(r.translation.replace("尖钉","[NailPersonality]"), LegacyKeywordMarkup(listOf(name,r,sibling)).restoreLive(r))
+        assertEquals(r.translation, LegacyKeywordMarkup(listOf(name,r)).restoreLive(r))
+        val noCount = r.copy(source="대상에게 ${han}이 있으면, 피해량 +50%")
+        assertEquals(noCount.translation, LegacyKeywordMarkup(listOf(name,noCount,sibling)).restoreLive(noCount))
+        val compound = r.copy(source="대상에게 ${han}못이 5 이상 있으면, 피해량 +50%")
+        assertEquals(compound.translation, LegacyKeywordMarkup(listOf(name.copy(source="못"),compound,sibling)).restoreLive(compound))
+    }
+
     @Test fun explicitCurrentIdDisambiguatesRepeatedNamesWithoutTranslationMentionCount() {
         val names = listOf("SelfCharge", "SelfChargeAlly").map {
             TranslationIndexRecord("Localize/en/EN_Bufs.json", it, "name", "Self-charge", "自体发电", "@buf:$it")

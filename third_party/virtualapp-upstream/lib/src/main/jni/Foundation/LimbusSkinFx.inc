@@ -4,11 +4,177 @@ struct SkinFx {
     using Vec = Api::Vector;
     struct Rgba { float r,g,b,a; };
     using Values=std::vector<float>;
+    // BEGIN EXACT_PROPERTY_TRANSACTION (also replayed without Unity)
+    struct ExactTransaction {
+        enum Read { Ok, Missing, Failed };
+        struct Operation {
+            Values before,after;
+            std::function<Read(Values&)> read;
+            std::function<bool(const Values&)> write;
+        };
+        struct Pending {
+            Operation op;
+            Values observed;
+            bool known;
+            // A field was witnessed but not safely attributable to a write.
+            // It may clear only when the source value is observed or its owner dies.
+            bool observeOnly=false;
+            size_t operation=size_t(-1);
+
+            // Default member initializers preclude aggregate construction in C++11.
+            Pending() = default;
+            Pending(const Operation &opValue,const Values &values,bool knownValue,
+                    bool observeOnlyValue=false,size_t operationValue=size_t(-1))
+                : op(opValue),observed(values),known(knownValue),observeOnly(observeOnlyValue),operation(operationValue) {}
+        };
+        static bool valid(const Values &v) {
+            return !v.empty()&&std::all_of(v.begin(),v.end(),[](float x){return std::isfinite(x);});
+        }
+        static bool curveWire(const Values &v) {
+            if(v.size()!=6||!valid(v)||std::signbit(v[0])||std::signbit(v[3])||
+                (v[0]!=0&&v[0]!=3)||(v[3]!=0&&v[3]!=3))return false;
+            for(auto i:{1,2,4,5})if(v[i]<0||v[i]>256)return false;
+            return true;
+        }
+        static bool vectorWire(const Values &v) {
+            return v.size()==6&&valid(v)&&std::all_of(v.begin(),v.end(),[](float n){return n>= -64.f&&n<=64.f;});
+        }
+        static bool boolWire(const Values &v) {
+            return v.size()==2&&valid(v)&&std::all_of(v.begin(),v.end(),[](float n){return !std::signbit(n)&&(n==0||n==1);});
+        }
+        static bool wireContract(const std::map<std::string,Values> &props) {
+            const auto version=props.find("exact_v1");
+            if(version==props.end()||version->second.size()!=2||version->second[0]!=1.f||
+                props.size()<2||props.size()>7||version->second[1]!=float(props.size()-1))return false;
+            for(const auto &row:props) {
+                const auto &key=row.first;
+                if(key=="exact_v1")continue;
+                if(key=="exact_size_3d") {if(!boolWire(row.second))return false;}
+                else if(key=="exact_size_x"||key=="exact_size_y"||key=="exact_size_z") {
+                    if(!props.count("exact_size_3d")||!curveWire(row.second))return false;
+                } else if(key=="exact_shape_position"||key=="exact_local_position") {
+                    if(!vectorWire(row.second))return false;
+                } else return false;
+            }
+            return true;
+        }
+        static bool same(const Values &a,const Values &b) {
+            if(a.size()!=b.size())return false;
+            for(size_t i=0;i<a.size();++i)if(a[i]!=b[i]||(a[i]==0&&std::signbit(a[i])!=std::signbit(b[i])))return false;
+            return true;
+        }
+        static bool restore(Pending &p,bool &sourceConfirmed) {
+            sourceConfirmed=false;
+            Values now;
+            auto state=p.op.read(now);
+            if(state==Missing)return true;
+            if(state!=Ok)return false;
+            if(same(now,p.op.before)){sourceConfirmed=true;return true;}
+            if(p.observeOnly)return false;
+            // Do not overwrite later game/other-owner changes. When the first
+            // readback failed, retain the obligation until ownership is known.
+            if(p.known&&!same(now,p.observed))return true;
+            if(!p.known&&!same(now,p.op.after))return false;
+            if(!p.op.write(p.op.before))return false;
+            Values back;
+            sourceConfirmed=p.op.read(back)==Ok&&same(back,p.op.before);
+            return sourceConfirmed;
+        }
+        static void settle(Pending &p,std::vector<Pending> &pending,std::vector<Pending> &proofs) {
+            bool confirmed=false;
+            if(!restore(p,confirmed))pending.emplace_back(std::move(p));
+            else if(confirmed)proofs.emplace_back(std::move(p));
+        }
+        static void recheckRestores(std::vector<Pending> &proofs,std::vector<Pending> &pending,size_t before) {
+            std::vector<Pending> checked;
+            for(auto &p:proofs) {
+                Values now;
+                const auto state=p.op.read(now);
+                if(state==Missing)continue;
+                // Another undo may have changed the just-confirmed source.
+                // Keep a watch, but no authority for another write.
+                p.observeOnly=true;
+                if(state!=Ok||!same(now,p.op.before))pending.emplace_back(std::move(p));
+                else checked.emplace_back(std::move(p));
+            }
+            // While this set still owes a readback, any retry may affect
+            // earlier confirmations. Retain them only until the set settles.
+            if(pending.size()>before)for(auto &p:checked)pending.emplace_back(std::move(p));
+        }
+        static void retry(std::vector<Pending> &pending) {
+            if(pending.empty())return;
+            auto outstanding=std::move(pending);pending.clear();
+            std::vector<Pending> proofs;
+            for(auto &p:outstanding)settle(p,pending,proofs);
+            recheckRestores(proofs,pending,0);
+        }
+        static void retire(std::vector<Pending> &active,std::vector<Pending> &pending) {
+            std::vector<Pending> proofs;
+            const auto before=pending.size();
+            for(auto it=active.rbegin();it!=active.rend();++it)settle(*it,pending,proofs);
+            active.clear();
+            recheckRestores(proofs,pending,before);
+        }
+        static bool apply(std::vector<Operation> operations,std::vector<Pending> &active,std::vector<Pending> &pending) {
+            if(operations.empty()||!active.empty()||!pending.empty())return false;
+            // All getters and exact source values must pass before any setter.
+            for(const auto &op:operations) {
+                Values current;
+                if(!op.read||!op.write||!valid(op.before)||!valid(op.after)||op.before.size()!=op.after.size()||
+                    op.read(current)!=Ok||!same(current,op.before))return false;
+            }
+            auto abort=[&]() {
+                const bool attempted=!active.empty();
+                retire(active,pending);
+                if(attempted)for(size_t i=0;i<operations.size();++i) {
+                    if(std::any_of(pending.begin(),pending.end(),[i](const Pending &p){return p.operation==i;}))continue;
+                    const auto &op=operations[i];
+                    Values observed;
+                    const auto state=op.read(observed);
+                    // A setter or its undo may also change a previously
+                    // verified axis or an unwritten guard. Do not invent
+                    // ownership or report these as already restored.
+                    if(state!=Missing&&(state!=Ok||!same(observed,op.before)))
+                        pending.push_back({op,{},false,true,i});
+                }
+                return false;
+            };
+            for(size_t i=0;i<operations.size();++i) {
+                const auto &op=operations[i];
+                Values current;
+                if(op.read(current)!=Ok||!same(current,op.before))return abort();
+                if(same(op.before,op.after))continue;
+                Pending p{op,{},false,false,i};
+                bool sent=p.op.write(p.op.after);
+                auto state=p.op.read(p.observed);
+                p.known=state==Ok&&same(p.observed,p.op.after);
+                bool accepted=sent&&p.known;
+                active.emplace_back(std::move(p));
+                if(!accepted)return abort();
+            }
+            // An immediate receipt is not the final state. Validate all
+            // fields, including the guards that deliberately were not written.
+            for(const auto &op:operations) {
+                Values current;
+                if(op.read(current)!=Ok||!same(current,op.after))return abort();
+            }
+            if(!active.empty())for(size_t i=0;i<operations.size();++i) {
+                const auto &op=operations[i];
+                // No setter was issued for a guard. The original proof lets
+                // us watch it while rolling the owned fields back; a later
+                // value owned by the game is never overwritten.
+                if(same(op.before,op.after))active.push_back({op,op.before,true,false,i});
+            }
+            return true;
+        }
+    };
+    // END EXACT_PROPERTY_TRANSACTION
     struct Recipe {
         std::map<std::string,Values> props;
         std::vector<std::string> images;
         std::string slots;
         std::vector<Values> bursts;
+        bool malformed=false;
         const Values &get(const char *key) const {
             static const Values empty;
             auto it=props.find(key);
@@ -33,21 +199,22 @@ struct SkinFx {
         }
         void parse(const std::string &spec){
             for(const auto &row:split(spec)){
-                auto v=split(row,',');if(v.size()<2)continue;
+                auto v=split(row,',');if(v.size()<2){malformed=true;continue;}
                 if(v[0]=="slot"&&v.size()==3){
                     if(!slots.empty())slots+='|';
                     slots+="t,"+v[1]+","+v[2];continue;
                 }
-                if(v[0]=="tex"){if(v.size()==2&&images.size()<8)images.push_back(v[1]);continue;}
+                if(v[0]=="tex"){if(v.size()==2&&images.size()<8)images.push_back(v[1]);else malformed=true;continue;}
                 Values a;
                 for(size_t i=1;i<v.size();i++){
                     char *end=nullptr;const auto n=strtof(v[i].c_str(),&end);
                     if(!end||*end||!std::isfinite(n)){a.clear();break;}
+                    if(end==v[i].c_str())malformed=true;
                     a.push_back(n);
                 }
-                if(a.empty())continue;
-                if(v[0]=="burst"){if(a.size()==4)bursts.push_back(std::move(a));}
-                else props.emplace(v[0],std::move(a));
+                if(a.empty()){malformed=true;continue;}
+                if(v[0]=="burst"){if(a.size()==4)bursts.push_back(std::move(a));else malformed=true;}
+                else if(!props.emplace(v[0],std::move(a)).second)malformed=true;
             }
         }
     };
@@ -187,6 +354,127 @@ struct SkinFx {
             undo.emplace_back([m,old,write](){int ch=0,k=2;void *back[]={&ch,&k,api.unbox(old->get())};api.perform(write,m->get(),back);});
             return true;
         }
+        return false;
+    }
+    using Exact=ExactTransaction;
+    std::vector<Exact::Pending> retiredExact;
+    bool hasPendingExactRestores() const { return !retiredExact.empty(); }
+    void retryExactRestores(Api &) {
+        const auto count=retiredExact.size();Exact::retry(retiredExact);
+        if(count!=retiredExact.size())reportEffects();
+    }
+    static Exact::Read exactOwner(Api &a,const Ref &owner) {
+        if(!owner||!owner->get())return Exact::Missing;
+        if(!a.assetAlive)return Exact::Failed;
+        bool alive=false;void *args[]={owner->get()};
+        if(!api.value(a.assetAlive,nullptr,alive,args))return Exact::Failed;
+        return alive?Exact::Ok:Exact::Missing;
+    }
+    static bool curveConstants(const Ref &box,Values &out) {
+        if(!box||!box->get())return false;
+        auto cls=api.object_class(box->get());
+        int mode=-1;float max=0,min=0;
+        if(!api.is_value_type(cls)||
+           !api.value(api.method(cls,"get_mode","","UnityEngine.ParticleSystemCurveMode"),box->get(),mode)||
+           !api.value(api.method(cls,"get_constantMax","","System.Single"),box->get(),max)||
+           !api.value(api.method(cls,"get_constantMin","","System.Single"),box->get(),min)||
+           (mode!=0&&mode!=3)||!std::isfinite(max)||!std::isfinite(min)||max<0||min<0)return false;
+        out={float(mode),max,min};return true;
+    }
+    bool exactCurve(Api &a,std::vector<Exact::Operation> &ops,const Ref &ps,const char *property,const Values &v) {
+        if(!Exact::curveWire(v)||!ps||!a.assetAlive)return false;
+        auto getter=nested(api.klass("UnityEngine.ParticleSystem"),"get_main","MainModule");
+        auto module=keep(api.call(getter,ps->get()));if(!module)return false;
+        auto cls=api.object_class(module->get());
+        auto get=nested(cls,(std::string("get_")+property).c_str(),"MinMaxCurve");
+        auto set=nested(cls,(std::string("set_")+property).c_str(),"MinMaxCurve",true);
+        auto probe=keep(api.call(get,module->get()));Values initial;
+        if(!set||!curveConstants(probe,initial))return false;
+        auto c=api.object_class(probe->get());
+        auto setMode=api.method(c,"set_mode","UnityEngine.ParticleSystemCurveMode","System.Void");
+        auto setMax=api.method(c,"set_constantMax","System.Single","System.Void");
+        auto setMin=api.method(c,"set_constantMin","System.Single","System.Void");
+        if(!setMode||!setMax||!setMin)return false;
+        ops.push_back({Values(v.begin(),v.begin()+3),Values(v.begin()+3,v.end()),
+            [&a,ps,module,get](Values &out) {
+                auto alive=exactOwner(a,ps);if(alive!=Exact::Ok)return alive;
+                if(!module||!module->get())return Exact::Failed;
+                return curveConstants(keep(api.call(get,module->get())),out)?Exact::Ok:Exact::Failed;
+            },
+            [ps,module,get,set,setMode,setMax,setMin](const Values &value) {
+                if(value.size()!=3||!ps->get()||!module->get())return false;
+                // Copy the current boxed public value type: dormant curves and
+                // all other fields remain unchanged. No private layout writes.
+                auto box=keep(api.call(get,module->get()));if(!box)return false;
+                int mode=int(value[0]);float max=value[1],min=value[2];
+                void *m[]={&mode},*x[]={&max},*n[]={&min};
+                if(!api.perform(setMode,box->get(),m)||!api.perform(setMax,box->get(),x)||!api.perform(setMin,box->get(),n))return false;
+                Values check;if(!curveConstants(box,check)||!Exact::same(check,value))return false;
+                void *args[]={api.unbox(box->get())};
+                return args[0]&&api.perform(set,module->get(),args);
+            }});
+        return true;
+    }
+    bool exactVector(Api &a,std::vector<Exact::Operation> &ops,const Ref &owner,const Ref &object,
+                     Method get,Method set,const Values &v) {
+        if(!Exact::vectorWire(v)||!owner||!object||!get||!set||!a.assetAlive)return false;
+        ops.push_back({Values(v.begin(),v.begin()+3),Values(v.begin()+3,v.end()),
+            [&a,owner,object,get](Values &out) {
+                auto alive=exactOwner(a,owner);if(alive!=Exact::Ok)return alive;
+                if(!object||!object->get())return Exact::Failed;
+                Vec p{};if(!api.value(get,object->get(),p))return Exact::Failed;
+                out={p.x,p.y,p.z};return Exact::valid(out)?Exact::Ok:Exact::Failed;
+            },
+            [object,set](const Values &v) {
+                if(v.size()!=3||!object->get())return false;
+                Vec p{v[0],v[1],v[2]};void *args[]={&p};
+                return api.perform(set,object->get(),args);
+            }});
+        return true;
+    }
+    bool exactApply(Api &a,const Ref &node,const Recipe &r,std::vector<Exact::Pending> &active) {
+        if(r.malformed||!Exact::wireContract(r.props)||!r.images.empty()||!r.slots.empty()||!r.bursts.empty())return false;
+        std::vector<Exact::Operation> ops;
+        auto ps=component(node,"UnityEngine.ParticleSystem");
+        if(r.has("exact_size_3d")) {
+            const auto &v=r.get("exact_size_3d");
+            if(!ps||!Exact::boolWire(v)||!a.assetAlive)return false;
+            auto module=keep(api.call(nested(api.klass("UnityEngine.ParticleSystem"),"get_main","MainModule"),ps->get()));
+            if(!module)return false;
+            auto cls=api.object_class(module->get());
+            auto get=api.method(cls,"get_startSize3D","","System.Boolean");
+            auto set=api.method(cls,"set_startSize3D","System.Boolean","System.Void");
+            if(!get||!set)return false;
+            ops.push_back({Values{v[0]},Values{v[1]},
+                [&a,ps,module,get](Values &out) {
+                    auto alive=exactOwner(a,ps);if(alive!=Exact::Ok)return alive;
+                    if(!module||!module->get())return Exact::Failed;
+                    bool flag=false;if(!api.value(get,module->get(),flag))return Exact::Failed;
+                    out={flag?1.f:0.f};return Exact::Ok;
+                },
+                [module,set](const Values &v) {
+                    if(v.size()!=1||!module->get())return false;
+                    bool flag=v[0]==1;void *args[]={&flag};return api.perform(set,module->get(),args);
+                }});
+        }
+        for(auto axis:{"x","y","z"}) {
+            auto key=std::string("exact_size_")+axis;
+            auto property=std::string("startSize")+char(axis[0]-'a'+'A');
+            if(r.has(key.c_str())&&!exactCurve(a,ops,ps,property.c_str(),r.get(key.c_str())))return false;
+        }
+        if(r.has("exact_shape_position")) {
+            if(!ps)return false;
+            auto get=nested(api.klass("UnityEngine.ParticleSystem"),"get_shape","ShapeModule");
+            auto shape=keep(api.call(get,ps->get()));if(!shape)return false;
+            auto cls=api.object_class(shape->get());
+            if(!exactVector(a,ops,ps,shape,api.method(cls,"get_position","","UnityEngine.Vector3"),
+                api.method(cls,"set_position","UnityEngine.Vector3","System.Void"),r.get("exact_shape_position")))return false;
+        }
+        if(r.has("exact_local_position")&&!exactVector(a,ops,node,node,getLocal,setLocal,r.get("exact_local_position")))return false;
+        if(ask("","portrait-receipt-token")!=receiptToken)return false;
+        if(!Exact::apply(std::move(ops),active,retiredExact))return false;
+        if(ask("","portrait-receipt-token")==receiptToken)return true;
+        Exact::retire(active,retiredExact);
         return false;
     }
     // V2 clone nodes can be authored on a PC with a shader which does not
@@ -441,12 +729,25 @@ struct SkinFx {
         std::string id;
         Undo restore;
         std::vector<Lease> materials;
+        std::vector<Exact::Pending> exact;
     };
     std::vector<Target> targets;
     std::vector<Emitter> emitters;
     std::map<std::string,Ref> roots;
     int64_t nextLookup=0,nextShared=0,nextDraw=0;
     int lastReport=-1;
+    std::map<std::string,bool> exactExpected,exactObserved,exactRejected;
+    std::string lastEffectsReport,receiptToken;
+    void reportEffects() {
+        const auto wire=std::to_string(roots.size())+","+std::to_string(matched)+","+std::to_string(touched)+","+
+            std::to_string(gradients)+","+std::to_string(mapped)+","+std::to_string(spawned)+","+
+            std::to_string(exactExpected.size())+","+std::to_string(exactObserved.size())+","+
+            std::to_string(exactRejected.size())+","+std::to_string(retiredExact.size());
+        if(wire==lastEffectsReport)return;
+        lastEffectsReport=wire;
+        __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-fx receipt owners,matched,bound,gradients,textures,drawn,exactExpected,exactObserved,exactRejected,restorePending=%s",wire.c_str());
+        if(!receiptToken.empty())ask(receiptToken+"|"+wire,"skin-fx-report");
+    }
     static std::string normalized(std::string key){
         if(key.size()>=7&&key.compare(key.size()-7,7,"(Clone)")==0){
             key.resize(key.size()-7);if(!key.empty()&&key.back()==' ')key.pop_back();
@@ -457,17 +758,21 @@ struct SkinFx {
         const auto a=actual.size(),b=requested.size();
         return b&&b<=a&&(a==b||actual[a-b-1]=='/')&&actual.compare(a-b,b,requested)==0;
     }
-    void load(const std::vector<std::string> &ids){
-        tables.clear();lastReport=-1;
+    void load(const std::vector<std::string> &ids,const std::string &token){
+        receiptToken=token;
+        tables.clear();lastReport=-1;exactExpected.clear();exactObserved.clear();exactRejected.clear();lastEffectsReport.clear();
         for(const auto &id:ids){
             const auto wire=ask(id,"skin-fx-index");
             for(const auto &line:split(wire,'\n')){
                 const auto row=split(line);
                 if(row.size()!=3||row[0].size()!=1||row[2].empty())continue;
                 const auto leaf=row[2].substr(row[2].rfind('/')+1);
-                tables[id][leaf].push_back({id+"/"+row[1],row[2],row[0][0],{},false});
+                auto key=id+"/"+row[1];
+                tables[id][leaf].push_back({key,row[2],row[0][0],{},false});
+                if(row[0]=="E")exactExpected.emplace(key,true);
             }
         }
+        reportEffects();
     }
     static std::string hierarchy(const Ref &anchor,const Ref &root){
         std::string path;
@@ -518,7 +823,22 @@ struct SkinFx {
             e.seed^=unsigned(emitters.size()+1)*2654435761u;
             emitters.emplace_back(std::move(e));return true;
         }
-        if(targets.size()>=256)return false;
+        if(targets.size()>=256) {
+            if(s.kind=='E'){exactRejected.emplace(s.key,true);reportEffects();}
+            return false;
+        }
+        if(s.kind=='E'||r.has("exact_v1")) {
+            // Pending restoration is a transient gate, not a permanent reject.
+            if(!retiredExact.empty()||ask("","portrait-receipt-token")!=receiptToken)return false;
+            Target target{node,root,id,{},{},{}};
+            if(!exactApply(a,node,r,target.exact)) {
+                exactRejected.emplace(s.key,true);reportEffects();
+                __android_log_print(ANDROID_LOG_WARN,"BybusMods","skin-fx exact patch rejected: %s",s.key.c_str());
+                return false;
+            }
+            exactObserved.emplace(s.key,true);
+            targets.emplace_back(std::move(target));reportEffects();return true;
+        }
         if(r.has("_ratePerSecond")){
             Target target{node,root,id,{},{}};
             if(!trailValues(target,r))return false;
@@ -576,7 +896,7 @@ struct SkinFx {
             auto node=keep(element(transforms->get(),i));if(!node)continue;
             auto it=table->second.find(normalized(nameOf(node)));if(it==table->second.end())continue;
             const auto path=hierarchy(node,root);
-            for(auto &spec:it->second)if(spec.kind!='S'&&suffix(path,spec.path)){
+            for(auto &spec:it->second)if(spec.kind!='S'&&spec.kind!='E'&&suffix(path,spec.path)){
                 if(!unique.emplace(&spec,node).second)unique[&spec]={};
             }
         }
@@ -594,7 +914,7 @@ struct SkinFx {
         std::map<std::string,std::vector<Spec*>> leaves;
         for(const auto &item:roots){
             if(!item.second->get()||!live(item.second->get()))continue;
-            for(auto &leaf:tables.at(item.first))for(auto &s:leaf.second)if(s.kind=='S')leaves[leaf.first].push_back(&s);
+            for(auto &leaf:tables.at(item.first))for(auto &s:leaf.second)if(s.kind=='S'||s.kind=='E')leaves[leaf.first].push_back(&s);
         }
         if(leaves.empty())return;
         bool trail=false;
@@ -605,23 +925,30 @@ struct SkinFx {
         auto arr=objects(kind);
         for(int i=0,n=std::min(640,length(arr));i<n;i++){
             auto ps=keep(element(arr,i));if(!ps)continue;
-            const auto found=leaves.find(normalized(nameOf(ps)));if(found==leaves.end())continue;
-            auto node=keep(api.call(get_transform,ps->get()));if(!node)continue;
-            if(std::any_of(targets.begin(),targets.end(),[&](const Target &t){return t.node->get()==node->get();}))continue;
-            auto tag=hierarchy(node,{});
-            Spec *winner=nullptr;
-            for(auto s:found->second)if(suffix(tag,s->path)){
-                if(winner){winner=nullptr;break;}
-                winner=s;
-            }
-            if(winner){
-                ++matched;
-                if(bind(a,node,{},{},winner->key.substr(0,winner->key.find('/')),*winner))++touched;
+            auto node=keep(api.call(get_transform,ps->get()));
+            // A changed Transform may be the emission parent's container, not
+            // the ParticleSystem GameObject. Walk only real particle ancestors
+            // and still require the entire declared prefab path and one owner.
+            for(int depth=0;node&&node->get()&&depth<18;++depth,node=keep(api.call(transform_parent,node->get()))) {
+                const auto found=leaves.find(normalized(nameOf(node)));if(found==leaves.end())continue;
+                if(std::any_of(targets.begin(),targets.end(),[&](const Target &t){return t.node->get()==node->get();}))continue;
+                auto tag=hierarchy(node,{});
+                Spec *winner=nullptr;
+                for(auto s:found->second)if(suffix(tag,s->path)){
+                    if(depth>0&&!s->read().has("exact_local_position"))continue;
+                    if(winner){winner=nullptr;break;}
+                    winner=s;
+                }
+                if(winner){
+                    ++matched;
+                    if(bind(a,node,{},{},winner->key.substr(0,winner->key.find('/')),*winner))++touched;
+                }
             }
         }
         }
     }
     void release(Api &a,Target &t){
+        Exact::retire(t.exact,retiredExact);
         auto m=sheets.find(t.node->get());
         if(m!=sheets.end()){revealSheet(a,m->second,true);sheets.erase(m);}
         if(a.aliveAsset(t.node)){
@@ -633,18 +960,21 @@ struct SkinFx {
         }
     }
     void reset(Api &a){
+        retryExactRestores(a);
         for(auto &e:emitters)for(auto &p:e.pool)if(a.aliveAsset(p.go))a.dispose(p.go);
         emitters.clear();
         for(auto &t:targets)release(a,t);
-        targets.clear();roots.clear();
+        targets.clear();roots.clear();exactObserved.clear();exactRejected.clear();
         for(auto &pair:sheets)revealSheet(a,pair.second,true);
         sheets.clear();allocated=0;
         for(auto &im:pictures){a.dispose(im.second.sprite);a.dispose(im.second.texture);}
         pictures.clear();bytes=0;
         touched=gradients=matched=mapped=spawned=0;
         nextShared=nextDraw=nextLookup=0;
+        reportEffects();
     }
     void tick(Api &a,int64_t now){
+        retryExactRestores(a);
         if(tables.empty()||roots.empty())return;
         if(now>=nextLookup){
             nextLookup=now+850;
@@ -657,13 +987,7 @@ struct SkinFx {
                 else ++it;
             }
             sharedEffects(a);
-            if(lastReport!=touched+(spawned>0?1000:0)){
-                lastReport=touched+(spawned>0?1000:0);
-                __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-fx actors=%d matched=%d bound=%d gradient=%d texture=%d drawn=%d",
-                    int(roots.size()),matched,touched,gradients,mapped,spawned);
-                ask(std::to_string(roots.size())+","+std::to_string(matched)+","+std::to_string(touched)+","+
-                    std::to_string(gradients)+","+std::to_string(mapped)+","+std::to_string(spawned),"skin-fx-report");
-            }
+            reportEffects();
         }
         if(now<nextDraw||(emitters.empty()&&sheets.empty()))return;
         nextDraw=now+25;

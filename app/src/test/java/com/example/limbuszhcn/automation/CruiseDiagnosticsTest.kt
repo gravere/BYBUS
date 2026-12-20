@@ -89,6 +89,56 @@ class CruiseDiagnosticsTest {
         assertFalse(capture.has("status"));assertEquals("IllegalStateException",capture.getString("ioError"))
     }
 
+    private fun guardJournal()=JSONObject("""{
+        "pid":91,"controller":1768398,"round":2,"action":12,"identity":10415,"unit":1,
+        "generation":223,"epoch":3,"deliveredAt":1000,"stage":"card","status":"blocked",
+        "reason":"readback_timeout","board":"PRIVATE-BOARD","profile":"PRIVATE-PROFILE",
+        "before":{"action":12,"identity":10415,"unit":1,"equipped":true,"selectedDefense":false,
+                  "defense":1763778,"portrait":1753334,"picked":41,"path":["PRIVATE-PATH"]},
+        "after":{"action":12,"identity":10415,"unit":1,"equipped":false,"selectedDefense":false,
+                 "defense":0,"portrait":1753334,"picked":0,"hand":["PRIVATE-HAND"]}
+    }""")
+
+    @Test fun exportsOnlyTypedGuardReadbackEvenAfterPlannerClearsItsHand() {
+        val task=JSONObject().put("status","paused").put("smartGuardEvidence",guardJournal())
+        val frame=JSONObject("""{"pid":91,"battle":{"controllerId":1768398,"round":2,"turnKnown":true}}""")
+        val out=CruiseDiagnostics.snapshot(task,frame,null,null,2000)
+        val guard=out.getJSONObject("smartGuardEvidence")
+        assertFalse(out.has("helm"))
+        assertFalse(out.toString().contains("PRIVATE"))
+        assertEquals("readback_timeout",guard.getString("reason"))
+        assertEquals(12,guard.getInt("action"))
+        assertEquals(10415,guard.getInt("identity"))
+        assertTrue(guard.getBoolean("scopeMatchesFrame"))
+        val before=guard.getJSONObject("before")
+        val after=guard.getJSONObject("after")
+        assertTrue(before.getBoolean("equipped"))
+        assertEquals(1763778,before.getInt("defense"))
+        assertEquals(41,before.getInt("picked"))
+        assertFalse(after.getBoolean("equipped"))
+        assertFalse(after.getBoolean("selectedDefense"))
+        assertEquals(0,after.getInt("defense"))
+        assertEquals(0,after.getInt("picked"))
+        assertEquals(1753334,after.getInt("portrait"))
+        assertFalse(CruiseDiagnostics.snapshot(task,null,null,null,2000).getJSONObject("smartGuardEvidence")
+            .has("scopeMatchesFrame"))
+    }
+
+    @Test fun doesNotMisattributeGuardEvidenceFromAnotherRoundOrExportUnexpectedFields() {
+        val journal=guardJournal().put("status","sent")
+        val task=JSONObject().put("smartGuardEvidence",journal)
+        val frame=JSONObject("""{"pid":91,"battle":{"controllerId":1768398,"round":3,"turnKnown":true}}""")
+        assertFalse(CruiseDiagnostics.snapshot(task,frame,null,null,2000).has("smartGuardEvidence"))
+        journal.put("status","blocked").put("reason","PRIVATE-TOKEN")
+        journal.getJSONObject("after").put("action",17)
+        val history=CruiseDiagnostics.snapshot(task,frame,null,null,2000).getJSONObject("smartGuardEvidence")
+        assertFalse(history.getBoolean("scopeMatchesFrame"))
+        assertFalse(history.has("after"))
+        assertFalse(history.has("reason"))
+        journal.put("identity","10415")
+        assertFalse(CruiseDiagnostics.snapshot(task,frame,null,null,2000).has("smartGuardEvidence"))
+    }
+
     @Test fun collectsOnlyBoundedRuntimeFilesAndSurvivesMissingOrBrokenSnapshots() {
         val root=Files.createTempDirectory("cruise-diagnostics").toFile()
         try {

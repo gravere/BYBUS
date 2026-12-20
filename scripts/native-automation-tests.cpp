@@ -136,7 +136,7 @@ void input_frame_tests() {
     api.object_class=[](void *)->void *{return &class_a;};
     api.value_size=[](void *,uint32_t *)->int32_t{return sizeof(int32_t);};
     api.unbox=[](void *p)->void *{return p;};
-    configure(true);request_observation(5000,0);input_frame_ready=true;
+    configure(true);request_observation(5000,0,0);input_frame_ready=true;
     input_frames=0;last_input_frame=-1;
     const auto before=snapshot();
     assert(input_frame(2000)==0);
@@ -247,6 +247,19 @@ void mirror_theme_difficulty_tests() {
 void button_hit_tests() {
     using namespace limbus_automation;
     Vector2 point{50,50};int samples=0;
+    {
+        // A folded ordinary hand: all root hits land on the neighbouring card.
+        const auto projectChild=[](int i,Vector2 f,Vector2 &p){
+            p={i==0?-1.f:42.f,120+f.y*50};return true;};
+        int count=15;
+        assert(find_card_graphic_hit(point,100,200,3,count,millis(),projectChild,[](Vector2 p){return p.y>159;}));
+        assert(point.x==42&&point.y>159&&count==17);
+        count=15;point={50,50};
+        assert(!find_card_graphic_hit(point,100,200,3,count,millis(),projectChild,[](Vector2){return false;}));
+        assert(count==18&&point.x==50&&point.y==50);
+        assert(!find_card_graphic_hit(point,100,200,3,count,millis()-50,projectChild,[](Vector2){return true;}));
+        assert(!find_card_graphic_hit(point,100,200,65,count,millis(),projectChild,[](Vector2){return true;}));
+    }
     const auto project=[](Vector2 f,Vector2 &p){p={100*f.x,100*f.y};return true;};
     assert(find_button_hit(point,100,100,true,samples,project,[](Vector2 p){return p.x==25&&p.y==50;}));
     assert(point.x==25&&point.y==50&&samples==2);
@@ -264,8 +277,13 @@ void button_hit_tests() {
         samples=0;point={50,50};
         assert(!find_button_hit(point,100,100,true,samples,project,strip));
         samples=0;
-        assert(find_button_hit(point,100,100,true,samples,project,strip,true));
-        assert(strip(point)&&samples<=3);
+        for(const char *role:{"battle_ego_slot","battle_smart_skill"}) {
+            samples=0;point={50,50};
+            assert(find_button_hit(point,100,100,true,samples,project,strip,stacked_skill_card(role)));
+            assert(strip(point)&&samples<=3);
+        }
+        assert(!stacked_skill_card("battle_defense_skill"));
+        assert(!stacked_skill_card("battle_defense_target"));
     }
     samples=0;point={50,50};
     assert(!find_button_hit(point,100,100,true,samples,project,[](Vector2){return false;},true));

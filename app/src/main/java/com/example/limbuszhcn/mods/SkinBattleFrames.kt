@@ -13,7 +13,7 @@ import kotlin.math.sqrt
 /** Prepare only battle sprites, never rewrite a user's source image. The game
  * reads the same immutable, bottom-up RGBA file for each occurrence of a pose. */
 internal object SkinBattleFrames {
-    const val VERSION = 6
+    const val VERSION = 7
     private const val EDGE = 512
     private const val PIXELS = 24 * 1024 * 1024
     private val cachedFile = Regex("[.]visual-[0-9]{1,5}(-loop)?[.]rgba")
@@ -80,10 +80,19 @@ internal object SkinBattleFrames {
         if (frames.isEmpty()) return
         val limit=minOf(EDGE,sqrt(PIXELS.toDouble()/frames.size).toInt())
         if (limit<128) return // Very large collections can still use the original on-demand path.
+        val styles=(0 until rows.length()).map(rows::getJSONObject).filter{it.getString("kind")=="STYLE"}
+            .associate { row -> row.getString("target").substringBefore('/') to ModStore.readObject(dir.resolve(row.getString("file"))) }
         for ((i,row) in frames.withIndex()) {
             val file=dir.resolve(row.getString("file"))
             val (sw,sh)=SkinPixels.size(file,false)
             row.put("sourceW",sw).put("sourceH",sh)
+            val target=row.getString("target")
+            val style=styles[target.substringBefore('/')]
+            val frame=style?.optJSONObject("frame")?.optJSONObject(target.substringAfter('/').removeSuffix(".png"))
+            if(style?.optBoolean("portableVisuals")==true && frame?.optBoolean(PortableFrameCanvas.MARKER)==true) {
+                require(sw in 1..2048 && sh in 1..2048 && SkinPlacement.read(frame)!=null)
+                continue // keep the exact crop grid; the bounded on-demand raw path decodes this PNG
+            }
             val p=decode(file,limit)
             save(dir,row,"render",".visual-$i.rgba",p)
             val name=row.getString("target").substringAfter('/')

@@ -11,6 +11,29 @@ class CruiseNormalRouteTest {
         .put("room",id).put("encounterName",kind).put("shown",shown).put("nodeFloor",floor)
         .put("routeNext",JSONArray(next.toList()))
 
+    @Test fun olderRabbitPresetsDoNotRestoreTheKnightOrRaiseAnObservationLimit() {
+        val oldFloors=mapOf("normal:1" to listOf(1003),"normal:2" to listOf(1101),
+            "normal:4" to listOf(1119),"hard:5" to listOf(1109))
+        val oldCommon=listOf(1109,1112,1111,1313,1017,1102,1004,1206,1309,1312,1321)
+        for (third in listOf(listOf(1306),listOf(1306,1206))) {
+            val old=MirrorGuide.Rabbit.strategy().copy(floorThemes=oldFloors+("normal:3" to third),
+                picks=MirrorPicks(common=oldCommon,packBudget=20,line2Only=true))
+            val expected=old.copy(floorThemes=old.floorThemes+("normal:4" to listOf(1017,1313)))
+            val migrated=MirrorStrategy.parse(old.json())
+            assertEquals(expected,migrated)
+            assertEquals(migrated,MirrorStrategy.parse(migrated.json()))
+            val free=old.copy(picks=MirrorPicks())
+            assertEquals(expected.copy(picks=MirrorPicks()),MirrorStrategy.parse(free.json()))
+            for (manual in listOf(old.copy(guide=null,guideBattle=null,rabbitReserve=false),
+                old.copy(floorThemes=mapOf("normal:4" to listOf(1119))),
+                old.copy(floorThemes=old.floorThemes+("normal:2" to listOf(1004))),
+                old.copy(picks=MirrorPicks(common=listOf(1119,1003))),
+                old.copy(themeWeights=mapOf(1119 to 4)))) {
+                assertEquals(manual.floorThemes,MirrorStrategy.parse(manual.json()).floorThemes)
+            }
+        }
+    }
+
     @Test fun soloAvoidsEliteChainEvenWhenItLeadsToAnExtraEvent() {
         val nodes=listOf(node(1,1,"HARD_BATTLE",3),node(2,1,"BATTLE",4),
             node(3,2,"EVENT",4),node(4,3,"MIRROR_SHOP",5),node(5,4,"BOSS"))

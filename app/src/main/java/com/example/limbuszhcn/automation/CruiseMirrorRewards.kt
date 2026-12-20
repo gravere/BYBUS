@@ -6,6 +6,8 @@ import org.json.JSONObject
 internal object CruiseMirrorRewards {
     private const val TYPE="MainUI.MirrorDungeonRewardPopup_Season4"
     private const val RESTART="mirrorRewardReviewRestart"
+    private const val REVIEW_INTENT="mirrorRewardReviewIntent"
+    private const val REVIEW_ATTEMPTS=3
     fun present(s:JSONObject,f:CruiseFrame)=s.has("mirrorRewardTx")||CruisePlanRunner.data(f,TYPE).isNotEmpty()
 
     /** Only the review-opening tap may be re-created; a submitted claim keeps its journal. */
@@ -18,6 +20,7 @@ internal object CruiseMirrorRewards {
             s.optInt("mirrorClearedFloor",-1)!=s.optInt("mirrorFloor"))return
         s.put(RESTART,JSONObject(tx.toString()).put("floor",s.getInt("mirrorFloor")))
         s.remove("mirrorRewardTx")
+        s.remove(REVIEW_INTENT)
     }
 
     fun validRestart(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):Boolean {
@@ -70,6 +73,7 @@ internal object CruiseMirrorRewards {
         if(!s.has("mirrorEarlyExit")&&CruiseAdversity.target(step.options)>s.optInt("verifiedConstraintScore"))
             return CruisePlanRunner.stop(s,"尚未核对通关制约分数，奖励已保留")
         if(tx==null&&step.options.optBoolean("saveRewards",true)) {
+            s.remove(REVIEW_INTENT)
             CruisePlanRunner.finishStep(s,step);s.put("label","探索完成，奖励已保留");return null
         }
         if(!step.options.has("weeklyBonus"))return CruisePlanRunner.stop(s,"本轮已通关，请选择周常次数后结算")
@@ -138,9 +142,17 @@ internal object CruiseMirrorRewards {
             }
             if(CruiseWaitClock.expired(s,tx.optLong("at"),now))return CruisePlanRunner.stop(s,"等待镜像迷宫结算结果，未重复领取")
             if(tx.optString("phase")=="review"&&panel!=null) {
-                val receive=receiveControl(f,panel)?:reviewPopupControl(s,f,panel,tx)
+                if(tx.optBoolean("retriedReview")&&step.options.optBoolean("saveRewards",true))
+                    return CruisePlanRunner.stop(s,"领奖设置已变化，奖励已保留")
+                val receive=if(tx.optBoolean("retriedReview")) verifiedRetriedPopup(s,f,panel,tx,now)
+                    else receiveControl(f,panel)?:reviewPopupControl(s,f,panel,tx)
                 if(receive!=null) {
                     val stars=CruiseRewardStarlight.verify(s,f,panel,step)
+                    if(tx.optBoolean("retriedReview")) {
+                        val budget=AutomationPlan.parse(s.getJSONObject("plan")).budget
+                        if(!step.options.optBoolean("useRemainingStock")&&cost>budget.maxModules-s.optInt("modulesUsed"))
+                            return CruisePlanRunner.stop(s,"结算所需模块超出本次预算，奖励已保留")
+                    }
                     if(!matches(panel,wanted,cost)||stars==CruiseRewardStarlight.Quote.Rejected||
                         panel.optLong("starlightCost",Long.MIN_VALUE)!=tx.optLong("starlightCost",0)||
                         resources?.optInt("modules",-1)!=tx.getInt("before"))
@@ -150,6 +162,7 @@ internal object CruiseMirrorRewards {
                     if(tx.has("starBefore")&&CruiseStarlight.balance(f.raw.optJSONObject("inventory"))!=tx.getInt("starBefore"))
                         return CruisePlanRunner.stop(s,"结算信息已变化，未确认领取")
                     return CruisePlanRunner.send(s,f,receive,"领取镜像迷宫奖励",now,"plan_mirror_receive")?.also {
+                        s.remove(REVIEW_INTENT)
                         CruiseMirrorEarnings.capture(tx,panel)
                         tx.put("phase","sent").put("at",now).put("claimGeneration",f.generation)
                             .put("claimTouch", f.raw.optJSONObject("lastUserInput")?.optLong("at") ?: 0L)
@@ -204,6 +217,10 @@ internal object CruiseMirrorRewards {
         val plan=AutomationPlan.parse(s.getJSONObject("plan"))
         if(cost>resources.getInt("modules")||(!step.options.optBoolean("useRemainingStock")&&cost>plan.budget.maxModules-s.optInt("modulesUsed")))
             return if(step.options.optBoolean("repeatUntilNoReward"))CruisePlanRunner.stopRepeating(s,"已达到模块上限，探索奖励已保留",true) else CruisePlanRunner.stop(s,"结算所需模块超出本次预算，奖励已保留")
+        // The callback owner identifies the page, not the action. Its Cancel can
+        // open a discard dialog with that same owner. Never adopt a recovery popup.
+        if(CruisePlanRunner.data(f,"MainUI.TextOkUIPopup").isNotEmpty())
+            return CruisePlanRunner.waitOrPause(s,now,"确认框不属于本次已核对的领奖操作，奖励已保留")
         val confirm=CruisePlanRunner.button(f,panel,"confirm")?:return CruisePlanRunner.waitOrPause(s,now,"等待结算按钮")
         s.optJSONObject(RESTART)?.let {old->
             if(cost!=old.getInt("cost")||wanted!=old.getInt("bonus")||
@@ -212,6 +229,8 @@ internal object CruiseMirrorRewards {
                 return CruisePlanRunner.stop(s,"结算报价已变化，奖励已保留")
             s.put("previousMirrorRewardReview",old);s.remove(RESTART)
         }
+        val old=s.optJSONObject(REVIEW_INTENT)
+        if(old!=null&&!retryReviewReady(s,f,panel,confirm,old,now))return null
         s.put("mirrorRewardTx",JSONObject().put("pid",f.pid).put("at",now).put("cost",cost)
             .put("before",resources.getInt("modules")).put("bonus",wanted).put("remainingBonus",panel.getInt("remainingBonus")).put("phase","review")
             .put("starlightCost",panel.getInt("starlightCost"))
@@ -219,11 +238,97 @@ internal object CruiseMirrorRewards {
             .put("reviewLastTouch",f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L)
             .put("reviewWithoutPopup",CruisePlanRunner.data(f,"MainUI.TextOkUIPopup").isEmpty()).apply {
                 if(CruiseStarlight.fresh(f))CruiseStarlight.balance(f.raw.optJSONObject("inventory"))?.let{put("starBefore",it)}
+                if(old!=null)put("retriedReview",true).put("reviewIntentAt",old.getLong("reviewIntentAt"))
+                    .put("planStep",s.optInt("planStep")).put("completedInStep",s.optInt("completedInStep"))
             })
         return CruisePlanRunner.send(s,f,confirm,"核对镜像迷宫结算",now,"plan_mirror_review").also {
             if(it==null)s.remove("mirrorRewardTx")
+            else s.put(REVIEW_INTENT,JSONObject(s.getJSONObject("mirrorRewardTx").toString())
+                .put("reviewIntentAt",old?.getLong("reviewIntentAt")?:now).put("reviewAttempts",(old?.optInt("reviewAttempts")?:0)+1)
+                .put("planStep",s.optInt("planStep")).put("completedInStep",s.optInt("completedInStep")))
         }
     }
+
+    /** Only a rejected-before-DOWN review is retryable. Recovery navigation is never
+     * proof of a receive action, even when its popup has the same callback owner. */
+    private fun retryReviewReady(s:JSONObject,f:CruiseFrame,panel:JSONObject,confirm:CruiseControl,old:JSONObject,now:Long):Boolean {
+        val last=s.optJSONObject("lastInput")
+        if(!sameReviewIntent(s,f,panel,old,now)||last==null||last.optInt("pid")!=f.pid||
+            last.optString("purpose")!="plan_mirror_review"||last.opt("attempted")!=false||last.optBoolean("delivered")||
+            last.optString("reason")!="occluded"||last.optLong("generation",-1)!=old.optLong("reviewGeneration",-2)||
+            last.optLong("at",-1) !in old.optLong("at")..f.elapsed) {
+            CruisePlanRunner.stop(s,"原领奖操作无法重新核对，奖励已保留");return false
+        }
+        val resources=CruisePlanRunner.data(f,"Cruise.UserResources").singleOrNull()
+        if(!matches(panel,old.optInt("bonus",-1),old.optInt("cost",-1))||
+            panel.optInt("remainingBonus",-1)!=old.optInt("remainingBonus",-2)||
+            panel.optLong("starlightCost",Long.MIN_VALUE)!=old.optLong("starlightCost",Long.MAX_VALUE)||
+            resources?.optInt("modules",-1)!=old.optInt("before",-2)||
+            old.has("starBefore")&&CruiseStarlight.balance(f.raw.optJSONObject("inventory"))!=old.getInt("starBefore")) {
+            CruisePlanRunner.stop(s,"结算信息已变化，未重新打开确认框");return false
+        }
+        if(old.optInt("reviewAttempts",1)>=REVIEW_ATTEMPTS) {
+            CruisePlanRunner.stop(s,"领奖页面连续遮挡，已暂停并保留奖励");return false
+        }
+        val stable=stableReviewControl(old,"retrySample",f,confirm)
+        if(now-old.optLong("at")<1500L||!stable) {
+            s.put("label","核对结算页面后重试");return false
+        }
+        return true
+    }
+
+    private fun sameReviewIntent(s:JSONObject,f:CruiseFrame,panel:JSONObject,tx:JSONObject,now:Long)=
+        !s.has("pending")&&!s.has("existingMirrorTx")&&!f.raw.optBoolean("truncated")&&
+            !f.raw.optBoolean("displayTransition")&&!f.raw.optBoolean("touchActive")&&
+            (f.raw.optBoolean("focused")||f.raw.optBoolean("privateDisplay"))&&freshReviewCapture(f,now)&&
+            f.pid==tx.optInt("pid")&&f.generation>=tx.optLong("reviewGeneration")&&
+            panel.optInt("instance")!=0&&panel.optInt("instance")==tx.optInt("reviewPanel")&&
+            now-tx.optLong("reviewIntentAt",tx.optLong("at")) in 0..CruiseWaitClock.RESPONSE_LIMIT&&
+            (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L)<=tx.optLong("reviewLastTouch")&&
+            tx.optInt("planStep")==s.optInt("planStep")&&tx.optInt("completedInStep")==s.optInt("completedInStep")
+
+    private fun freshReviewCapture(f:CruiseFrame,now:Long):Boolean {
+        val captured=f.raw.optLong("capturedElapsed",-1)
+        return captured>0&&now-captured in 0..3000L&&f.elapsed>=captured&&now-f.elapsed in 0..3000L
+    }
+
+    private fun stableReviewControl(tx:JSONObject,key:String,f:CruiseFrame,c:CruiseControl,popup:JSONObject?=null):Boolean {
+        val captured=f.raw.optLong("capturedElapsed",-1)
+        if(captured<=0)return false
+        val signature="${c.id}|${c.path}|${f.raw.optLong("displayEpoch")}|${popup?.optInt("instance")}|${popup?.optInt("cancel")}"
+        val sample=tx.optJSONObject(key)
+        if(sample!=null&&(captured<=sample.optLong("capturedAt")||f.generation<sample.optLong("generation")))return false
+        if(sample==null||sample.optString("signature")!=signature||
+            kotlin.math.abs(c.x-sample.optDouble("x"))>1.0||kotlin.math.abs(c.y-sample.optDouble("y"))>1.0) {
+            tx.put(key,JSONObject().put("signature",signature).put("capturedAt",captured).put("generation",f.generation)
+                .put("x",c.x).put("y",c.y));return false
+        }
+        return true
+    }
+
+    private fun verifiedRetriedPopup(s:JSONObject,f:CruiseFrame,panel:JSONObject,tx:JSONObject,now:Long):CruiseControl? {
+        val sent=s.optJSONObject("lastInput")
+        if(!sameReviewIntent(s,f,panel,tx,now)||!reviewContext(s,f,panel,tx)||
+            f.raw.optLong("capturedElapsed",-1)<(sent?.optLong("at",Long.MAX_VALUE)?:Long.MAX_VALUE)) {
+            tx.remove("receiveSample");return null
+        }
+        val popup=CruisePlanRunner.data(f,"MainUI.TextOkUIPopup").singleOrNull()
+        if(popup==null||popup.optInt("instance")==0||popup.optInt("confirmationOwner")!=panel.optInt("instance")||
+            popup.optString("description").isBlank()||popup.optString("description").length>1024) {
+            tx.remove("receiveSample");return null
+        }
+        // Geometry may settle, but a different dialog/action must never inherit
+        // this receive intent. The owner alone cannot distinguish a discard.
+        val identity="${popup.getInt("instance")}|${popup.getString("description")}"
+        if(tx.has("receiveIdentity")&&tx.getString("receiveIdentity")!=identity) {
+            CruisePlanRunner.stop(s,"领奖确认内容已变化，奖励已保留");return null
+        }
+        tx.put("receiveIdentity",identity)
+        val receive=reviewPopupControl(s,f,panel,tx)
+        if(receive==null){tx.remove("receiveSample");return null}
+        return receive.takeIf{stableReviewControl(tx,"receiveSample",f,receive,popup)}
+    }
+
     internal fun deliveredClaim(s:JSONObject,f:CruiseFrame,tx:JSONObject):Boolean {
         val generation=tx.optLong("claimGeneration",-1)
         if(tx.optString("phase")!="sent"||tx.optInt("pid")!=f.pid||generation<=0||generation>=f.generation||

@@ -64,6 +64,49 @@ class CruiseBattleWaitTest {
         assertEquals("stalled", stalled.getJSONObject(CruiseBattleWait.KEY).getString("limit"))
     }
 
+    @Test fun backgroundDisplayRecreationStartsItsOwnDrawCountWithoutReplayingTheHand() {
+        val s=state("select")
+        val check=s.getJSONObject(CruiseBattleWait.KEY)
+        for(step in 1L..6) {
+            val t=sent+800*step
+            assertFalse(CruiseBattleWait.expired(s,frame(3630+step,t,51136+step),t,6000))
+        }
+        val original=check.getLong("after")
+        // ImageReader.frames starts over when Android hands off to a new display.
+        val epoch=12884901894L+(1L shl 32)
+        fun next(step:Long,draws:Long) {
+            val t=sent+800*step
+            val f=frame(3630+step,t,draws)
+            f.raw.put("displayEpoch",epoch)
+            assertFalse(CruiseBattleWait.expired(s,f,t,6000))
+        }
+        next(7,1)
+        assertEquals(epoch,check.getLong("epoch"))
+        assertEquals(0,check.getLong("observedMs"))
+        next(8,1)
+        assertEquals(3637,check.getLong("generation"))
+        next(9,2)
+        assertEquals(1600,check.getLong("observedMs"))
+        assertEquals(original,check.getLong("after"))
+        assertEquals("selecting",s.getString("battlePhase"))
+    }
+
+    @Test fun pausedResponseIsNotTheNewWindowsTimeoutAndZeroDrawIsNotEvidence() {
+        val s=state("select")
+        val check=s.getJSONObject(CruiseBattleWait.KEY)
+        check.put("limit","unchanged").put("observedMs",6606L).put("draws",4062)
+            .put("sample",sent+6606L).put("epoch",1L)
+        s.put("phaseSince",sent+7000L)
+        val empty=frame(3640,sent+8000L,0)
+        assertFalse(CruiseBattleWait.expired(s,empty,sent+8000L,6000))
+        assertEquals(3630,check.getLong("generation"))
+        val resumed=frame(3641,sent+8800L,43)
+        assertFalse(CruiseBattleWait.expired(s,resumed,sent+8800L,6000))
+        assertFalse(check.has("limit"))
+        assertEquals(0L,check.getLong("observedMs"))
+        assertEquals(43L,check.getLong("draws"))
+    }
+
     @Test fun selectAndNetworkWaitsUseTheSameEvidenceClock() {
         val s = state("select")
         CruiseWaitClock.observe(s, true, sent + 100)

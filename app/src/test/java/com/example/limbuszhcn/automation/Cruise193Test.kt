@@ -27,6 +27,53 @@ class Cruise193Test {
         CruiseReceipts.settle(state,receipt)
         assertFalse(state.has("pending"));assertEquals(0,state.getInt("turns"))
     }
+    @Test fun changedGuardBeforeStartReplansOnlyBeforeDownWithTheSameRoundAndNoPlayerInput() {
+        fun state()=JSONObject().put("pending",JSONObject().put("id","guard-start").put("purpose","start")
+            .put("pid",4).put("generation",10).put("createdAt",1000)
+            .put("battleController",123).put("battleRound",1)).put("turns",0)
+        val battle=JSONObject().put("active",true).put("turnKnown",true).put("controllerId",123).put("round",1)
+        val raw=JSONObject().put("privateDisplay",true).put("battle",battle)
+        val frame=CruiseFrame(4,11,2000,1200,800,emptyList(),"battle",raw)
+        val receipt=JSONObject().put("id","guard-start").put("delivered",false)
+            .put("attempted",false).put("reason","battle_guard_changed")
+        val s=state()
+        assertTrue(CruiseReceipts.retryBattle(s,frame,receipt,2000))
+        assertEquals(0,s.getInt("turns"))
+        assertEquals(3400,s.getLong("nextActionAt"))
+        assertFalse(CruiseReceipts.retryBattle(state(),frame,JSONObject(receipt.toString()).put("attempted",true),2000))
+        assertFalse(CruiseReceipts.retryBattle(state(),frame,JSONObject(receipt.toString()).put("delivered",true),2000))
+        assertFalse(CruiseReceipts.retryBattle(state(),frame.copy(pid=5),receipt,2000))
+        assertFalse(CruiseReceipts.retryBattle(state(),frame.copy(generation=9),receipt,2000))
+        raw.put("lastUserInput",JSONObject().put("at",1500))
+        assertFalse(CruiseReceipts.retryBattle(state(),frame,receipt,2000));raw.remove("lastUserInput")
+        battle.put("round",2)
+        assertFalse(CruiseReceipts.retryBattle(state(),frame,receipt,2000));battle.put("round",1)
+        repeat(2){assertTrue(CruiseReceipts.retryBattle(s,frame,receipt,2100+it*100L))}
+        assertFalse(CruiseReceipts.retryBattle(s,frame,receipt,2400))
+    }
+
+    @Test fun changedFixedDefenseBeforeDownReplansWithoutSpendingAndClearsOnlyPendingInput() {
+        val pending=JSONObject().put("id","fixed").put("purpose","battle_defense").put("pid",4)
+            .put("generation",10).put("createdAt",1000).put("battleController",123).put("battleRound",1)
+        val s=JSONObject().put("pending",pending).put("defenseWaiting","round:card")
+            .put("defenseInput",JSONObject().put("action",1)).put("defenseRound","round").put("soloDefenseUsed",0)
+        val battle=JSONObject().put("active",true).put("turnKnown",true).put("controllerId",123).put("round",1)
+        val raw=JSONObject().put("privateDisplay",true).put("battle",battle)
+        val f=CruiseFrame(4,11,2000,1200,800,emptyList(),"battle",raw)
+        val receipt=JSONObject().put("id","fixed").put("delivered",false).put("attempted",false)
+            .put("reason","battle_defense_changed")
+        assertTrue(CruiseReceipts.retryBattle(s,f,receipt,2000))
+        assertFalse(CruiseReceipts.retryBattle(s,f,JSONObject(receipt.toString()).put("attempted",true),2100))
+        raw.put("lastUserInput",JSONObject().put("at",1500))
+        assertFalse(CruiseReceipts.retryBattle(s,f,receipt,2200));raw.remove("lastUserInput")
+        assertTrue(CruiseReceipts.retryBattle(s,f,receipt,2300))
+        assertTrue(CruiseReceipts.retryBattle(s,f,receipt,2400))
+        assertFalse(CruiseReceipts.retryBattle(s,f,receipt,2500))
+        CruiseReceipts.settle(s,receipt)
+        assertFalse(s.has("defenseWaiting"));assertFalse(s.has("defenseInput"));assertFalse(s.has("pending"))
+        assertEquals("round",s.getString("defenseRound"));assertEquals(0,s.getInt("soloDefenseUsed"))
+    }
+
     @Test fun briefHeartbeatDelayDoesNotHideOverlayButBackgroundDoes() {
         val frame=JSONObject().put("schema",1).put("foreground",true).put("focused",false).put("observedElapsed",1000)
         assertTrue(CruiseProgress.showOverlay(frame,4000))

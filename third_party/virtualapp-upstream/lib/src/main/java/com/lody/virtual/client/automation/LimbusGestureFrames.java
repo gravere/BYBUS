@@ -116,7 +116,17 @@ public final class LimbusGestureFrames {
 
     // A battle link is not an inertial scroll. Let the game receive DOWN,
     // leave the source, enter the target and hold its centre for a frame.
+    private float slotX,slotY;
+    public float slotX(){return slotX;}
+    public float slotY(){return slotY;}
+    public int followSlot(long now,long currentFrame,long point,int width,int height) {
+        return nextSlotLink(now,currentFrame,true,point,width,height);
+    }
+
     public int nextSlotLink(long now,long currentFrame) {
+        return nextSlotLink(now,currentFrame,false,0,0,0);
+    }
+    private int nextSlotLink(long now,long currentFrame,boolean follow,long point,int width,int height) {
         if(finished||!dragging||settleScroll||frame<0||currentFrame<frame||now<at||now-started>=TIMEOUT_MS) {
             finished=true;
             return CANCEL;
@@ -124,6 +134,18 @@ public final class LimbusGestureFrames {
         if(currentFrame-frame<(step==0?2:1))return WAIT;
         frame=currentFrame;
         at=now;
+        if(follow) {
+            float x=(point>>>32)/256f, y=(point&0xffffffffL)/256f;
+            if(point<=0 || !(x>0 && y>0 && x<width && y<height)) {
+                finished=true;
+                return CANCEL;
+            }
+            // Require a full game frame inside the same moving target before UP.
+            boolean drift=step==12 && (Math.abs(x-slotX)>width*.003f || Math.abs(y-slotY)>height*.003f);
+            slotX=x;
+            slotY=y;
+            if(drift)return MOVE;
+        }
         if(step==12){finished=true;return UP;}
         step=step==0?2:step==2?7:12;
         return MOVE;

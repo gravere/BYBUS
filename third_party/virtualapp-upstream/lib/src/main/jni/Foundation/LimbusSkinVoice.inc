@@ -1,3 +1,5 @@
+#include "LimbusVoiceSlots.h"
+
 // Render-thread FMOD adapter. A WAV may replace only an already-playing, uniquely
 // identified voice or effect occurrence. No bank mutation, listener hooks or global mixer writes.
 namespace skin_voice {
@@ -6,9 +8,24 @@ using title_music::Backend;
 using title_music::handle;
 using limbus_managed::Ref;
 struct Event {std::string name;Ref descriptor;int64_t retry;void *seen;};
+enum class Phase {Idle,Loading,Starting,Playing};
+struct Lane {
+    Backend audio;
+    Ref descriptor;
+    limbus_voice_slots::Owner key;
+    Phase phase=Phase::Idle;
+    int64_t admitted=0,began=0,end=0;
+    explicit Lane(title_music::Api &a):audio(a){}
+    limbus_voice_slots::Owner owner() const { return key; }
+    void reset() {
+        audio.cancel();audio.restore();audio.instance.reset();audio.core.reset();audio.description=nullptr;
+        audio.file.clear();audio.customMode=0;descriptor.reset();
+        key={};phase=Phase::Idle;admitted=began=end=0;
+    }
+};
 struct State {
     title_music::Api a;
-    Backend audio{a};
+    std::array<Lane,2> lanes{{Lane(a),Lane(a)}};
     const Method count=method("FMOD.Studio.EventDescription","getInstanceCount","System.Int32&","FMOD.RESULT");
     const Method position=method("FMOD.Studio.EventInstance","getTimelinePosition","System.Int32&","FMOD.RESULT");
     const Method once=method("FMOD.Studio.EventDescription","isOneshot","System.Boolean&","FMOD.RESULT");
@@ -18,16 +35,17 @@ struct State {
     std::vector<Event> events;
     size_t cursor=0;
     bool reportedBinding=false,reportedLive=false,reportedTail=false;
-    int64_t clipEnd=0;
     // A short one-shot finishing must not fade the remaining stock dialogue
     // back in. Retain only its gain ticket, never the channel or a whole bus.
     struct Tail { Ref instance; void *description; float gain; int64_t deadline; int32_t positionMs; };
     std::vector<Tail> tails;
-    enum Phase {Idle,Loading,Starting,Playing} phase=Idle;
-    void reset() {
-        audio.cancel();audio.restore();audio.instance.reset();audio.core.reset();audio.description=nullptr;
-        phase=Idle;
-        clipEnd=0;
+    static constexpr size_t kTailLimit=4;
+    void clear(int64_t now) {
+        for(auto &lane:lanes)lane.reset();
+        retireTails(now,true);
+    }
+    void suspend(int64_t now) {
+        clear(now);version.clear();events.clear();cursor=0;check=scan=0;
     }
     int32_t timeline(const Ref &item) {
         int32_t ms=-1; void *args[]={&ms};
@@ -50,10 +68,12 @@ struct State {
             i=tails.erase(i);
         }
     }
-    void finish(int64_t now) {
+    void finish(Lane &lane,int64_t now) {
+        auto &audio=lane.audio;
         // A failed open, early channel loss or change made by the game must
         // roll back immediately. Only a completed replacement gets a tail.
-        if(clipEnd && now>=clipEnd-90 && audio.restoreInstance && tails.size()<4) {
+        if(limbus_voice_slots::nearNaturalEnd(now,lane.began,lane.end)
+                && audio.restoreInstance && tails.size()<kTailLimit) {
             float gain=-1,finalGain=-1;
             void *get[]={&gain,&finalGain};
             if(ok(a.gain,audio.restoreInstance->get(),get)&&limbus_music::mayRestoreGain(0,gain)) {
@@ -66,14 +86,14 @@ struct State {
                 }
             }
         }
-        reset();
+        lane.reset();
     }
     void refresh(int64_t now) {
         if(now<check)return;
         check=now+950;
         const auto id=hot_portrait::ask("","skin-generation");
         if(id==version)return;
-        reset();retireTails(now,true);version=id;events.clear();cursor=0;
+        clear(now);version=id;events.clear();cursor=0;
         reportedBinding=reportedLive=reportedTail=false;
         if(id.empty())return;
         for(int page=0;page<128;++page) {
@@ -98,44 +118,51 @@ struct State {
         return item && api.value(a.valid,item->get(),valid)&&valid&&
             ok(a.stockDesc,item->get(),d)&&desc==expected&&ok(a.state,item->get(),s)&&state==a.playing;
     }
-    void tick(int64_t now,bool muted) {
-        if(!available||now<scan)return;
-        if(!limbus_mods::active()){
-            if(phase!=Idle||!tails.empty()){reset();retireTails(now,true);}
-            return;
-        }
-        scan=now+(count?32:48);
-        refresh(now);
-        if(events.empty())return;
-        bool ready=false,focused=false;
-        if(muted||!api.value(a.focused,nullptr,focused)||!focused||!api.value(a.ready,nullptr,ready)||!ready){
-            reset();retireTails(now,true);scan=now+400;return;
-        }
-        retireTails(now,false);
+    bool withinStartWindow(const Ref &item,int64_t observed,int64_t now) {
+        if(observed<0||now<observed||now-observed>300)return false;
+        // Even when the backend cannot read the timeline, a missing timestamp
+        // must not turn a pending start into a late stop/start pair.
+        const auto ms=timeline(item);
+        return ms<0||ms<=300;
+    }
+    void advance(Lane &lane,int64_t now) {
+        auto &audio=lane.audio;
         audio.now=now;
-        if(phase!=Idle){
-            if(!live(audio.instance,audio.description)){reset();return;}
-            if(phase==Loading) {
-                auto p=audio.prepare({});
-                if(p==limbus_music::Prepare::Pending)return;
-                if(p!=limbus_music::Prepare::Ready||!audio.silenceOriginal({})){reset();return;}
-                phase=Starting;
-            }
-            if(phase==Starting){
-                auto result=audio.start();
-                if(result==limbus_music::Start::Failed){reset();return;}
-                if(result==limbus_music::Start::Playing){
-                    phase=Playing;
-                    uint32_t length=0;
-                    void *duration[]={&length,&a.ms};
-                    if(a.ms&&a.duration&&audio.sound&&ok(a.duration,audio.sound->get(),duration)
-                       &&length>0&&length<=600000)clipEnd=now+length;
-                    __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-voice-start");
-                }
-            } else if(!audio.healthy())finish(now);
-            return;
+        int32_t seen=0;
+        void *args[]={&seen};
+        if(!live(audio.instance,audio.description) || (count &&
+                (!lane.descriptor || !ok(count,lane.descriptor->get(),args) || seen!=1))){
+            lane.reset();return;
         }
-        if(tails.size()>=4)return;
+        if(lane.phase==Phase::Loading) {
+            if(!withinStartWindow(audio.instance,lane.admitted,now)){lane.reset();return;}
+            const auto p=audio.prepare({});
+            if(p==limbus_music::Prepare::Pending)return;
+            if(p!=limbus_music::Prepare::Ready||
+                !withinStartWindow(audio.instance,lane.admitted,now)||
+                !audio.silenceOriginal({})){lane.reset();return;}
+            lane.phase=Phase::Starting;
+        }
+        if(lane.phase==Phase::Starting){
+            // Final volume can still be pending after the stock was muted.
+            // Keep checking the same onset throughout that wait. reset()
+            // releases our channel and restores only the exact owned gain.
+            if(!withinStartWindow(audio.instance,lane.admitted,now)){lane.reset();return;}
+            const auto result=audio.start();
+            if(result==limbus_music::Start::Failed){lane.reset();return;}
+            if(result==limbus_music::Start::Playing){
+                lane.phase=Phase::Playing;
+                uint32_t length=0;
+                lane.began=now;
+                void *duration[]={&length,&a.ms};
+                if(a.ms&&a.duration&&audio.sound&&ok(a.duration,audio.sound->get(),duration)
+                   &&length>0&&length<=600000)lane.end=now+length;
+                __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-voice-start");
+            }
+        } else if(!audio.healthy())finish(lane,now);
+    }
+    void observe(int64_t now) {
+        if(tails.size()>=kTailLimit)return;
         auto studio=limbus_managed::retain(api.gc,api.call(a.studio));
         if(!studio)return;
         const auto size=std::min<size_t>(events.size(),count?20:5);
@@ -181,26 +208,50 @@ struct State {
             auto current=handle(item,"FMOD.Studio.EventInstance");
             auto desc=handle(e.descriptor,"FMOD.Studio.EventDescription");
             if(!current||!desc||e.seen==current||!live(item,desc))continue;
-            e.seen=current;
             if(!reportedLive){
                 reportedLive=true;
                 __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-voice-instance");
             }
-            int32_t ms=0;void *when[]={&ms};
-            if(position&&ok(position,item->get(),when)&&ms>300)continue;
+            if(!withinStartWindow(item,now,now)){e.seen=current;continue;}
+            const limbus_voice_slots::Owner key{desc,current};
+            auto *lane=limbus_voice_slots::claim(lanes,key);
+            if(!lane||std::any_of(tails.begin(),tails.end(),[&](const Tail &tail){
+                return tail.description==desc ||
+                    handle(tail.instance,"FMOD.Studio.EventInstance")==current;
+            }))continue;
+            e.seen=current;
             const auto file=hot_portrait::ask(e.name,"skin-voice");
             if(file.empty()||hot_portrait::ask("","skin-generation")!=version)return;
-            audio.file=file;audio.instance=item;audio.description=desc;
+            auto &audio=lane->audio;
+            audio.now=now;audio.file=file;audio.instance=item;audio.description=desc;
             audio.core=limbus_managed::retain(api.gc,api.call(a.core));
             audio.customMode=a.oneShot;
-            phase=Loading;
-            if(audio.prepare({})==limbus_music::Prepare::Failed)reset();
+            lane->descriptor=e.descriptor;lane->key=key;lane->admitted=now;lane->phase=Phase::Loading;
+            if(audio.prepare({})==limbus_music::Prepare::Failed)lane->reset();
             return;
         }
     }
+    void tick(int64_t now,bool muted) {
+        if(!available||now<scan)return;
+        scan=now+(count?32:48);
+        refresh(now);
+        if(events.empty())return;
+        bool ready=false,focused=false;
+        if(muted||!api.value(a.focused,nullptr,focused)||!focused||!api.value(a.ready,nullptr,ready)||!ready){
+            clear(now);scan=now+400;return;
+        }
+        retireTails(now,false);
+        limbus_voice_slots::tick(lanes,[&](Lane &lane){advance(lane,now);},
+            [&]{observe(now);});
+    }
 };
+State *renderState=nullptr;
 void poll(int64_t now,bool muted) {
     static State state;
+    renderState=&state;
     state.tick(now,muted);
+}
+void suspend(int64_t now) {
+    if(renderState){renderState->suspend(now);renderState=nullptr;}
 }
 }

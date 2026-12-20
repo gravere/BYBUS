@@ -180,7 +180,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             Text(plan.summary(),style=MaterialTheme.typography.bodyMedium,color=C.Ink)
             if(plan.mirror) {
                 Text(if(plan.saveRewards)"结束后保留奖励" else if(plan.weeklyBonus==0)"领取奖励 · 不用每周加成" else "领取奖励 · 每周加成 ${plan.weeklyBonus} 次",style=MaterialTheme.typography.bodyMedium)
-                Text("模块上限 ${plan.moduleBudget()} · 星芒上限 ${plan.strategy.observationBudget}",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                Text("模块上限 ${plan.moduleBudget()} · 观测 ${plan.strategy.observationBudget} · 合成 ${plan.strategy.fusionStars} 星芒",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                 if(plan.strategy.observedGifts.isNotEmpty()||plan.strategy.floorThemes.isNotEmpty())
                     Text("观测 ${plan.strategy.observedGifts.size} 件 · 卡包 ${plan.strategy.floorThemes.size} 层",style=MaterialTheme.typography.bodyMedium,color=C.Accent)
                 if(plan.strategy.shop.enhancements.isNotEmpty())Text("逐件强化 ${plan.strategy.shop.enhancements.size} 项",style=MaterialTheme.typography.bodyMedium,color=C.Accent)

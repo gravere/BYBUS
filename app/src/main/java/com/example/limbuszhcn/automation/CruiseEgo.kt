@@ -85,6 +85,7 @@ internal object CruiseEgo {
             .put("targetVisible",targetControl!=0&&f.controls.any{it.id==targetControl&&it.role=="battle_defense_target"})
             .put("targetSent",intent.optBoolean("targetSent")).put("aimRetried",intent.optBoolean("aimRetried"))
             .put("slotLink",intent.optInt("slotEnd")!=0)
+            .put("pairedAfterTap",intent.optBoolean("pairedAfterTap"))
             .put("aimReceipt",intent.has("targetAt")).put("lastPurpose",purpose)
             .put("lastDelivered",if(purpose!=null)flag(input,"delivered") else null)
         s.put("egoTimeout",evidence)
@@ -171,6 +172,14 @@ internal object CruiseEgo {
         }
         val ego=battle.optJSONObject("ego")
         if(ego==null) {
+            val pending=s.optJSONObject("egoIntent")
+            if(pending!=null) {
+                if(CruiseWaitClock.elapsed(s,pending.optLong("sentAt",now),now)>8000) {
+                    recordTimeout(s,f,battle,pending,rules.getOrNull(pending.optInt("rule",-1)),"intentObservationLost")
+                    s.put("status","paused").put("label","E.G.O. 选择结果未确认，已暂停")
+                } else s.put("label","等待 E.G.O. 选择结果")
+                return Decision(true)
+            }
             if(rules.withIndex().any{(i,r)->!done.has(i.toString())&&r.inWindow(round,deferred.optBoolean(i.toString()))&&uses.optInt(i.toString())<r.maxUses}&&
                 pendingObservation("capture","egoMissing"))return Decision(true)
             s.put("egoSkipReason","当前画面尚未提供 E.G.O 选招数据")
@@ -192,12 +201,18 @@ internal object CruiseEgo {
                 return pause(label)
             }
             if(intent.optInt("rejectedInputs")>=6)return examinedPause("inputsRejected","E.G.O 操作持续受阻，已暂停")
+            if(!LimbusEgoInput.sameSlotOwner(intent,ego)) {
+                if(CruiseWaitClock.elapsed(s,intent.optLong("sentAt",now),now)>8000)
+                    return examinedPause("ownerMismatch","E.G.O. 行动槽身份未确认，已暂停")
+                return wait("正在核对当前 E.G.O. 行动槽")
+            }
             val slot=slots.singleOrNull{it.optInt("action")==intent.optInt("action")}
             val selected=LimbusEgoInput.selectedAsRequested(intent,slot,rule.json())
             // START may light up while the game is still clearing the suffix.
             val activeGap=selected&&ego.opt("focused")==false&&rows(ego.optJSONArray("chain")).any{
                 it.optInt("selectedControl",-1)==0&&it.optInt("inactiveUnit")==0}
             if(selected&&!activeGap&&!ego.optBoolean("open")&&battle.optBoolean("selectedAll")&&battle.optBoolean("endEnabled")) {
+                if(!BattleSlotTopology.egoHandReadable(f,battle,ego,intent))return wait("正在核对 E.G.O. 后续全部行动槽")
                 deferred.remove(i.toString());done.put(i.toString(),"selected");s.remove("egoIntent")
                 return wait("E.G.O 已确认")
             }
@@ -237,7 +252,9 @@ internal object CruiseEgo {
                     live.optInt("action")==intent.optInt("linkAction")&&live.optBoolean("guardEquipped")&&
                     live.optBoolean("pointerReady")&&live.optInt("unit")!=0
                 val occluded=next!=0&&intent.optInt("blockedLink")==next&&intent.optInt("blockedCount")>=2
-                if(ordinary&&phase=="chaining"&&selected&&!battle.optBoolean("selectedAll")&&
+                val preserveOrder=intent.optBoolean("verifiedInterruption")
+                // Recovery owns the saved action, not permission to pick a different card.
+                if(!preserveOrder&&ordinary&&phase=="chaining"&&selected&&!battle.optBoolean("selectedAll")&&
                     live!=null&&live.optInt("selectedControl",-1)==0&&(displaced||occluded)) {
                     val old=intent.optJSONArray("chain")?.optJSONObject(link.row-1)
                     val saved=rows(old?.optJSONArray("choices"))
@@ -293,7 +310,7 @@ internal object CruiseEgo {
                 // following skill. Rebuild once via the normal win-rate policy
                 // only if this was our auto order, no E.G.O actually took, and
                 // no explicit commands or other E.G.O selections could be lost.
-                if(unchanged&&!retry&&!selected&&battle.opt("selectedAll")==false&&
+                if(!preserveOrder&&unchanged&&!retry&&!selected&&battle.opt("selectedAll")==false&&
                     i>=rules.size-s.optInt("smartGenerated")&&slots.isNotEmpty()&&
                     slots.all{it.optInt("selected",-1)==0&&!LimbusEgoInput.isForcedSlot(it)}&&
                     done.keys().asSequence().none{done.optString(it)=="selected"}&&
@@ -418,7 +435,7 @@ internal object CruiseEgo {
                         forecast.opt("friendlyFire")==false&&forecast.opt("friendlyFireKnown")==true&&
                         forecast.opt("stableTeamKill")==false
                     intent.put("phase","confirming").put("confirmedPreview",actual)
-                        .put("safeStablePreview",safe)
+                        .put("confirmEverRequested",true).put("safeStablePreview",safe)
                         .put("aimController",battle.optInt("controllerId")).put("aimRound",round)
                     s.put("label","确认指定 E.G.O")
                     return act(control,"battle_ego_confirm")
@@ -471,9 +488,18 @@ internal object CruiseEgo {
             // Delivery only confirms UP. Re-read the live selected skill above.
             // A failed link can be repeated once after two fresh, stationary
             // samples, without re-equipping the E.G.O or tapping a stale enemy.
-            if(intent.has("slotEnd")) {
-                val end=intent.optInt("slotEnd")
-                val source=intent.optInt("chainSent")
+            val source=intent.optInt("chainSent")
+            val retryTarget=intent.optInt("aimControl")
+            // Equipping can leave the old ordinary action selected for one capture.
+            // That first slot tap cannot use the paired gesture yet. If the later
+            // enemy tap also leaves this exact equipped action detached, repeat
+            // BOTH live ends once rather than tapping the enemy alone again.
+            // A matching UP plus two new, stationary samples is still mandatory.
+            val pairAfterTap=retryAim&&!intent.has("slotEnd")&&
+                f.controls.any{it.id==source&&it.role=="battle_ego_slot"}&&
+                LimbusEgoInput.canLinkSlots(f.raw,intent,rule.json(),source,retryTarget)
+            if(intent.has("slotEnd")||pairAfterTap) {
+                val end=if(pairAfterTap)retryTarget else intent.optInt("slotEnd")
                 if(retryAim&&LimbusEgoInput.canLinkSlots(f.raw,intent,rule.json(),source,end)) {
                     val from=f.controls.singleOrNull{it.id==source&&it.role=="battle_ego_slot"}
                     val to=f.controls.singleOrNull{it.id==end&&it.role=="battle_defense_target"}
@@ -482,6 +508,7 @@ internal object CruiseEgo {
                         if(prior!=null&&captured>prior.optLong("at")&&
                             kotlin.math.abs(prior.optDouble("sx")-from.x)<=2&&kotlin.math.abs(prior.optDouble("sy")-from.y)<=2&&
                             kotlin.math.abs(prior.optDouble("tx")-to.x)<=2&&kotlin.math.abs(prior.optDouble("ty")-to.y)<=2) {
+                            if(pairAfterTap)intent.put("slotEnd",end).put("slotLinkRequired",true).put("pairedAfterTap",true)
                             intent.put("aimRetried",true)
                             intent.remove("aimSample")
                             s.put("label","重新连接双方技能槽")
@@ -611,7 +638,18 @@ internal object CruiseEgo {
             s.put("egoIntent",JSONObject().put("rule",i).put("mode",resolved).put("action",liveSlot.optInt("action"))
                 .apply{if(rose)put("guideRose",true).put("originalTarget",original)}
                 .put("restore",liveSlot.optInt("restore")).put("target",original).put("phase","opening")
-                .put("chain",ego.optJSONArray("chain")?.let{JSONArray(it.toString())}))
+                .put("confirmEverRequested",false)
+                .put("chain",ego.optJSONArray("chain")?.let{JSONArray(it.toString())})
+                .also { ticket ->
+                    defense?.let{ticket.put("slotOwnerUnit",it.optInt("unit")).put("slotOwnerIdentity",it.optInt("identity"))}
+                    val chain=rows(ego.optJSONArray("chain")).singleOrNull{it.optInt("action")==liveSlot.optInt("action")}
+                    if(ticket.optInt("slotOwnerUnit")==0)ticket.put("slotOwnerUnit",
+                        liveSlot.optInt("unit").takeIf{it!=0}?:chain?.optInt("unit")?:0)
+                        .put("slotOwnerIdentity",liveSlot.optInt("identity"))
+                    BattleSlotTopology.seed(ticket,f,battle,now)
+                    if(ticket.optInt("slotOwnerUnit")!=0&&(ticket.has("slotScope")||liveSlot.optInt("unit")!=0))
+                        ticket.put("strictSlotOwner",true)
+                })
                 .put("label","打开指定 E.G.O")
             return act(control?:continue,"battle_ego_open",hold)
         }
@@ -625,6 +663,13 @@ internal object CruiseEgo {
         done.keys().forEach{if(done.optString(it)=="selected")uses.put(it,uses.optInt(it)+1)}
         ledger.put("creditedRound",ledger.optInt("round"));s.remove("egoIntent")
     }
+    /** A real network interruption invalidates partial readback, not the saved hand. */
+    fun networkInterrupted(s:JSONObject) {
+        val intent=s.optJSONObject("egoIntent")?:return
+        intent.put("verifiedInterruption",true)
+        intent.remove("gapSample");intent.remove("interruptedSample")
+    }
+
     fun resumed(s:JSONObject,now:Long,generation:Long) {
         s.optJSONObject("egoIntent")?.apply {
             put("sentAt",now);put("generation",generation);put("frameAt",now)
@@ -634,6 +679,12 @@ internal object CruiseEgo {
     fun receipt(s:JSONObject,result:JSONObject):Boolean {
         val p=s.optJSONObject("pending")?:return false
         if(!p.optString("purpose").startsWith("battle_ego_"))return false
+        // A reconnect can present a delayed receipt from the old gesture. Never
+        // let it reopen, confirm or retry whichever E.G.O. request is pending now.
+        val requestId=p.optString("id")
+        val resultId=result.optString("id")
+        if((requestId.isNotEmpty()||resultId.isNotEmpty())&&
+            (requestId.isEmpty()||requestId!=resultId))return false
         if(p.optString("purpose")=="battle_ego_speed")return true // An ending animation cancels its hold normally.
         val intent=s.optJSONObject("egoIntent")
         if(p.optString("purpose")=="battle_ego_target"&&intent!=null&&
@@ -655,7 +706,20 @@ internal object CruiseEgo {
             result.optString("reason") in setOf("touch_cancelled","game_frames_stalled")&&
             p.optString("id").isNotEmpty()&&p.optString("id")==result.optString("id")&&
             p.optInt("control")!=0&&p.optInt("control")==intent.optInt("chainSent")&&result.optLong("at")>0) {
+            intent.put("verifiedInterruption",true)
             intent.put("linkCancelledAt",result.getLong("at"));intent.remove("gapSample")
+        }
+        if(p.optString("purpose")=="battle_ego_restore"&&intent!=null&&intent.optString("phase")=="restoring") {
+            val at=result.optLong("at")
+            val epoch=(p.opt("displayEpoch") as? Number)?.toLong()
+            val expected=p.optInt("pid").toString()+"/"+p.optInt("battleController")+"/"+p.optInt("battleRound")
+            if(requestId.isNotEmpty()&&p.optInt("control")!=0&&p.optInt("control")==intent.optInt("restore")&&
+                intent.optBoolean("restoreSent")&&result.opt("attempted")==true&&result.opt("delivered")==true&&
+                at>intent.optLong("sentAt")&&epoch!=null&&epoch>=0&&p.optLong("generation")>0&&
+                p.optLong("generation")==intent.optLong("generation")&&expected==intent.optString("slotScope")) {
+                intent.put("restoreDeliveredAt",at).put("restoreEpoch",epoch)
+                    .put("restoreGeneration",p.getLong("generation"))
+            } else intent.remove("restoreDeliveredAt")
         }
         if(p.optString("purpose")=="battle_ego_confirm"&&intent!=null&&intent.optString("phase")=="confirming") {
             if(result.optBoolean("delivered"))intent.put("confirmDelivered",true)
@@ -669,6 +733,7 @@ internal object CruiseEgo {
                 result.optString("reason") in setOf("touch_cancelled","game_frames_stalled")&&
                 p.optString("id").isNotEmpty()&&p.optString("id")==result.optString("id")&&
                 p.optInt("control")!=0&&result.optLong("at")>0
+            if(interrupted)intent.put("verifiedInterruption",true)
             if(interrupted&&!intent.optBoolean("retriedCard")) {
                 intent.put("interruptedControl",p.optInt("control")).put("interruptedAt",result.getLong("at"))
                 intent.remove("interruptedSample")

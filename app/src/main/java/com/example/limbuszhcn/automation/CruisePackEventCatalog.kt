@@ -57,6 +57,14 @@ internal object CruisePackEventCatalog {
         }
     }
 
+    // Combat choices come from encounter data, not from the map event pool.
+    // Keep them separate so an older downloaded map cannot hide these choices.
+    fun battleIndex(context:Context):JSONObject =
+        context.assets.open("automation/pack-battle-events.json").bufferedReader().use { JSONObject(it.readText()) }
+
+    fun addBattles(map: Map<Int,List<Int>>, battles: Map<Int,List<Int>>):Map<Int,List<Int>> =
+        map.mapValues { (pack,regular) -> (regular+battles[pack].orEmpty()).distinct() }
+
     fun loadIndex(context: Context): JSONObject =
         context.assets.open("automation/pack-event-catalog.json").bufferedReader().use {
             JSONObject(it.readText())

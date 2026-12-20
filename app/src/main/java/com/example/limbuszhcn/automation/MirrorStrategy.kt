@@ -34,7 +34,8 @@ internal data class MirrorStrategy(
     val guide:MirrorGuide?=null, val guideBattle:CruiseBattleOptions?=null,
     val rabbitReserve:Boolean=false,
     val picks:MirrorPicks=MirrorPicks(),
-    val possibilityGifts:List<Int> = emptyList()
+    val possibilityGifts:List<Int> = emptyList(),
+    val fusionStars:Int=0, val fusionTriplesOnly:Boolean=false
 ) {
     // Legacy Shop meant "one shop, then a low-risk route".
     val travelMode get()=if(route==CruiseRoute.Shop)CruiseRoute.Short else route
@@ -60,6 +61,7 @@ internal data class MirrorStrategy(
         require(themeThreshold in -1000000..1000000&&themeRefreshLimit in 0..99)
         require(startBuffs.size<=10&&startBuffs.distinct()==startBuffs&&startBuffs.all{it in 100..109})
         require(startBuffLevels.keys.all{it in startBuffs} && startBuffLevels.values.all{it in 2..3})
+        require(fusionStars in 0..1000)
         require(possibilityGifts.size<=200&&possibilityGifts.distinct()==possibilityGifts&&possibilityGifts.all{it>0})
         require(observedGifts.size<=16&&observedGifts.distinct()==observedGifts&&observedGifts.all{it>0})
         require(observationBudget in 0..100000)
@@ -81,7 +83,9 @@ internal data class MirrorStrategy(
         .put("purchasePriority",JSONArray(purchasePriority)).put("systems",JSONArray(systems.map{it.name}))
         .put("fusionGoals",JSONArray(fusionGoals.map{it.json()}))
         .apply {
-            if(possibilityGifts.isNotEmpty())put("possibilityGifts",JSONArray(possibilityGifts))
+            if(fusionStars>0)put("fusionStars",fusionStars)
+            if(fusionTriplesOnly)put("fusionTriplesOnly",true)
+        if(possibilityGifts.isNotEmpty())put("possibilityGifts",JSONArray(possibilityGifts))
             if(picks!=MirrorPicks())put("picks",picks.json())
             guide?.let{put("guide",it.name)}
             guideBattle?.let{options->
@@ -115,10 +119,8 @@ internal data class MirrorStrategy(
             fun ids(k:String)=o.optJSONArray(k)?.let{a->require(a.length()<=200);(0 until a.length()).map{a.getInt(it).also{v->require(v>0)}}.toSet()}.orEmpty()
             val weights=o.optJSONObject("themeWeights")?.let{a->require(a.length()<=500);a.keys().asSequence().associate{k->k.toInt() to a.getInt(k).coerceIn(-1000,1000)}}.orEmpty()
             val themes=CruiseFloorThemes.parse(o.optJSONObject("floorThemes"))
-            // Upgrade only the shipped preset. A manually reordered list is intentional.
-            val floors=if(o.optString("guide")==MirrorGuide.Rabbit.name &&
-                themes["normal:4"]==listOf(1119,1017,1313))
-                themes+("normal:4" to listOf(1017,1313)) else themes
+            val picks=MirrorPicks.parse(o.optJSONObject("picks"))
+            val floors=MirrorGuide.savedFloors(o.optString("guide"),themes,picks.common,weights)
             return MirrorStrategy(MirrorSystem.valueOf(o.optString("system","Any")),CruiseRoute.valueOf(o.optString("route","Events")),
                 o.optBoolean("buy"),o.optInt("reserve",100),o.optInt("spendLimit",1000),o.optInt("maxPurchases",6),
                 FusionPolicy.valueOf(o.optString("fusion","Off")),o.optInt("maxFusions",3),o.optBoolean("protectUpgraded",true),ids("protectedGifts"),ids("preferredGifts"),weights,
@@ -139,7 +141,9 @@ internal data class MirrorStrategy(
                         (id as Number).toInt()
                     }
                 },
-                picks=MirrorPicks.parse(o.optJSONObject("picks")),
+                fusionTriplesOnly=o.opt("fusionTriplesOnly")==true,
+                fusionStars=if(o.has("fusionStars")) o.getInt("fusionStars") else 0,
+                picks=picks,
                 preferShop=o.optBoolean("preferShop"),
                 guide=if(o.has("guide"))MirrorGuide.valueOf(o.getString("guide")) else null,
                 guideBattle=HelmBattle.saved(o.optString("guide"),o.optJSONObject("guideBattle")),

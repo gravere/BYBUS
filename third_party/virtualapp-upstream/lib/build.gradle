@@ -89,11 +89,15 @@ android {
 
     buildTypes {
         debug {
+            buildConfigField 'boolean', 'ENTRANCE_ONLY_QA', (providers.gradleProperty('bybusEntranceOnlyQa').orNull == 'true').toString()
+            buildConfigField 'boolean', 'SPIDER_EXECUTION_QA', (providers.gradleProperty('bybusSpiderExecutionQa').orNull == 'true').toString()
             // 与宿主 DEBUGGABLE 状态保持一致，避免打包 gdb 调试元数据改变 AppSealing 的
             // 原生环境判定；native 故障继续通过受限日志和信号现场采集定位。
             jniDebuggable false
         }
         release {
+            buildConfigField 'boolean', 'ENTRANCE_ONLY_QA', 'false'
+            buildConfigField 'boolean', 'SPIDER_EXECUTION_QA', 'false'
             minifyEnabled false
         }
     }

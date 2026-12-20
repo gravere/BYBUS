@@ -2,6 +2,8 @@ package com.example.limbuszhcn.mods
 
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -12,7 +14,7 @@ internal object AudioBankQualifier {
     enum class Container { FEV_METADATA, FEV_SAMPLES, FSB5 }
     enum class Status { STRUCTURAL_MATCH_ONLY, UNCHANGED, NOT_FMOD, INVALID_CONTAINER, UNVERIFIED_LAYOUT, STOCK_MISMATCH }
     data class Profile(val container: Container, val format: Pair<Long, Long>? = null, val streams: List<Stream> = emptyList())
-    data class Stream(val sampleCount: Long, val codec: Long)
+    data class Stream(val sampleCount: Long, val codec: Long, val orderedNames: String? = null)
     data class Inspection(val status: Status, val profile: Profile? = null)
 
     private const val RIFF = 0x52494646
@@ -24,6 +26,9 @@ internal object AudioBankQualifier {
     private const val SND = 0x534e4420
     private const val MAX_BYTES = 512L * 1024 * 1024
     private const val MAX_CHUNKS = 2048
+    private const val MAX_NAME_BYTES = 8L * 1024 * 1024
+    private const val MAX_SAMPLE_NAME = 1024
+    private const val MAX_SND_ALIGNMENT = 30
 
     fun qualify(stock: Path, candidate: Path): Status {
         val given = inspect(candidate)
@@ -78,11 +83,8 @@ internal object AudioBankQualifier {
                 }
                 val actual = end - start
                 if (actual < 60 || actual % 2 != 0L || size == actual) return
-                var header = start
-                while (header < start + 28 && file.readUnsignedByte() == 0) header++
-                if (end - header < 60 || header - start !in SOUND_PREFIXES) return
-                file.seek(header)
-                if (file.readInt() != FSB) return
+                val header = soundHeader(file, start, end) ?: return
+                if (end - header < 60) return
                 file.seek(header + 12)
                 val headers = file.le32()
                 val names = file.le32()
@@ -97,7 +99,22 @@ internal object AudioBankQualifier {
         }
     }
 
-    private val SOUND_PREFIXES = listOf(0L, 4L, 8L, 10L, 12L, 16L, 24L, 28L)
+    // Proven Mobile SND framing: the FSB starts at the first non-zero byte
+    // after 0..30 alignment bytes, on a two-byte boundary. Never hunt through
+    // arbitrary payload for a later magic or read past the independent chunk.
+    private fun soundHeader(file: RandomAccessFile, start: Long, stop: Long): Long? {
+        file.seek(start)
+        for (offset in 0..MAX_SND_ALIGNMENT) {
+            val at = start + offset
+            if (stop - at < 4) return null
+            if (file.readUnsignedByte() == 0) continue
+            if (offset % 2 != 0) return null
+            file.seek(at)
+            return at.takeIf { file.readInt() == FSB }
+        }
+        return null
+    }
+
     private fun readRiff(file: RandomAccessFile, end: Long): Profile {
         if (end < 12) reject(Status.INVALID_CONTAINER)
         val declared = file.le32()
@@ -133,15 +150,8 @@ internal object AudioBankQualifier {
                 }
                 SND -> {
                     soundChunks++
-                    // Accept only observed framing variants; never hunt for magic in sample payload.
-                    val headers = SOUND_PREFIXES.filter { offset ->
-                        if (size - offset < 4) false else {
-                            file.seek(start)
-                            (0 until offset.toInt()).all { file.readUnsignedByte() == 0 } && file.readInt() == FSB
-                        }
-                    }
-                    if (headers.size != 1) reject(Status.UNVERIFIED_LAYOUT)
-                    streams += readStream(file, start + headers.single(), stop)
+                    val header = soundHeader(file, start, stop) ?: reject(Status.UNVERIFIED_LAYOUT)
+                    streams += readStream(file, header, stop)
                 }
             }
             position = start + padded
@@ -161,9 +171,34 @@ internal object AudioBankQualifier {
         val codec = file.le32()
         if (version != 1L || codec > 255 || samples > 65536) reject(Status.UNVERIFIED_LAYOUT)
         if (samples == 0L || bytes == 0L || headers < samples * 8L ||
-            (names != 0L && names < samples * 4L) || headers + names + bytes > end - start - 60
+            (names != 0L && names < samples * 4L) || headers + names + bytes != end - start - 60
         ) reject(Status.INVALID_CONTAINER)
-        return Stream(samples, codec)
+        val orderedNames = if (names == 0L) null else readNames(file, start + 60 + headers, samples.toInt(), names)
+        return Stream(samples, codec, orderedNames)
+    }
+
+    // Compare names by bank sample index, not by order on disk or by raw padding.
+    // A same-count bank assembled in a different order redirects valid events
+    // to different clips; it must not be directly overlaid.
+    private fun readNames(file: RandomAccessFile, start: Long, count: Int, bytes: Long): String {
+        if (bytes > MAX_NAME_BYTES) reject(Status.UNVERIFIED_LAYOUT)
+        val table = ByteArray(bytes.toInt())
+        file.seek(start)
+        file.readFully(table)
+        val offsets = ByteBuffer.wrap(table).order(ByteOrder.LITTLE_ENDIAN)
+        val digest = MessageDigest.getInstance("SHA-256")
+        repeat(count) {
+            val first = offsets.int
+            if (first !in count * 4 until table.size) reject(Status.INVALID_CONTAINER)
+            var end = first
+            while (end < table.size && end - first <= MAX_SAMPLE_NAME && table[end] != 0.toByte()) end++
+            val length = end - first
+            if (end >= table.size || length !in 1..MAX_SAMPLE_NAME) reject(Status.INVALID_CONTAINER)
+            digest.update((length ushr 8).toByte())
+            digest.update(length.toByte())
+            digest.update(table, first, length)
+        }
+        return digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) }
     }
 
     private fun RandomAccessFile.le32(): Long = Integer.reverseBytes(readInt()).toLong() and 0xffffffffL

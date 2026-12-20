@@ -42,7 +42,7 @@ struct Lease {
     bool importedGeometry;
     std::string motionKey;
     bool expired;
-
+    bool retired; // pending release from an older resource generation
 };
 struct Api {
     Method sprite=find(renderer,"get_sprite","",sprite_type),setSprite=find(renderer,"set_sprite",sprite_type,"System.Void");
@@ -428,29 +428,51 @@ struct Api {
             idle.clear();standing.clear();idleBytes=0;hits=loads=0;
         }
         for(auto it=leases.begin();it!=leases.end();) {
+            if(clear)it->retired=true;
+            const bool keep=!it->retired&&!it->expired;
             void *object=it->component->get();
-            auto current=object?api.call(it->read,object):nullptr;
             if(it->child){
-                if(!clear&&!it->expired&&current==it->original->get()&&live(object)&&follow(*it)){++it;continue;}
+                auto current=object?api.call(it->read,object):nullptr;
+                if(keep&&current==it->original->get()&&live(object)&&follow(*it)){++it;continue;}
                 reveal(*it);
                 show(it->display->get(),false);
                 dispose(it->child);
-            }else if(!clear&&!it->expired&&current==it->original->get()&&it->read==sprite&&object&&live(object)&&set(*it,false)){
-                // The stock animator re-emitted this frame. Keep the existing
-                // allocation even on runtimes without a child-renderer API.
-                ++it;continue;
-            }else if(object&&current==it->replacement->get()){
-                if(!clear&&!it->expired&&live(object)){++it;continue;}
-                if(!set(*it,true)&&api.call(it->read,object)==it->replacement->get()){++it;continue;}
+            }else if(object){
+                // A failed getter is not proof that Unity detached our asset.
+                // Keep the refs until readback or confirmed destruction.
+                void *current=nullptr;
+                const auto observe=[&](){
+                    if(!it->read)return false;
+                    bool invoked=false;void *error=nullptr;
+                    current=api.invoke_boxed(it->read,object,nullptr,&error,&invoked);
+                    if(invoked&&!error)return true;
+                    bool alive=true;void *args[]={object};
+                    if(!assetAlive||!api.value(assetAlive,nullptr,alive,args)||alive)return false;
+                    current=nullptr;
+                    return true;
+                };
+                const auto replacement=it->replacement?it->replacement->get():nullptr;
+                if(!observe()||(current&&!replacement)){++it;continue;}
+                if(keep&&current==it->original->get()&&it->read==sprite&&live(object)){
+                    // The animator re-emitted the same stock frame. Reuse the
+                    // allocation, but recheck ownership even if the setter failed.
+                    set(*it,false);
+                    if(!observe()){++it;continue;}
+                }
+                if(replacement&&current==replacement){
+                    if(keep&&live(object)){++it;continue;}
+                    set(*it,true); // checks the exact binding once more before writing
+                    if(!observe()||current==replacement){++it;continue;}
+                }
             }
-            if(!clear&&it->read==sprite)recycle(*it);
+            if(!it->retired&&it->read==sprite)recycle(*it);
             else discard(*it);
             it=leases.erase(it);
         }
     }
     void animate(std::vector<Lease> &leases,int64_t now) {
         for(auto &l:leases) {
-            if(l.loop.size()!=16||l.cycle<200||now<l.started)continue;
+            if(l.retired||l.loop.size()!=16||l.cycle<200||now<l.started)continue;
             const auto frame=((now-l.started)%l.cycle)*16/l.cycle;
             auto &next=l.loop[frame];
             if(!next||l.replacement==next)continue;
@@ -485,7 +507,7 @@ struct Api {
         if(spec.size()!=4&&spec.size()!=6)return false;
         const bool animated=spec.size()==6;
         const int cycle=animated?atoi(spec[5].c_str()):0;
-        Lease l{obj,src,{},{},sprite,setSprite,{},now,cycle,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false,{},false};
+        Lease l{obj,src,{},{},sprite,setSprite,{},now,cycle,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false,{},false,false};
         bool visibleBody=false;
         if(!api.value(enabled,obj->get(),visibleBody))return false;
         stage="await-renderer";
@@ -617,7 +639,7 @@ struct Api {
             int w=0,h=0;img=cachedImage?cachedImage:decode(asset,w,h);
             if(img){void *arg[]={img->get()};changed|=api.perform(setImage,clone->get(),arg);}
         }
-        Lease l{obj,base,clone,cachedImage?Ref{}:img,shared,bind,{},0,0,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false,{},false};
+        Lease l{obj,base,clone,cachedImage?Ref{}:img,shared,bind,{},0,0,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false,{},false,false};
         l.materialImages=std::move(images);
         if(changed&&set(l,false)){leases.push_back(l);return true;}
         discard(l);return false;
@@ -630,6 +652,7 @@ struct View {
     std::string generation;
     std::vector<std::string> ids;
     int64_t scan=0,check=0;
+    bool suspended=false;
     std::vector<Lease> leases;
     struct Actor {
         Ref sprite;
@@ -674,7 +697,7 @@ struct View {
     void refreshMotionLeases() {
         if(poses.empty())return;
         for(auto &lease:leases) {
-            if(lease.motionKey.empty())continue;
+            if(lease.retired||lease.motionKey.empty())continue;
             auto it=std::find_if(actors.begin(),actors.end(),[&](const Actor &actor){
                 return actor.sprite->get()==lease.component->get();
             });
@@ -745,10 +768,13 @@ struct View {
         }
     }
     void tick(int64_t now) {
+        fx.retryExactRestores(a);
         if(now>=check) {
             check=now+1000;
             const auto key=ask("","skin-generation");
-            if(key!=generation) {
+            const auto token=ask("","portrait-receipt-token");
+            if(token.substr(0,token.find(':'))!=(key.empty()?"off":key)){check=0;return;}
+            if(key!=generation||token!=fx.receiptToken) {
                 fx.reset(a);a.release(leases,true);actors.clear();last.clear();frames.clear();retry.clear();reported=false;diagnostic=0;
                 noBattleSince=0;
                 generation=key;ids=key.empty()?std::vector<std::string>{}:split(ask("","skin-units"));
@@ -757,7 +783,7 @@ struct View {
                     auto names=split(ask(id,"skin-poses"));
                     if(!names.empty())poses.emplace(id,std::move(names));
                 }
-                fx.load(ids);scan=0;
+                fx.load(ids,token);scan=0;
             }
         }
         if(!ids.empty()&&diagnostic==0){
@@ -767,7 +793,11 @@ struct View {
             a.diagnosticFrames=0;
             ++diagnostic;
         }
-        if(ids.empty()||!active||!get_name||!get_transform||!transform_parent||!a.sprite||!a.texture)return;
+        if(ids.empty()) {
+            if(!leases.empty())a.release(leases,false);
+            return;
+        }
+        if(!active||!get_name||!get_transform||!transform_parent||!a.sprite||!a.texture)return;
         refreshMotionLeases();
         a.release(leases,false);
         a.animate(leases,now);
@@ -893,13 +923,22 @@ struct View {
 };
 // The off path never initializes a renderer for translation-only users.
 static View *currentView=nullptr;
-void poll(int64_t now) {static View view;currentView=&view;view.tick(now);}
+void poll(int64_t now) {static View view;currentView=&view;view.suspended=false;view.tick(now);}
 void suspend(){
     if(!currentView)return;
     auto &view=*currentView;
-    view.fx.reset(view.a);view.fx.tables.clear();
-    view.a.release(view.leases,true);view.actors.clear();view.last.clear();
-    view.retry.clear();view.frames.clear();view.generation.clear();view.ids.clear();
-    view.check=0;currentView=nullptr;
+    view.fx.retryExactRestores(view.a);
+    if(!view.suspended){
+        view.fx.reset(view.a);view.fx.tables.clear();
+        view.a.release(view.leases,true);view.actors.clear();view.last.clear();
+        view.retry.clear();view.frames.clear();view.generation.clear();view.ids.clear();
+        view.check=0;view.suspended=true;
+    }else if(!view.leases.empty())view.a.release(view.leases,false);
+    // An off-selection receipt must not be stamped with the previous mod token.
+    // Keep the retained restore queue, but retire expectations for the old mod.
+    const auto token=ask("","portrait-receipt-token");
+    if(token.substr(0,token.find(':'))=="off"&&token!=view.fx.receiptToken)view.fx.load({},token);
+    // Keep ticking release while a verified live renderer still owns our art.
+    if(view.leases.empty()&&!view.fx.hasPendingExactRestores())currentView=nullptr;
 }
 }

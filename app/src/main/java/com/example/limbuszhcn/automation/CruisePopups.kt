@@ -34,10 +34,34 @@ internal object CruisePopups {
         it.optString("type") in generic + informational || networkActive(it)
     } || CruiseNotices.present(f)
 
+    /** The connection spinner is not a dialog. This permission is for
+     * observation only, never for dispatching through an overlay. */
+    fun onlyConnecting(f:CruiseFrame):Boolean {
+        val all=models(f)
+        val network=all.singleOrNull { it.optString("type")=="NetworkingUI" }?:return false
+        return network.opt("connecting")==true && network.opt("errorActive")==false &&
+            network.opt("reportActive")==false && network.opt("autoQuit")==false &&
+            network.opt("quitVisible")==false && network.opt("retryReachable")==false &&
+            network.opt("updateReachable")==false && !network.optBoolean("retryTimer") &&
+            !network.optBoolean("retryEnabled") && all.none { it.optString("type") in generic + informational } &&
+            !CruiseNotices.present(f)
+    }
+
+    // A pending gesture must never hide the start of a genuine network wait.
+    // This observes typed UI only; it does not dispatch input or close a span.
+    fun observeNetworkBlock(s:JSONObject,f:CruiseFrame,now:Long) {
+        if(!models(f).any(::networkActive))return
+        CruiseEgo.networkInterrupted(s)
+        CruiseResume.networkInterrupted(s)
+        CruiseWaitClock.observe(s,true,now)
+        OrdinaryGuardTransaction.interrupted(s)
+    }
+
     fun next(s: JSONObject, f: CruiseFrame, now: Long): Decision {
         val all = models(f)
         val panels = all.filter(::networkActive)
         CruiseWaitClock.observe(s, panels.isNotEmpty(), now)
+        if(panels.isNotEmpty())OrdinaryGuardTransaction.interrupted(s)
         // A retry claims foreground only when its exact native control is in this
         // frame. A stale or omitted control must not starve a reachable game alert.
         if (panels.any { liveRetry(f, it) }) return network(s,f,panels,now)

@@ -164,10 +164,16 @@ internal object CruiseSupply {
         val suffix=when(kind){"box"->"/[Button]ChargeAsBox";"module"->"/[Button]ChargeModule";else->"/[Button]ChargeAsLunacy"}
         val tab=f.controls.singleOrNull{it.path.contains("PurchaseEnkephalinUIPopup")&&it.path.endsWith(suffix)}
         if(tab!=null)return send(s,f,tab,"打开脑啡肽补给",now)
-        // btn_cancel preserves the exploration. btn_close asks to discard its rewards and is never used here.
-        models(f,REWARD).singleOrNull()?.let {reward->
-            return send(s,f,CruisePlanRunner.button(f,reward,"cancel"),"保留奖励，前往补给",now)
-        }
+        // Neither close nor cancel is proof of a non-destructive return: the
+        // reward owner also uses these controls to open its discard dialog.
+        // Supply authority is not discard authority. Until an independently
+        // witnessed preserve-only control exists, retain the page and pause.
+        if(models(f,REWARD).isNotEmpty())
+            return pause(s,"领奖模块不足，已暂停并保留奖励；请先补给后继续")
+        // A missing model must not expose a retained Stamina/Home behind a
+        // reward or confirmation surface. Known supply tabs above are exact.
+        if(CruiseEntranceSafety.protectedSurface(f))
+            return pause(s,"无法确认安全补给入口，已暂停并保留现有进度")
         val open=f.controls.singleOrNull{it.path.contains("LowerControlUIPanelLeftMenuView")&&it.path.endsWith("/[Button]Stamina")}
         return if(open!=null)send(s,f,open,"打开脑啡肽",now)else CruisePlanRunner.goHome(s,f,now)
     }

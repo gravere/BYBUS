@@ -90,7 +90,7 @@ class CruiseTeamRemarkTest {
         assertEquals(p.name,imported.name)
         assertFalse(imported.configuration.has("_pendingGameNameParts"))
         val code=CruiseShareCode.encode(export.text)
-        assertTrue(code.startsWith("BYBUS3:"))
+        assertTrue(code.startsWith("BYBUS3:") || code.startsWith("BYBUS4:"))
     }
 
     @Test fun unavailableRemoteNameCannotOverwriteAValidNameOrLocalRemark() {

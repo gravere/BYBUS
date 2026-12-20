@@ -20,7 +20,8 @@ internal data class RuntimeLaunchStatus(
 
 internal data class GameProcessExit(
     val pid: Int, val timestamp: Long, val detail: String,
-    val gameCheckpoint: Boolean = false, val versionCode: Long? = null
+    val gameCheckpoint: Boolean = false, val versionCode: Long? = null,
+    val reason: Int? = null, val status: Int? = null
 )
 
 /** A request token prevents a prior process's response from being mistaken for the new launch. */
@@ -68,6 +69,7 @@ internal class RuntimeReceipt(private val indexRoot: Path) {
 
     fun diagnosticSummary(
         installedVersionCode: Long? = null, lastUpdateTime: Long? = null,
+        findExit: ((Int) -> GameProcessExit?)? = null,
         readGameExitCodes: ((Int, Long) -> List<String>)? = null
     ): String = buildString {
         val request = currentRequest()
@@ -98,8 +100,29 @@ internal class RuntimeReceipt(private val indexRoot: Path) {
             if (started != null && currentRequest() == request) {
                 appendLine("runtimeLaunchAtMillis=$started")
                 if (pid != null && pid > 0) {
-                    val codes = savedExitCodes(request, pid).ifEmpty {
-                        safeCodes(readGameExitCodes?.invoke(pid, started).orEmpty())
+                    // A current receipt is not a liveness proof: a killed game can leave
+                    // index_loaded/font=pending behind. Join only this attempt's Android
+                    // exit record, with the same identity fence as the launcher status.
+                    val exit = runCatching { findExit?.invoke(pid) }.getOrNull()
+                        ?.takeIf { matchesLaunchExit(it, pid, started, launchCode) }
+                    val codes = if (matchesRuntime(request, pid)) savedExitCodes(request, pid).ifEmpty {
+                        safeCodes(runCatching { readGameExitCodes?.invoke(pid, started).orEmpty() }
+                            .getOrDefault(emptyList()))
+                    } else ""
+                    when {
+                        !matchesRuntime(request, pid) -> appendLine("runtimeLifecycle=changed_during_export")
+                        exit == null -> appendLine("runtimeLifecycle=not_established")
+                        else -> {
+                            appendLine("runtimeLifecycle=process_exit_observed")
+                            appendLine("runtimeExitPid=${exit.pid}")
+                            appendLine("runtimeExitAtMillis=${exit.timestamp}")
+                            appendLine("runtimeExitGameCheckpoint=${exit.gameCheckpoint}")
+                            appendLine("runtimeExitVersionCode=${exit.versionCode?.takeIf { it > 0 } ?: -1}")
+                            appendLine("runtimeExitReason=${exit.reason?.takeIf { it in 0..255 } ?: -1}")
+                            appendLine("runtimeExitStatus=${exit.status?.takeIf { it in 0..255 } ?: -1}")
+                            // A signal status alone identifies neither its sender nor a
+                            // memory/security cause. Do not promote it into a diagnosis.
+                        }
                     }
                     if (codes.isNotEmpty() && matchesRuntime(request, pid)) {
                         appendLine("gameReportedExitCodes=$codes")
@@ -107,7 +130,17 @@ internal class RuntimeReceipt(private val indexRoot: Path) {
                 }
             }
         }
-        val alert = currentSafetyAlert()
+        // Exit and own-log readers can outlive this export's launch/PID snapshot.
+        // A new attempt's diagnostics must never be attached to this attempt's PID.
+        val expectedPid = receipt.getProperty("pid")?.toIntOrNull()?.takeIf { current && it > 0 }
+        val alert = request?.let { expectedRequest ->
+            currentSafetyAlert()?.takeIf {
+                it.getProperty("request") == expectedRequest &&
+                    if (expectedPid == null) currentRequest() == expectedRequest
+                    else it.getProperty("pid")?.toIntOrNull() == expectedPid &&
+                        matchesRuntime(expectedRequest, expectedPid)
+            }
+        }
         appendLine("safetyAlertObserved=${alert != null}")
         if (alert != null) {
             appendLine("safetyAlertCodes=${safeCodes(alert).ifEmpty { "unknown" }}")
@@ -164,6 +197,11 @@ internal class RuntimeReceipt(private val indexRoot: Path) {
             currentRequest() == request
     }
 
+    private fun matchesLaunchExit(exit: GameProcessExit, pid: Int, started: Long, versionCode: Long?): Boolean =
+        exit.pid == pid && exit.timestamp >= started &&
+            (versionCode == null || exit.versionCode == null || versionCode == exit.versionCode) &&
+            (exit.gameCheckpoint || exit.timestamp - started <= 30_000L)
+
     private fun savedExitCodes(request: String, pid: Int): String {
         val saved = readReceipt("game-exit.properties")
         return if (saved.getProperty("request") == request && saved.getProperty("pid")?.toIntOrNull() == pid)
@@ -186,6 +224,12 @@ internal class RuntimeReceipt(private val indexRoot: Path) {
     fun status(
         readGameExitCodes: ((Int, Long, Long) -> List<String>)? = null,
         findExit: ((Int) -> GameProcessExit?)? = null
+    ): RuntimeLaunchStatus = readStatus(readGameExitCodes, findExit, includeFaults = true)
+
+    private fun readStatus(
+        readGameExitCodes: ((Int, Long, Long) -> List<String>)?,
+        findExit: ((Int) -> GameProcessExit?)?,
+        includeFaults: Boolean
     ): RuntimeLaunchStatus {
         val request = currentRequest() ?: return RuntimeLaunchStatus()
         val time = requestTimeMillis()
@@ -205,37 +249,47 @@ internal class RuntimeReceipt(private val indexRoot: Path) {
             "hooks_failed" -> "加载失败"
             else -> "尚未收到确认"
         }
-        fun sameAttemptAlert(): Properties? = currentSafetyAlert()
-            ?.takeIf { it.getProperty("request") == request && currentRequest() == request }
-        var alert = sameAttemptAlert()
+        val basicResult = when {
+            state == "hooks_installed" && font == "已加载" -> "汉化与字体已加载"
+            state != null -> "已收到游戏响应"
+            else -> "尚未收到游戏响应"
+        }
+        if (!includeFaults) return RuntimeLaunchStatus(time, basicResult, translation, font)
+        // A callback that outlives its original launch may refresh neutral progress,
+        // but only a new independent read may report the replacement's diagnostics.
+        fun refreshProgress() = readStatus(null, null, includeFaults = false)
         val pid = receipt?.getProperty("pid")?.toIntOrNull()
+        fun sameAttemptAlert(): Properties? = currentSafetyAlert()
+            ?.takeIf { it.getProperty("request") == request && currentRequest() == request &&
+                (pid == null || it.getProperty("pid")?.toIntOrNull() == pid) }
+        var alert = sameAttemptAlert()
         // Keep the legacy early-exit window for old, unidentified slot records.
         // New GAME_BOUND checkpoints identify an actual game process, including late battle exits.
         val launchCode = launchVersion(request)
         var checkedExit = false
         val exit = if (alert == null && time != null && pid != null && pid > 0 && findExit != null) {
             checkedExit = true
-            findExit(pid)?.takeIf {
-                it.pid == pid && it.timestamp >= time &&
-                    (launchCode == null || it.versionCode == null || launchCode == it.versionCode) &&
-                    (it.gameCheckpoint || it.timestamp - time <= 30_000L)
-            }
+            runCatching { findExit(pid) }.getOrNull()?.takeIf { matchesLaunchExit(it, pid, time, launchCode) }
         } else null
         // The game can record its own alert while the host queries Android exit history.
         // Keep precedence within this display sample without borrowing another attempt's alert.
-        if (exit != null && !matchesRuntime(request, exit.pid)) return status()
+        // Even a null/failed lookup can have crossed a fresh launch or PID replacement.
+        if (checkedExit && (pid == null || !matchesRuntime(request, pid))) return refreshProgress()
         if (checkedExit) alert = sameAttemptAlert()
         var checkedExitCodes = false
         val codes = if (alert == null && pid != null && pid > 0 && time != null) {
             savedExitCodes(request, pid).ifEmpty {
                 if (exit != null && readGameExitCodes != null && System.currentTimeMillis() - exit.timestamp in 0..300_000L) {
                     checkedExitCodes = true
-                    saveExitCodes(request, pid, readGameExitCodes(pid, maxOf(time, exit.timestamp - 60_000L), exit.timestamp))
+                    val observed = runCatching {
+                        readGameExitCodes(pid, maxOf(time, exit.timestamp - 60_000L), exit.timestamp)
+                    }.getOrDefault(emptyList())
+                    saveExitCodes(request, pid, observed)
                 } else ""
             }
         } else ""
-        if (exit != null && !matchesRuntime(request, exit.pid)) return status()
         if (checkedExitCodes) alert = sameAttemptAlert()
+        if (checkedExit && (pid == null || !matchesRuntime(request, pid))) return refreshProgress()
         val issue = alert?.let(::safetyMessage)
             ?: codes.takeIf { it.isNotEmpty() }?.let { "游戏报告了退出错误码 ${it.replace(",", "、")}。" }
             ?: exit?.detail
@@ -250,9 +304,7 @@ internal class RuntimeReceipt(private val indexRoot: Path) {
             exit != null && time != null && exit.timestamp - time > 30_000L -> "游戏运行中已退出"
             codes.isNotEmpty() || exit != null -> "游戏在启动后不久退出"
             issue != null -> "启动时出现问题"
-            state == "hooks_installed" && font == "已加载" -> "汉化与字体已加载"
-            state != null -> "已收到游戏响应"
-            else -> "尚未收到游戏响应"
+            else -> basicResult
         }, translation, font, issue, launchInterrupted = alert != null || exit != null || codes.isNotEmpty())
     }
 

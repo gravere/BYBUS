@@ -1124,7 +1124,7 @@ bool missing_localized_model(void *instance) {
     return !value || !*value;
 }
 
-std::string tutorial_model_context(void *instance, const std::string &id);
+std::string localized_model_context(void *instance, const std::string &id);
 
 // A character's voice model can be deserialized before its localized JSON
 // becomes visible. The key comes from this exact model; never match phrases.
@@ -1193,8 +1193,8 @@ void translate_object_string_fields(void *instance, bool story_dialog = false,
         else if (g_scenario_model_text_class && klass == g_scenario_model_text_class)
             stable_id = "@scenario-model:" + stable_id;
         else {
-            const auto tutorial = tutorial_model_context(instance, stable_id);
-            if (!tutorial.empty()) stable_id = tutorial;
+            const auto context = localized_model_context(instance, stable_id);
+            if (!context.empty()) stable_id = context;
         }
     }
     for (void *klass = g_object_get_class(instance); klass != nullptr;
@@ -1434,10 +1434,11 @@ struct LocalizedTableLoad {
         : field(field), owner(owner), get_list(get_list), scope(scope) {}
 };
 std::vector<LocalizedTableLoad> g_localized_loads;
-struct TutorialModelLookup {
+struct LocalizedModelLookup {
     void *model = nullptr, *table = nullptr;
     const void *field = nullptr, *get_data = nullptr, *get_list = nullptr;
-} g_tutorial_model_lookup;
+} g_tutorial_model_lookup, g_ui_model_lookup, g_railway_model_lookup;
+thread_local bool g_resolving_model_context = false;
 LocalizedModelScope discover_localized_table_scope(void *table);
 
 LocalizedModelScope localized_table_scope(void *table) {
@@ -1450,6 +1451,9 @@ LocalizedModelScope localized_table_scope(void *table) {
 }
 
 void prepare_localized_model(void *value, LocalizedModelScope scope = LocalizedModelScope::Generic) {
+    // A membership-only GetData query may enter a patched getter. Do not write
+    // its result until the caller has verified the exact current table owner.
+    if (g_resolving_model_context) return;
     if (!value || !g_object_get_class || !g_localized_models.count(g_object_get_class(value))) return;
     pthread_mutex_lock(&g_font_state_lock);
     const auto previous = g_prepared_models.find(value);
@@ -1580,47 +1584,80 @@ LocalizedModelScope discover_localized_table_scope(void *table) {
     return scope;
 }
 
-std::string tutorial_model_context(void *instance, const std::string &id) {
+std::string localized_model_context(void *instance, const std::string &id) {
     // A model can reach op_Implicit/GetText without passing a patched generic
     // table getter (e.g. a caller retaining a model during remote loading).
     // Recover its namespace at the common model boundary, not from JP text or
-    // an id prefix: other UI tables use the very same TextData_UI class.
-    static thread_local bool resolving = false;
-    const auto &lookup = g_tutorial_model_lookup;
+    // an id prefix: tutorial, event/healing UI and railway tables use the very
+    // same TextData_UI class. Also reject a model shared across distinct scopes.
+    struct Candidate { const LocalizedModelLookup *lookup; LocalizedModelScope scope;
+        const char *prefix; } candidates[] = {
+        {&g_tutorial_model_lookup, LocalizedModelScope::Tutorial, "@tutorial:"},
+        {&g_ui_model_lookup, LocalizedModelScope::UserInterface, "@ui:"},
+        {&g_railway_model_lookup, LocalizedModelScope::RailwayBuff, "@railway-buff:"}
+    };
     const auto &binding = g_startup_localization;
-    if (resolving || !instance || id.empty() || !lookup.model || !lookup.table ||
-            !lookup.field || !lookup.get_data || !binding.data_instance ||
+    if (g_resolving_model_context || !instance || id.empty() || !binding.data_instance ||
             !binding.data_class || !binding.static_value || !g_object_get_class ||
-            !g_field_get_value || !g_runtime_invoke || !is_unity_main_thread() ||
-            g_object_get_class(instance) != lookup.model) return {};
-    const auto context = "@tutorial:" + id;
-    if (!g_model_fields.count(context + '\x1f' + "content")) return {};
+            !g_field_get_value || !g_runtime_invoke || !is_unity_main_thread()) return {};
+    const auto klass = g_object_get_class(instance);
+    bool has_translation = false;
+    for (const auto &candidate : candidates) {
+        const auto &lookup = *candidate.lookup;
+        if (klass == lookup.model && lookup.table && lookup.field && lookup.get_data &&
+                g_model_fields.count(candidate.prefix + id + '\x1f' + "content"))
+            has_translation = true;
+    }
+    if (!has_translation) return {};
     struct Guard { bool &active; explicit Guard(bool &value) : active(value) { active = true; }
-        ~Guard() { active = false; } } guard(resolving);
+        ~Guard() { active = false; } } guard(g_resolving_model_context);
     auto model = limbus_managed::retain(g_gc, instance);
     void *data = nullptr;
     binding.static_value(binding.data_instance, &data);
     if (!model || !data || g_object_get_class(data) != binding.data_class) return {};
     auto data_root = limbus_managed::retain(g_gc, data);
     if (!data_root) return {};
-    void *table = nullptr;
-    g_field_get_value(data_root->get(), lookup.field, &table);
-    if (!table || g_object_get_class(table) != lookup.table) return {};
-    auto table_root = limbus_managed::retain(g_gc, table);
-    // Recheck current field identity, including aliases, rather than reuse a
-    // negative/obsolete table cache after a language or remote-resource reload.
-    if (!table_root || discover_localized_table_scope(table_root->get()) != LocalizedModelScope::Tutorial)
-        return {};
     auto key = limbus_managed::retain(g_gc, new_managed_string(id));
     if (!key) return {};
-    void *args[] = {key->get()}, *exception = nullptr;
-    void *found = g_runtime_invoke(lookup.get_data, table_root->get(), args, &exception);
-    if (exception || found != model->get()) return {};
+    std::string context;
+    std::vector<std::pair<const Candidate *, limbus_managed::Ref>> observed;
+    for (const auto &candidate : candidates) {
+        const auto &lookup = *candidate.lookup;
+        if (klass != lookup.model || !lookup.table || !lookup.field || !lookup.get_data) continue;
+        void *table = nullptr;
+        g_field_get_value(data_root->get(), lookup.field, &table);
+        if (!table) { observed.push_back({&candidate, nullptr}); continue; }
+        if (g_object_get_class(table) != lookup.table) return {};
+        auto table_root = limbus_managed::retain(g_gc, table);
+        // Recheck current field identity, including aliases, rather than reuse
+        // negative/obsolete cached scope after a remote-resource reload.
+        if (!table_root || discover_localized_table_scope(table_root->get()) != candidate.scope)
+            return {};
+        observed.push_back({&candidate, table_root});
+        void *args[] = {key->get()}, *exception = nullptr;
+        void *found = g_runtime_invoke(lookup.get_data, table_root->get(), args, &exception);
+        if (exception) return {};
+        if (found != model->get()) continue;
+        const auto proven = candidate.prefix + id;
+        if (!context.empty() && context != proven) return {};
+        context = proven;
+    }
+    if (context.empty() || !g_model_fields.count(context + '\x1f' + "content")) return {};
+    // A getter can synchronously trigger a resource reload. All examined
+    // fields, including absent siblings, must still belong to this snapshot.
+    binding.static_value(binding.data_instance, &data);
+    if (data != data_root->get()) return {};
+    for (const auto &entry : observed) {
+        void *current = nullptr;
+        g_field_get_value(data_root->get(), entry.first->lookup->field, &current);
+        if (current != (entry.second ? entry.second->get() : nullptr) ||
+                (current && discover_localized_table_scope(current) != entry.first->scope)) return {};
+    }
     static std::atomic<uint64_t> recovered{0};
     const auto count = recovered.fetch_add(1) + 1;
     if (count == 1 || count % 100 == 0) {
         char event[96];
-        snprintf(event, sizeof(event), "tutorial_model_scope=verified count=%llu",
+        snprintf(event, sizeof(event), "localized_model_scope=verified count=%llu",
                  static_cast<unsigned long long>(count));
         append_native_metadata("font-state.log", event);
     }
@@ -6502,17 +6539,20 @@ bool report_il2cpp_resolver(const limbus_runtime::Symbols &resolver, bool query_
                         if (!strcmp(field_name,"_railwayDungeonBuffText")) scope=LocalizedModelScope::RailwayBuff;
                     }
                     g_localized_loads.push_back({field.first, target.owner, target.method, scope});
-                    if (tutorial) {
+                    LocalizedModelLookup *lookup = scope == LocalizedModelScope::Tutorial ? &g_tutorial_model_lookup :
+                            scope == LocalizedModelScope::UserInterface ? &g_ui_model_lookup :
+                            scope == LocalizedModelScope::RailwayBuff ? &g_railway_model_lookup : nullptr;
+                    if (lookup) {
                         // table_targets already checks the closed model return,
                         // instance ABI and exact System.String GetData argument.
                         for (const auto &getter : table_targets) {
                             if (getter.owner == target.owner && getter.abi == 0 &&
                                     !strcmp(method_get_name(getter.method), "GetData")) {
-                                g_tutorial_model_lookup.model = ui_text_data_class;
-                                g_tutorial_model_lookup.table = target.owner;
-                                g_tutorial_model_lookup.field = field.first;
-                                g_tutorial_model_lookup.get_data = getter.method;
-                                g_tutorial_model_lookup.get_list = target.method;
+                                lookup->model = ui_text_data_class;
+                                lookup->table = target.owner;
+                                lookup->field = field.first;
+                                lookup->get_data = getter.method;
+                                lookup->get_list = target.method;
                                 break;
                             }
                         }

@@ -15,6 +15,21 @@ internal object CruiseMirror {
         return f.controls.any {c->c.role=="mirror_theme"||c.path.contains("SelectEgoGiftWithEnemyBuffPanel/")||
             c.path.contains("SelectConstraint")||c.path.contains("MirrorDungeonNodeUI/")}
     }
+    fun singleReward(s:JSONObject,f:CruiseFrame,panel:JSONObject,now:Long):CruiseBattle.Action? {
+        CruiseMirrorScenes.startingGiftKeywordClose(f)?.let {
+            return CruisePlanRunner.send(s,f,it,"关闭饰品关键词说明",now,"plan_notice")
+        }
+        val item=CruisePlanRunner.data(f,PossibilityGifts.ITEM).singleOrNull()
+        val count=panel.optInt("selectedCount",-1)
+        if(item==null || item.optInt("gift")<=0 || count !in 0..1 || item.opt("selected")!=(count==1) ||
+            panel.optInt("maximum")!=1 || f.raw.optBoolean("truncated"))
+            return CruisePlanRunner.waitOrPause(s,now,"核对单件饰品状态")
+        val button=if(count==1)CruisePlanRunner.button(f,panel,"confirm") else CruisePlanRunner.button(f,item,"select")
+        if(button==null || button.id==panel.optInt("giveUp") || button.id==panel.optInt("refresh"))
+            return CruisePlanRunner.waitOrPause(s,now,"等待饰品领取按钮")
+        return CruisePlanRunner.send(s,f,button,if(count==1)"确认领取饰品" else "选择战斗饰品",now)
+    }
+
     fun next(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):CruiseBattle.Action? {
         if(runCatching{CruiseDifficulty.from(step.options)}.isFailure)return CruisePlanRunner.stop(s,"转困难设置无效，探索已保留")
         if(!CruiseMirrorRewards.validRestart(s,f,step,now))return null
@@ -188,10 +203,15 @@ internal object CruiseMirror {
             CruiseMirrorScenes.startingGiftKeywordClose(f)?.let {
                 return CruisePlanRunner.send(s,f,it,"关闭饰品关键词说明",now,"plan_notice")
             }
-            if(!gifts.has("maximum")||!gifts.has("selectedCount"))return CruisePlanRunner.stop(s,"无法核对饰品选择数量")
-            if(gifts.getInt("selectedCount")>=gifts.getInt("maximum"))
-                return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,gifts,"confirm"),"确认饰品",now)
             val items=CruisePlanRunner.data(f,PossibilityGifts.ITEM)
+            val count=gifts.optInt("selectedCount",-1)
+            val max=gifts.optInt("maximum",-1)
+            if(max==1 && items.size==1 && gifts.has("giveUp"))return singleReward(s,f,gifts,now)
+            if(max !in 1..64 || count !in 0..max)return CruisePlanRunner.waitOrPause(s,now,"核对饰品选择数量")
+            if(count==max) {
+                val ok=CruisePlanRunner.button(f,gifts,"confirm")?.takeIf{it.id!=gifts.optInt("giveUp")}
+                return CruisePlanRunner.send(s,f,ok,"确认饰品",now)
+            }
             val gift=items.filter{it.has("selected")&&!it.optBoolean("selected")}
                 .sortedWith(CruiseEnemyBuffRisk.giftOrder(strategy))
                 .firstNotNullOfOrNull{CruisePlanRunner.button(f,it,"select")}

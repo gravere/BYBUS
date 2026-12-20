@@ -3,12 +3,12 @@
 namespace limbus_automation {
 // These changes belong to the player loop. No Android stream, device setting or
 // saved FPS preference changes when a private presentation is used.
-// Sample only our game process. The cap applies exclusively to the private display.
-// Work in milliseconds and use a large recovery margin to avoid oscillation.
+// Sample only our game process. Sampling never overrides the user frame target.
+// Process CPU percent can exceed 100 on multicore devices.
 struct BackgroundCpuBudget {
     long long wall=-1,cpu=0;
-    int cap=12,percent=-1;
-    void reset(){wall=-1;cpu=0;cap=12;percent=-1;}
+    int percent=-1;
+    void reset(){wall=-1;cpu=0;percent=-1;}
     void sample(long long now,long long used) {
         if(used<0 || wall<0 || now<wall || used<cpu || now-wall>30000) {
             wall=used<0?-1:now;cpu=used;percent=-1;return;
@@ -18,17 +18,10 @@ struct BackgroundCpuBudget {
         wall=now;cpu=used;
         if(delta>elapsed*128){percent=-1;return;}
         percent=int(100*delta/elapsed);
-        if(percent>=24)cap=5;
-        else if(percent>=15&&cap>6)cap=6;
-        else if(percent>=10&&cap>8)cap=8;
-        else if(percent<6&&cap<12)++cap;
     }
 };
-inline int cruise_frame_target(bool background, int user, int previous, int cap=12) {
-    if (!background) return user;
-    const int target = user > 0 ? user : previous;
-    return target > 0 && target < cap ? target : cap;
-}
+// Both displays use the same preference. Zero leaves the current game target alone.
+inline int cruise_frame_target(bool /*background*/, int user) {return user;}
 
 // Unity can keep the previous operation bar mounted during the final voice.
 // An armed result, not the lifetime of that bar, determines the foreground.

@@ -66,25 +66,57 @@ internal object OrdinaryGuard {
                 runCatching{com.example.limbuszhcn.PersistentDiagnosticLog.info("BybusCruise","GuardQueue $key")}
             }
         }
-        if(row==null){
-            if(!b.optBoolean("selectedAll"))return wait("核对最后一条连线")
-            // selectedAll can be set while the last card is still sliding in.
-            // A Start touch during that animation is delivered but ignored.
-            if(last!=null&&now-hand.optLong("since")<390)return wait("等待开始按钮就绪")
-            hand.remove("ordinaryCursor");hand.remove("guardWait");s.remove("smartInput")
-            hand.put("at",hand.getJSONArray("moves").length())
-            return null
-        }
-        if(live==null||!row.has("picked"))return wait("等待第 ${gap+1} 个守备控件")
         val touch=f.raw.optJSONObject("lastUserInput")?.optLong("at")?:-1
         if(touch>=hand.optLong("since",now)){
             // Discard the old tap after a real gesture. Re-read the chain on the
             // next frame; never play back the former cursor over a user's link.
             if(now-touch<700||f.elapsed<=touch)return wait("核对手动选招")
+            OrdinaryGuardTransaction.clearSweep(hand)
             hand.remove("ordinaryCursor");hand.remove("guardWait");s.remove("smartInput")
             hand.put("since",now).put("generation",f.generation)
             return wait("重新核对当前连线")
         }
+        val tx=OrdinaryGuardTransaction
+        val elapsed=CruiseWaitClock.elapsed(s,hand.optLong("since"),now)
+        var recovery:JSONObject?=null
+        if(tx.tracked(hand)){
+            // Resolve the previous input before changing gaps. In particular,
+            // selectedAll can also mean that an old attack was linked again.
+            val prior=ordered.singleOrNull{last!=null&&it.optInt("action")==last.optInt("action")&&
+                it.optInt("identity")==last.optInt("identity")}
+                ?:return wait("核对原守备槽")
+            if(tx.blocked(hand))return wait("守备输入未确认，保留当前连线")
+            if(prior.optBoolean("selectedDefense")){
+                if(!tx.confirmed(s,hand,f,b,prior,now))return wait("核对守备生效")
+                tx.clearSweep(hand)
+            }else{
+                if(prior!==row||s.has("pending"))return wait("核对原守备连线")
+                val reopened=tx.recoveryPending(hand)
+                val equipped=prior.optBoolean("equipped")
+                if(reopened && (last?.optString("stage")=="card"||!equipped))
+                    return wait("核对守备恢复结果")
+                if(!reopened&&equipped)return wait("等待游戏确认守备牌")
+                val result=if(reopened)tx.commit(s,f,b,hand,prior,now) else tx.check(s,f,b,hand,prior,now)
+                when(result){
+                    OrdinaryGuardTransaction.Check.Reopen, OrdinaryGuardTransaction.Check.Commit ->
+                        recovery=tx.proof(hand,reopened)
+                    OrdinaryGuardTransaction.Check.Blocked -> {
+                        s.put("status","paused").put("label","守备槽状态已变化，已保留当前连线")
+                        return CruiseDefense.Decision(true)
+                    }
+                    else -> return wait("核对第 ${gap+1} 个守备槽")
+                }
+            }
+        }
+        if(row==null){
+            if(!b.optBoolean("selectedAll"))return wait("核对最后一条连线")
+            // A touch while the last card is sliding in can be ignored.
+            if(last!=null&&elapsed<390)return wait("等待开始按钮就绪")
+            hand.remove("ordinaryCursor");hand.remove("guardWait");s.remove("smartInput")
+            hand.put("at",hand.getJSONArray("moves").length())
+            return null
+        }
+        if(live==null||!row.has("picked"))return wait("等待第 ${gap+1} 个守备控件")
         val equipped=row.optBoolean("equipped")
         val stage=if(equipped)"card" else "open"
         val picked=row.optInt("picked")
@@ -92,14 +124,13 @@ internal object OrdinaryGuard {
             return wait("核对当前已选技能")
         val link=links[gap]
         val attempt=link.optInt(stage)
-        val elapsed=now-hand.optLong("since")
         // After changing an earlier card the tail may collapse. The next
         // card can be raycastable mid-transition, before its hit area settles.
-        if(last!=null&&equipped&&picked==0&&!b.optBoolean("selectedAll")){
+        if(recovery==null&&last!=null&&equipped&&picked==0&&!b.optBoolean("selectedAll")){
             val moving=FocusedGuard.moving(link,f,live)
             if(elapsed<230||moving)return wait("核对守备牌位置")
         }
-        if(last!=null&&last.optInt("action")==row.optInt("action")){
+        if(recovery==null&&last!=null&&last.optInt("action")==row.optInt("action")){
             if(last.optBoolean("blocked"))return wait("核对守备按钮")
             if(last.optString("stage")==stage){
                 if(!last.optBoolean("rejected")&&last.optInt("control")!=live.id)return wait("守备技能已变化")
@@ -114,11 +145,13 @@ internal object OrdinaryGuard {
         }
         if(attempt>=3)return wait("核对第 ${gap+1} 个守备")
         // Alternate a short tap with a frame-paced tap only on the same live gap.
-        val quick=equipped&&attempt!=1&&
+        val quick=recovery==null&&equipped&&attempt!=1&&
             ((b.optBoolean("selectedAll")&&picked!=0)||(!b.optBoolean("selectedAll")&&picked==0))
         val input=JSONObject().put("action",row.getInt("action")).put("identity",row.getInt("identity"))
             .put("stage",stage).put("picked",picked).put("skill",0).put("control",live.id).put("target",0)
             .put("quick",quick).put("attempt",attempt+1)
+        if(recovery!=null)input.put(if(equipped)"ordinaryGuardCommit" else "ordinaryGuardReopen",recovery)
+        else if(equipped)tx.sent(s,hand,f,b,input,now)
         link.put(stage,attempt+1)
         hand.remove("guardWait")
         hand.put("ordinaryCursor",JSONObject(input.toString())).put("since",now).put("generation",f.generation)

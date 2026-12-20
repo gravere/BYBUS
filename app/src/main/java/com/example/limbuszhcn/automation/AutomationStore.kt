@@ -61,6 +61,14 @@ internal class AutomationStore(private val directory: File) {
             saveProfiles(saved.map { if (it.id == id) updated else it })
         }
     }
+    /** Discovery saves the *entire* post. A formation-only match may have another attached task. */
+    fun importDiscovered(value:AalcImportResult):Pair<AutomationProfile,Boolean> = synchronized(lock) {
+        require(value.kind==AalcImportKind.Team || value.kind==AalcImportKind.TeamCode)
+        AalcTeamTemplate.validatePreview(value)
+        val digest=AutomationImportIdentity.fingerprint(value.kind,value.data)
+        profiles().firstOrNull{AutomationImportIdentity.matches(it,digest)}?.let{return@synchronized it to true}
+        import(value,forceNew=true) to false
+    }
     fun import(value: AalcImportResult, now: Long = System.currentTimeMillis(), forceNew:Boolean=false): AutomationProfile = synchronized(lock) {
         require(AalcTeamTemplate.find(value)==null) { "此配置未启用编队码，请先选择目标队伍" }
         val existing = profiles()
@@ -297,6 +305,6 @@ internal class AutomationStore(private val directory: File) {
     companion object {
         private val lock = Any()
         private val ALLOWED = setOf("profiles.json", "presets.json", "task.json", "observe.json", "plan.json", "snapshot.json",
-            "cruise.json", "task-history.json", "input.json", "input-result.json", "routes.json", "enabled.json", "display-command.json", "window.json", "formations.json", "formation-names.json", "daily-catalog.json", "inventory.json", "observation-catalog.json", "process-binding.json")
+            "cruise.json", "task-history.json", "input.json", "input-result.json", "routes.json", "enabled.json", "display-command.json", "window.json", "formations.json", "formation-names.json", "daily-catalog.json", "inventory.json", "observation-catalog.json", "process-binding.json", CruiseEntranceTrial.FILE)
     }
 }

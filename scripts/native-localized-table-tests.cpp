@@ -20,12 +20,12 @@ std::mutex g_font_state_lock;
 #define pthread_mutex_unlock(p) (p)->unlock()
 int table_class,unrelated_class,model_class,list_class,count_method,item_method,method_identity,key_identity;
 int first_field, second_field, load_list_method, dataset_class, instance_field;
-int lookup_method, tutorial_list_method;
+int lookup_method, tutorial_list_method, ui_lookup_method, railway_lookup_method;
 std::unordered_map<std::string, std::string> g_model_fields;
 void *g_buf_text_class=nullptr,*g_battle_keyword_text_class=nullptr,*g_skill_tag_text_class=nullptr;
-void *g_buff_ability_text_class=nullptr,*g_railway_buff_text_class=nullptr;
+void *g_buff_ability_text_class=nullptr,*g_railway_buff_text_class=nullptr,*g_start_buff_text_class=nullptr;
 void *g_gift_category_text_class=nullptr,*g_character_text_class=nullptr,*g_scenario_model_text_class=nullptr;
-std::string tutorial_model_context(void *,const std::string &);
+std::string localized_model_context(void *,const std::string &);
 void *new_managed_string(const std::string &) { return &key_identity; }
 struct Object {void *klass; int32_t translations=0;};
 Object table{&table_class},other{&unrelated_class},a{&model_class},b{&model_class};
@@ -61,7 +61,12 @@ const void *get_method(void *k,const char *name,int) {
 }
 auto g_class_get_method=get_method;
 void *lookup_result=nullptr;
+void *ui_lookup_result=nullptr,*railway_lookup_result=nullptr;
 bool lookup_exception=false,lookup_reentrant=false;
+bool prepare_on_lookup=false;
+Object *replace_first_on_lookup=nullptr;
+Dataset *replace_dataset_on_lookup=nullptr;
+void prepare_query_result(void *value);
 bool tutorial_list_exception=false;
 List *tutorial_list=nullptr;
 int lookup_calls=0,tutorial_list_calls=0;
@@ -72,11 +77,15 @@ void *invoke(const void *m,void *p,void **args,void **exception) {
         if(tutorial_list_exception)*exception=&tutorial_list_method;
         return tutorial_list;
     }
-    if(m==&lookup_method) {
+    if(m==&lookup_method||m==&ui_lookup_method||m==&railway_lookup_method) {
         ++lookup_calls;assert(args&&args[0]==&key_identity);
-        if(lookup_reentrant) translate_object_graph(lookup_result,nullptr);
+        void *result=m==&ui_lookup_method?ui_lookup_result:m==&railway_lookup_method?railway_lookup_result:lookup_result;
+        if(lookup_reentrant&&result) translate_object_graph(result,nullptr);
+        if(prepare_on_lookup) prepare_query_result(result);
+        if(replace_first_on_lookup)current_dataset->first=replace_first_on_lookup;
+        if(replace_dataset_on_lookup)current_dataset=replace_dataset_on_lookup;
         if(lookup_exception)*exception=&lookup_method;
-        return lookup_result;
+        return result;
     }
     if(m==&load_list_method) {assert(p==&table&&!args);return &loaded;}
     assert(!*exception);auto &l=*static_cast<List *>(p);static int32_t count;
@@ -87,6 +96,7 @@ auto g_runtime_invoke=invoke;
 void *unbox(void *p) {return p;}
 auto g_object_unbox=unbox;
 #include "runtime-localized-table-under-test.inc"
+void prepare_query_result(void *value) { prepare_localized_model(value); }
 void *get_ref(void *,void *key,const void *method) {assert(key==&key_identity&&method==&method_identity);return &a;}
 void *get_int(void *,int32_t key,const void *method) {assert(key==-123&&method==&method_identity);return &b;}
 void *get_list(void *,const void *method) {assert(method==&method_identity);return &list;}
@@ -247,7 +257,77 @@ int main() {
     retain_failure=&a;replacement_tutorial_init(&other,11,&a,&method_identity);
     retain_failure=nullptr;
     assert(init_calls==previous_init+2&&tutorial_list_calls==previous_lists);
+    // #158: exact released UI keys exist, but direct cached TextData_UI consumers
+    // bypass the generic table getters. Recover only live, unambiguous ownership.
+    g_tutorial_model_lookup={};
+    g_ui_model_lookup={&model_class,&table_class,&first_field,&ui_lookup_method,nullptr};
+    g_railway_model_lookup={&model_class,&table_class,&second_field,&railway_lookup_method,nullptr};
+    g_localized_loads={
+        {&first_field,&table_class,&load_list_method,LocalizedModelScope::UserInterface},
+        {&second_field,&table_class,&load_list_method,LocalizedModelScope::RailwayBuff}
+    };
+    Object ui{&model_class},railway{&model_class},unowned{&model_class};
+    ui_lookup_result=&ui;railway_lookup_result=&railway;
+    set.first=&replacement;set.second=&ordinary;
+    g_model_fields["@ui:same\x1f" "content"]="event or healing translation";
+    g_model_fields["@railway-buff:same\x1f" "content"]="railway translation";
+    translate_object_graph(&ui,nullptr);assert(contexts[&ui]=="@ui:same");
+    translate_object_graph(&railway,nullptr);assert(contexts[&railway]=="@railway-buff:same");
+    translate_object_graph(&unowned,nullptr);assert(contexts[&unowned]=="same");
+    // A shared model is ambiguous even when one sibling has no released record.
+    railway_lookup_result=&ui;
+    translate_object_graph(&ui,nullptr);assert(contexts[&ui]=="same");
+    g_model_fields.erase("@railway-buff:same\x1f" "content");
+    translate_object_graph(&ui,nullptr);assert(contexts[&ui]=="same");
+    railway_lookup_result=&railway;
+    translate_object_graph(&ui,nullptr);assert(contexts[&ui]=="@ui:same");
+    // Current table aliasing and wrong table class cannot reuse cached receipts.
+    set.second=&replacement;
+    translate_object_graph(&ui,nullptr);assert(contexts[&ui]=="same");
+    set.second=&ordinary;set.first=&alien;
+    translate_object_graph(&ui,nullptr);assert(contexts[&ui]=="same");
+    set.first=&replacement;
+    // Missing membership is not cached; a later exact model is accepted.
+    ui_lookup_result=nullptr;
+    translate_object_graph(&ui,nullptr);assert(contexts[&ui]=="same");
+    ui_lookup_result=&ui;
+    translate_object_graph(&ui,nullptr);assert(contexts[&ui]=="@ui:same");
+    lookup_exception=true;
+    translate_object_graph(&ui,nullptr);assert(contexts[&ui]=="same");lookup_exception=false;
+    const auto before_worker=lookup_calls;main_thread=false;
+    translate_object_graph(&ui,nullptr);assert(contexts[&ui]=="same"&&lookup_calls==before_worker);
+    main_thread=true;
+    for(void *failure:{static_cast<void *>(&ui),static_cast<void *>(&set),
+            static_cast<void *>(&replacement),static_cast<void *>(&key_identity)}) {
+        retain_failure=failure;
+        translate_object_graph(&ui,nullptr);assert(contexts[&ui]=="same");
+    }
+    retain_failure=nullptr;
+    // An internal query entering the patched getter is read-only until ownership
+    // is proven; no other model may be prepared as a side effect of the lookup.
+    Object fresh_ui{&model_class},fresh_railway{&model_class};
+    ui_lookup_result=&fresh_ui;railway_lookup_result=&fresh_railway;prepare_on_lookup=true;
+    translate_object_graph(&fresh_ui,nullptr);
+    assert(contexts[&fresh_ui]=="@ui:same"&&fresh_ui.translations==1&&fresh_railway.translations==0);
+    assert(!g_prepared_models.find(&fresh_ui)&&!g_prepared_models.find(&fresh_railway));
+    prepare_on_lookup=false;
+    lookup_reentrant=true;const auto before_reentry=lookup_calls;
+    translate_object_graph(&fresh_ui,nullptr);
+    assert(contexts[&fresh_ui]=="@ui:same"&&lookup_calls==before_reentry+2);
+    lookup_reentrant=false;
+    // Synchronous replacement during GetData invalidates the whole snapshot.
+    replace_first_on_lookup=&wrong_dataset;
+    translate_object_graph(&fresh_ui,nullptr);assert(contexts[&fresh_ui]=="same");
+    replace_first_on_lookup=nullptr;set.first=&replacement;
+    Dataset reloaded{{&dataset_class},&replacement,&ordinary};replace_dataset_on_lookup=&reloaded;
+    translate_object_graph(&fresh_ui,nullptr);assert(contexts[&fresh_ui]=="same");
+    replace_dataset_on_lookup=nullptr;current_dataset=&set;
+    translate_object_graph(&fresh_ui,nullptr);assert(contexts[&fresh_ui]=="@ui:same");
+    g_model_fields.clear();const auto before_empty=lookup_calls;
+    translate_object_graph(&fresh_ui,nullptr);
+    assert(contexts[&fresh_ui]=="same"&&lookup_calls==before_empty);
     puts("Production typed retrieval: pre-getter processing, shared-body isolation, repeat order, font failure and load completion passed");
     puts("Direct UI model: tutorial membership, same-id isolation, reload, alias, exception, worker and reentry passed");
     puts("Tutorial initialization: direct-field consumer order, late population, repeat, reload, alias, font and exception passed");
+    puts("Issue158 direct UI/railway: exact live membership, collision rejection, read-only queries, reload and recovery passed");
 }

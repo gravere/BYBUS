@@ -52,7 +52,7 @@ internal enum class MirrorGuide(val title:String) {
                 "normal:1" to listOf(1003,1001,1006),
                 "normal:2" to listOf(1101,1004,1003),
                 "normal:3" to listOf(1306,1309,1312),
-                "normal:4" to listOf(1017,1313),
+                "normal:4" to rabbitFourth,
                 "hard:5" to listOf(1109,1112,1111))
                 else mapOf("normal:1" to listOf(1001,1003,1006,1009),"normal:2" to listOf(1101)))
     }
@@ -111,6 +111,23 @@ internal enum class MirrorGuide(val title:String) {
     companion object {
         const val PACK_PER_FLOOR=20
         const val PACK_TOTAL=5*PACK_PER_FLOOR
+
+        private val rabbitFourth=listOf(1017,1313)
+        private val oldCommon=listOf(1109,1112,1111,1313,1017,1102,1004,1206,1309,1312,1321)
+
+        // Earlier presets had a single choice at F4. Match their entire route:
+        // a user can also deliberately put that one theme on their own list.
+        fun savedFloors(guide:String,floors:Map<String,List<Int>>,common:List<Int>,
+                        weights:Map<Int,Int>):Map<String,List<Int>> {
+            if(guide!=Rabbit.name || 1119 in weights || 1119 in common)return floors
+            val fourth=floors["normal:4"] ?: return floors
+            val oldRoute=fourth==listOf(1119) && floors.size==5 &&
+                floors["normal:1"]==listOf(1003) && floors["normal:2"]==listOf(1101) &&
+                floors["normal:3"] in listOf(listOf(1306),listOf(1306,1206)) &&
+                floors["hard:5"]==listOf(1109) && (common.isEmpty() || common==oldCommon)
+            return if(oldRoute || fourth==listOf(1119,1017,1313))
+                floors+("normal:4" to rabbitFourth) else floors
+        }
         fun active(s:JSONObject)=entries.firstOrNull{it.name==s.optString("mirrorGuide")}
         fun update(s:JSONObject,now:Long) {
             val index=s.optInt("planStep")

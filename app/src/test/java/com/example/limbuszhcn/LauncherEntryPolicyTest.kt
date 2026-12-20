@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LauncherEntryPolicyTest {
+    @Test fun fallbackCannotReopenAnotherEntryOrReplaceTheVisibleHome() {
+        assertTrue(shouldRecoverDesktopHome(3,3,false,false,true))
+        assertFalse(shouldRecoverDesktopHome(3,4,false,false,true))
+        assertFalse(shouldRecoverDesktopHome(3,3,true,false,true))
+        assertFalse(shouldRecoverDesktopHome(3,3,false,true,true))
+        assertFalse(shouldRecoverDesktopHome(3,3,false,false,false))
+    }
     @Test fun desktopTapRoutesToExistingSession() {
         assertTrue(shouldResumeLauncherEntry("android.intent.action.MAIN", true, false, false))
         assertTrue(shouldResumeLauncherEntry(CUSTOM_DESKTOP_ACTION, false, false, false))

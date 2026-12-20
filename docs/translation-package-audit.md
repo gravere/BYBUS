@@ -28,8 +28,16 @@ python scripts/generate-keyword-regex-check.py --output <private-check-directory
 
 正则生成器从生产源码提取完整常量表达式。使用项目的 javac / D8 编译生成的
 `KeywordRegexCheck.java`，在获准设备上经 `app_process` 执行；它不读取游戏或账号。
+输出同时记录实际虚拟机及 Android API 级别；桌面执行会明确显示 `not-android`。
 这项核对使用 Android 实际的正则引擎。桌面 Java 允许的部分字面花括号写法会被
 Android 拒绝，必须显式转义；不能用 JVM 单元测试替代该平台检查。
+
+中日韩脚本判定不再使用 `IsHan` / `IsHangul` 等 Java 正则属性别名：部分设备的
+ICU 不接受它们，静态初始化失败会连带显示“本地汉化未通过完整校验”。生产代码
+改用 `Character.UnicodeScript` 按码点判定，保留补充平面汉字、精确字符域和原有
+长度边界。正则生成器也会拒绝重新引入这些别名，避免仅在新设备验证造成漏检。
+受影响 Android 版本需运行 `KeywordScriptCompatibilityDeviceTest`，它直接进入
+原文词条恢复与汉化索引编译路径。生成器或桌面单测通过，不代表报告者实机已恢复。
 
 ## 证据判断
 

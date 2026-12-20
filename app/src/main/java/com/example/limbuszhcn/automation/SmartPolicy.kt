@@ -56,10 +56,11 @@ internal data class SmartRule(
     val venue:SmartVenue=SmartVenue.Any,val soloBurst:Boolean=true,
     val offices:Boolean=true,val houses:Boolean=true,val resonance:Boolean=true,val relay:Boolean=true,
     val specificSkill:Int=0,val rabbitSprint:Boolean=false,val soloUnstable:Boolean=false,
-    val wholeHand:Boolean=false
+    val wholeHand:Boolean=false,val spiderVideo:Boolean=false
 ) {
     init {
         require(!wholeHand || missing>0)
+        require(!spiderVideo || family==SmartFamily.Spider)
         require(!soloUnstable||family==SmartFamily.Rabbit&&soloBurst||family==SmartFamily.Solo)
         require(specificSkill==0||(family==SmartFamily.Personal&&identity!=0&&specificSkill/100==identity&&
             specificSkill%100>0&&move==SmartMove.Keep))
@@ -80,6 +81,7 @@ internal data class SmartRule(
     fun json()=JSONObject().apply {
         if(lineup.isNotEmpty()){put("lineup",JSONArray(lineup));put("atLeast",atLeast)}
         if(wholeHand)put("wholeHand",true)
+        if(spiderVideo)put("spiderVideo",true)
         if(specificSkill>0)put("specificSkill",specificSkill)
         if(family==SmartFamily.Rabbit)put("rabbitSprint",rabbitSprint)
         if(soloUnstable)put("soloUnstable",true)
@@ -109,7 +111,8 @@ internal data class SmartRule(
             } else emptyList(),o.optInt("atLeast"),o.optBoolean("cover",true),
             SmartVenue.valueOf(o.optString("venue","Any")),o.optBoolean("soloBurst",true),
             o.optBoolean("offices",true),o.optBoolean("houses",true),o.optBoolean("resonance",true),o.optBoolean("relay",true),o.optInt("specificSkill"),o.optBoolean("rabbitSprint"),o.opt("soloUnstable")==true,
-            if(o.has("wholeHand"))o.getBoolean("wholeHand") else false)
+            if(o.has("wholeHand"))o.getBoolean("wholeHand") else false,
+            if(o.has("spiderVideo"))o.getBoolean("spiderVideo") else false)
     }
 }
 
@@ -140,7 +143,8 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
     // The counter is the actual turn of this encounter, never the count of automation ticks.
     val guardTurns:Int=0, val guardIdentity:Int=0,
     val guardFloor:Int=0,val guardLastFloor:Int=0,val guardGift:Int=0,val guardFirstTurn:Int=1,
-    val floors:Map<Int,SmartPolicy> = emptyMap()) {
+    val floors:Map<Int,SmartPolicy> = emptyMap(), val guardOpeningBattle:Boolean=false) {
+    val usesOpeningBattle get()=guardOpeningBattle||floors.values.any{it.guardOpeningBattle}
     fun onFloor(number:Int) = if(enabled) floors[number] ?: this else this
     fun plain()=if(floors.isEmpty())this else copy(floors=emptyMap())
     val scripted get()=enabled && guardTurns!=0
@@ -151,7 +155,7 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
         if(!scripted)return false
         if(!b.optBoolean("turnKnown")||b.optInt("round")<1)return null
         if(!guarding(b.getInt("round")))return false
-        if(guardFloor==0&&guardGift==0)return true
+        if(!guardOpeningBattle&&guardFloor==0&&guardGift==0)return true
         val stage=b.optString("stageType")
         if(stage.isBlank())return null
         if(stage!="MIRROR_DUNGEON")return false
@@ -159,6 +163,12 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
             val floor=b.optInt("guardFloorIndex",-1)
             if(floor !in 0..14)return null
             if(floor+1 !in guardFloor..guardLastFloor)return false
+        }
+        if(guardOpeningBattle) {
+            val floor=b.optInt("guardFloorIndex",-1)
+            if(floor !in 0..14)return null
+            if(floor!=0)return false
+            when(b.opt("openingBattle")) {true->Unit; false->return false; else->return null}
         }
         if(guardGift==0)return true
         val ids=b.optJSONArray("guardGifts")?:return null
@@ -174,7 +184,7 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
             guardFirstTurn==1->"前 ${guardTurns} 回合守备"
             else->"第 $guardFirstTurn–$guardTurns 回合守备"
         }
-        return listOfNotNull(if(guardFloor==0)null else if(guardFloor==guardLastFloor)"第 $guardFloor 层" else "第 $guardFloor–$guardLastFloor 层",
+        return listOfNotNull(if(guardOpeningBattle)"仅迷宫首战" else if(guardFloor==0)null else if(guardFloor==guardLastFloor)"第 $guardFloor 层" else "第 $guardFloor–$guardLastFloor 层",
             if(guardGift==0)null else "持有饰品后", "$who $mode").joinToString(" · ")
     }
     fun writeGuard(o:JSONObject):JSONObject = o.apply {
@@ -182,6 +192,7 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
             for((policy,numbers) in floors.keys.sorted().groupBy { floors.getValue(it) })
                 rows.put(JSONObject().put("on",JSONArray(numbers)).put("use",policy.json()))
         })
+        if(guardOpeningBattle)put("guardOpeningBattle",true)
         if(guardTurns!=0)put("guardTurns",guardTurns)
         if(guardIdentity!=0)put("guardIdentity",guardIdentity)
         if(guardFloor>0)put("guardFloor",guardFloor).put("guardLastFloor",guardLastFloor)
@@ -190,6 +201,7 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
     }
     init {
         require(floors.keys.all{it in 1..15} && floors.values.all{it.enabled && it.floors.isEmpty()})
+        require(!guardOpeningBattle || guardTurns!=0 && guardFloor==0)
         require(guardTurns in -1..30)
         require(guardFloor==0&&guardLastFloor==0 || guardTurns!=0&&guardFloor in 1..15&&guardLastFloor in guardFloor..15)
         require(guardGift in 0..9999999 && (guardGift==0 || guardTurns!=0))
@@ -218,7 +230,7 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
     companion object {
         fun readSchedule(o:JSONObject,rules:List<SmartRule>,enabled:Boolean=o.optBoolean("enabled"),includeFloors:Boolean=true)=
             SmartPolicy(enabled,rules,o.optInt("guardTurns"),o.optInt("guardIdentity"),
-                o.optInt("guardFloor"),o.optInt("guardLastFloor"),o.optInt("guardGift"),o.optInt("guardFirstTurn",1),if(includeFloors)readFloors(o) else emptyMap())
+                o.optInt("guardFloor"),o.optInt("guardLastFloor"),o.optInt("guardGift"),o.optInt("guardFirstTurn",1),if(includeFloors)readFloors(o) else emptyMap(),o.opt("guardOpeningBattle")==true)
         private fun readFloors(o:JSONObject):Map<Int,SmartPolicy> {
             if(!o.has("floors"))return emptyMap()
             val rows=o.getJSONArray("floors")
@@ -257,7 +269,7 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
                         val tuned=base.json()
                         val diff=row.getJSONObject("tuning")
                         for(key in diff.keys()) {
-                            require(key!="family"&&(tuned.has(key)||key=="lineup"||key=="atLeast"||key=="soloUnstable"||key=="wholeHand")){"无法识别的领航调整项"}
+                            require(key!="family"&&(tuned.has(key)||key=="lineup"||key=="atLeast"||key=="soloUnstable"||key=="wholeHand"||key=="spiderVideo")){"无法识别的领航调整项"}
                             tuned.put(key,diff.get(key))
                         }
                         SmartRule.parse(tuned)

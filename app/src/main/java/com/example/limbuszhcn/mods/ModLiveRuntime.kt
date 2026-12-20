@@ -3,6 +3,8 @@ package com.example.limbuszhcn.mods
 import android.content.Context
 import android.os.SystemClock
 import com.example.limbuszhcn.container.AndroidContainerRuntimeFactory
+import com.example.limbuszhcn.container.SessionSnapshot
+import com.example.limbuszhcn.container.VirtualAppSession
 import org.json.JSONObject
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -126,10 +128,43 @@ internal class ModVoiceQaReceipt {
     }
 }
 
-internal fun isCurrentModReceipt(receipt: JSONObject?, pointer: ModLivePointer, now: Long): Boolean =
-    receipt?.optInt("schema") == 2 && receipt.optInt("pid") > 0 &&
-        now - receipt.optLong("elapsed") in 0L..9_000L && receipt.optString("key") == pointer.key &&
+internal fun modReceiptGamePid(snapshot: SessionSnapshot): Int? =
+    (snapshot.pids - snapshot.servicePids).singleOrNull()?.takeIf { it > 0 && snapshot.resumableTasks.isNotEmpty() }
+
+private fun recentModReceiptForGame(receipt: JSONObject?, now: Long, gamePid: Int): Boolean =
+    gamePid > 0 && receipt?.optInt("schema") == 2 && receipt.optInt("pid") == gamePid &&
+        receipt.optLong("elapsed", -1).let { it in 1L..now && now - it <= 9_000L }
+
+internal fun isCurrentModReceipt(receipt: JSONObject?, pointer: ModLivePointer, now: Long, gamePid: Int): Boolean =
+    recentModReceiptForGame(receipt, now, gamePid) && receipt!!.optString("key") == pointer.key &&
         receipt.optString("revision") == pointer.revision
+
+/** Validated selection receipts do not attest to any Unity asset having been drawn. */
+internal fun modReceiptPendingState(receipt: JSONObject?, pointer: ModLivePointer, now: Long, gamePid: Int): ModLiveState? {
+    if (!pointer.valid) return ModLiveState(false, "无法读取已保存的 Mod 选择，尚未确认当前游戏资源")
+    if (!recentModReceiptForGame(receipt, now, gamePid))
+        return ModLiveState(false, if (pointer.generation == null) "当前游戏进程尚未确认停用，不代表已还原"
+            else "已保存选择，当前游戏进程尚未确认；可重启游戏后检查")
+    if (!isCurrentModReceipt(receipt, pointer, now, gamePid)) return ModLiveState(true, "等待游戏同步…")
+    val current = requireNotNull(receipt)
+    if (!current.optBoolean("accepted"))
+        return ModLiveState(false, "新资源校验失败；已载入的资源不一定还原，请重启游戏后检查")
+    val restart = listOfNotNull(
+        "战斗资源".takeIf { current.optBoolean("battleRestartRequired") },
+        "语音资源".takeIf { current.optBoolean("voiceRestartRequired") },
+        "动画或整包资源".takeIf { current.optBoolean("sceneRestartRequired") },
+    )
+    return if (restart.isNotEmpty()) ModLiveState(false,
+        "${restart.joinToString("、")}的选择已保存；需退出并重新启动游戏后核对，重进战斗不会切换这些资源")
+    else null
+}
+
+internal fun modSavedSelectionMessage(item: ModStore.Package, on: Boolean): String {
+    val choice = if (on) "已保存选用「${item.name}」" else "已保存停用「${item.name}」"
+    return if (item.kinds.any { it in setOf(ModStore.Kind.APPEARANCE, ModStore.Kind.BUNDLE, ModStore.Kind.BANK) })
+        "$choice。整包或音频需重启游戏后核对，仅重进战斗不会切换。"
+    else "$choice。游戏加载状态可在悬浮窗查看。"
+}
 
 internal class ModLiveGuest(private val root: Path, private val pid: Int) {
     private val loader = ModLiveGeneration(root)
@@ -187,8 +222,9 @@ internal class ModLiveGuest(private val root: Path, private val pid: Int) {
     fun reportPortrait(wire: String) = portraitReceipt.record(wire, portraitReceiptToken())
     @Volatile private var effects: Pair<String,String>? = null
     fun reportEffects(wire: String) {
-        if (wire.length > 64 || !wire.matches(Regex("""[0-9]{1,8}(,[0-9]{1,8}){5}"""))) return
-        effects = portraitReceiptToken() to wire
+        val token=portraitReceiptToken()
+        val payload=ModEffectsReceipt.currentPayload(wire,token) ?: return
+        effects = token to payload
     }
     private var reported: ModLiveGeneration.Selection? = null
     private var lastReceipt = 0L
@@ -268,50 +304,47 @@ internal class ModLiveControls(context: Context) {
         return checkNotNull(result)
     }
     fun runtimeState(): ModLiveState {
-        if (!runtime.hasRunningGame()) return ModLiveState(false,"游戏未运行，启动后会读取当前选择")
         val pointer = ModLivePointer.read(store.root)
         val key = pointer.key
         val receipt = runCatching { ModStore.readObject(store.root.resolve(ModLiveGuest.RECEIPT)) }.getOrNull()
+        // ModLiveGuest runs in the main game process, not an ancillary guest.
+        // Confirm the same live PID, rather than any running task plus a recent
+        // receipt from a process that just exited with the same selection.
+        val pid = runCatching { modReceiptGamePid(VirtualAppSession(app).snapshot()) }.getOrNull()
+            ?: return ModLiveState(false, "未确认当前游戏进程，启动游戏后检查已保存的选择")
+        if (ModLivePointer.read(store.root) != pointer) return ModLiveState(true, "等待游戏同步…")
         val now = SystemClock.elapsedRealtime()
-        if (receipt == null || receipt.optInt("pid") <= 0 || now - receipt.optLong("elapsed") !in 0L..9_000L)
-            return ModLiveState(false, if(pointer.generation == null) "当前未加载 Mod" else "已保存，重启游戏后加载 Mod")
-        if (!isCurrentModReceipt(receipt, pointer, now)) return ModLiveState(true,"等待游戏同步…")
-        if (!receipt!!.optBoolean("accepted")) return ModLiveState(false,"新资源校验失败，游戏使用原版资源")
-        val restart = listOfNotNull(
-            "战斗资源".takeIf { receipt.optBoolean("battleRestartRequired") },
-            "语音资源".takeIf { receipt.optBoolean("voiceRestartRequired") },
-            "动画或整包资源".takeIf { receipt.optBoolean("sceneRestartRequired") },
-        )
-        if (restart.isNotEmpty())
-            return ModLiveState(false,restart.joinToString("、")+"已记录；需重启游戏后检查是否生效，当前进程保留原选择")
-        if (LocalModQaFlags.voice && receipt.optBoolean("voiceQaSelected")) {
-            val voiceQa = receipt.optString("voiceQa").ifEmpty { "no-native-poll" }
+        modReceiptPendingState(receipt, pointer, now, pid)?.let { return it }
+        val acknowledged = requireNotNull(receipt)
+        if (LocalModQaFlags.voice && acknowledged.optBoolean("voiceQaSelected")) {
+            val voiceQa = acknowledged.optString("voiceQa").ifEmpty { "no-native-poll" }
             return ModLiveState(false, "游戏已同步；语音只读诊断：$voiceQa")
         }
-        if (LocalModQaFlags.battleSidecar && receipt.optBoolean("sidecarSelected")) {
-            val sidecar = receipt.optString("sidecarQa").ifEmpty { "no-native-poll" }
+        if (LocalModQaFlags.battleSidecar && acknowledged.optBoolean("sidecarSelected")) {
+            val sidecar = acknowledged.optString("sidecarQa").ifEmpty { "no-native-poll" }
             return ModLiveState(false, "游戏已同步；隔离包诊断：$sidecar")
         }
-        val fx=receipt.optString("effects")
-        if(fx.isNotEmpty() && fx.length <= 64 && fx.matches(Regex("""[0-9]{1,8}(,[0-9]{1,8}){5}""")) && fx!=lastEffects){
+        val fx=acknowledged.optString("effects")
+        if(ModEffectsReceipt.valid(fx) && fx!=lastEffects){
             lastEffects=fx
             android.util.Log.i("BybusMods","fx owners,matched,bound,gradients,textures,drawn=$fx")
         }
-        val info=receipt.optString("portrait")
+        ModEffectsReceipt.exactStatus(fx)?.let { return ModLiveState(false,it) }
+        val info=acknowledged.optString("portrait")
         if(key!="off"&&info.startsWith("diag:"))return ModLiveState(false,"立绘诊断："+info.removePrefix("diag:"))
         val description=when(info) {
             // The receipt is a component readback, not confirmation of pixels
             // drawn by the current view (notably the animated detail portrait).
-            "applied" -> if(key!="off") "游戏已同步；已提交立绘替换，部分详情页可能仍显示原图" else "游戏已同步关闭"
+            "applied" -> if(key!="off") "游戏已同步；已提交立绘替换，部分详情页可能仍显示原图" else "已同步停用选择，尚未确认还原"
             "restored" -> if(key=="off") "游戏已同步关闭；已提交还原" else "游戏已同步；等待新立绘"
-            "waiting" -> if(key!="off") "游戏已同步；等待对应立绘显示" else "游戏已同步关闭"
-            "unsupported","decode" -> if(key!="off") "游戏已同步；当前画面未能热刷新，后续读取仍会生效" else "游戏已同步关闭"
+            "waiting" -> if(key!="off") "游戏已同步；等待对应立绘显示" else "已同步停用选择，尚未确认还原"
+            "unsupported","decode" -> if(key!="off") "选择已同步；当前画面未能热刷新，尚未确认生效" else "已同步停用选择，尚未确认还原"
             "detail-applied" -> if(key!="off") "详情页换皮已应用" else "正在恢复原图"
             "detail-restored" -> "详情页已恢复原图"
             "detail-waiting" -> "已选用，等待对应人格详情页"
             "detail-unsupported" -> "当前详情页不满足热切换条件"
             "busy" -> "游戏已同步；离开战斗后再刷新立绘"
-            else -> if(key=="off") "游戏已同步关闭；已加载内容不会强制卸载" else "游戏已同步；从下次读取资源起生效"
+            else -> if(key=="off") "游戏已同步关闭；已加载内容不会强制卸载" else "选择已同步；等待游戏实际读取，尚未确认生效"
         }
         return ModLiveState(false,description)
     }

@@ -122,7 +122,7 @@ internal enum class ModCategory(val caption:String,val ink:Color,val light:Color
             CategoryArt(c,Modifier.size(68.dp),progress)
             Column(Modifier.weight(1f).padding(horizontal=12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Text(if(c==ModCategory.All)"我的模组" else c.caption,style=MaterialTheme.typography.titleLarge,color=Color.White,fontWeight=FontWeight.Bold)
-                Text("共 $count 个   /   全库启用 $enabled 个",color=c.light,style=MaterialTheme.typography.bodyMedium)
+                Text("共 $count 个   /   全库选用 $enabled 个",color=c.light,style=MaterialTheme.typography.bodyMedium)
             }
             if(enabled>0)TextButton(onDisableAll,enabled=!busy){Text("全部停用",color=Color.White)}
         }
@@ -265,15 +265,15 @@ private val modThumbnails = object : android.util.LruCache<String, ImageBitmap>(
                             else -> "尚未使用"
                         }
                         libraryOnly -> "桌面插件 · 仅收藏"
-                        plugin -> "仅启用资源 · 不运行 DLL"
+                        plugin -> "含桌面插件 · 无法完整启用"
                         else -> "${p.format}  ·  ${p.assets.size} 项资源"
                     },style=MaterialTheme.typography.bodyMedium,color=C.Muted,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
-                ModCardSwitch(p,!busy && (!libraryOnly || p.enabled),onSwitch)
+                ModCardSwitch(p,!busy && (!plugin || p.enabled),onSwitch)
             }
             Row(Modifier.fillMaxWidth().rowPress(onClick=onExpand),
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                if(p.enabled)LauncherGlyph(Glyph.Check,C.Accent,Modifier.size(17.dp),"已启用")
+                if(p.enabled && !plugin)LauncherGlyph(Glyph.Check,C.Accent,Modifier.size(17.dp),"已选用")
                 Text(ModCategory.entries.drop(1).filter{it.includes(p)}.joinToString("  ·  "){it.caption},
                     Modifier.weight(1f),color=if(p.enabled)C.Accent else C.Muted,style=MaterialTheme.typography.labelLarge)
                 Box(Modifier.heightIn(min=48.dp).widthIn(min=58.dp).clip(RoundedCornerShape(16.dp))
@@ -281,7 +281,7 @@ private val modThumbnails = object : android.util.LruCache<String, ImageBitmap>(
                     Text(if(expanded)"收起" else "查看与管理",style=MaterialTheme.typography.labelLarge,color=C.Accent)
                 }
             }
-            if(expanded || p.enabled) p.portraitHint?.let { hint ->
+            if(!plugin && (expanded || p.enabled)) p.portraitHint?.let { hint ->
                 Text(hint, style=MaterialTheme.typography.bodyMedium, color=C.Muted)
             }
             if(expanded) {

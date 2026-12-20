@@ -44,7 +44,7 @@ internal class SourceKeywordLinks(
         val known = glossary.mapTo(hashSetOf()) { it.stableId!!.substringAfter(':') }
         knownIds = known
         val translatedOwners = glossary.groupBy({ it.translation.trim() }, { it.stableId!!.substringAfter(':') })
-        uniqueTranslatedNames = translatedOwners.filter { (name, owners) -> name.length >= 2 && owners.distinct().size == 1 }
+        uniqueTranslatedNames = translatedOwners.filter { (name, owners) -> name.codePointCount(0, name.length) >= 2 && owners.distinct().size == 1 }
             .entries.groupBy({ it.value.first() }, { it.key })
         val scoped = records.filter { KeywordModelScope.isPairedStatusField(it.stableId, it.field) }
         pairedRows = scoped.toSet()
@@ -85,7 +85,7 @@ internal class SourceKeywordLinks(
                 if (lexicon != null) {
                     val blocked = opaque.findAll(normalized).map { it.range }.toList()
                     for ((range, name) in lexicon.matcher.matches(normalized)) {
-                        if (name.length < 2 || blocked.any { it.first <= range.last && it.last >= range.first } ||
+                        if (name.codePointCount(0, name.length) < 2 || blocked.any { it.first <= range.last && it.last >= range.first } ||
                             !wholeName(normalized, range, name)) continue
                         val options = lexicon.names.getValue(name)
                         val id = options.singleOrNull() ?: options.filter { it in statusIds }.singleOrNull() ?: continue
@@ -124,13 +124,14 @@ internal class SourceKeywordLinks(
             // One-character Asian names also occur as ordinary grammar. Require
             // both an exact sibling ID and a following quantity; never match the
             // character inside another word (e.g. Korean 못 in 못하다).
-            if (alias.length == 1 && (!singleAsianName.matches(alias) || id !in authority ||
+            val single = alias.codePointCount(0, alias.length) == 1
+            if (single && (!KeywordNameScripts.singleHanOrHangul(alias) || id !in authority ||
                     !quantityAfterName.containsMatchIn(source.substring(range.last + 1)))) return@mapNotNull null
             // Ambiguous names corroborated by another locale still require the
             // conservative amount/trigger checks. Unique current-source names
             // and authored IDs prove link identity without interpreting prose.
             val borrowed = options.size > 1 && options.filter { it in statusIds }.size != 1 &&
-                options.filter { it in currentIds }.singleOrNull() != id || alias.length == 1 && id !in currentIds
+                options.filter { it in currentIds }.singleOrNull() != id || single && id !in currentIds
             if (borrowed) direct = false else directIds += id
             range to id
         }
@@ -163,7 +164,6 @@ internal class SourceKeywordLinks(
     companion object {
         fun isGlossaryTable(name: String): Boolean = glossaryTable.matches(name)
         private val glossaryTable = Regex("(?:Bufs|BattleKeywords)(?:[-_][A-Za-z0-9_-]+)?\\.json")
-        private val singleAsianName = Regex("[\\p{IsHan}\\p{IsHangul}]")
         private val quantityAfterName = Regex("^(?:[은는이가을를의]|が|を|は|の)?\\s*(?:[0-9]+|\\{[0-9]+\\})")
         private fun Char.isAsciiLetter() = this in 'a'..'z' || this in 'A'..'Z' || this == '_'
         private fun wholeName(source: String, range: IntRange, name: String): Boolean {
@@ -172,7 +172,7 @@ internal class SourceKeywordLinks(
             // independent status: e.g. a generic damage term after 色欲属性.
             // Japanese particles remain valid boundaries. Explicit [IDs] are
             // inventoried separately and are unaffected by this name guard.
-            val beforeScript = before?.let { Character.UnicodeScript.of(it.code) }
+            val beforeScript = if (range.first == 0) null else Character.UnicodeScript.of(source.codePointBefore(range.first))
             // 分 is also the Japanese amount suffix (e.g. 表面分破裂).
             if (before != null && before != '分' && !name.first().isAsciiLetter() &&
                 (beforeScript == Character.UnicodeScript.HAN || beforeScript == Character.UnicodeScript.HANGUL)) return false

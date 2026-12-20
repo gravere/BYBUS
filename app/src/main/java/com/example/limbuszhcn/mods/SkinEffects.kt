@@ -6,6 +6,28 @@ import org.json.JSONObject
 /** Resolve a visual recipe against one active style. Mod JSON never chooses a
  * file path, a managed class, a method or a component to create. */
 internal class SkinEffects(private val style: JSONObject, private val unit: String = "", private val image: (String) -> String?) {
+    companion object {
+        /** Check the complete generated declaration before committing an import.
+         * Runtime budgets must never silently truncate required companion nodes. */
+        fun requireCompleteExact(style:JSONObject,unit:String) {
+            val groups=style.optJSONArray("shared_bundle_patches") ?: return
+            var declared=0
+            for(i in 0 until groups.length()) {
+                val group=groups.optJSONObject(i) ?: throw PortableSkin.Incomplete("伴随粒子清单结构无效")
+                val rows=group.optJSONArray("node_overrides") ?: throw PortableSkin.Incomplete("伴随粒子清单缺少节点")
+                for(j in 0 until rows.length()) {
+                    val row=rows.optJSONObject(j) ?: throw PortableSkin.Incomplete("伴随粒子节点结构无效")
+                    if(row.has("particle_exact_v1"))declared++
+                }
+            }
+            if(declared==0)return
+            val effects=SkinEffects(style,unit){null}
+            val exact=effects.paths()?.lines().orEmpty().filter{it.startsWith("E|")}
+            if(exact.size!=declared || exact.map { it.substringAfter('|').substringAfter('|') }.distinct().size!=declared ||
+                exact.any { effects.spec(it.split('|')[1].toInt())==null })
+                throw PortableSkin.Incomplete("伴随粒子完整清单未全部进入运行协议：$declared 个声明，${exact.size} 个可绑定节点")
+        }
+    }
     private data class Node(val scope: Char, val path: String, val data: JSONObject)
     private val nodes = ArrayList<Node>()
     private val property = Regex("_[A-Za-z0-9_]{1,60}")
@@ -69,7 +91,7 @@ internal class SkinEffects(private val style: JSONObject, private val unit: Stri
         collect(style,false)
         style.rows("shared_bundle_patches",16).forEach { collect(it,true) }
     }
-    fun paths(): String? = nodes.mapIndexed { i,n -> "${n.scope}|$i|${n.path}" }
+    fun paths(): String? = nodes.mapIndexed { i,n -> "${if(n.scope=='S' && n.data.has("particle_exact_v1")) 'E' else n.scope}|$i|${n.path}" }
         .joinToString("\n").takeIf { it.isNotEmpty() && it.length <= 131072 }
 
     private fun vector(a: JSONArray?, count: Int, limit: Double = 256.0): List<Double>? {
@@ -79,6 +101,35 @@ internal class SkinEffects(private val style: JSONObject, private val unit: Stri
     fun spec(i: Int): String? {
         val node = nodes.getOrNull(i) ?: return null
         val data = node.data
+        // Generated installer patches retain expected stock values and every
+        // changed constant. This is a separate all-or-nothing wire contract;
+        // it must never fall through to legacy fields with silent omissions.
+        if(data.has("particle_exact_v1")) {
+            if(node.scope!='S' || data.keys().asSequence().any { it !in setOf("path_suffix","particle_exact_v1","source_objects") })return null
+            val exact=data.optJSONObject("particle_exact_v1") ?: return null
+            val keys=exact.keys().asSequence().toSet()
+            val allowed=setOf("size_3d","size_x","size_y","size_z","shape_position","local_position")
+            if(keys.isEmpty() || !allowed.containsAll(keys))return null
+            if(keys.any { it in setOf("size_x","size_y","size_z") } && "size_3d" !in keys)return null
+            val wire=mutableListOf("exact_v1,1,${keys.size}")
+            for(key in allowed) {
+                if(key !in keys)continue
+                val a=exact.optJSONArray(key) ?: return null
+                if(key=="size_3d") {
+                    if(a.length()!=2 || (0 until 2).any { a.opt(it) !is Number || a.optDouble(it) !in listOf(0.0,1.0) })return null
+                    wire+="exact_size_3d,${a.getInt(0)},${a.getInt(1)}"
+                    continue
+                }
+                if(a.length()!=6 || (0 until 6).any { a.opt(it) !is Number })return null
+                val v=List(6) { a.optDouble(it) }
+                if(v.any { !it.isFinite() || !it.toFloat().isFinite() || it.toFloat().toDouble()!=it })return null
+                if(key.startsWith("size_") && (v[0] !in listOf(0.0,3.0) || v[3] !in listOf(0.0,3.0) ||
+                    listOf(v[1],v[2],v[4],v[5]).any { it !in 0.0..256.0 }))return null
+                if(!key.startsWith("size_") && v.any { it !in -64.0..64.0 })return null
+                wire+="exact_$key,"+v.joinToString(",")
+            }
+            return wire.joinToString("|")
+        }
         val parts = mutableListOf<String>()
         fun set(key: String, a: List<Double>?) { if (a != null) parts.add("$key," + a.joinToString(",")) }
         fun range(key: String, obj: JSONObject, field: String, lo: Double, hi: Double) {

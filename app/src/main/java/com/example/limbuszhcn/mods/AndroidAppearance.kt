@@ -13,20 +13,31 @@ internal object AndroidAppearance {
     private val targetPattern=Regex("""1(?:0[1-9]|1[0-2])\d{2}/[a-f0-9]{32}/[a-f0-9]{32}/[a-f0-9]{64}""")
     private val visualClasses=setOf(1,4,21,23,28,33,43,48,49,74,91,95,114,142,198,199,210,212,213,222,224,320,331,687078895)
     private val rewritable=setOf(21,28,142,213,687078895)
+    private val cacheKey=Regex("[a-f0-9]{32}")
+    internal data class Qualification(val unit:String,val dependencies:List<AndroidRetainedVisualGraph.External> = emptyList(),
+                                      val portraitCompanion:Boolean=false)
+    internal data class Detected(val target:String,val proof:Qualification)
     fun parse(target:String):List<String> {
         require(targetPattern.matches(target)){"战斗外观的原始资源标识不完整"}
         return target.split('/')
     }
-    fun detect(root:Path,entry:InstallerBundles.Entry):String? {
-        val original=root.resolve(entry.reference?:return null)
-        val cache=entry.path.substringBeforeLast('/').substringBeforeLast('/').substringAfterLast('/').lowercase()
-        if(!cache.matches(Regex("[a-f0-9]{32}")))return null
+    fun detect(root:Path,entry:InstallerBundles.Entry):Detected? {
+        val reference=entry.reference?:return null
+        val original=root.resolve(reference)
+        fun cache(p:String)=p.substringBeforeLast('/').substringBeforeLast('/').substringAfterLast('/')
+            .lowercase().takeIf(cacheKey::matches)
+        val installCache=cache(entry.path);val rollbackCache=cache(reference)
+        if(installCache!=null && rollbackCache!=null && installCache!=rollbackCache)return null
+        val cache=installCache?:rollbackCache?:return null
         return runCatching {
-            val unit=qualify(original,root.resolve(entry.path),cache)
-            "$unit/$cache/${entry.target}/${UnityArchive.entryContentDigest(original)}"
+            val proof=inspect(original,root.resolve(entry.path),cache)
+            Detected("${proof.unit}/$cache/${entry.target}/${UnityArchive.entryContentDigest(original)}",proof)
         }.getOrNull()
     }
-    fun qualify(original:Path,patched:Path,cache:String):String =
+    fun qualify(original:Path,patched:Path,cache:String):String = inspect(original,patched,cache).also {
+        require(it.dependencies.isEmpty()) { "战斗外观需要通过安装缓存验证其完整依赖" }
+    }.unit
+    fun inspect(original:Path,patched:Path,cache:String):Qualification =
         RandomAccessFile(original.toFile(),"r").use { old ->
             RandomAccessFile(patched.toFile(),"r").use { next ->
                 val mod=UnityArchive.Source(next)
@@ -40,9 +51,21 @@ internal object AndroidAppearance {
                 val root=a.objects.single{it.classId==142}
                 require(b.objects.single{it.classId==142}.pathId==root.pathId)
                 require(base.name(root)=="$cache.bundle" && mod.name(mod.objects.getValue(root.pathId))==base.name(root))
-                if(mod.hasTextureStream) return AndroidVisualPair.qualify(base,mod,root)
+                if(mod.hasTextureStream) {
+                    val companion=AndroidVisualPair.qualifyPortraitCompanion(base,mod,root)
+                    return if(companion!=null)Qualification(companion,portraitCompanion=true)
+                    else Qualification(AndroidVisualPair.qualify(base,mod,root))
+                }
+                // Existing isolated prefab redirects keep their narrow checks.
+                // A same-root controller replacement has a separate closed
+                // graph proof; it cannot pass on a failed portable preview.
+                val unit=try { PortableSkin.redirectedUnit(base,mod) }
+                    catch (_:IllegalArgumentException) { null } catch (_:NoSuchElementException) { null }
+                if(unit==null) {
+                    val proof=AndroidRetainedVisualGraph.qualify(base,mod,root)
+                    return Qualification(proof.unit,proof.external)
+                }
                 require(b.classes.all{it in visualClasses && it in a.classes})
-                val unit=PortableSkin.redirectedUnit(base,mod)
                 // Compare existing non-art objects byte for byte in storage order.
                 // In particular never permit an additional/replaced shader.
                 for(obj in a.objects.sortedBy{it.start}) {
@@ -69,7 +92,7 @@ internal object AndroidAppearance {
                         }
                     }
                 }
-                unit
+                Qualification(unit)
             }
         }
 }

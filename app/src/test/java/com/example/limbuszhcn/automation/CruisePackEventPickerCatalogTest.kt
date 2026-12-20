@@ -6,6 +6,20 @@ import org.junit.Test
 import java.io.File
 
 class CruisePackEventPickerCatalogTest {
+    @Test fun combatChoicesCoexistWithMapChoicesAndAreSharedByEncounter() {
+        val index=JSONObject(File("src/main/assets/automation/pack-battle-events.json").readText())
+        val battles=CruisePackEventCatalog.parseMembership(index)
+        val events=CruisePackEventCatalog.parseMembership(index.getJSONObject("encounters"))
+        val factory=listOf(801201,801202,801203,801204)
+        assertTrue(events.getValue(2060422).containsAll(factory))
+        assertTrue(events.getValue(2068701).containsAll(factory))
+        val map=mapOf(1004 to listOf(901001),1504 to emptyList(),1001 to listOf(901003))
+        val merged=CruisePackEventCatalog.addBattles(map,battles)
+        assertTrue(merged.getValue(1004).containsAll(factory+901001))
+        assertEquals(factory,merged.getValue(1504))
+        assertEquals(map[1001],merged[1001])
+        assertEquals(2,CruisePackEventCatalog.sharedCounts(merged)[801201])
+    }
     @Test fun allEventPacksUseTheSameNamesAndFloorMatrixAsTheRoutePicker() {
         val catalog=CruiseThemeCatalog.parse(JSONObject(File("src/main/assets/automation/theme-catalog.json").readText()))
         for(pack in catalog) {

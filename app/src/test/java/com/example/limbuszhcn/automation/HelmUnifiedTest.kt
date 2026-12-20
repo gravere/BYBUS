@@ -9,6 +9,23 @@ import org.junit.Test
 class HelmUnifiedTest {
     private fun frame(raw:JSONObject=JSONObject())=CruiseFrame(54,1,3000,1600,720,emptyList(),"battle",raw)
 
+    @Test fun fixedDefenseCapturesOnlyLiveLinksWithoutEnablingAdaptiveRules() {
+        val s=JSONObject().put("battleOptions",CruiseBattleOptions(firstRoundDefense=true).json())
+        assertEquals(68,LimbusHelmCapture.flags(s,SmartPolicy().json()))
+        assertEquals(68,LimbusHelmCapture.flags(s,null))
+        s.put("battleOptions",CruiseBattleOptions(soloDefenseTurns=1).json())
+        assertEquals(68,LimbusHelmCapture.flags(s,SmartPolicy().json()))
+        assertFalse(SmartBattle.enabled(s))
+        s.put("battleOptions",CruiseBattleOptions().json())
+        assertEquals(0,LimbusHelmCapture.flags(s,SmartPolicy().json()))
+        s.put("battleOptions",CruiseBattleOptions(firstRoundDefense=true,smart=SmartPolicy(enabled=true,rules=emptyList())).json())
+        assertEquals(68,LimbusHelmCapture.flags(s,s.getJSONObject("battleOptions").getJSONObject("smart")))
+        s.put("battleOptions",CruiseBattleOptions(firstRoundDefense=true).json()).put("mirrorGuide","Rabbit")
+        assertEquals(0,LimbusHelmCapture.flags(s,SmartPolicy().json()))
+        s.put("egoIntent",JSONObject())
+        assertEquals(68,LimbusHelmCapture.flags(s,SmartPolicy().json()))
+    }
+
     @Test fun guideOwnsOnlyItsStepAndRespectsLiveOff() {
         val normal=CruiseBattleOptions(soloDefenseTurns=2,smart=SmartPolicy(enabled=true))
         for(guide in MirrorGuide.entries) {
@@ -57,9 +74,14 @@ class HelmUnifiedTest {
         assertFalse(SmartBattle.next(s,frame(JSONObject().put("battle",b)),3000).handled)
         assertFalse(s.has("smartReading"))
         assertFalse(s.has("smartHand"))
-        assertEquals(0,LimbusHelmCapture.flags(s,opts.smart.json()))
+        // E.G.O. still needs a lightweight action census; it must not enable
+        // adaptive scoring or produce an automatic hand for an empty smart policy.
+        assertEquals(68,LimbusHelmCapture.flags(s,opts.smart.json()))
         assertEquals(4,LimbusHelmCapture.flags(s,SmartPolicy(enabled=true).json()))
-        assertEquals(0,LimbusHelmCapture.flags(s,SmartPolicy().json()))
+        assertEquals(68,LimbusHelmCapture.flags(s,SmartPolicy().json()))
+        val empty=JSONObject().put("battleOptions",opts.copy(egoRules=emptyList()).json())
+            .put("mirrorGuide","Rabbit")
+        assertEquals(0,LimbusHelmCapture.flags(empty,opts.smart.json()))
         val guard=MirrorGuide.Thrill.battle().smart
         assertEquals(4+8+64,LimbusHelmCapture.flags(s,guard.json()))
         assertEquals(4+8+16+64,LimbusHelmCapture.flags(s,guard.copy(guardFloor=3,guardLastFloor=5).json()))

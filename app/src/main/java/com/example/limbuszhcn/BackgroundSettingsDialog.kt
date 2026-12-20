@@ -18,10 +18,14 @@ internal fun BackgroundSettingsDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var exempt by remember { mutableStateOf(AiBackgroundAccess.allowed(context)) }
+    var restricted by remember { mutableStateOf(AiBackgroundAccess.backgroundRestricted(context)) }
     var unavailable by remember { mutableStateOf(false) }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) exempt = AiBackgroundAccess.allowed(context)
+            if (event == Lifecycle.Event.ON_RESUME) {
+                exempt = AiBackgroundAccess.allowed(context)
+                restricted = AiBackgroundAccess.backgroundRestricted(context)
+            }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
@@ -29,7 +33,9 @@ internal fun BackgroundSettingsDialog(onDismiss: () -> Unit) {
     val automation=remember(context){java.io.File(context.filesDir,"automation-runtime")}
     val cruise by produceState(initialValue="",key1=automation) {
         val taskStore=com.example.limbuszhcn.automation.AutomationStore(automation)
-        val frames=com.example.limbuszhcn.automation.CruiseObservationReader(java.io.File(automation,"snapshot.json").toPath())
+        val snapshot=java.io.File(automation,"snapshot.json")
+        val frames=com.example.limbuszhcn.automation.CruiseObservationReader(snapshot.toPath())
+        val installedAt=runCatching {context.packageManager.getPackageInfo(context.packageName,0).lastUpdateTime}.getOrDefault(0L)
         while(true) {
             value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
@@ -39,15 +45,10 @@ internal fun BackgroundSettingsDialog(onDismiss: () -> Unit) {
                         "running","waiting","recovering"->{
                             val frame=frames.read()
                             val now=android.os.SystemClock.elapsedRealtime()
-                            when {
-                                frame==null||now-frame.optLong("receivedElapsed",-1) !in 0..4500L ->"巡航正在等待游戏画面"
-                                frame.optBoolean("displayTransition")->"正在切换后台画面"
-                                frame.optBoolean("privateDisplay")&&now-frame.optLong("displayLastFrameElapsed",-1) in 0..4500L->"巡航正在后台运行"
-                                frame.optBoolean("focused")->"游戏在前台，切出后自动进入后台"
-                                else->"未收到后台画面，返回游戏后重试"
-                            }
+                            com.example.limbuszhcn.automation.CruiseBackgroundEvidence.classify(
+                                frame,snapshot.lastModified(),installedAt,now).message
                         }
-                        else->"启动巡航后切出游戏，后台会自动静音"
+                        else->"当前没有运行中的巡航。先启动巡航，再切出游戏。"
                     }
                 }.getOrDefault("巡航状态暂不可用")
             }
@@ -64,7 +65,8 @@ internal fun BackgroundSettingsDialog(onDismiss: () -> Unit) {
                     else "应用设置 → 电池 → 不受限制",
                     color = C.Muted, style = MaterialTheme.typography.bodyMedium)
                 if(cruise.isNotEmpty())Text(cruise,color=C.Accent,style=MaterialTheme.typography.bodyMedium)
-                Text("电池豁免仅表示系统设置。清理最近任务会中断游戏，部分系统也会限制后台耗电。",color=C.Muted,style=MaterialTheme.typography.bodySmall)
+                if(restricted==true) Text("系统仍限制 BYBUS 后台运行。请点「去设置」检查应用的电池选项。",color=C.Error,style=MaterialTheme.typography.bodyMedium)
+                Text("电池豁免不代表游戏正在后台运行。清理最近任务会中断游戏，厂商也可能另有限制。",color=C.Muted,style=MaterialTheme.typography.bodySmall)
             }
             HorizontalDivider(color = C.Line)
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,

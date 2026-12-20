@@ -194,8 +194,10 @@ template<typename Emit> std::string capture_ego(void *controller,Emit emit,void 
         // Keep both controls observable while the popup is open so an existing intent can restore it.
         void *ordinary=(selected==first||selected==second)?selected:first;
         if(emitted++)out<<',';
-        int32_t selected_skill=0;get_int(sin,"get_SkillID",selected_skill);
-        out<<"{\"action\":"<<action_id<<",\"identity\":"<<identity<<",\"portrait\":"<<id_of(portrait)<<",\"selectedSkill\":"<<selected_skill
+        int32_t selected_skill=0,unit_id=0;get_int(sin,"get_SkillID",selected_skill);
+        get_int(unit,"get_InstanceID",unit_id);
+        out<<"{\"action\":"<<action_id<<",\"identity\":"<<identity<<",\"unit\":"<<unit_id
+            <<",\"portrait\":"<<id_of(portrait)<<",\"selectedSkill\":"<<selected_skill
             // Focused-battle pointer handling can consume part of the initial hold.
             // 600ms delivered successfully but did not open; 850ms does on the same live control.
             <<",\"holdMs\":"<<ego_hold_millis(portrait,"TOUCHDOWN_OPENEGOPOPUP_TIME",850)<<",\"restore\":"<<id_of(ordinary)

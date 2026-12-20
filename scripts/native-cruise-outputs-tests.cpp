@@ -1,23 +1,21 @@
 #include "../third_party/virtualapp-upstream/lib/src/main/jni/Foundation/LimbusCruiseOutputs.h"
 #include <cassert>
 #include <cstdio>
+#include <initializer_list>
 
 int main() {
     using namespace limbus_automation;
-    assert(cruise_frame_target(false,0,60)==0);
-    assert(cruise_frame_target(false,90,30)==90);
-    assert(cruise_frame_target(true,0,-1)==12);
-    assert(cruise_frame_target(true,120,60)==12);
-    assert(cruise_frame_target(true,0,10)==10);
-    limbus_automation::BackgroundCpuBudget budget;
+    for(const int rate:{0,10,30,45,60,90,120}) {
+        assert(cruise_frame_target(true,rate)==rate);
+        assert(cruise_frame_target(false,rate)==rate);
+    }
+    BackgroundCpuBudget budget;
     budget.sample(1000,5000);budget.sample(9000,10400);
-    assert(budget.cap==5&&budget.percent==67);
-    assert(cruise_frame_target(true,0,4,budget.cap)==4);
-    assert(cruise_frame_target(false,90,60,budget.cap)==90);
-    budget.sample(17000,10480);assert(budget.cap==6);
-    budget.sample(25000,12080);assert(budget.cap==6);
+    assert(budget.percent==67);
+    budget.sample(17000,10480);assert(budget.percent==1);
+    budget.sample(25000,12080);assert(budget.percent==20);
     budget.sample(60000,12880);assert(budget.percent==-1);
-    budget.reset();assert(budget.cap==12);
+    budget.reset();assert(budget.percent==-1);
 
     // No blind victory taps. A disabled operation bar may remain alive, but
     // a playable Start, a hidden owner or a second armed owner blocks the tap.

@@ -46,6 +46,7 @@ private data class PackEventCatalogData(
     val packs: List<CruiseTheme>,
     val membership: Map<Int, List<Int>>,
     val special: Map<Int, Set<Int>>,
+    val battles: Map<Int, List<Int>>,
     val links: Map<Int, List<Int>>,
     val events: Map<Int, CruisePackEventCatalog.Event>
 )
@@ -74,11 +75,16 @@ private data class PackEventCatalogData(
         val (updated,snapshot) = withContext(Dispatchers.IO) {
             val result=runCatching { CruiseThemeCatalog.snapshot(context,refresh>0) }.getOrNull()
             val index=result?.events?:runCatching{CruisePackEventCatalog.loadIndex(context)}.getOrDefault(org.json.JSONObject())
-            val membership=runCatching{CruisePackEventCatalog.parseMembership(index)}.getOrDefault(emptyMap())
+            val map=runCatching{CruisePackEventCatalog.parseMembership(index)}.getOrDefault(emptyMap())
+            val battles=runCatching {
+                CruisePackEventCatalog.parseMembership(index.optJSONObject("battle")?:CruisePackEventCatalog.battleIndex(context))
+            }.getOrDefault(emptyMap())
+            val membership=CruisePackEventCatalog.addBattles(map,battles)
             PackEventCatalogData(
                 result?.themes.orEmpty(),
                 membership,
                 runCatching { CruisePackEventCatalog.special(index,membership) }.getOrDefault(emptyMap()),
+                battles,
                 runCatching { result?.stages?.let(CruisePackEventCatalog::parseStageLinks)?:CruisePackEventCatalog.loadStageLinks(context) }.getOrDefault(emptyMap()),
                 runCatching { CruisePackEventCatalog.load(context) }.getOrDefault(emptyList()).associateBy { it.id }
             ) to result
@@ -120,12 +126,16 @@ private data class PackEventCatalogData(
     val known = remember(groups) { groups.flatMap { g -> g.stages.map { it.event.id } }.toSet() }
     val legacy = remember(configured, known) { configured.values.filter { it.event !in known } }
     val special=data?.special?.get(pack).orEmpty()
-    val groupList = remember(groups,filter,search,special) {
+    val combat=remember(data,pack) {
+        if(shared)data?.battles.orEmpty().values.flatten().toSet() else data?.battles?.get(pack).orEmpty().toSet()
+    }
+    val groupList = remember(groups,filter,search,special,combat) {
         val query=search.trim()
         val visible=when (filter) {
         1 -> groups.filterNot { it.isMultiStage }
         2 -> groups.filter { it.isMultiStage }
-        3 -> groups.filter { it.root.id in special }
+        3 -> groups.filter { it.root.id in if(combat.isNotEmpty())combat else special }
+        4 -> groups.filter { it.root.id in special }
         else -> groups.sortedByDescending { it.root.id in special }
         }
         if(query.isEmpty())visible else visible.filter { g ->
@@ -237,7 +247,7 @@ private data class PackEventCatalogData(
                                             if(groups.isNotEmpty())OutlinedTextField(search,{search=it.take(80)},
                                                 modifier=Modifier.fillMaxWidth(),singleLine=true,shape=RoundedCornerShape(14.dp),
                                                 placeholder={Text("查找事件或选项")})
-                                            val labels=listOf("全部","单阶段","多阶段") + if(special.isEmpty())emptyList() else listOf("专属")
+                                            val labels=listOf("全部","单阶段","多阶段") + listOfNotNull("战斗".takeIf{combat.isNotEmpty()},"专属".takeIf{special.isNotEmpty()})
                                             CruiseSegments(labels,filter){filter=it}
                                             val expected = membership[pack]
                                             when {
@@ -257,7 +267,7 @@ private data class PackEventCatalogData(
                                                 .padding(horizontal = 16.dp, vertical = 13.dp),
                                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                    Text((if(group.root.id in special)"专属 · " else "")+group.root.title, style = MaterialTheme.typography.titleSmall)
+                                                    Text((when(group.root.id) { in combat->"战斗 · "; in special->"专属 · "; else->"" })+group.root.title, style = MaterialTheme.typography.titleSmall)
                                                     val sharedHint=if(shared)"${sharedCounts[group.root.id]} 个卡包 · "
                                                         else if(group.stages.any { it.event.id in common && it.event.id !in configured })"跟随共用 · " else ""
                                                     Text(sharedHint+if (group.isMultiStage) "多阶段 · ${group.stages.size} 个阶段或分支" else "单阶段",

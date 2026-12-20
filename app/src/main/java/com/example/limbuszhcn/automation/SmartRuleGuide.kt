@@ -89,5 +89,5 @@ internal object SmartRuleGuide {
     }
 
     fun automatic(p: SmartPolicy) = p.copy(guardTurns = 0, guardIdentity = 0,
-        guardFirstTurn = 1, guardFloor = 0, guardLastFloor = 0, guardGift = 0)
+        guardFirstTurn = 1, guardFloor = 0, guardLastFloor = 0, guardGift = 0, guardOpeningBattle = false)
 }

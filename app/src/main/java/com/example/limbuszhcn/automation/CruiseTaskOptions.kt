@@ -51,7 +51,7 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
     val mirror:@Composable ()->Unit={
         TaskOption(CruiseIcon.Maze,"镜像迷宫",value.mirror,editable,{onChange(value.copy(mirror=it))},
             if(value.mirror)"${if(value.hardFromFloor>0)value.difficultyLabel()+" · ${value.endFloor} 层" else CruiseAdversity.label(value.hard,value.endFloor,value.constraintTarget())} · ${if(value.unlimitedMirror())"持续运行" else "${value.mirrorRuns} 轮"}" else "难度、层数与轮次") {
-            MirrorGuidePicker(value,smartMembers,editable,onChange)
+            ImportedGuideSettings(value,smartMembers,editable,onChange)
             MirrorPickOptions(value.strategy,editable,CruiseFloorThemes.maximum(value.hard),teamSkips,
                 {openMirrorPage(MirrorPage.Shop)}){onChange(value.copy(strategy=it))}
             OutlinedButton({openMirrorPage(MirrorPage.Packs)},Modifier.fillMaxWidth(),enabled=editable){Text("逐层卡包与通用备选")}

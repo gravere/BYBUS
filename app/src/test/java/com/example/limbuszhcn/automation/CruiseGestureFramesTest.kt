@@ -7,6 +7,41 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CruiseGestureFramesTest {
+    @Test fun trackSameActionAcrossZoomUntilReleasedInsideItsLiveSlot() {
+        val g=LimbusGestureFrames(100,0,true)
+        fun sample(f:Long,x:Int,y:Int)=g.followSlot(100+f*40,f,(x.toLong() shl 40)+(y.toLong() shl 8),1200,800)
+        assertEquals(LimbusGestureFrames.WAIT,sample(1,740,149))
+        assertEquals(LimbusGestureFrames.MOVE,sample(2,674,172))
+        assertEquals(LimbusGestureFrames.MOVE,sample(3,598,208))
+        assertEquals(LimbusGestureFrames.MOVE,sample(4,538,213))
+        assertEquals(1f,g.fraction())
+        assertEquals(LimbusGestureFrames.MOVE,sample(5,555,220))
+        assertEquals(LimbusGestureFrames.WAIT,sample(5,555,220))
+        assertEquals(LimbusGestureFrames.UP,sample(6,556,221))
+        assertEquals(556f,g.slotX())
+        assertEquals(221f,g.slotY())
+    }
+
+    @Test fun lostOrRecycledSlotNeverReleasesAtOldCoordinates() {
+        for(bad in listOf(-1L,0L,1200L shl 40 or 50000L,900L shl 8 or (8L shl 40))) {
+            val g=LimbusGestureFrames(100,0,true)
+            assertEquals(LimbusGestureFrames.MOVE,g.followSlot(150,2,(600L shl 40)+40000,1200,800))
+            assertEquals(LimbusGestureFrames.CANCEL,g.followSlot(170,3,bad,1200,800))
+        }
+    }
+
+    @Test fun duplicateEnemyActionOrReusedControlCannotOwnTheEndpoint() {
+        fun enemy(a:Int,c:Int)=org.json.JSONObject().put("action",a).put("control",c)
+        fun link(second:org.json.JSONObject):Int {
+            val b=org.json.JSONObject().put("turnKnown",true).put("controllerId",177).put("round",3)
+                .put("defenseTargets",org.json.JSONArray().put(enemy(26,417)).put(second))
+            return com.lody.virtual.client.automation.LimbusSmartInput.linkAction(b,417)
+        }
+        assertEquals(26,link(enemy(27,441)))
+        assertEquals(0,link(enemy(26,441)))
+        assertEquals(0,link(enemy(27,417)))
+    }
+
     @Test fun speedHoldStaysDownOnlyOnOneLiveAnimationWithNewFrames() {
         val g=LimbusGestureFrames(100,0,false,900)
         for(i in 0..61) {

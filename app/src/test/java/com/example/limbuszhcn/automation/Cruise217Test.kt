@@ -50,7 +50,14 @@ class Cruise217Test {
         val back=AalcImport(JSONObject()).read(CruiseShareCode.encode(doc.text).toByteArray(),AalcImportKind.TeamCode)
         assertEquals(mixed,CruisePlanSettings.parse(back.data.getJSONObject("_bybus_plan")))
         assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(doc.text).put("version",11))}
-        assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(file.text).put("version",17))}
+        val controlled=plan.copy(strategy=plan.strategy.copy(fusionStars=20),
+            battleOptions=CruiseBattleOptions(smart=SmartPolicy(enabled=true,guardTurns=5,guardOpeningBattle=true)))
+        val latest=CruiseConfigExport.build(p,controlled,"winrate",false)
+        assertEquals(17,JSONObject(latest.text).getInt("version"))
+        val restored17=AalcImport(JSONObject()).read(CruiseShareCode.encode(latest.text).toByteArray(),AalcImportKind.TeamCode)
+        assertEquals(controlled,CruisePlanSettings.parse(restored17.data.getJSONObject("_bybus_plan")))
+        assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(latest.text).put("version",16))}
+        assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(file.text).put("version",18))}
     }
 
     @Test fun duplicateGiftRulesAreNotAccepted() {

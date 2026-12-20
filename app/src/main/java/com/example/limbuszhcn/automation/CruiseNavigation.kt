@@ -25,6 +25,12 @@ internal data class CruiseFrame(val pid: Int, val generation: Long, val elapsed:
         .put("paths", JSONArray(controls.map { it.path })).put("capturedAt", elapsed)
         .put("battleDescriptions",JSONArray(controls.filter{it.role=="battle_description"}.map{it.path}))
         .put("battle", raw.optJSONObject("battle")?.optInt("controllerId") ?: 0)
+        .put("battleActive", raw.optJSONObject("battle")?.let {
+            it.opt("active") == true || it.optInt("egoAnimation") != 0
+        } == true)
+        .put("battleRound", raw.optJSONObject("battle")?.takeIf { it.opt("turnKnown")==true }?.optInt("round"))
+        .put("mirrorRun", CruiseNavigation.mirrorRun(this))
+        .put("mirrorDungeon", models("Cruise.MirrorSave").singleOrNull()?.optInt("dungeon")?.takeIf{it>0})
         .put("lastInputAt", raw.optJSONObject("lastUserInput")?.optLong("at") ?: 0L)
     companion object {
         fun current(json:JSONObject?,now:Long):Boolean = json!=null&&json.optString("status")=="observing"&&
@@ -75,16 +81,69 @@ internal object CruiseNavigation {
     internal fun closePath(path:String)=normalized(path).substringAfterLast('/').lowercase() in
         setOf("back","close","cancel","button_back","button_close","backbutton","closebutton","btn_cancel","btn_close","btn_back")
     internal fun battleMenuResume(path: String) = path == "[Script]BattleUIRoot/[Canvas]BattleFrontUI/[Script]BattlePopupController/[Canvas]OptionPopUp/Prefab_OptionPopUp(Clone)/[Rect]Active/[Rect]ButtonField/[Button]Resumption"
-    fun reversible(path: String): Boolean = closePath(path) || !prohibited.containsMatchIn(path) &&
-        (battleMenuResume(path) || navigation.containsMatchIn(normalized(path)))
+    private const val MIRROR_ENTRANCE = "[Canvas]RatioMainUI/[Rect]PanelRoot/[UIPanel]MirrorDungeonEntranceScrollUIPanel(Clone)/"
+    private const val MIRROR_CHECK = MIRROR_ENTRANCE + "[Rect]CheckPopup/"
+    private const val MIRROR_REENTER = MIRROR_CHECK + "PanelGroup/PopupBase/Container/[Script]ReEntryPanel/[Button]ConfirmReEnter"
+
+    // An account can have one existing mirror run. These typed save fields may
+    // corroborate its directory entry; they do not identify a Unity battle.
+    internal fun mirrorRun(f:CruiseFrame):String? = mirrorRun(f.models("Cruise.MirrorSave").singleOrNull())
+    internal fun mirrorRun(save:JSONObject?):String? {
+        if(save==null || save.opt("running")!=true || save.opt("ended")!=false || save.opt("cleared")!=false ||
+            save.opt("hard") !is Boolean || save.opt("infinity") !is Boolean ||
+            listOf("floor","clearedFloor","theme").any{save.opt(it) !is Number})return null
+        val floor=save.optInt("floor",-1)
+        val cleared=save.optInt("clearedFloor",-2)
+        val theme=save.optInt("theme",0)
+        if(floor !in 0..14 || cleared !in -1..floor || theme<=0)return null
+        return listOf(floor,cleared,theme,save.getBoolean("hard"),save.getBoolean("infinity")).joinToString(":")
+    }
+
+    /** Re-check the exact live control and native reachability, when emitted.
+     * Untagged exact menu buttons still receive the Guest's same-frame hit test. */
+    internal fun rejoinControl(f:CruiseFrame,c:CruiseControl):Boolean {
+        val controls=f.raw.optJSONArray("controls")?:return false
+        val raw=(0 until controls.length()).mapNotNull(controls::optJSONObject)
+            .filter{it.optInt("id")==c.id}.singleOrNull()?:return false
+        val path=raw.optJSONArray("path")?:return false
+        return c.id!=0&&raw.opt("enabled")==true&&raw.opt("located")==true&&raw.opt("centered")==true&&
+            (!raw.has("navigationReachable")||raw.opt("navigationReachable")==true)&&
+            (0 until path.length()).joinToString("/"){path.optString(it)}==c.path
+    }
+
+    /** A typed running entrance can only open its review or the exact existing
+     * run confirmation, never a new run, mode switch, or reward dialog. */
+    internal fun existingMirrorContinuation(f:CruiseFrame,entrance:JSONObject):CruiseControl? {
+        if(!CruiseEntranceTargets.hasTypedTabs(f) || mirrorRun(entrance)==null ||
+            entrance.optInt("entryConfirm")!=0 || entrance.optInt("entryCancel")!=0)return null
+        val confirm=entrance.optInt("resumeConfirm")
+        if(confirm!=0) {
+            // The entrance's own typed re-entry modal is allowed. Unrelated
+            // protected panels still own input, even if a button survives behind them.
+            if(listOf("MirrorDungeonExitPopup","MirrorDungeonProgressPopup","InfinityFloorCheckModal",
+                    "InfinityExtremeFloorCheckModal","MainUI.TextOkUIPopup","MainUI.MinimalTextOkUIPopup",
+                    "MainUI.PurchaseEnkephalinModulePanel","MainUI.ChargeEnkephalinByLunacyPanel",
+                    "MainUI.ChargeEnkephalinByEnkephalinBoxPanel").any{f.models(it).isNotEmpty()})return null
+            return CruisePlanRunner.button(f,entrance,"resumeConfirm")?.takeIf{it.path==MIRROR_REENTER}
+        }
+        if(entrance.optInt("resumeCancel")!=0 || CruiseEntranceSafety.protectedSurface(f) ||
+            f.controls.any { it.path.startsWith(MIRROR_CHECK) })return null
+        return CruisePlanRunner.button(f,entrance,"enter")?.takeIf {
+            it.path.startsWith(MIRROR_ENTRANCE) && it.path.endsWith("/button_enter")
+        }
+    }
+
+    fun reversible(path: String): Boolean = !CruiseEntranceSafety.protectedNavigationPath(path) &&
+        (closePath(path) || !prohibited.containsMatchIn(path) &&
+            (battleMenuResume(path) || navigation.containsMatchIn(normalized(path))))
 
     /** Prefer explicit foreground dismissal controls. A shop/gacha ancestor does
      * not make its Close button a purchase. Native raycasts filter covered exits. */
     fun close(frame:CruiseFrame):CruiseControl? {
-        // Continuing/ending a floor belongs to the mirror plan, even though the
-        // game's button says Cancel. Generic navigation must not settle it.
-        if(listOf("InfinityFloorCheckModal","InfinityExtremeFloorCheckModal").any{
-            CruisePlanRunner.data(frame,it).isNotEmpty()})return null
+        // Generic navigation owns no reward/exit/confirmation action. This must
+        // also hold for legacy frames, missing typed tabs and absent models:
+        // a reward's Cancel opens discard, it is not a harmless Back button.
+        if(CruiseEntranceSafety.protectedSurface(frame))return null
         val candidates=frame.controls.filter{closePath(it.path)&&!it.path.contains("BattleUI",true)}
         val source=frame.raw.optJSONArray("controls")
         val foreground=(0 until (source?.length()?:0)).mapNotNull{source?.optJSONObject(it)}
@@ -124,6 +183,9 @@ internal object CruiseNavigation {
     fun route(checkpoint: JSONObject, frame: CruiseFrame, routes: JSONArray): List<String>? {
         if (checkpoint.optInt("pid") != frame.pid) return null
         if (sameCheckpoint(checkpoint, frame)) return emptyList()
+        // An old transition is not consent to dismiss today's protected owner.
+        // Purpose-specific battle resume and settlement are handled separately.
+        if(CruiseEntranceSafety.protectedSurface(frame))return null
         // A witnessed menu transition can be reversed only through a unique explicit back/close control.
         // Unknown modals and battles have no implicit global Back action.
         val close = frame.controls.filter { reversible(it.path) &&

@@ -111,6 +111,7 @@ internal object CruiseProgress {
 
     fun uiSnapshot(source: JSONObject) = JSONObject().apply {
         if(source.has(CruiseTeamRestoration.KEY))put("teamRestoreOnly",true)
+        CruiseInactiveMirrorMigration.project(source,this)
         listOf("status", "label", "turns", "modulesUsed", "lunacyUsed", "plan", "planStep",
             "completedInStep", "policy", "battleOptions", "smartNext", "smartOnly", "mirrorFloor", "mirrorFloors", "mirrorProgressStale",
             "teamSyncOnly","teamRestoreOnly","smartBetweenBattles","syncOnly","catalogOnly","inventoryOnly","teamDuplicate","refillsUsed","boxesUsed","supplyBoxesUsed","supplyRefillsUsed","supplyLunacyUsed","id","earningsStart","earningsNow","earningsReceipts","earningsInterrupted",

@@ -224,6 +224,18 @@ public final class LimbusEgoInput {
         return actual.equals("Awakening")?skill==awake:
             (actual.equals("StableOverclock")||actual.equals("UnstableOverclock"))&&skill==erosion;
     }
+    /** A popup control, action id or identity can survive a reserve replacement.
+     * Bind a modern cast to the actual unit; older intents had no unit witness. */
+    public static boolean sameSlotOwner(JSONObject intent,JSONObject ego) {
+        if(intent==null||ego==null)return false;
+        if(!intent.optBoolean("strictSlotOwner"))return true;
+        int action=intent.optInt("action"),unit=intent.optInt("slotOwnerUnit"),identity=intent.optInt("slotOwnerIdentity");
+        JSONObject slot=single(ego.optJSONArray("slots"),"action",action);
+        if(action==0||unit==0||identity<=0||slot==null||slot.optInt("identity")!=identity)return false;
+        JSONObject chain=single(ego.optJSONArray("chain"),"action",action);
+        int model=slot.optInt("unit"), observed=chain==null?0:chain.optInt("unit");
+        return (model==0||model==unit)&&(observed==0||observed==unit)&&(model==unit||observed==unit);
+    }
     public static boolean selectedAsRequested(JSONObject intent,JSONObject slot,JSONObject rule) {
         if(intent==null||slot==null||rule==null||slot.optInt("selected")!=rule.optInt("ego"))return false;
         String actual=requested(intent,rule);
@@ -252,7 +264,7 @@ public final class LimbusEgoInput {
         return nextLink(intent,ego,rule).control;
     }
     public static Link nextLink(JSONObject intent,JSONObject ego,JSONObject rule) {
-        if(intent==null||ego==null||rule==null||ego.optBoolean("open"))return WAIT_FOR_FORM;
+        if(intent==null||ego==null||rule==null||ego.optBoolean("open")||!sameSlotOwner(intent,ego))return WAIT_FOR_FORM;
         String actual=requested(intent,rule);
         if(actual.isEmpty())return WAIT_FOR_FORM;
         JSONObject slot=single(ego.optJSONArray("slots"),"action",intent.optInt("action"));
@@ -579,7 +591,7 @@ public final class LimbusEgoInput {
             battle.optInt("round")!=request.optInt("battleRound"))return false;
         JSONObject intent=task.optJSONObject("egoIntent"),ego=battle.optJSONObject("ego");
         JSONArray rules=options.optJSONArray("egoRules");
-        if(intent==null||ego==null||rules==null)return false;
+        if(intent==null||ego==null||rules==null||!sameSlotOwner(intent,ego))return false;
         JSONObject rule=rules.optJSONObject(intent.optInt("rule",-1));if(rule==null)return false;
         if((rule.optBoolean("soloOnly")||rule.optBoolean("soloUnstable"))&&
            !purpose.equals("battle_ego_restore")&&!"restoring".equals(intent.optString("phase"))) {

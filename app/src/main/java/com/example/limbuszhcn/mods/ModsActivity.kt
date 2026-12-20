@@ -156,7 +156,7 @@ class ModsActivity : ComponentActivity() {
                     showImportResult = true
                     val uris=picked.distinct()
                     work("正在导入 Mod") {
-                        var added=0;var duplicates=0;val failed=mutableListOf<String>()
+                        var added=0;var duplicates=0;var projected=0;val failed=mutableListOf<String>()
                         for((i,uri) in uris.withIndex())try {
                             withContext(Dispatchers.Main){message="正在检查 ${i+1} / ${uris.size}"}
                             require(uri.scheme=="content") { "请通过系统文件选择器导入 Mod" }
@@ -168,7 +168,7 @@ class ModsActivity : ComponentActivity() {
                             } catch (e: CancellationException) { throw e }
                               catch (_: Exception) { null }
                             val input = requireNotNull(contentResolver.openInputStream(uri)) { "无法读取所选文件，请先下载到本机再导入" }
-                            val imported = store.import(input, name?.takeIf { it.isNotBlank() } ?: "Mod.zip") { source, output ->
+                            val batch = store.importLibrary(input, name?.takeIf { it.isNotBlank() } ?: "Mod.zip") { source, output ->
                                 try {
                                     MusicWavConverter.convert(source.toFile(), output.toFile())
                                 } catch (e: CancellationException) {
@@ -181,17 +181,23 @@ class ModsActivity : ComponentActivity() {
                                     throw IllegalArgumentException("事件音频解码失败。请检查音频文件和剩余空间。", e)
                                 }
                             }
-                            PersistentDiagnosticLog.info("LimbusMods", "stage=save result=ok duplicate=${imported.duplicate} enabled=${imported.item.enabled} kinds=${imported.item.kinds.joinToString { it.name }}")
-                            if(uris.size==1 || i==0)withContext(Dispatchers.Main) {
-                                category=if(imported.item.font!=null)ModCategory.Fonts else ModCategory.All
-                                if(imported.item.font!=null)expanded=imported.item.id
-                                if (uris.size == 1 && !imported.item.enabled && imported.item.font == null) {
-                                    message = "已保存，正在检查兼容性"
-                                    refresh()
+                            failed += batch.skipped
+                            val single = uris.size == 1 && batch.items.size == 1 && batch.skipped.isEmpty()
+                            for (imported in batch.items) {
+                                val item = imported.item
+                                PersistentDiagnosticLog.info("LimbusMods", "stage=save result=ok duplicate=${imported.duplicate} enabled=${item.enabled} kinds=${item.kinds.joinToString { it.name }}")
+                                if (single || i == 0) withContext(Dispatchers.Main) {
+                                    category = if (item.font != null) ModCategory.Fonts else ModCategory.All
+                                    if (item.font != null) expanded = item.id
+                                    if (single && !item.enabled && item.font == null) {
+                                        message = "已保存，正在检查兼容性"
+                                        refresh()
+                                    }
                                 }
+                                if (imported.duplicate) duplicates++ else added++
+                                if (item.artworkNote != null) projected++
+                                if (single) return@work checkCandidate(item, imported.duplicate)
                             }
-                            if(imported.duplicate)duplicates++ else added++
-                            if(uris.size==1) return@work checkCandidate(imported.item, imported.duplicate)
                         } catch(e:CancellationException){throw e}
                         catch(e:Exception) {
                             val (reason, detail) = when (e) {
@@ -206,7 +212,9 @@ class ModsActivity : ComponentActivity() {
                             if(uris.size==1) throw IllegalArgumentException(detail, e)
                             failed.add(detail.take(100))
                         }
-                        listOfNotNull("新增 $added 个",if(duplicates>0)"已跳过 $duplicates 个重复项" else null,
+                        listOfNotNull("新增 $added 个",
+                            if(projected>0)"其中 $projected 个为画面兼容，详情可查实际转换内容" else null,
+                            if(duplicates>0)"已跳过 $duplicates 个重复项" else null,
                             if(failed.isNotEmpty())"${failed.size} 个失败 · ${failed.first()}" else null).joinToString("  ·  ")
                     }
                 }
@@ -274,25 +282,35 @@ class ModsActivity : ComponentActivity() {
                                     }
                                         item(key="library",span={GridItemSpan(maxLineSpan)}) {
                                             ModLibraryHeader(category,progress.asState(),visible.size,packages.count{it.enabled},busy) {
-                                                work("正在停用") { store.changeSelection(store::disableAll,::apply); "已全部停用，字体将在下次启动游戏时恢复" }
+                                                work("正在停用") { store.changeSelection(store::disableAll,::apply); "已保存全部停用；整包和字体需重启游戏后核对还原" }
                                             }
                                         }
                                         if (launchOmitted > 0) item(key="launchOmitted",span={GridItemSpan(maxLineSpan)}) {
-                                            ModNotice("有 $launchOmitted 个包缺少匹配的游戏资源或依赖，其他包已加载。开关已保留，下次启动会重试。",true)
+                                            ModNotice("有 $launchOmitted 个包未通过兼容检查，本次整包跳过。其他兼容包不受影响，原选择已保留。",true)
                                         }
                                         if(launchSkipped) item(key="launchSkipped",span={GridItemSpan(maxLineSpan)}) {
-                                            ModNotice("上次启动未加载 Mod：游戏资源未通过核验。已保留原选择，资源就绪后可重试。",true)
+                                            ModNotice("上次启动未加载 Mod：当前选择未通过兼容检查。原选择已保留。",true)
                                         }
                                         diagnosis?.let { issue -> item(key="diagnosis",span={GridItemSpan(maxLineSpan)}) {
                                             ModPanel {
                                                 Text("兼容性检查未通过",style=MaterialTheme.typography.titleSmall,color=C.Error)
                                                 Text(issue.message,style=MaterialTheme.typography.bodyMedium)
-                                                Text(if(issue.aiIssue!=null) "Mod 未启用。可重新检测，或请 AI 分析兼容方案。"
+                                                Text(if(issue.aiIssue!=null) "本次检查未通过。可重新检测，或请 AI 分析兼容方案。"
                                                      else "原文件已保留，可在处理后重新检测。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
                                                 FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                                     TextButton(enabled=!busy,onClick={packages.find{it.id==issue.packageId}?.let { p ->
                                                         diagnosis=null; work("重新检查 Mod 兼容性") {checkCandidate(p)}
                                                     }}) { Text("重新检测") }
+                                                    packages.find { it.id == issue.packageId }?.let { original ->
+                                                        ModCompatibleCopy.option(original)?.let { label ->
+                                                            TextButton(enabled = !busy, onClick = {
+                                                                work("正在另存兼容内容") {
+                                                                    val copy = ModCompatibleCopy.create(store, original, runtime.storage().resourceMigrationRoots().values)
+                                                                    checkCandidate(copy.item, copy.duplicate)
+                                                                }
+                                                            }) { Text(label) }
+                                                        }
+                                                    }
                                                     if(issue.aiIssue!=null) TextButton(enabled=!busy,onClick={confirmAi=true}) { Text("尝试 AI 兼容") }
                                                 }
                                             }
@@ -347,11 +365,14 @@ class ModsActivity : ComponentActivity() {
                                                         throw e
                                                     }
                                                     withContext(Dispatchers.Main) { if(diagnosis?.packageId == p.id) diagnosis = null }
-                                                    if(on) p.portraitHint ?: "已选用「${p.name}」，运行中会自动同步"
-                                                    else "已停用「${p.name}」，运行中会自动同步"
+                                                    modSavedSelectionMessage(p,on)
                                                 }},
                                                 onMove={reorder(p.id,it)},
-                                                onExport={exporting=p.id;exportPicker.launch("${p.name}.bybus-mod.zip")},
+                                                onExport={
+                                                    val notice=ExactSceneProfile.exportNotice(p)
+                                                    if(notice!=null) android.widget.Toast.makeText(this@ModsActivity,notice,android.widget.Toast.LENGTH_LONG).show()
+                                                    else { exporting=p.id;exportPicker.launch("${p.name}.bybus-mod.zip") }
+                                                },
                                                 onRemove={remove=p})
                                         }
                                 }
@@ -395,8 +416,10 @@ class ModsActivity : ComponentActivity() {
 
     private suspend fun checkCandidate(p: ModStore.Package, duplicate: Boolean = false): String {
         val saved = if (duplicate) "已在库中" else "已导入"
-        if (p.enabled) return "「${p.name}」已启用，保留当前设置"
-        if (p.font != null) return "$saved「${p.name}」，可分别选择标题和正文"
+        if (p.font != null) return if (p.enabled) "「${p.name}」的字体设置已保存，下次启动游戏时生效。"
+            else "$saved「${p.name}」，可分别选择标题和正文。"
+        // The saved switch can outlive the game build and resource roots. Check
+        // the candidate again rather than treating the switch as an activation receipt.
         val result = try {
             ModActivation(store).prepareLocal(p) { runtime.storage().resourceMigrationRoots() }
         } catch (e: CancellationException) {
@@ -407,11 +430,14 @@ class ModsActivity : ComponentActivity() {
             val reason = blocked?.message ?: "本机未能完成资源检查，原文件和当前选择已保留。"
             PersistentDiagnosticLog.info("LimbusMods", "stage=check result=blocked category=$kind")
             withContext(Dispatchers.Main) { diagnosis = Compatibility(p.id, kind, reason) }
-            return "$saved「${p.name}」，未启用。可重新检测。"
+            return if (p.enabled) "「${p.name}」的已选用状态保留，但本次资源检查未通过。"
+                else "$saved「${p.name}」，未选用。可重新检测。"
         }
         PersistentDiagnosticLog.info("LimbusMods", "stage=check result=ready files=${result.files}")
         withContext(Dispatchers.Main) { diagnosis = null }
-        return "$saved「${p.name}」，${result.files} 项资源检查通过。请在列表中启用。"
+        p.artworkNote?.let { return "$saved「${p.name}」。$it" }
+        return if (p.enabled) "「${p.name}」已选用，${result.files} 项资源检查通过。"
+            else "$saved「${p.name}」，${result.files} 项资源检查通过。请在列表中启用。"
     }
 
     private fun apply() {
@@ -419,7 +445,7 @@ class ModsActivity : ComponentActivity() {
         ModActivation(store).prepareLocal { runtime.storage().resourceMigrationRoots() }
     }
 
-    private fun reorder(id:String,delta:Int) = work("正在调整优先级") {store.changeSelection({store.move(id,delta)},::apply);"优先级已更新，运行中会自动同步"}
+    private fun reorder(id:String,delta:Int) = work("正在调整优先级") {store.changeSelection({store.move(id,delta)},::apply);"优先级已保存，整包在重新启动游戏后核对"}
     private var refreshId=0
     private fun refresh() {
         val id=++refreshId

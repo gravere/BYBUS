@@ -77,6 +77,61 @@ class AudioBankQualifierTest {
         assertEquals(AudioBankQualifier.Status.UNVERIFIED_LAYOUT, state(riff("FEV ", *prefix, nonzero)))
     }
 
+    @Test fun provesEveryObservedZeroAlignmentAndAnExactFsbEnd() {
+        val prefix = arrayOf(chunk("FMT ", ints(142, 140)), chunk("LIST", mark("PROJ")))
+        for (gap in 0..30 step 2) {
+            val framed = riff("FEV ", *prefix, chunk("SND ", ByteArray(gap) + fsb(16)))
+            assertEquals("even zero padding $gap", AudioBankQualifier.Status.STRUCTURAL_MATCH_ONLY, state(framed))
+        }
+        val malformed = listOf(
+            ByteArray(29) + fsb(16),
+            ByteArray(32) + fsb(16),
+            ByteArray(30).also { it[3] = 1 } + fsb(16),
+            ByteArray(2) + mark("FSB5") + ByteArray(24) + fsb(16)
+        )
+        for (body in malformed) {
+            assertEquals(AudioBankQualifier.Status.UNVERIFIED_LAYOUT, state(riff("FEV ", *prefix, chunk("SND ", body))))
+        }
+        val leftover = riff("FEV ", *prefix, chunk("SND ", ByteArray(30) + fsb(16) + byteArrayOf(0)))
+        assertEquals(AudioBankQualifier.Status.INVALID_CONTAINER, state(leftover))
+        assertEquals(AudioBankQualifier.Status.INVALID_CONTAINER, state(fsb(16) + byteArrayOf(0, 0)))
+    }
+
+    @Test fun lastSndLengthRepairRequiresTheSameZeroAlignmentAndExactIndependentEnd() {
+        val prefix = arrayOf(chunk("FMT ", ints(142, 140)), chunk("LIST", mark("PROJ")))
+        val completeFsb = mark("FSB5") + ints(1, 1, 8, 0, 2, 16) + ByteArray(32 + 8 + 2)
+        val goodChunk = chunk("SND ", ByteArray(30) + completeFsb)
+        val valid = riff("FEV ", *prefix, goodChunk)
+        fun stale(body: ByteArray): ByteArray {
+            val framed = chunk("SND ", body)
+            ints(9999).copyInto(framed, 4)
+            return riff("FEV ", *prefix, framed)
+        }
+        val path = save(stale(ByteArray(30) + completeFsb))
+        AudioBankQualifier.normalizeStagedBank(path)
+        org.junit.Assert.assertArrayEquals(valid, Files.readAllBytes(path))
+        for (bad in listOf(
+            ByteArray(31) + completeFsb,
+            ByteArray(32) + completeFsb,
+            ByteArray(30).also { it[6] = 1 } + completeFsb,
+            ByteArray(30) + completeFsb + byteArrayOf(4, 5)
+        )) {
+            val raw = stale(bad)
+            val staged = save(raw)
+            AudioBankQualifier.normalizeStagedBank(staged)
+            org.junit.Assert.assertArrayEquals(raw, Files.readAllBytes(staged))
+        }
+    }
+
+    @Test fun anExtraDiagnosableStreamCannotReplaceSingleStreamStock() {
+        val prefix = arrayOf(chunk("FMT ", ints(142, 140)), chunk("LIST", mark("PROJ")))
+        val block = chunk("SND ", ByteArray(30) + fsb(16))
+        val stock = save(riff("FEV ", *prefix, block))
+        val multiple = save(riff("FEV ", *prefix, block, block))
+        assertEquals(2, AudioBankQualifier.inspect(multiple).profile?.streams?.size)
+        assertEquals(AudioBankQualifier.Status.STOCK_MISMATCH, AudioBankQualifier.qualify(stock, multiple))
+    }
+
     @Test fun meaningfulChangeAndCodecMismatchAreNotReportedAsRuntimePass() {
         val stock = save(bank(fsb()))
         assertEquals(AudioBankQualifier.Status.UNCHANGED, AudioBankQualifier.qualify(stock, save(bank(fsb()))))

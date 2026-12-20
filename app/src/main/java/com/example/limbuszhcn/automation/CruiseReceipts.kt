@@ -10,10 +10,14 @@ internal object CruiseReceipts {
         val pending = state.optJSONObject("pending") ?: return false
         val purpose = pending.optString("purpose")
         val battle = frame.raw.optJSONObject("battle") ?: return false
-        if (purpose !in setOf("select", "start") || receipt.optString("id") != pending.optString("id") ||
+        // A first Start rejected before DOWN may acquire a fresh exact hand.
+        // Once a corrective Start was planned, a changed hand is never replayed.
+        val untouchedMixedStart=purpose=="start"&&pending.has("selectionChain")&&!pending.optBoolean("guardStartRetry")&&
+            receipt.optString("reason")=="battle_selection_changed"
+        if (purpose !in setOf("select", "start", "battle_defense") || receipt.optString("id") != pending.optString("id") ||
             receipt.optBoolean("delivered") || !receipt.has("attempted") || receipt.optBoolean("attempted") ||
-            receipt.optString("reason") !in setOf("target_missing", "target_disabled", "target_unlocated",
-                "capture_incomplete", "expired", "hit_test_pending", "battle_order_changed") || frame.pid != pending.optInt("pid") ||
+            !untouchedMixedStart&&receipt.optString("reason") !in setOf("target_missing", "target_disabled", "target_unlocated",
+                "capture_incomplete", "expired", "hit_test_pending", "battle_order_changed", "battle_guard_changed", "battle_defense_changed") || frame.pid != pending.optInt("pid") ||
             frame.generation < pending.optLong("generation") || frame.raw.optBoolean("truncated") ||
             !(frame.raw.optBoolean("focused") || frame.raw.optBoolean("privateDisplay")) ||
             !battle.optBoolean("active") || !battle.optBoolean("turnKnown") ||
@@ -72,7 +76,33 @@ internal object CruiseReceipts {
         val attempts=if(same)previous!!.optInt("attempts") else 0
         if(attempts>=3)return false
         state.put("navigationRetry",JSONObject().put("path",pending.optString("path")).put("pid",frame.pid).put("attempts",attempts+1))
-            .put("nextActionAt",now+if(team)650 else 2000)
+            .put("nextActionAt",now+when {
+                team -> 650L
+                untouchedTransition && eventPreamble(state,frame,pending,now) -> 250L
+                else -> {
+                    if(untouchedTransition)CruiseEventHandoffRetry.record(state,frame,pending,receipt,now)
+                    2000L
+                }
+            })
+        return true
+    }
+
+    /** Faster re-observation only, never replay: personPicker must prove a new action on two frames. */
+    private fun eventPreamble(state:JSONObject,frame:CruiseFrame,pending:JSONObject,now:Long):Boolean {
+        val nav=state.optJSONObject("planNavigation")?:return false
+        val path=pending.optString("path")
+        if(pending.optString("purpose")!="plan_navigate" || nav.optString("pickerStep") !in setOf("open","text") ||
+            nav.optInt("id")==0 || nav.optInt("id")!=pending.optInt("control") || nav.optString("pickerPath")!=path ||
+            !CruiseFrame.current(frame.raw,now) || frame.raw.optBoolean("displayTransition") ||
+            frame.raw.optBoolean("touchActive") || frame.raw.optBoolean("truncated") ||
+            !state.optString("eventState").startsWith("picker:"))return false
+        val c=CruisePlanRunner.data(frame,"ChoiceEvent.ChoiceEventController").filter{it.optBoolean("active")}.singleOrNull()
+            ?:return false
+        if(c.optString("eventType")!="COIN_EVENT" || c.optBoolean("resultVisible"))return false
+        val root=c.optJSONArray("root")?.let { p->(0 until p.length()).joinToString("/"){p.optString(it)} }.orEmpty()
+        val owner=listOf(frame.pid,c.optInt("instance"),c.optInt("event"),c.optInt("mirrorPack"),root).joinToString(":")
+        if(root.isBlank() || !path.startsWith("$root/") || nav.optString("pickerOwner")!=owner)return false
+        state.remove("eventState")
         return true
     }
 
@@ -93,6 +123,27 @@ internal object CruiseReceipts {
         if(receipt.optBoolean("delivered")) { state.remove("navigationRetry"); state.remove("battleInputRetry") }
         if (receipt.optBoolean("delivered") && pending.optString("purpose") in setOf("select", "start"))
             CruiseBattleWait.delivered(state, pending, receipt)
+        if (receipt.optBoolean("delivered") && receipt.optLong("at") >= pending.optLong("createdAt") &&
+            receipt.optLong("at") > 0) {
+            // Dispatch may itself take longer than the verification window on a slow
+            // renderer. Start timing the game's response at UP, never at enqueue.
+            val at=receipt.getLong("at")
+            when (pending.optString("purpose")) {
+                SmartBattle.PURPOSE -> {
+                    val input=state.optJSONObject("smartInput")
+                    val hand=state.optJSONObject("smartHand")
+                    if (hand!=null && input!=null && input.optInt("control")==pending.optInt("control") &&
+                        hand.optLong("generation")==pending.optLong("generation",-1) && at>=hand.optLong("since")) {
+                        hand.put("since",at)
+                        state.put("phaseSince",at)
+                    }
+                    OrdinaryLink.delivered(state,pending,receipt)
+                    OrdinaryGuardTransaction.delivered(state,pending,receipt)
+                }
+                "battle_defense" -> if (state.has("defenseWaiting"))
+                    state.put("defenseWaitingAt",maxOf(at,state.optLong("defenseWaitingAt")))
+            }
+        }
         if (receipt.optBoolean("delivered")) when (pending.optString("purpose")) {
             "plan_login" -> state.put("loginDeliveredAt", pending.optLong("createdAt"))
             "plan_start_buffs_confirm" -> CruiseRewardStarlight.openingDelivered(state,pending)
@@ -104,7 +155,9 @@ internal object CruiseReceipts {
         if (!receipt.optBoolean("delivered") && receipt.has("attempted") && !receipt.optBoolean("attempted") &&
             pending.optString("purpose")=="battle_description") state.remove("descriptionSent")
         if(!receipt.optBoolean("delivered")&&receipt.has("attempted")&&!receipt.optBoolean("attempted")&&
-            pending.optString("purpose")=="battle_defense")state.remove("defenseWaiting")
+            pending.optString("purpose")=="battle_defense") {
+            state.remove("defenseWaiting");state.remove("defenseInput")
+        }
         if(!receipt.optBoolean("delivered")&&receipt.has("attempted")&&!receipt.optBoolean("attempted")&&
             pending.optString("purpose")=="start")state.remove("defenseStarted")
         if (!receipt.optBoolean("delivered") && receipt.has("attempted") && !receipt.optBoolean("attempted") &&

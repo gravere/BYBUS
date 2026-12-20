@@ -461,11 +461,34 @@ class MainActivity : ComponentActivity() {
         if (!pendingLauncherRoute || entryRoute?.isActive == true || !entryVisible) return
         pendingLauncherRoute = false
         val generation = entryGeneration
+        // Do not hold the first home frame behind a potentially stalled task file
+        // read. Session routing has its own deadline, but it used to start only
+        // after that unbounded read finished. Fence late resume attempts as well.
+        if (!homeCreated) lifecycleScope.launch {
+            kotlinx.coroutines.delay(2500)
+            if (!shouldRecoverDesktopHome(generation, entryGeneration, homeCreated,
+                    isFinishing || isDestroyed,entryRoute?.isActive == true)) return@launch
+            entryGeneration++
+            entryRoute?.cancel()
+            entryRoute = null
+            PersistentDiagnosticLog.warn(TAG,"Launcher route timed out before the first home frame")
+            if (entryVisible) {
+                showHome(null)
+                refreshHomeAfterResume()
+            } else pendingLauncherRoute = true
+        }
         entryRoute = lifecycleScope.launch {
             // Recover the task notification even when a desktop entry returns directly to
             // an already-running game instead of creating the launcher home.
-            if (cruiseEnabledOnDevice())
-                com.example.limbuszhcn.automation.CruiseForeground.restore(this@MainActivity)
+            if (cruiseEnabledOnDevice()) {
+                try {
+                    com.example.limbuszhcn.automation.CruiseForeground.restore(this@MainActivity)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    PersistentDiagnosticLog.warn(TAG,"Could not restore the previous cruise notification",error)
+                }
+            }
             val started = android.os.SystemClock.elapsedRealtime()
             PersistentDiagnosticLog.info(TAG, "Launcher session lookup started generation=$generation")
             val result = DesktopSessionQuery.shared.run { mayResume ->

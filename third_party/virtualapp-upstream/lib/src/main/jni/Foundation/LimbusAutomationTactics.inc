@@ -5,7 +5,7 @@ std::atomic<int32_t> smart_observation{0};
 
 // Host scripted turns only consume live hand bindings and link targets.
 // Mirrors LimbusHelmCapture.LINKS_ONLY. No Unity reference outlives capture_defense.
-constexpr int32_t kHelmLinksOnly=64;
+constexpr int32_t kHelmLinksOnly=64, kHelmSpiderVideo=128;
 
 void tactics_status(std::ostringstream &out,void *unit) {
     void *list=formation_list(unit,"GetActivatedBuffModels","BuffModel");
@@ -68,9 +68,12 @@ bool tactics_scale(void *o,const char *operation,const char *scale,int &v) {
 }
 
 // A mirror save can still exist while the active battle is in the story.
-void *tactics_units(const char *getter,const char *params,void **args) {
+void *tactics_object_manager() {
     auto collector=api.klass("SingletonBehaviorCollector");
-    auto manager=collector?api.call(api.method(collector,"get_BattleObjectManager","","BattleObjectManager",true,true)):nullptr;
+    return collector?api.call(api.method(collector,"get_BattleObjectManager","","BattleObjectManager",true,true)):nullptr;
+}
+void *tactics_units(const char *getter,const char *params,void **args) {
+    auto manager=tactics_object_manager();
     if(!manager)return nullptr;
     for(const auto *type:{"System.Collections.Generic.List<BattleUnitModel>","System.Collections.Generic.List`1<BattleUnitModel>"}) {
         auto fn=api.method(api.object_class(manager),getter,params,type,false,true);
@@ -95,6 +98,36 @@ bool tactics_alone(void *unit) {
 }
 
 // Called only on a selectable mirror turn with a conditional guard rule.
+// Use the actual visited graph. The current node may already be in the list.
+void tactics_opening_battle(std::ostringstream &out,void *save,void *current) {
+    int32_t floor=-1,here=0,count=-1;
+    if(!get_int(current,"GetCurrentFloorIndex",floor)||floor!=0)return;
+    Root live(get_ref(save,"GetCurrentNode","MirrorDungeonMapNodeInfo"));
+    if(!live.valid()||!get_int(live.reference->get(),"get_nodeId",here))return;
+    Root passed(formation_list(current,"get_Passingnodeids","System.Int32"));
+    if(!passed.valid()||!get_int(passed.reference->get(),"get_Count",count)||count<0||count>128)return;
+    auto at=api.method(api.object_class(passed.reference->get()),"get_Item","System.Int32","System.Int32");
+    Root map(ref_field(save,"dungeonMap","RandomDungeonMapInfo"));
+    if(!map.valid()||!at)return;
+    auto find=api.method(api.object_class(map.reference->get()),"GetNode","System.Int32","MirrorDungeonMapNodeInfo");
+    if(!find)return;
+    for(int32_t i=0;i<count;++i){
+        void *args[]={&i};void *boxed=api.call(at,passed.reference->get(),args);
+        if(!boxed||api.object_class(boxed)!=api.klass("System.Int32"))return;
+        int32_t id=0;memcpy(&id,api.unbox(boxed),sizeof(id));if(id==here)continue;
+        void *key[]={&id};Root node(api.call(find,map.reference->get(),key));int32_t check=0,type=0;
+        if(!node.valid()||!get_int(node.reference->get(),"get_nodeId",check)||check!=id)return;
+        auto kind=api.method(api.object_class(node.reference->get()),"GetEncounterType","","Dungeon.Map.ENCOUNTER");
+        if(!api.value(kind,node.reference->get(),type))return;
+        for(const char *name:{"BATTLE","HARD_BATTLE","AB_BATTLE","BOSS","EVENT_BATTLE","EVENT_HARD_BATTLE","EVENT_AB_BATTLE","HARD_AB_BATTLE","HIDDEN_BATTLE"})
+            if(enum_is(type,"Dungeon.Map.ENCOUNTER",name)){out<<",\"openingBattle\":false";return;}
+        bool known=false;
+        for(const char *name:{"START","EVENT","SAVE","MIRROR_SHOP","MIRROR_SELECT_EVENT","STAIRS","STORY"})
+            if(enum_is(type,"Dungeon.Map.ENCOUNTER",name)){known=true;break;}
+        if(!known)return;
+    }
+    out<<",\"openingBattle\":true";
+}
 void tactics_mirror_guard(std::ostringstream &out,int32_t flags) {
     void *save=get_ref(initialized_user_data(),"get_MirrorDungeonSaveData","UserMirrorDungeonSaveData");
     bool running=false,ended=true;
@@ -103,6 +136,7 @@ void tactics_mirror_guard(std::ostringstream &out,int32_t flags) {
     auto current=ref_field(save,"currentInfo","MirrorDungeonCurrentInfo");
     if(!current)return;
     if(flags&16)add_get_int(out,current,"GetCurrentFloorIndex","guardFloorIndex");
+    if(flags&512)tactics_opening_battle(out,save,current);
     if(!(flags&8))return;
     // Use the live run inventory, not an attempted recipe or an old shop snapshot.
     const char *type="DungeonMapEgoGift";
@@ -128,11 +162,17 @@ void tactics_mirror_guard(std::ostringstream &out,int32_t flags) {
     // Failure is unknown, never an empty inventory.
     out<<",\"guardGifts\":["<<ids.str()<<']';
 }
+// All samples are typed readbacks, on the same Unity frame as the hand.
+#include "LimbusAutomationSpider.inc"
+
 void tactics_stage(std::ostringstream &out,void *stage,bool full,int32_t flags) {
     auto model=get_ref(stage,"get_StageModel","StageModel");
     int32_t kind=0,n=0;
     if(tactics_enum(model,"get_StageType","STAGE_TYPE",kind)) {
-        if((flags&24)&&enum_is(kind,"STAGE_TYPE","MIRROR_DUNGEON"))tactics_mirror_guard(out,flags);
+        if(enum_is(kind,"STAGE_TYPE","MIRROR_DUNGEON")) {
+            if(flags&24)tactics_mirror_guard(out,flags);
+            if(flags&kHelmSpiderVideo)tactics_spider_run(out,model,full);
+        }
         for(auto tag:{"MIRROR_DUNGEON","NORMAL_BATTLE","STORY_DUNGEON","STORY_MIRROR_DUNGEON",
                       "EXP_DUNGEON","THREAD_DUNGEON","RAILWAY_DUNGEON","EVENT_DAWN_OF_GREEN","PROJECT_GS","BOSS_RAID"})
             if(enum_is(kind,"STAGE_TYPE",tag)){out<<",\"stageType\":"<<quote(tag);break;}
@@ -224,7 +264,7 @@ void tactics_roll(std::ostringstream &out,void *skill,void *unit,void *target) {
     tactics_resist(out,skill,target);
 }
 
-void tactics_guard(std::ostringstream &out,void *def,void *unit) {
+void tactics_guard(std::ostringstream &out,void *def,void *unit,bool include_roll) {
     void *sin=get_ref(def,"get_UnitSin","UnitSinModel");
     void *skill=get_ref(sin,"GetSkill","SkillModel");
     // Before equip, GetDefSlot may be empty. Only use an unambiguous match.
@@ -245,7 +285,8 @@ void tactics_guard(std::ostringstream &out,void *def,void *unit) {
     if(!tactics_enum(skill,"GetDefenseType","DEFENSE_TYPE",kind))return;
     for(auto label:{"EVADE","GUARD","COUNTER"})if(enum_is(kind,"DEFENSE_TYPE",label)){
         out<<",\"guardCard\":{\"kind\":"<<quote(label);
-        tactics_roll(out,skill,unit,nullptr);
+        if(smart_observation.load()&kHelmSpiderVideo)add_get_int(out,skill,"GetID","skill");
+        if(include_roll)tactics_roll(out,skill,unit,nullptr);
         out<<'}';return;
     }
 }
@@ -356,7 +397,6 @@ template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,voi
                 out<<",\"targetKind\":"<<quote(label);break;
             }
         }
-        tactics_guard(out,def,unit);
         auto egos=formation_list(unit,"GetEgoModelList","BattleEgoModel");Root keep_egos(egos);int32_t n=0;
         if(keep_egos.valid()&&get_int(egos,"get_Count",n)&&n>=0&&n<=10) {
             std::ostringstream ids;bool known=true;
@@ -369,6 +409,10 @@ template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,voi
             if(known)out<<",\"egos\":["<<ids.str()<<']';
         }
     }
+    // A confirmed layout change can happen before all slots are relinked.
+    // Read only the inexpensive typed guard identity for the opt-in recipe.
+    if((full&&detail)||(smart_observation.load()&kHelmSpiderVideo))
+        tactics_guard(out,def,unit,full&&detail);
     bool known=get_bool(unit,"IsErodedThisTurn",eroded)&&!eroded&&get_bool(unit,"IsUncontrollable",forced)&&portrait&&bool_field(portrait,"_isUncontrollable",locked);
     out<<",\"playable\":"<<(known&&!forced&&!locked?"true":"false");
     // A pooled selected view can wrap the very same UnitSin as the hand.
@@ -417,4 +461,18 @@ template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,voi
         if(!(battle_features.load()&1))emit(card,true,"battle_smart_skill");
     }
     out<<"],\"picked\":"<<(picked_id && mapped_count==1 ? mapped_id : picked_id);
+    // An ordinary linked card can be wrapped by a selected view no longer in
+    // the two-card drawer. Only the same UnitSin on both the view and the
+    // live action model yields a skill witness, never a target or a view id alone.
+    if(mapped_count==0&&picked_id&&picked_sin&&current&&unit&&active&&own&&
+       get_ref(own,"GetSin","UnitSinModel")==picked_sin) {
+        auto committed=get_ref(own,"GetSkill","SkillModel");
+        int32_t view_skill=0,model_skill=0;
+        bool defense=false,ego=false;
+        if(committed&&get_int(current,"GetID",view_skill)&&view_skill>0&&
+           get_int(committed,"GetID",model_skill)&&model_skill==view_skill&&
+           get_bool(current,"IsDefense",defense)&&!defense&&
+           get_bool(current,"IsEgoSkill",ego)&&!ego)
+            out<<",\"linkedOrdinarySkill\":"<<model_skill;
+    }
 }

@@ -1,0 +1,150 @@
+#include <vector>
+#include <functional>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <iostream>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
+#include <cstdlib>
+struct Vec {float x,y,z;};
+__SPLIT__
+using Values=std::vector<float>;
+__EXACT__
+__RECIPE__
+using E=ExactTransaction;
+struct Field {
+    Values now{1.f};int writes=0,reads=0,badReads=0;bool alive=true,allowWrite=true,noop=false,failAfter=false,restoreFail=false;
+    E::Operation op(Values before,Values after) {
+        return {before,after,[this](Values &out){++reads;if(!alive)return E::Missing;if(badReads>0){--badReads;return E::Failed;}out=now;return E::Ok;},
+            [this,before](const Values &v){++writes;if(!allowWrite||(restoreFail&&E::same(v,before)))return false;if(!noop)now=v;if(failAfter){badReads=2;failAfter=false;}return true;}};
+    }
+};
+static void check(bool x){if(!x)throw std::runtime_error("check failed");}
+static void replayLeNoir(const char *path) {
+    std::ifstream in(path);check(in.good());
+    size_t nodes=0,fields=0,watched=0;
+    std::map<std::string,bool> paths;
+    for(std::string line;std::getline(in,line);){
+        const auto row=split(line,'\t');check(row.size()==3&&paths.emplace(row[0],true).second);
+        Recipe wire,expected;wire.parse(row[1]);expected.parse(row[2]);
+        check(!wire.malformed&&!expected.malformed&&E::wireContract(wire.props)&&E::wireContract(expected.props));
+        check(wire.props.size()==expected.props.size());
+        for(const auto &property:expected.props)check(E::same(property.second,wire.get(property.first.c_str())));
+        std::map<std::string,Field> getters;
+        std::vector<E::Operation> ops;
+        for(const std::string key:{"exact_size_3d","exact_size_x","exact_size_y","exact_size_z","exact_shape_position","exact_local_position"}){
+            const auto &want=expected.get(key.c_str());
+            if(want.empty())continue;
+            const auto &p=wire.get(key.c_str());
+            const size_t length=p.size()/2;
+            auto &f=getters[key];
+            f.now=Values(want.begin(),want.begin()+length);
+            ops.push_back(f.op(Values(p.begin(),p.begin()+length),Values(p.begin()+length,p.end())));
+            if(E::same(ops.back().before,ops.back().after))++watched;
+        }
+        std::vector<E::Pending> active,pending;
+        check(E::apply(ops,active,pending));
+        for(auto &f:getters){
+            const auto &v=expected.get(f.first.c_str());
+            check(E::same(f.second.now,Values(v.begin()+v.size()/2,v.end())));
+        }
+        E::retire(active,pending);check(active.empty()&&pending.empty());
+        for(auto &f:getters){
+            const auto &v=expected.get(f.first.c_str());
+            check(E::same(f.second.now,Values(v.begin(),v.begin()+v.size()/2)));
+        }
+        // Also reject a real node's wrong source without any mutation. Read
+        // counts and mock results are not a substitute for Unity device tests.
+        int previousWrites=0;for(auto &f:getters)previousWrites+=f.second.writes;
+        auto &wrong=getters.begin()->second;
+        wrong.now[0]+=1.f;
+        check(!E::apply(ops,active,pending));
+        int afterWrites=0;for(auto &f:getters)afterWrites+=f.second.writes;
+        check(previousWrites==afterWrites&&active.empty()&&pending.empty());
+        ++nodes;fields+=ops.size();
+    }
+    check(nodes==46&&fields==182&&watched>0);
+    std::cout<<"REAL LENOIR nodes="<<nodes<<" fields="<<fields<<" unchanged_guards="<<watched<<"\n";
+}
+int main(int argc,char **argv){int n=0,failed=0;auto test=[&](const char *name,const std::function<void()> &fn){++n;try{fn();std::cout<<"PASS "<<name<<"\n";}catch(...){++failed;std::cout<<"FAIL "<<name<<"\n";}};
+ test("exact constants preserve min and both sizes",[]{Field a,b;b.now={0,95,1};std::vector<E::Pending> active,pending;check(E::apply({a.op({1},{2}),b.op({0,95,1},{0,190,2})},active,pending));check(a.now==Values{2}&&b.now==Values({0,190,2}));E::retire(active,pending);check(a.now==Values{1}&&b.now==Values({0,95,1})&&pending.empty());});
+ test("all source values preflight before first write",[]{Field a,b;b.now={3};std::vector<E::Pending>x,p;check(!E::apply({a.op({1},{2}),b.op({1},{2})},x,p));check(a.writes==0&&b.writes==0);});
+ test("getter failure before any write",[]{Field a,b;b.badReads=1;std::vector<E::Pending>x,p;check(!E::apply({a.op({1},{2}),b.op({1},{2})},x,p));check(a.writes==0);});
+ test("failed second write rolls back first",[]{Field a,b;b.allowWrite=false;std::vector<E::Pending>x,p;check(!E::apply({a.op({1},{2}),b.op({1},{2})},x,p));check(a.now==Values{1}&&b.now==Values{1}&&p.empty());});
+ test("successful no-op setter is not acceptance",[]{Field a;a.noop=true;std::vector<E::Pending>x,p;check(!E::apply({a.op({1},{2})},x,p));check(x.empty()&&p.empty());});
+ test("readback failure is retained and retried",[]{Field a;a.failAfter=true;std::vector<E::Pending>x,p;check(!E::apply({a.op({1},{2})},x,p));check(p.size()==1&&a.now==Values{2});E::retry(p);check(p.empty()&&a.now==Values{1});});
+ test("restore setter failure remains pending",[]{Field a;std::vector<E::Pending>x,p;check(E::apply({a.op({1},{2})},x,p));a.restoreFail=true;E::retire(x,p);check(p.size()==1&&a.now==Values{2});a.restoreFail=false;E::retry(p);check(p.empty()&&a.now==Values{1});});
+ test("restore getter failure is not destroyed",[]{Field a;std::vector<E::Pending>x,p;check(E::apply({a.op({1},{2})},x,p));a.badReads=1;E::retire(x,p);check(p.size()==1);E::retry(p);check(p.empty()&&a.now==Values{1});});
+ test("new owner values are never overwritten",[]{Field a;std::vector<E::Pending>x,p;check(E::apply({a.op({1},{2})},x,p));a.now={3};E::retire(x,p);check(p.empty()&&a.now==Values{3});});
+ test("destroyed owner safely retires",[]{Field a;std::vector<E::Pending>x,p;check(E::apply({a.op({1},{2})},x,p));a.alive=false;E::retire(x,p);check(p.empty()&&a.writes==1);});
+ test("negative zero change preserves sign bit",[]{Field a;a.now={0};std::vector<E::Pending>x,p;check(E::apply({a.op({0},{-0.f})},x,p));check(a.writes==1&&std::signbit(a.now[0]));E::retire(x,p);check(!std::signbit(a.now[0]));});
+ test("native exact typed bounds reject extreme values",[]{check(E::curveWire({0,95,1,0,190,2}));check(!E::curveWire({0,95,1,0,257,2}));check(!E::curveWire({0,95,1,0,std::numeric_limits<float>::max(),2}));check(!E::vectorWire({0,0,0,65,0,0}));check(!E::vectorWire({0,0,0,0,std::numeric_limits<float>::infinity(),0}));});
+ test("native curve modes are not silently flattened",[]{check(E::curveWire({3,95,1,3,190,2}));check(!E::curveWire({1,95,1,0,190,2}));check(!E::curveWire({0,95,1,2,190,2}));check(!E::curveWire({-0.f,95,1,0,190,2}));});
+ test("dimensional guard boolean only",[]{check(E::boolWire({0,1}));check(!E::boolWire({0,3}));check(!E::boolWire({0,-0.f}));});
+ test("unproven post-write value is not claimed or overwritten",[]{
+     for(bool sent:{false,true}) {
+         Values now{1};int writes=0;std::vector<E::Pending>x,p;
+         E::Operation op{{1},{2},[&](Values &v){v=now;return E::Ok;},[&](const Values &v){++writes;now={3};return sent;}};
+         check(!E::apply({op},x,p));check(now==Values{3}&&writes==1&&p.size()==1);
+         E::retry(p);check(now==Values{3}&&writes==1&&p.size()==1);
+     }
+ });
+ test("no new writes while restoration unresolved",[]{Field a;std::vector<E::Pending>x,p{{a.op({1},{2}),{2},true}};check(!E::apply({a.op({1},{2})},x,p));check(a.writes==0);});
+ test("final readback detects an unwritten dimensional guard changed by a curve setter",[]{
+     Field guard,size;guard.now={0};size.now={0,95,1};
+     auto value=size.op({0,95,1},{0,190,2});auto real=value.write;
+     value.write=[&](const Values &v){const bool ok=real(v);if(E::same(v,value.after))guard.now={1};return ok;};
+     std::vector<E::Pending> active,pending;
+     check(!E::apply({guard.op({0},{0}),value},active,pending));
+     check(guard.writes==0&&guard.now==Values{1}&&size.now==Values({0,95,1})&&active.empty()&&pending.size()==1);
+     E::retry(pending);check(pending.size()==1&&guard.writes==0);
+     guard.now={0};E::retry(pending);check(pending.empty()&&guard.writes==0);
+ });
+ test("final readback detects a previously confirmed axis invalidated by the later setter",[]{
+     Field x,z;x.now={3,5,.7f};z.now={3,4,1};
+     auto axial=z.op({3,4,1},{3,8,2});auto real=axial.write;
+     axial.write=[&](const Values &v){bool ok=real(v);if(E::same(v,axial.after))x.now={3,9,1.4f};return ok;};
+     std::vector<E::Pending> active,pending;
+     check(!E::apply({x.op({3,5,.7f},{3,10,1.4f}),axial},active,pending));
+     check(z.now==Values({3,4,1})&&x.now==Values({3,9,1.4f})&&x.writes==1&&active.empty()&&pending.size()==1);
+     E::retry(pending);check(x.writes==1&&pending.size()==1);
+     x.now={3,5,.7f};E::retry(pending);check(pending.empty()&&x.writes==1);
+ });
+ test("late read failure cannot report success even after every write was observed",[]{
+     Field a,b;auto write=b.op({1},{2});auto real=write.write;
+     int read=0;auto old=b.op({1},{2}).read;
+     write.read=[&](Values &v){++read;if(read==4)return E::Failed;return old(v);};
+     std::vector<E::Pending> active,pending;
+     check(!E::apply({a.op({1},{2}),write},active,pending));
+     check(a.now==Values{1}&&b.now==Values{1}&&active.empty()&&pending.empty());
+ });
+ test("a later undo cannot silently invalidate an earlier confirmed restore",[]{
+     Field first,last;
+     auto op=first.op({1},{2});auto actual=op.write;
+     op.write=[&](const Values &v){
+         const bool ok=actual(v);if(E::same(v,op.before))last.now={3};return ok;
+     };
+     std::vector<E::Pending> active,pending;
+     check(E::apply({op,last.op({1},{2})},active,pending));
+     E::retire(active,pending);
+     check(first.now==Values{1}&&last.now==Values{3}&&active.empty()&&!pending.empty());
+     const int priorWrites=last.writes;
+     E::retry(pending);check(last.writes==priorWrites&&!pending.empty());
+     last.now={1};E::retry(pending);check(last.writes==priorWrites&&pending.empty());
+ });
+ test("the production parser cannot drop malformed or duplicate exact rows",[]{
+     Recipe ok;ok.parse("exact_v1,1,1|exact_shape_position,0,0,0,1,0,0");
+     check(!ok.malformed&&E::wireContract(ok.props));
+     Recipe duplicate;duplicate.parse("exact_v1,1,1|exact_local_position,0,0,0,0,1,0|exact_local_position,0,0,0,0,2,0");
+     check(duplicate.malformed);
+     Recipe empty;empty.parse("exact_v1,1,1|exact_shape_position,0,,0,1,0,0");
+     check(empty.malformed);
+     Recipe partial;partial.parse("exact_v1,1,1|exact_size_z,0,95,1,0,190,2");
+     check(!E::wireContract(partial.props));
+ });
+ if(argc==2)test("actual app wire and verified b511/author properties", [&]{replayLeNoir(argv[1]);});
+ std::cout<<"TOTAL "<<n<<" passed="<<n-failed<<" failed="<<failed<<"\n";return failed?1:0;}

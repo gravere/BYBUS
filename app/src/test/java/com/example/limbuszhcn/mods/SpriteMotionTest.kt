@@ -2,6 +2,9 @@ package com.example.limbuszhcn.mods
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.Path
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -29,12 +32,49 @@ class SpriteMotionTest {
         assertTrue(runCatching { UnityTexture.decodeBlocks(ByteArray(0),4,4,1,29) { _,_,_,_,_ -> ByteArray(8) } }.isFailure)
     }
 
-    @Test fun renamedRarHasActionableErrorAndNoInstalledPackage() {
-        val store=ModStore(tmp.root.toPath())
-        val bytes=byteArrayOf(0x52,0x61,0x72,0x21,0x1a,0x07,0x01,0x00)
-        val failure=runCatching { store.import(bytes.inputStream(),"wrong.zip") }.exceptionOrNull()
-        assertTrue(failure?.message.orEmpty().contains("RAR"))
+    @Test fun renamedLegacyRarHasActionableErrorAndNoInstalledPackage() {
+        val root = tmp.root.toPath()
+        val store = ModStore(root)
+        val rar4 = byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00)
+        val failure = assertThrows(IllegalArgumentException::class.java) {
+            store.import(rar4.inputStream(), "wrong.zip")
+        }
+        assertEquals("请先解压 RAR，保留原目录结构重新压成 ZIP 或 7z 后导入。直接改后缀无效。", failure.message)
         assertTrue(store.list().isEmpty())
+        assertNoImportStage(root)
+    }
+
+    @Test fun renamedTruncatedRar5ReachesExactPreflightAndNeverDecodesOrInstalls() {
+        val root = tmp.root.toPath()
+        val rar5SignatureOnly = byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00)
+        var preflightCalls = 0
+        var decodeCalls = 0
+        val store = ModStore(root) { source, _ ->
+            // The Android descriptor is unavailable on a host JVM. Use the store's existing
+            // host seam and the exact production scanner; the actual Android opener is unmodified.
+            preflightCalls++
+            FileChannel.open(source).use { input ->
+                Rar5Index.scan(input, Rar5Index.Limits(
+                    ModStore.MAX_PACKAGE, ModStore.MAX_FILE, ModStore.MAX_PACKAGE, ModStore.MAX_ENTRIES
+                ))
+            }
+            decodeCalls++
+            error("Truncated RAR5 must fail before any decoder or staging")
+        }
+        val failure = assertThrows(IllegalArgumentException::class.java) {
+            store.import(rar5SignatureOnly.inputStream(), "wrong.zip")
+        }
+        assertEquals("RAR5 缺少完整结束标记。请重新下载完整原档，或使用作者提供的 ZIP 或 7z 版。直接改后缀无效。", failure.message)
+        assertEquals(1, preflightCalls)
+        assertEquals(0, decodeCalls)
+        assertTrue(store.list().isEmpty())
+        assertNoImportStage(root)
+    }
+
+    private fun assertNoImportStage(root: Path) {
+        Files.list(root).use { paths ->
+            assertFalse(paths.anyMatch { it.fileName.toString().startsWith("import-") })
+        }
     }
 
     @Test fun matchesRendererAndTimeNotSharedReferencePoolOrder() {

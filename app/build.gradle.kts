@@ -1,3 +1,7 @@
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.util.stream.Collectors
+import groovy.json.JsonSlurper
 import java.util.Properties
 import java.security.MessageDigest
 
@@ -36,6 +40,66 @@ val prepareCompactAssets = tasks.register("prepareCompactAssets") {
     }
 }
 
+val enableRar5 = providers.gradleProperty("bybusEnableRar5").map { it.toBooleanStrict() }.getOrElse(false)
+val rar5Build = layout.buildDirectory.dir("generated/rar5")
+val verifyRar5Decoder = if (enableRar5) tasks.register("verifyRar5Decoder") {
+    val module = rar5Build.map { it.file("jniLibs/arm64-v8a/libbybus_rar5.so") }
+    val notices = rar5Build.map { it.file("assets/licenses/libarchive-rar5.txt") }
+    val descriptor = rar5Build.map { it.file("decoder.json") }
+    val wrappers = listOf("rar5_decoder.c", "rar5_decoder.h", "rar5_jni.c")
+        .associateWith { layout.projectDirectory.file("src/main/cpp/rar5/$it").asFile }
+    inputs.files(module, notices, descriptor).optional()
+    inputs.files(wrappers.values)
+    doLast {
+        val root = rar5Build.get().asFile
+        val native = module.get().asFile
+        val licence = notices.get().asFile
+        val seal = descriptor.get().asFile
+        val hint = "Run scripts/build-rar5-decoder.py with the pinned source before enabling RAR5."
+        fun regular(file: java.io.File) = Files.isRegularFile(
+            file.toPath(), LinkOption.NOFOLLOW_LINKS
+        )
+        fun hash(file: java.io.File): String {
+            check(regular(file)) { hint }
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().buffered().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+        check(regular(seal) && seal.length() in 1L..16384L) { hint }
+        val data = JsonSlurper().parse(seal) as? Map<*, *> ?: error(hint)
+        check(
+            data["release"] == "3.8.11" && data["sourceSha256"] ==
+                "a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2" &&
+                data["commit"] == "03036ffa409a2aa1c5bbad35be2202641a040fda" &&
+                data["ndk"] == "30.0.14904198-beta1" && data["api"] == 26 &&
+                data["abi"] == "arm64-v8a" && data["pageSize"] == 16384 &&
+                data["wrapperSources"] == wrappers.mapValues { (_, file) -> hash(file) }
+        ) { "RAR5 build profile or current native source changed. $hint" }
+        check(data["librarySha256"] == hash(native) && data["noticeSha256"] == hash(licence)) {
+            "RAR5 binary or licence does not match its build receipt. $hint"
+        }
+        // Generated source roots must contain only these two explicit deliverables.
+        val rootPath = root.toPath()
+        check(Files.isDirectory(rootPath, LinkOption.NOFOLLOW_LINKS)) { hint }
+        fun filesUnder(subdir: String) = Files.walk(rootPath.resolve(subdir)).use { walk ->
+            walk.filter { !Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
+                .map { rootPath.relativize(it).toString().replace('\\', '/') }
+                .collect(Collectors.toSet())
+        }
+        check(filesUnder("jniLibs") == setOf("jniLibs/arm64-v8a/libbybus_rar5.so") &&
+            filesUnder("assets") == setOf("assets/licenses/libarchive-rar5.txt")) {
+            "RAR5 staging contains unexpected files. $hint"
+        }
+    }
+} else null
+
 android {
     namespace = "com.example.limbuszhcn"
     compileSdk = 35
@@ -48,8 +112,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // 显示版本使用 BYBUS 命名；内部版本号保持递增，确保旧版可直接覆盖升级。
-        versionCode = 371
-        versionName = "v1.3.0"
+        versionCode = 372
+        versionName = "v1.4.0"
         buildConfigField("boolean", "CRUISE_AVAILABLE", "true")
         buildConfigField("boolean", "MODS_AVAILABLE", "true")
         buildConfigField("boolean", "LOCAL_COMPLETE_BUNDLE_QA",
@@ -94,6 +158,7 @@ android {
     }
     buildTypes {
         debug {
+            buildConfigField("boolean", "LOCAL_ENTRANCE_ONLY_QA", (providers.gradleProperty("bybusEntranceOnlyQa").orNull == "true").toString())
             testProguardFiles("test-proguard-rules.pro")
             // AppSealing 会根据 DEBUGGABLE/JDWP 状态切换保护路径；调试变体保留日志和
             // ADB 入口即可，不能让平台把容器进程当作可调试应用，否则真机行为会偏离生产环境。
@@ -108,6 +173,7 @@ android {
             signingConfigs.findByName("localDebug")?.let { signingConfig = it }
         }
         release {
+            buildConfigField("boolean", "LOCAL_ENTRANCE_ONLY_QA", "false")
             isMinifyEnabled = true
             isShrinkResources = true
             signingConfigs.findByName("localDebug")?.let { signingConfig = it }
@@ -129,6 +195,14 @@ android {
         buildConfig = true
     }
     sourceSets.getByName("main").assets.srcDir(compactAssets)
+    // Unsealed or leftover native files never affect a default/off build.
+    if (enableRar5) {
+        sourceSets.getByName("main").jniLibs.srcDir(rar5Build.map { it.dir("jniLibs") })
+        sourceSets.getByName("main").assets.srcDir(rar5Build.map { it.dir("assets") })
+        // Preserve the ELF bytes sealed by the source build for final APK verification.
+        packaging.jniLibs.keepDebugSymbols.add("**/libbybus_rar5.so")
+    }
+
     // Optional JNI API fixture, built explicitly by scripts/build-jni-probe.py.
     // It is absent from the production source set and Release APK.
     sourceSets.getByName("debug").jniLibs.srcDir(layout.buildDirectory.dir("generated/jniProbe"))
@@ -172,7 +246,10 @@ val verifyBundledGoogleAssets = tasks.register("verifyBundledGoogleAssets") {
         marker.get().asFile.writeText("Verified pinned microG assets\n")
     }
 }
-tasks.named("preBuild").configure { dependsOn(prepareCompactAssets, verifyBundledGoogleAssets) }
+tasks.named("preBuild").configure {
+    dependsOn(prepareCompactAssets, verifyBundledGoogleAssets)
+    verifyRar5Decoder?.let { dependsOn(it) }
+}
 
 dependencies {
 

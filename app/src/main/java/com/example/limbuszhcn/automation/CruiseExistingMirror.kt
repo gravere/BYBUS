@@ -27,6 +27,16 @@ internal object CruiseExistingMirror {
         listOf("existingMirrorTx","mirrorRewardTx","mirrorBonusSelection","mirrorEarlyExit","planNavigation","planWait",
             "jobScene","jobSceneSince","mirrorFloor","mirrorFloors","mirrorProgressPid","mirrorProgressStale").forEach(s::remove)
     }
+    private fun canLookUpDirectory(s:JSONObject,f:CruiseFrame,now:Long):Boolean =
+        CruiseEntranceTargets.hasTypedTabs(f) && f.pid>0 && f.generation>0 && now-f.elapsed in 0L..2500L &&
+            listOf("pending","planTransaction","expectedBattleEntry","mirrorRewardTx","mirrorEarlyExit",
+                "supplyTransaction","dailySkipTx","shopTransaction","observationTx","startBuffConfirm",
+                "themeRefreshTx",CruisePackObservation.KEY).none(s::has) &&
+            !f.raw.optBoolean("truncated") && !f.raw.optBoolean("touchActive") && !f.raw.optBoolean("displayTransition") &&
+            !CruiseEntranceSafety.protectedSurface(f) && !CruiseMirrorScenes.eventPresent(f) &&
+            f.raw.optJSONObject("battle")?.let{it.optBoolean("outroPlaying")||it.optBoolean("outroTouch")}!=true &&
+            f.models("MainUI.FormationUIPanel").none{it.optBoolean("battle")}
+
     fun next(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
         val failed=s.optJSONObject("failedMirror")
         val original=if(failed==null)step(s)?:return null else {
@@ -40,11 +50,15 @@ internal object CruiseExistingMirror {
         }
         val mode=if(failed!=null)ExistingMirrorAction.Discard else ExistingMirrorAction.parse(original.options.optString("existingMirror"))
         if(mode==ExistingMirrorAction.Continue){s.put("existingMirrorChecked",true);return null}
-        val entrance=CruisePlanRunner.data(f,"MainUI.MirrorDungeonEntranceScrollUIPanel").singleOrNull()
+        val entrances=CruisePlanRunner.data(f,"MainUI.MirrorDungeonEntranceScrollUIPanel")
+        val entrance=entrances.singleOrNull()
         val saved=CruisePlanRunner.data(f,"Cruise.MirrorSave").singleOrNull()
             ?:entrance ?:CruisePlanRunner.data(f,"Dungeon.Mirror.MirrorDungeonUIManager").singleOrNull()
         var tx=s.optJSONObject("existingMirrorTx")
-        val reward=CruisePlanRunner.data(f,REWARD).singleOrNull()
+        val rewards=CruisePlanRunner.data(f,REWARD)
+        val reward=rewards.singleOrNull()
+        if(tx==null && (entrances.size>1 || rewards.size>1))
+            return CruisePlanRunner.waitOrPause(s,now,"等待唯一的镜像迷宫页面")
         if(failed!=null) {
             val receipt=tx?.optString("phase") in listOf("discardReview","discardSent")
             if(saved?.optBoolean("cleared")==true || saved?.has("floor")==true&&saved.optBoolean("running")&&
@@ -59,7 +73,7 @@ internal object CruiseExistingMirror {
         // A lobby save may still describe the previous run after a server refresh.
         // At the live entrance, recheck *before* dispatching behind the check popup.
         // Only abandon a read-only lookup. Never acknowledge a pending transaction.
-        if(failed==null && reward==null && !s.has("mirrorRewardTx") && entrance!=null &&
+        if(failed==null && rewards.isEmpty() && !s.has("mirrorRewardTx") && entrance!=null &&
             (tx==null || tx.optString("phase")=="navigate" && tx.optInt("pid")==f.pid && tx.optString("mode")==mode.name) &&
             !CruiseMirrorSummary.present(f) && !f.raw.optBoolean("truncated") &&
             f.raw.optJSONObject("battle")?.optBoolean("active")!=true) {
@@ -78,17 +92,24 @@ internal object CruiseExistingMirror {
             if(CruiseMirrorSummary.present(f))return CruiseMirrorSummary.next(s,f,original.copy(options=
                 JSONObject(original.options.toString()).put("saveRewards",false).put("constraints",0)),now)
             if(reward==null) {
-                if(saved?.has("running")!=true)return CruisePlanRunner.waitOrPause(s,now,"检查是否有未完成镜像迷宫")
-                if(!saved.getBoolean("running")) {
-                    // Login can initialize an empty save before the server's active
-                    // exploration arrives. Only the actual entrance confirms no run.
-                    if(entrance!=null)return CruisePlanRunner.waitOrPause(s,now,"核对入口探索状态")
-                    return CruisePlanRunner.goDrive(s,f,"mirror",now)
+                val running=saved?.opt("running") as? Boolean
+                val difficultyKnown=saved?.opt("hard") is Boolean
+                if(running!=true || !difficultyKnown) {
+                    // Opening the outer directory is read-only. A missing/empty lobby
+                    // save cannot prove the run is absent and must not block this route.
+                    // Only the actual entrance (not the tap receipt) can finish preflight.
+                    if(failed==null && entrances.isEmpty() && rewards.isEmpty() && canLookUpDirectory(s,f,now))
+                        return CruisePlanRunner.goDrive(s,f,"mirror",now)
+                    return CruisePlanRunner.waitOrPause(s,now,when {
+                        running==true -> "读取旧探索难度"
+                        entrance!=null -> "核对入口探索状态"
+                        else -> "检查是否有未完成镜像迷宫"
+                    })
                 }
             }
-            val difficulty=reward?:saved
-            if(difficulty?.has("hard")!=true)return CruisePlanRunner.waitOrPause(s,now,"读取旧探索难度")
-            tx=JSONObject().put("pid",f.pid).put("mode",mode.name).put("hard",difficulty.getBoolean("hard"))
+            val hard=(reward?:saved)?.opt("hard") as? Boolean
+                ?:return CruisePlanRunner.waitOrPause(s,now,"读取旧探索难度")
+            tx=JSONObject().put("pid",f.pid).put("mode",mode.name).put("hard",hard)
                 .put("at",now).put("phase","navigate")
             s.put("existingMirrorTx",tx)
         }
@@ -96,26 +117,37 @@ internal object CruiseExistingMirror {
         // Ending can return directly to the lobby (including an already-abandoned
         // exploration). Re-open the entrance to obtain a server-backed save, not a
         // lobby singleton. This branch never submits give-up, discard or a claim.
-        if(tx.optString("phase")=="ending" && reward==null && !s.has("mirrorRewardTx") &&
-            !CruiseMirrorSummary.present(f) && CruisePlanRunner.data(f,"MainUI.BattleResultUIPanel").isEmpty()) {
-            if(entrance?.has("running")==true) {
-                if(!entrance.getBoolean("running")){finish(s);return null}
-                if(saved?.optBoolean("ended")==true && saved.has("hard") && saved.getBoolean("hard")==tx.getBoolean("hard"))
-                    return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,entrance,"enter"),"返回旧探索结算",now)
+        if(tx.optString("phase")=="ending" && rewards.isEmpty() && !s.has("mirrorRewardTx") &&
+            !CruiseMirrorSummary.present(f) && !CruiseEntranceSafety.activeBattle(f) &&
+            CruisePlanRunner.data(f,"MainUI.BattleResultUIPanel").isEmpty()) {
+            if(entrances.isNotEmpty()) {
+                val running=entrance?.opt("running") as? Boolean
+                if(entrance!=null && running!=null) {
+                    val resume=entrance.optInt("resumeConfirm")!=0 || entrance.optInt("resumeCancel")!=0
+                    if(!running && !resume){finish(s);return null}
+                    val opening=entrance.optInt("entryConfirm")!=0 || entrance.optInt("entryCancel")!=0
+                    val hard=tx.opt("hard") as? Boolean
+                    if(running && !resume && !opening && hard!=null && saved?.opt("ended")==true && saved.opt("hard")==hard)
+                        return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,entrance,"enter"),"返回旧探索结算",now)
+                }
                 return CruisePlanRunner.waitOrPause(s,now,"核对旧探索结束结果")
             }
-            val safeEntry=f.controls.any{it.path.contains("MainLobbyUIPanel/")||it.path.contains("EnterMirrorDungeon")}
+            val safeEntry=if(CruiseEntranceTargets.hasTypedTabs(f))canLookUpDirectory(s,f,now) &&
+                (CruiseEntranceTargets.stageEntry(f,true)!=null || CruiseEntranceTargets.stageMapBack(f)!=null ||
+                 CruiseEntranceTargets.bottomTab(f,"Stage")!=null || CruiseEntranceTargets.bottomTab(f,"Lobby")!=null)
+                else f.controls.any{it.path.contains("MainLobbyUIPanel/")||it.path.contains("EnterMirrorDungeon")}
             if(safeEntry)return CruisePlanRunner.goDrive(s,f,"mirror",now)
         }
         if(tx.optInt("pid")!=f.pid)return CruisePlanRunner.stop(s,"游戏已重启，请核对旧探索结果后重新开始巡航")
         if(mode==ExistingMirrorAction.Claim && (reward!=null||s.has("mirrorRewardTx"))) {
-            val options=JSONObject(original.options.toString()).put("hard",tx.getBoolean("hard"))
+            val hard=tx.opt("hard") as? Boolean ?:return CruisePlanRunner.waitOrPause(s,now,"核对旧探索难度")
+            val options=JSONObject(original.options.toString()).put("hard",hard)
                 .put("constraints",0).put("saveRewards",false).put("weeklyBonus",0).put("settleExisting",true).apply{remove("hardFromFloor")}
             return CruiseMirrorRewards.next(s,f,original.copy(count=1,options=options),now)
         }
         if(mode==ExistingMirrorAction.Discard&&tx.optString("phase")=="discardSent") {
             val resources=CruisePlanRunner.data(f,"Cruise.UserResources").singleOrNull()
-            if(saved?.has("running")==true&&!saved.getBoolean("running")&&reward==null&&resources?.has("modules")==true) {
+            if(saved?.opt("running")==false&&rewards.isEmpty()&&resources?.has("modules")==true) {
                 if(resources.getInt("modules")!=tx.getInt("modulesBefore"))return CruisePlanRunner.stop(s,"模块余额已变化，请核对旧探索结果")
                 finish(s);return null
             }
@@ -137,7 +169,7 @@ internal object CruiseExistingMirror {
                     }
                 }
                 // The reward panel can become hidden while its confirmation remains visible.
-                if(saved?.has("running")==true&&!saved.optBoolean("running")&&reward==null) {
+                if(saved?.opt("running")==false&&rewards.isEmpty()) {
                     val modules=CruisePlanRunner.data(f,"Cruise.UserResources").singleOrNull()?.optInt("modules",-1)
                     if(modules==tx.optInt("modulesBefore",-2)){finish(s);return null}
                     return CruisePlanRunner.stop(s,"旧探索已结束，请核对模块余额")

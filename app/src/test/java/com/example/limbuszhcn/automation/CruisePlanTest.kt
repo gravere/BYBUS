@@ -10,7 +10,7 @@ class CruisePlanTest {
         val s=JSONObject()
         val drive=CruiseControl(10,"UI/[Script]LowerMenuButtonSlot (2)",emptyList(),500.0,100.0)
         val home=drive.copy(id=11,path="UI/[Script]LowerMenuButtonSlot")
-        val f=frame().copy(controls=listOf(drive,home))
+        val f=frame().copy(controls=listOf(drive,home),raw=JSONObject())
         assertEquals(10,CruisePlanRunner.goDrive(s,f,"mirror",3000)?.control?.id)
         assertNull(CruisePlanRunner.goDrive(s,f,"mirror",5000))
         assertEquals(10,s.getJSONObject("planNavigation").getInt("id"))
@@ -361,8 +361,23 @@ class CruisePlanTest {
     }
     @Test fun typedResultTriggerAdvancesWithoutSelectingAnyPortrait() {
         val f=eventFrame()
-        val next=CruiseControl(5,"Event/Result/Trigger",emptyList(),1000.0,500.0,"event_continue")
+        val next=CruiseControl(5,"[Script]UIFrontCanvas/[Script]ChoiceEventController/active/Result/Trigger",emptyList(),1000.0,500.0,"event_continue")
         assertEquals(5,eventAction(JSONObject(),f.copy(controls=f.controls+next))?.control?.id)
+    }
+    @Test fun foreignResultCannotPreemptTheCurrentChoiceOrKeepResettingItsWait() {
+        val base=eventFrame(choices=true)
+        val foreign=CruiseControl(5,"[Script]BattleUIRoot/OtherEvent/Result/Trigger",emptyList(),1000.0,500.0,"event_continue")
+        val f=base.copy(controls=base.controls+foreign)
+        assertEquals(3,eventAction(JSONObject(),f)?.control?.id)
+        val state=JSONObject()
+        assertNull(CruiseMirrorScenes.event(state,f.copy(generation=1),100_000))
+        val redraw=foreign.copy(id=6,labels=listOf("different page"))
+        assertEquals(3,CruiseMirrorScenes.event(state,base.copy(generation=2,controls=base.controls+redraw),101_500)?.control?.id)
+        val own="[Script]UIFrontCanvas/[Script]ChoiceEventController/active/Result/"
+        assertNull(eventAction(JSONObject(),base.copy(controls=base.controls+foreign.copy(path=own+"A")+redraw.copy(path=own+"B"))))
+        f.raw.getJSONArray("models").getJSONObject(0).remove("root")
+        val unknown=eventAction(JSONObject(),f)
+        assertNotEquals(5,unknown?.control?.id)
     }
     @Test fun resultDialoguePrecedesStaleJudgementFlagsButNeverCrossesControllerOrTutorial() {
         val base=eventFrame(judgement=true)

@@ -1,0 +1,46 @@
+{
+  "ok": true,
+  "page": 1,
+  "hasNext": false,
+  "posts": [
+    {
+      "id": "seed-rabbit-5f-speed",
+      "title": "兔子洞 · 五层速刷",
+      "code": "BYBUS3:ePkPtiH4pZXNb9xUEMDzPOsZ28k2IMEBCaQckThQKErVA4dsEqdpG9LuZqFCcHDWb3fNev2WZ2+yy2cplI8L6iFwQCoUgQpRBRISpaQSF060qEhIIPgDkqJVqyDEiRtjO0qBVEoldvXkN++N541nfjPPpjymQ3jPxqmVjc9OX/vy/bFvL46tX1rZ+OLk4MQHG29eJBvv/dcmC9cufL7+9du/rV7iJU7EffSpYPPPWyNggACAApiAQGCBDQ4McxRfFvSqEPQcq4hb/+l13h9lM++mwkuCTrHcY/kVfn7C40VBS2DRa8Kgd1hc4fGCoD0chD4fYKB/8JF4dmLr9+C+uTm/1dtXmjhUf/xh/2D5Ab9fPuD3F3pTx+fKx4L9pYVnp+a98U51fnp2fGpyvFxqHtg7OVubPFTtlhrBfl6ePu7tTY5VJw4vlOP6E5nZR6koaDX92BN8/Bs83uJxkgcny4RRJvL+XYg0diMSSfY6lVbQyeA0t+BESzZUuRvK2BrColeryVBqL5HTDZWDK/4vuOgkTS09f+voHGMsNj3tu1q13VApzW7nXI/lPBu34hm2eHaYZ9M26ClYm6Gnwcimm+72dHBzeu6mwvlsmpWBQc8YeRkYXAYG3HBhcJiLwaQfBaP8swW/WvCLRZdT6aoFNwiuE32XStcJBgSbRN8LfvEvgg8dupJuvOfAGQfOOuQaeSGdfowLaQSHG93AlyUvSUJp486gC7vIq16vGssYAG0Z1VQ3SqTmYkNgNfjzjEBM1EJXR2DjSKxCVY3ixFsMpYF3B41IaVnxoiDpL3Cc46YKfQMLbeVLHK1kavNLUtdCVWvhnV4YqmVXBzLyw74baCkoTfyedhDlNibqfDbDYrHXUcILsD6PFlvVideQWKx4dTmx7LVkFEQNtOqcwcwz8R94DIYHzbjt6cQ20NRbhJGMUo/Yw6L2FheDpCxjqZekwe3mLKPS0bIudaWpOgZS3I8T2ebXuNsM/aPbGNxt6txr0MyCi1jOTHFLdOAbF65yOt00qZsuA8CJZ044wTA4wg1zN428F6LZCWqt2DbZI6/WKnX9hkzAx5FUOip1Du1diDXVbqvIIvjJgo8d+MiBVQd+sOAPgt+Jv58/JLYFiofAZG+DehJbQGuCvhJ0QdCTBndY2O6wOFzvxoGKZpQXxlbBLmRcYyEJOCUFpJbsLyvtI5a4npImWkyVbHeSGHLdczM7dPmUHWoD97bUzs/c1sl8LaxtXwt4R6era00vlkd1oDTjY1lpbDezgOehToN/hLOQ3RR/A/8zf9o",
+      "archetype": "突刺",
+      "floorTag": "五层速刷",
+      "description": "兔浮携带「空洞」，平时单人出战，连续战按需增援。前四层普通，第五层转困难。开局双观测最多 160 星芒，候选包未出现时每层最多 20 星芒，全局选包最多 100 星芒。",
+      "authorName": "BYBUS 实测归档",
+      "createdAt": "2026-12-13",
+      "copies": 0,
+      "likes": 0,
+      "portraitIds": [
+        10212
+      ],
+      "pinned": true,
+      "featured": true
+    },
+    {
+      "id": "seed-rupture-3f-thrill",
+      "title": "破裂快感 · 普通三层",
+      "code": "BYBUS3:ePkPtiH4pZTPT9RAFMd35rXz2gKid6PcPPoDgfMuP1cCCqysBz3U7rBbt91upl1h/YmIGm4e1EQSI4kHJSYmJkS9mXjSg179BwAlGhP/A1+7DYnxByZ2Mpk36Zs3b958vmNiq6YZsffTytrnRwsbr59uLj7sevOya/P+s6355fVXSxvPF9Dc4b8w9+ETRjtcNNqBAQcADXQQYAFCG7SDASZe5XidMbyQuPy24U3GsZPC3IsnVxjeIP85ml+j8TH1ywzP06EXybxLfQ/DOzRcYriL/Jt0WVycGjka5rPpd7B7bMypznXnsvla4Ygz0SMrdl/Z9yd6R/qDyVwl6p7KO/3HTh7PVd2+bM90bWJ2uhA4o7lDo4MjxcNRtlg8N9BbKsexsIPhanzGedryFvUlSnaBRromHTqJxQM7sMhbLMIfWRQo5+pTVbeeYKmnWApDloPJhidDIyM6bMeRnlR2JAfLQQtZ9r/ICiuqKGmX0q1/Anj/X8BlKbgagctNjqfh4xCegZa5nphY5QnOvIUzT3Hm+I4ZDN4b+JYZGmwhfEH4hvAdcYi3AL89HgMu2soNtyRzdhR50hT/VhKhh76tIlMTVrlhq1KhoWqhlhG6SpegrNlnPVniwkwcht2ZKE6YpCSsupIzUk1VgjoXGDbDSPq0hoSU+UVIPglJ6EmGQhQqyvU80junMsTRxretIo+FK/S661RDkwvhBL4f1AyErwgfDHhhwrIFDyxYsWDVooiUT2gwXGOxwCep0HkqdCxu0TbTCN2gNhzYHnmYWlJpoUWuVKAJrMrmbKBKQs81VBgJg+om/XoU0h0NxOHSZ0HsrjeUU7FDeUK5gXKj5nau8bvwA/My4qg",
+      "archetype": "破裂",
+      "floorTag": "三层速刷",
+      "description": "全初始人格，普通难度三层。开局选破裂，优先荆棘套索。拿到快感前按胜率出招，拿到后全队守备。零观测，建议开局免费点数达到 90。",
+      "authorName": "BYBUS 实测归档",
+      "createdAt": "2026-12-16",
+      "copies": 0,
+      "likes": 0,
+      "portraitIds": [
+        10101,
+        10201,
+        10301,
+        10401,
+        10501,
+        10601
+      ],
+      "pinned": false,
+      "featured": true
+    }
+  ]
+}

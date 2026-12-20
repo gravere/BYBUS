@@ -1,5 +1,6 @@
 package com.example.limbuszhcn.automation
 
+import com.lody.virtual.client.automation.LimbusMirrorSavedBattleEntry
 import org.json.JSONObject
 
 /** A delivered input is not a scene transition. A repeat is allowed only for
@@ -13,7 +14,13 @@ internal object CruiseMirrorEntry {
             m.opt("battle")==true && m.opt("mirrorFormation")==true && m.opt("showDeck")==false
     }
 
+    private fun unsafeSavedEntry(s:JSONObject,f:CruiseFrame,c:CruiseControl):Boolean =
+        s.has(CruiseMirrorMapRecovery.SCOPE) &&
+            LimbusMirrorSavedBattleEntry.proof(s,f.raw,c.id,c.path)==null
+
     fun begin(s:JSONObject,f:CruiseFrame,m:JSONObject,start:CruiseControl,now:Long):CruiseBattle.Action? {
+        if(unsafeSavedEntry(s,f,start))
+            return CruisePlanRunner.stop(s,"未确认原探索战斗为零消耗，已保留进度")
         val action=CruisePlanRunner.send(s,f,start,"开始镜像迷宫战斗",now,"plan_battle_entry")?:return null
         val tx=JSONObject().put("pid",f.pid).put("at",now).put("generation",f.generation)
         freeStage(m)?.let { stage->
@@ -111,6 +118,8 @@ internal object CruiseMirrorEntry {
             return null
         }
         if(start==null)return null
+        if(unsafeSavedEntry(s,f,start))
+            return CruisePlanRunner.stop(s,"未确认原探索战斗为零消耗，已保留进度")
         s.remove("planNavigation")
         val action=CruisePlanRunner.send(s,f,start,"重新确认当前战斗",now,"plan_battle_entry")?:return null
         tx.remove("seen");tx.remove("recheck")

@@ -22,21 +22,35 @@ internal object CruiseBattleReceipt {
         val p=s.optJSONObject(KEY)?:return null
         fun pause() {s.put("status","paused").put("label","回合启动结果尚未确认，已暂停")}
         if(!sameContext(p,f)){pause();return null}
-        val fresh=f.generation>p.optLong("generation")&&f.elapsed>=p.optLong("receiptAt")&&!f.raw.optBoolean("truncated")
+        val mixed=p.has("selectionChain")
+        val captured=f.raw.optLong("capturedElapsed",f.elapsed)
+        val fresh=f.generation>p.optLong("generation")&&f.elapsed>=p.optLong("receiptAt")&&!f.raw.optBoolean("truncated")&&
+            (!mixed||captured>p.optLong("receiptAt")&&now-captured in 0..1500)
         if(fresh) {
             val b=f.raw.optJSONObject("battle")
             val active=b?.optBoolean("active")==true
             val sameBattle=active&&b!!.optInt("controllerId")==p.optInt("battleController")&&b.optBoolean("turnKnown")
             val nextRound=sameBattle&&b!!.optInt("round")>p.optInt("battleRound")
-            val ended=!active&&f.controls.any {
+            val mixedTransition=if(mixed)CruiseMixedStart.transition(f,p.optInt("battleController"),p.optInt("battleRound")) else null
+            val ended=if(mixed)mixedTransition=="battle_ended" else !active&&f.controls.any {
                 it.path.startsWith("Map Canvas/MirrorDungeonFloorUI_ScrollRect/")&&it.path.contains("MirrorDungeonNodeUI")||
                     it.path.contains("[UIPanel]BattleResultUIPanel")
             }
-            val animating=sameBattle&&b!!.optInt("round")==p.optInt("battleRound")&&
-                f.controls.none{it.role in setOf("battle_start","battle_winrate","battle_damage")}&&f.controls.none{it.path.contains("Popup(Clone)")}
+            val drawAt=f.raw.optLong("displayLastFrameElapsed")
+            val draws=f.raw.optLong("displayFrames")
+            val liveDraw=!f.raw.optBoolean("privateDisplay")||draws>0&&drawAt>p.optLong("receiptAt")&&now-drawAt in 0..1500
+            val animating=if(mixed)mixedTransition=="battle_animation"&&liveDraw else
+                sameBattle&&b!!.optInt("round")==p.optInt("battleRound")&&
+                    f.controls.none{it.role in setOf("battle_start","battle_winrate","battle_damage")}&&f.controls.none{it.path.contains("Popup(Clone)")}
+            val sample=if(mixed)captured else now
             if(!animating){p.remove("transitionGeneration");p.remove("transitionAt")}
-            else if(!p.has("transitionGeneration"))p.put("transitionGeneration",f.generation).put("transitionAt",now)
-            val confirmedAnimation=animating&&f.generation>p.optLong("transitionGeneration")&&now-p.optLong("transitionAt")>=500
+            else if(!p.has("transitionGeneration")||mixed&&(sample-p.optLong("transitionAt")>1600||
+                    p.optLong("transitionEpoch")!=f.raw.optLong("displayEpoch"))) {
+                p.put("transitionGeneration",f.generation).put("transitionAt",sample)
+                    .put("transitionEpoch",f.raw.optLong("displayEpoch")).put("transitionDraws",draws)
+            }
+            val confirmedAnimation=animating&&f.generation>p.optLong("transitionGeneration")&&sample-p.optLong("transitionAt")>=500&&
+                (!mixed||!f.raw.optBoolean("privateDisplay")||draws>p.optLong("transitionDraws")&&drawAt>p.optLong("transitionAt"))
             if(nextRound||ended||confirmedAnimation) {
                 s.put("battleStartEvidence",JSONObject().put("input",p.optString("id"))
                     .put("pid",f.pid).put("generation",f.generation)
@@ -59,7 +73,7 @@ internal object CruiseBattleReceipt {
     }
 
     /** A delivered Start can be swallowed by the final card transition. Re-plan
-     * once only if the game is still showing precisely that full guard chain. */
+     * once only if the game is still showing precisely that linked hand. */
     fun linkedStart(s:JSONObject,f:CruiseFrame,now:Long,changed:Boolean):CruiseBattle.Action? {
         val check=s.optJSONObject(CruiseBattleWait.KEY)?:return null
         val p=check.optJSONObject("linkedStart")?:return null
@@ -69,8 +83,11 @@ internal object CruiseBattleReceipt {
             p.optInt("battleController")==0||p.optInt("battleController")!=b.optInt("controllerId")||
             p.optInt("battleRound",-1)!=b.optInt("round")||s.has("egoIntent")||
             b.optJSONObject("ego")?.optBoolean("open")==true||
-            f.controls.any{it.path.contains("Popup(Clone)")||it.role=="battle_description"}||
-            OrdinaryGuard.startKey(s,b)!=p.optString("guardChain"))return discard()
+            f.controls.any{it.path.contains("Popup(Clone)")||it.role=="battle_description"})return discard()
+        val sameHand=if(p.has("selectionChain")) SmartBattle.canSubmit(s,b)&&
+            com.lody.virtual.client.automation.LimbusBattleStartEvidence.mixedChain(b)==p.optString("selectionChain")
+            else OrdinaryGuard.startKey(s,b)==p.optString("guardChain")
+        if(!sameHand)return discard()
         val start=CruiseNavigation.battleControl(f,s.optString("policy","winrate"),true)
             ?.takeIf{it.id==p.optInt("control")&&it.path==p.optString("path")}?:return discard()
         val key=listOf(f.pid,p.optInt("battleController"),p.optInt("battleRound")).joinToString(":")
@@ -86,8 +103,10 @@ internal object CruiseBattleReceipt {
         p.put("last",sample).put("draws",draws).put("samples",p.optInt("samples")+1)
         if(p.optInt("samples")<3||sample-p.optLong("first")<900||sample-check.optLong("after")<1500)return null
         check.remove("linkedStart")
-        s.put("battleStartReplannedRound",key).put("label","已核对守备，再次开始回合")
-        runCatching{com.example.limbuszhcn.PersistentDiagnosticLog.info("BybusCruise","GuardQueue start-recheck")}
+        s.put("battleStartReplannedRound",key).put("battleStartReplanOriginalAt",p.optLong("createdAt"))
+            .put("label",if(p.has("selectionChain"))"已核对选招，再次开始回合" else "已核对守备，再次开始回合")
+        runCatching{com.example.limbuszhcn.PersistentDiagnosticLog.info("BybusCruise",
+            if(p.has("selectionChain"))"MixedQueue start-recheck" else "GuardQueue start-recheck")}
         return CruiseBattle.Action(start,"start")
     }
 

@@ -9,7 +9,7 @@ class SmartBattleTest {
     private val auto=SmartPolicy(enabled=true)
     private fun row(id:Int,i:Int=1,unit:Int=i)=JSONObject().apply{
         put("action",i);put("unit",unit);put("identity",id);put("playable",true)
-        put("incoming",1);put("picked",i*10+1);put("portrait",100+i);put("defense",200+i)
+        put("incoming",1);put("picked",i*10+1);put("portrait",100+i);put("defense",200+i);put("selectedDefense",false)
         put("hp",80);put("maxHp",100);put("sanity",35)
         put("hand",JSONArray((1..2).map{tier->JSONObject().put("id",i*10+tier)
             .put("skill",id*100+tier).put("tier",tier).put("power",tier*2)
@@ -26,6 +26,379 @@ class SmartBattleTest {
             402 to "battle_defense_target",500 to "battle_start",501 to "battle_winrate")
             .map{(i,role)->CruiseControl(i,"Battle/$i",emptyList(),100.0,200.0,role=role)},
         "battle",JSONObject().put("battle",b))
+
+    private fun liveFrame(b:JSONObject,gen:Long):CruiseFrame {
+        val base=frame(b,gen)
+        val controls=base.controls.map { if(it.id==402) it.copy(x=620.0,y=120.0) else it }+
+            listOf(CruiseControl(102,"portrait2",emptyList(),310.0,450.0,"battle_defense_portrait"),
+                CruiseControl(202,"guard2",emptyList(),310.0,250.0,"battle_defense_skill"),
+                CruiseControl(403,"enemy2",emptyList(),770.0,110.0,"battle_defense_target"))
+        base.raw.put("width",1600).put("height",720).put("controls",JSONArray(controls.map {
+            JSONObject().put("id",it.id).put("role",it.role).put("x",it.x).put("y",it.y)
+                .put("enabled",true).put("located",true).put("centered",true) }))
+        return base.copy(controls=controls)
+    }
+
+    @Test fun aFocusedGuardBindsBothEndsBeforeDispatchAndWaitsForTheExactSlot() {
+        val first=row(10101).put("targetAction",52)
+        val second=row(10201,2).put("targetAction",53)
+        val b=board(first,second).put("focused",true).put("endEnabled",true)
+            .put("defenseTargets",JSONArray().put(JSONObject().put("action",52).put("control",402))
+                .put(JSONObject().put("action",53).put("control",403)))
+        val s=state(auto.copy(guardTurns=-1,rules=emptyList()))
+        fun tick(gen:Long,t:Long)=CruiseBattle.next(s,liveFrame(b,gen),t)?.control?.id
+        assertEquals(101,tick(1,100))
+        first.put("equipped",true)
+        assertEquals(201,tick(2,300))
+        assertEquals(402,s.getJSONObject("smartInput").optInt("slotEnd"))
+        b.put("selectedAll",false).put("guardDrawing",false)
+        first.put("picked",0).put("targetAction",0)
+        // An input receipt is not a target confirmation. No stray tap on the enemy.
+        assertNull(tick(3,660))
+        first.put("selectedDefense",true).put("picked",201).put("targetAction",52)
+        b.put("selectedAll",true)
+        assertEquals(102,tick(4,705))
+        second.put("selectedDefense",true).put("picked",202).put("equipped",true)
+        assertEquals(500,tick(5,895))
+    }
+
+    private fun focusedTargets(vararg actions:Int)=JSONArray(actions.map { action ->
+        JSONObject().put("action",action).put("control",if(action==52)402 else 403)
+    })
+
+    private data class TargetCase(val s:JSONObject,val b:JSONObject,val first:JSONObject) {
+        val hand get()=s.getJSONObject("smartHand")
+        val move get()=hand.getJSONArray("moves").getJSONObject(0)
+    }
+
+    private fun focusTargetCase(from:Int=52,vararg visible:Int):TargetCase {
+        val first=row(10101).put("targetAction",from)
+        // A second, unmodified slot exposes any premature advancement. Its
+        // existing target is neither A nor B, so B is not a reserved fallback.
+        val second=row(10201,2).put("targetAction",54)
+        val b=board(first,second).put("focused",true).put("endEnabled",true)
+            .put("guardDrawing",false).put("defenseTargets",focusedTargets(*visible))
+        val s=state(auto.copy(guardTurns=-1,rules=emptyList())).put("status","running")
+        assertEquals(101,SmartBattle.next(s,liveFrame(b,1),100).action?.control?.id)
+        first.put("equipped",true)
+        assertEquals(201,SmartBattle.next(s,liveFrame(b,2),300).action?.control?.id)
+        assertEquals(0,s.getJSONObject("smartHand").getJSONArray("moves").getJSONObject(0).optInt("preferred"))
+        return TargetCase(s,b,first)
+    }
+
+    private fun TargetCase.tick(gen:Long,time:Long)=SmartBattle.next(s,liveFrame(b,gen),time).action?.control?.id
+
+    @Test fun multiTargetGuardOpensCardThenTracksActionAcrossCameraPan() {
+        val first=row(10101).put("targetAction",52)
+        val b=board(first,row(10201,2).put("targetAction",53)).put("focused",true)
+            .put("guardDrawing",false).put("defenseTargets",focusedTargets(52,53))
+        val s=state(auto.copy(guardTurns=-1,rules=emptyList())).put("status","running")
+        fun tick(gen:Long,now:Long,x:Double=620.0):CruiseControl? {
+            val f=liveFrame(b,gen)
+            f.raw.put("capturedElapsed",now).put("displayEpoch",1)
+            return SmartBattle.next(s,f.copy(controls=f.controls.map { if(it.id==402)it.copy(x=x) else it }),now).action?.control
+        }
+        assertEquals(101,tick(1,100)?.id)
+        first.put("equipped",true)
+        assertEquals(201,tick(2,300)?.id)
+        assertFalse(s.getJSONObject("smartInput").has("slotEnd"))
+        b.put("selectedAll",false).put("guardDrawing",true)
+        first.put("picked",201).put("selectedDefense",true).put("targetAction",0)
+        assertNull(tick(3,610,370.0))
+        assertNull(tick(3,682,370.0)) // Do not aim twice on one camera sample.
+        assertNull(tick(4,715,341.0))
+        val target=tick(5,835,340.0)
+        assertEquals(402,target?.id)
+        assertEquals(340.0,requireNotNull(target).x,0.01)
+        assertEquals(52,s.getJSONObject("smartInput").getInt("target"))
+        first.put("targetAction",52)
+        b.put("selectedAll",true).put("guardDrawing",false)
+        assertEquals(102,tick(6,1100)?.id)
+    }
+
+    @Test fun focusedGuardPairWaitsForExactTargetBeforeAdvancingInEitherBoardState() {
+        for(allSelected in listOf(true,false)) {
+            val c=focusTargetCase(52,52,53)
+            val sent=c.s.getJSONObject("smartInput")
+            assertTrue(sent.getBoolean("guardPair"))
+            assertEquals(52,sent.getInt("target"));assertEquals(402,sent.getInt("slotEnd"))
+            c.first.put("selectedDefense",true).put("picked",201).put("targetAction",53)
+            c.b.put("selectedAll",allSelected)
+            assertNull("Do not retoggle, retarget or open slot two on the wrong target",c.tick(3,700))
+            assertEquals(0,c.hand.getInt("at"));assertEquals(0,c.hand.optInt("verified"))
+            assertFalse(c.move.has("linkedTarget"));assertFalse(SmartBattle.canSubmit(c.s,c.b))
+            c.first.put("targetAction",52)
+            c.b.put("selectedAll",true)
+            assertEquals(102,c.tick(4,900))
+            assertEquals(1,c.hand.getInt("at"));assertEquals(1,c.hand.getInt("verified"))
+            assertEquals(52,c.move.getInt("linkedTarget"))
+        }
+    }
+
+    @Test fun focusedGuardPairWithPersistentWrongTargetPausesWithoutConfirmingOrRetoggling() {
+        val c=focusTargetCase(52,52,53)
+        assertTrue(c.s.getJSONObject("smartInput").getBoolean("guardPair"))
+        c.first.put("selectedDefense",true).put("picked",201).put("targetAction",53)
+        c.b.put("selectedAll",false)
+        assertNull(c.tick(3,700));assertEquals(0,c.hand.getInt("at"))
+        assertNull(c.tick(4,1200));assertEquals("running",c.s.getString("status"))
+        c.b.put("selectedAll",true)
+        assertNull(c.tick(5,7600));assertEquals("paused",c.s.getString("status"))
+        assertEquals(0,c.hand.getInt("at"));assertEquals(0,c.hand.optInt("verified"))
+        assertFalse(c.move.has("linkedTarget"));assertFalse(SmartBattle.canSubmit(c.s,c.b))
+    }
+
+    @Test fun focusedGuardPairCannotSkipAWrongTargetWhileItsCardIsTemporarilyNotPlayable() {
+        val c=focusTargetCase(52,52,53)
+        assertTrue(c.s.getJSONObject("smartInput").getBoolean("guardPair"))
+        c.first.put("selectedDefense",true).put("picked",201).put("targetAction",53).put("playable",false)
+        assertNull(c.tick(3,700));assertEquals(0,c.hand.getInt("at"))
+        // Past the general 1.6s wait for playable card controls, but the
+        // observed wrong link still owns this slot until it is verified.
+        assertNull(c.tick(4,2100));assertEquals(0,c.hand.getInt("at"))
+        assertEquals(0,c.hand.optInt("skipped"));assertFalse(c.move.has("linkedTarget"))
+        c.first.put("playable",true).put("targetAction",52)
+        assertEquals(102,c.tick(5,2400));assertEquals(52,c.move.getInt("linkedTarget"))
+    }
+
+    @Test fun focusedGuardPickerOnlyCompletesTheExactPairAfterItsTargetReturns() {
+        val c=focusTargetCase(52,52,53)
+        assertTrue(c.s.getJSONObject("smartInput").getBoolean("guardPair"))
+        c.first.put("picked",0).put("targetAction",0)
+        c.b.put("selectedAll",false).put("guardDrawing",true).put("defenseTargets",focusedTargets(53))
+        assertNull("B being the only exposed target does not substitute for A",c.tick(3,710))
+        assertEquals(0,c.hand.getInt("at"));assertEquals("card",c.hand.getString("stage"))
+        c.b.put("defenseTargets",focusedTargets(52,53))
+        assertEquals(402,c.tick(4,950))
+        assertEquals(52,c.s.getJSONObject("smartInput").getInt("target"))
+        assertEquals("target",c.hand.getString("stage"));assertEquals(0,c.hand.getInt("at"))
+        c.first.put("selectedDefense",true).put("picked",201).put("targetAction",52)
+        c.b.put("selectedAll",true).put("guardDrawing",false)
+        assertEquals(102,c.tick(5,1250));assertEquals(52,c.move.getInt("linkedTarget"))
+    }
+
+    @Test fun focusedGuardWaitingAfterTargetTapNeverAcceptsOrFollowsAnotherTarget() {
+        val c=focusTargetCase(52,52,53)
+        c.first.put("picked",0).put("targetAction",0)
+        c.b.put("selectedAll",false).put("guardDrawing",true)
+        assertEquals(402,c.tick(3,700))
+        assertEquals("target",c.hand.getString("stage"))
+        c.first.put("selectedDefense",true).put("picked",201).put("targetAction",53)
+        c.b.put("guardDrawing",false).put("defenseTargets",focusedTargets(53))
+        assertNull(c.tick(4,1250));assertEquals(0,c.hand.getInt("at"))
+        // Remain in the readback window even after the legacy 1.5s stage timeout.
+        assertNull(c.tick(5,2450));assertEquals(0,c.hand.getInt("at"))
+        assertFalse(c.move.has("linkedTarget"));assertEquals(0,c.hand.optInt("verified"))
+        c.first.put("targetAction",52)
+        c.b.put("selectedAll",true)
+        assertEquals(102,c.tick(6,2600));assertEquals(52,c.move.getInt("linkedTarget"))
+    }
+
+    @Test fun focusedGuardWithoutAnExplicitTargetCanConfirmAValidFirstAutomaticLink() {
+        val c=focusTargetCase(0)
+        assertEquals(0,c.move.optInt("original"))
+        assertEquals(0,c.s.getJSONObject("smartInput").optInt("target"))
+        assertFalse(c.s.getJSONObject("smartInput").has("slotEnd"))
+        c.first.put("selectedDefense",true).put("picked",201).put("targetAction",53)
+        c.b.put("defenseTargets",focusedTargets(53))
+        assertEquals(102,c.tick(3,700));assertEquals(1,c.hand.getInt("verified"))
+        assertEquals(53,c.move.getInt("linkedTarget"))
+    }
+
+    @Test fun rejectedDirectGuardFallsBackToOneSplitPathWithoutSkippingItsSlot() {
+        val first=row(10101).put("targetAction",52)
+        val second=row(10201,2).put("targetAction",53)
+        val b=board(first,second).put("focused",true).put("guardDrawing",false)
+            .put("defenseTargets",JSONArray().put(JSONObject().put("action",52).put("control",402))
+                .put(JSONObject().put("action",53).put("control",403)))
+        val s=state(auto.copy(guardTurns=-1,rules=emptyList()))
+        fun tick(gen:Long,at:Long)=SmartBattle.next(s,liveFrame(b,gen),at).action?.control?.id
+        assertEquals(101,tick(1,100))
+        first.put("equipped",true)
+        assertEquals(201,tick(2,300))
+        assertEquals(402,s.getJSONObject("smartInput").getInt("slotEnd"))
+        s.put("pending",JSONObject().put("id","pair").put("purpose",SmartBattle.PURPOSE)
+            .put("control",201).put("slotEnd",402).put("createdAt",300).put("generation",2))
+        val rejected=JSONObject().put("id","pair").put("attempted",false)
+            .put("delivered",false).put("reason","target_missing")
+        assertTrue(SmartBattle.rejected(s,s.getJSONObject("pending"),rejected))
+        CruiseReceipts.settle(s,rejected)
+        assertEquals(0,s.getJSONObject("smartHand").getInt("at"))
+        assertEquals(201,tick(3,600))
+        assertFalse(s.getJSONObject("smartInput").has("slotEnd"))
+        first.put("picked",0).put("targetAction",0)
+        b.put("selectedAll",false).put("guardDrawing",true)
+        assertEquals(402,tick(4,920))
+        assertEquals(52,s.getJSONObject("smartInput").getInt("target"))
+        assertEquals(0,s.getJSONObject("smartHand").getInt("at"))
+        first.put("selectedDefense",true).put("picked",201).put("targetAction",52)
+        b.put("selectedAll",true).put("guardDrawing",false)
+        assertEquals(102,tick(5,1200))
+        assertEquals(1,s.getJSONObject("smartHand").getInt("guardPairs"))
+    }
+
+    @Test fun focusedSelectedGuardWithZeroTargetNeverAdvancesOrRetoggles() {
+        for(recover in listOf(true,false)) {
+            val first=row(10101).put("targetAction",52)
+            val second=row(10201,2).put("targetAction",53)
+            val b=board(first,second).put("focused",true).put("guardDrawing",false)
+                .put("defenseTargets",JSONArray().put(JSONObject().put("action",52).put("control",402))
+                    .put(JSONObject().put("action",53).put("control",403)))
+            val s=state(auto.copy(guardTurns=-1,rules=emptyList()))
+            fun tick(gen:Long,at:Long)=SmartBattle.next(s,liveFrame(b,gen),at).action?.control?.id
+            assertEquals(101,tick(1,100))
+            first.put("equipped",true)
+            assertEquals(201,tick(2,300))
+            first.put("selectedDefense",true).put("picked",201).put("targetAction",0)
+            assertNull(tick(3,700))
+            assertEquals(0,s.getJSONObject("smartHand").getInt("at"))
+            assertFalse(SmartBattle.canSubmit(s,b))
+            assertNull(tick(4,1500))
+            if(recover) {
+                first.put("targetAction",52)
+                assertEquals(102,tick(5,1700))
+            } else {
+                assertNull(tick(5,5000))
+                assertEquals("paused",s.getString("status"))
+                assertEquals(0,s.getJSONObject("smartHand").getInt("at"))
+                s.put("status","running")
+                SmartBattle.resumed(s,60000)
+                assertNull(tick(6,61000))
+                assertEquals("running",s.getString("status"))
+                assertNull(tick(7,63499))
+                assertEquals("running",s.getString("status"))
+                assertNull(tick(8,63500))
+                assertEquals("paused",s.getString("status"))
+            }
+        }
+    }
+
+    @Test fun continueOnlyRenewsReadbackWindowsAndNeverResetsInputsOrBudgets() {
+        val move=JSONObject().put("targetReadSince",700).put("controlsSince",800)
+            .put("retargets",2).put("paired",true).put("rearmed",true)
+        val hand=JSONObject().put("guardFinalSince",500).put("guardAudit",600).put("waitingSince",400)
+            .put("since",300).put("generation",2).put("at",1).put("guardPairs",1)
+            .put("moves",JSONArray().put(move))
+        val input=JSONObject().put("action",1).put("stage","target").put("control",402)
+        val s=state().put("smartHand",hand).put("smartInput",input).put("soloDefenseUsed",2)
+        SmartBattle.resumed(s,60000)
+        assertEquals(60000,hand.getLong("guardFinalSince"));assertEquals(60000,hand.getLong("guardAudit"))
+        assertEquals(60000,move.getLong("targetReadSince"));assertEquals(60000,move.getLong("controlsSince"))
+        assertFalse(hand.has("waitingSince"))
+        assertEquals(300,hand.getLong("since"));assertEquals(2,hand.getLong("generation"))
+        assertEquals(1,hand.getInt("at"));assertEquals(1,hand.getInt("guardPairs"))
+        assertEquals(2,move.getInt("retargets"));assertTrue(move.getBoolean("paired"));assertTrue(move.getBoolean("rearmed"))
+        assertSame(input,s.getJSONObject("smartInput"));assertEquals(2,s.getInt("soloDefenseUsed"))
+    }
+
+    @Test fun disablingHelmDoesNotKeepEnforcingItsOldRequiredGuardPlan() {
+        val r=row(10315).put("targetAction",52)
+        val b=board(r).put("focused",true).put("endEnabled",true)
+        val s=state(auto.copy(rules=listOf(SmartRuleGuide.opener(10315))))
+        assertEquals(101,SmartBattle.next(s,frame(b),1000).action?.control?.id)
+        assertFalse(SmartBattle.canSubmit(s,b))
+        s.put("battleOptions",CruiseBattleOptions(smart=SmartPolicy()).json())
+        assertTrue(SmartBattle.canSubmit(s,b))
+        assertFalse(SmartBattle.next(s,frame(b,6),1400).handled)
+        s.put("battleOptions",CruiseBattleOptions(smart=auto.copy(rules=emptyList())).json())
+        assertTrue(SmartBattle.canSubmit(s,b))
+    }
+
+    @Test fun deliveredGuardPairNeverRetogglesAfterPlayerChangesTheHand() {
+        val first=row(10101).put("targetAction",52)
+        val b=board(first,row(10201,2).put("targetAction",53)).put("focused",true)
+            .put("guardDrawing",false).put("defenseTargets",JSONArray()
+                .put(JSONObject().put("action",52).put("control",402)))
+        val s=state(auto.copy(guardTurns=-1,rules=emptyList()))
+        fun tick(gen:Long,at:Long,userAt:Long=0):Int? {
+            val f=liveFrame(b,gen)
+            if(userAt>0)f.raw.put("lastUserInput",JSONObject().put("at",userAt))
+            return SmartBattle.next(s,f,at).action?.control?.id
+        }
+        assertEquals(101,tick(1,100))
+        first.put("equipped",true)
+        assertEquals(201,tick(2,300))
+        assertEquals(402,s.getJSONObject("smartInput").getInt("slotEnd"))
+        assertNull(tick(3,1400,800))
+        assertNull(tick(4,3000,800))
+        assertEquals("paused",s.optString("status"))
+        assertEquals(0,s.getJSONObject("smartHand").getInt("at"))
+        assertFalse(s.getJSONObject("smartHand").getJSONArray("moves").getJSONObject(0).optBoolean("splitOnly"))
+    }
+
+    @Test fun splitGuardMissUsesTheOriginalPairBeforeTouchingAnotherPortrait() {
+        val first=row(10101).put("targetAction",52)
+        val b=board(first,row(10201,2).put("targetAction",53)).put("focused",true)
+        val s=state(auto.copy(guardTurns=-1,rules=emptyList()))
+        fun tick(gen:Long,t:Long)=CruiseBattle.next(s,liveFrame(b,gen),t)?.control?.id
+        assertEquals(101,tick(1,100))
+        first.put("equipped",true)
+        assertEquals(201,tick(2,300)) // no visible target until opening the drawer
+        first.put("picked",0).put("targetAction",0)
+        b.put("selectedAll",false).put("guardDrawing",true)
+            .put("defenseTargets",JSONArray().put(JSONObject().put("action",52).put("control",402)))
+        assertEquals(402,tick(3,650))
+        b.put("guardDrawing",false)
+        assertEquals(201,tick(4,1300))
+        assertEquals(402,s.getJSONObject("smartInput").optInt("slotEnd"))
+        assertEquals(0,s.getJSONObject("smartHand").optInt("at"))
+        assertNull(tick(5,1740))
+        first.put("selectedDefense",true).put("picked",201).put("targetAction",52)
+        assertEquals(102,tick(6,1930))
+    }
+
+    @Test fun restoredAttackCannotSatisfyAConditionalGuardEvenWhenStartIsReady() {
+        for (focused in listOf(false,true)) {
+            val first=row(10315).put("targetAction",52)
+            val b=board(first).put("focused",focused).put("endEnabled",true)
+            val s=state(auto.copy(rules=listOf(SmartRuleGuide.opener(10315))))
+            fun tick(gen:Long)=CruiseBattle.next(s,liveFrame(b,gen),gen*300)?.control?.id
+            assertEquals(101,tick(1))
+            first.put("selectedDefense",true).put("equipped",true).put("picked",201)
+            assertFalse(SmartBattle.next(s,liveFrame(b,2),600).handled)
+            first.put("selectedDefense",false).put("picked",11)
+            assertEquals(201,tick(3))
+            assertNull(tick(4))
+            first.put("selectedDefense",true).put("picked",201)
+            assertEquals(500,tick(5))
+        }
+    }
+
+    @Test fun conditionalGuardMustRemainVisibleAtFinalStartEvenWithReadyButton() {
+        for(focused in listOf(false,true)) {
+            val first=row(10315).put("targetAction",52)
+            val b=board(first).put("focused",focused).put("endEnabled",true)
+            val s=state(auto.copy(rules=listOf(SmartRuleGuide.opener(10315))))
+            assertEquals(101,CruiseBattle.next(s,liveFrame(b,1),300)?.control?.id)
+            first.put("selectedDefense",true).put("equipped",true).put("picked",201)
+            assertFalse(SmartBattle.next(s,liveFrame(b,2),600).handled)
+            assertTrue(SmartBattle.canSubmit(s,b))
+            first.put("selectedDefense",false).put("picked",11)
+            assertFalse("A ready Start cannot replace the required guard",SmartBattle.canSubmit(s,b))
+            b.put("defenseComplete",false).put("defenseSlots",JSONArray())
+            assertTrue("An incomplete hand must not take the completed-hand shortcut",
+                SmartBattle.next(s,liveFrame(b,3),900).handled)
+            assertFalse(SmartBattle.canSubmit(s,b))
+            b.put("defenseComplete",true).put("defenseSlots",JSONArray().put(first))
+            first.put("selectedDefense",true).put("picked",201)
+            assertEquals(500,CruiseBattle.next(s,liveFrame(b,4),1200)?.control?.id)
+        }
+    }
+
+    @Test fun guardWaitStartsAtTheReceiptEvenIfTheInputSpentTimeInTransit() {
+        val r=row(10315)
+        val b=board(r).put("focused",false).put("endEnabled",true)
+        val s=state(auto.copy(rules=listOf(SmartRuleGuide.opener(10315))))
+        assertEquals(101,CruiseBattle.next(s,liveFrame(b,1),1000)?.control?.id)
+        s.put("pending",JSONObject().put("purpose",SmartBattle.PURPOSE).put("id","a").put("createdAt",1000)
+            .put("generation",1).put("control",101).put("smartInput",s.getJSONObject("smartInput")))
+        CruiseReceipts.settle(s,JSONObject().put("id","a").put("delivered",true).put("attempted",true).put("at",2850))
+        assertNull(CruiseBattle.next(s,liveFrame(b,2),2900))
+        assertEquals(0,s.getJSONObject("smartHand").optInt("at"))
+        r.put("equipped",true)
+        assertEquals(201,CruiseBattle.next(s,liveFrame(b,3),3080)?.control?.id)
+    }
+
     @Test fun openerUsesWholeLiveHandOfOnlyTheChosenIdentity() {
         val rule = SmartRuleGuide.opener(10315)
         val p = SmartRuleGuide.prioritize(auto, rule)
@@ -188,6 +561,19 @@ class SmartBattleTest {
         assertEquals(1041507,plan.single{!it.guard}.skill)
         assertTrue(SmartPlanner.plan(board(r,row(10101,2)),auto).isEmpty())
     }
+
+    @Test fun ordinarySoloGuardDoesNotRequireAnEnemySlotForItsThreatRecommendation() {
+        val r=row(10415).put("targetAction",0).put("threats",JSONArray()
+            .put(JSONObject().put("action",52).put("speed",7)))
+        val b=board(r).put("focused",false).put("endEnabled",true)
+        val s=state(auto.copy(rules=auto.rules.filter{it.family==SmartFamily.Solo}))
+        assertEquals(101,CruiseBattle.next(s,frame(b,1),1000)?.control?.id)
+        val move=s.getJSONObject("smartHand").getJSONArray("moves").getJSONObject(0)
+        assertTrue(move.getBoolean("guard"));assertEquals(52,move.getInt("preferred"))
+        r.put("selectedDefense",true).put("equipped",true).put("picked",201)
+        assertEquals("start",CruiseBattle.next(s,frame(b,2),1300)?.purpose)
+        assertTrue(SmartBattle.canSubmit(s,b));assertEquals(0,r.getInt("targetAction"))
+    }
     @Test fun rabbitConsentRulesAreEphemeral() {
         val b=board(row(10212),row(10512,2),row(10115,3))
         val s=state(auto.copy(rules=auto.rules.filter{it.family!=SmartFamily.Rabbit}))
@@ -326,6 +712,133 @@ class SmartBattleTest {
         assertEquals(1,s.getJSONObject("smartHand").getInt("confirmed"))
     }
 
+    @Test fun aPickedAttackWithALostTargetUsesOnlyTheVerifiedSlotPairAfterGuard() {
+        for (change in listOf("none","user","card","target","other","missing","drawing")) {
+            val guard=row(10415).put("targetAction",52)
+            val tail=row(10716,2).put("targetAction",53)
+            val b=board(guard,tail).put("focused",true).put("guardDrawing",false)
+                .put("defenseTargets",JSONArray().put(JSONObject().put("action",53).put("control",402)))
+            val s=state(auto.copy(rules=auto.rules.filter{it.family==SmartFamily.Spider}))
+            fun tick(gen:Long):CruiseBattle.Action? {
+                val f=frame(b,gen)
+                val controls=f.controls+CruiseControl(21,"hand/21",emptyList(),90.0,90.0,role="battle_smart_skill")
+                f.raw.put("width",1600).put("height",720).put("controls",JSONArray(controls.map {
+                    JSONObject().put("id",it.id).put("role",it.role).put("x",it.x).put("y",it.y)
+                        .put("enabled",true).put("centered",true).put("located",true) }))
+                if(change=="user"&&gen>5)f.raw.put("lastUserInput",JSONObject().put("at",2200))
+                return SmartBattle.next(s,f.copy(controls=controls),gen*400).action
+            }
+            assertEquals(101,tick(5)?.control?.id)
+            guard.put("selectedDefense",true).put("equipped",true)
+            b.put("selectedAll",false)
+            tail.put("targetAction",0)
+            when(change) {
+                "card" -> tail.put("picked",22)
+                "target" -> tail.put("targetAction",55)
+                "other" -> guard.put("targetAction",0)
+                "missing" -> b.remove("defenseTargets")
+                "drawing" -> b.put("guardDrawing",true)
+            }
+            val next=tick(6)
+            if(change!="none"){assertNull(change,next);continue}
+            assertEquals(21,next?.control?.id)
+            val request=s.getJSONObject("smartInput")
+            assertEquals(402,request.getInt("slotEnd"))
+            assertEquals(53,request.getInt("target"))
+            assertEquals(21,request.getInt("picked"))
+            assertNull(tick(7))
+            tail.put("targetAction",53)
+            b.put("selectedAll",true)
+            assertNull(tick(8))
+            assertTrue(guard.getBoolean("selectedDefense"))
+        }
+    }
+
+    @Test fun aLostGuardPairRequiresTheOriginalDefenseAndBothLiveEndpoints() {
+        val first=row(10101).put("targetAction",52)
+        val second=row(10201,2).put("targetAction",53)
+        val b=board(first,second).put("focused",true).put("guardDrawing",false)
+            .put("defenseTargets",JSONArray().put(JSONObject().put("action",52).put("control",402)))
+        val s=state(auto.copy(guardTurns=-1,rules=emptyList()))
+        fun step(gen:Long):Int? {
+            val f=frame(b,gen)
+            val controls=f.controls.map{if(it.id==402)it.copy(x=620.0)else it}+
+                CruiseControl(102,"p2",emptyList(),200.0,500.0,"battle_defense_portrait")
+            f.raw.put("width",1600).put("height",720).put("controls",JSONArray(controls.map {
+                JSONObject().put("id",it.id).put("role",it.role).put("x",it.x).put("y",it.y)
+                    .put("enabled",true).put("centered",true).put("located",true) }))
+            return CruiseBattle.next(s,f.copy(controls=controls),gen*400)?.control?.id
+        }
+        assertEquals(101,step(5))
+        first.put("equipped",true).put("picked",0).put("targetAction",0)
+        b.put("selectedAll",false)
+        assertEquals(201,step(6))
+        assertEquals(402,s.getJSONObject("smartInput").getInt("slotEnd"))
+        assertEquals(52,s.getJSONObject("smartInput").getInt("target"))
+        assertNull(step(7)) // The two-ended gesture already owns this exact enemy.
+        first.put("selectedDefense",true).put("picked",201).put("targetAction",52)
+        b.put("selectedAll",true)
+        assertEquals(102,step(8))
+        second.put("selectedDefense",true).put("equipped",true).put("picked",202)
+        first.put("selectedDefense",false).put("picked",0).put("targetAction",0).put("defense",999)
+        b.put("selectedAll",false)
+        assertNull(step(9))
+        first.put("defense",201)
+        assertEquals(201,step(10))
+        assertEquals(402,s.getJSONObject("smartInput").getInt("slotEnd"))
+        assertNull(step(11))
+        first.put("selectedDefense",true).put("targetAction",52).put("picked",201)
+        b.put("selectedAll",true).put("endEnabled",true)
+        assertEquals(500,step(12))
+        assertFalse(s.has("smartInput"))
+    }
+
+    private fun finishedFocusedOrder(s:JSONObject):JSONObject {
+        val order=JSONObject().put("action",1).put("identity",10315).put("skill",1031502)
+            .put("control",999).put("ordered",true).put("preferred",52).put("original",53)
+        return JSONObject().put("scope","12/54/1").put("focused",true).put("orders",1)
+            .put("at",1).put("moves",JSONArray().put(order)).put("links",JSONArray().put(order))
+            .put("generation",1).put("since",1000).also{s.put("smartHand",it)}
+    }
+
+    @Test fun orderedFocusedCardWithLostTargetRelinksTheLiveCardToTheExactEnemy() {
+        val s=state()
+        val hand=finishedFocusedOrder(s).put("orderWait",1000)
+        val r=row(10315).put("picked",12).put("targetAction",0)
+        val b=board(r).put("focused",true).put("selectedAll",false).put("guardDrawing",false)
+            .put("defenseTargets",JSONArray().put(JSONObject().put("action",52).put("control",402))
+                .put(JSONObject().put("action",53).put("control",403)))
+        val result=SmartBattle.next(s,liveFrame(b,2),5000)
+        assertEquals(12,result.action?.control?.id)
+        val input=s.getJSONObject("smartInput")
+        assertTrue(input.getBoolean("repairLink"))
+        assertEquals(402,input.getInt("slotEnd"))
+        assertFalse(hand.has("orderWait"))
+        assertFalse(com.lody.virtual.client.automation.LimbusSmartInput.ordersMatch(b,hand))
+        assertNull(SmartBattle.next(s,liveFrame(b,3),6700).action)
+        assertEquals(1,hand.getInt("pairRepairs"))
+        r.put("targetAction",52)
+        b.put("selectedAll",true).put("endEnabled",true)
+        assertEquals(500,CruiseBattle.next(s,liveFrame(b,4),7000)?.control?.id)
+    }
+
+    @Test fun resumedFocusedAnimationGetsBoundedGraceWithoutSubmitting() {
+        val s=state().put("status","running")
+        finishedFocusedOrder(s)
+        val b=board().put("focused",true).put("slotCount",7).put("endEnabled",true)
+            .put("barRead",7).put("defenseComplete",false)
+        SmartBattle.resumed(s,2000)
+        val initial=SmartBattle.next(s,liveFrame(b,2),2100)
+        assertTrue(initial.handled)
+        assertNull(initial.action)
+        assertNull(SmartBattle.next(s,liveFrame(b,3),41000).action)
+        assertEquals("running",s.getString("status"))
+        val timedOut=SmartBattle.next(s,liveFrame(b,4),93000)
+        assertTrue(timedOut.handled)
+        assertNull(timedOut.action)
+        assertEquals("paused",s.getString("status"))
+    }
+
     @Test fun focusedGuardRepairsOnlyTheOpenReticleThenContinuesTheOtherSix() {
         val slots=(1..7).map { row(10001+it*100,it).put("targetAction",52) }
         val battle=board(*slots.toTypedArray()).put("focused",true).put("defenseTargets",JSONArray()
@@ -381,7 +894,7 @@ class SmartBattleTest {
     @Test fun idleFocusedPickerRearmsOnlyItsUnlinkedGuardOnce() {
         val r=row(10415).put("targetAction",52)
         val locked=row(10101,2).put("playable",false).put("picked",0)
-        val finished=row(10315,3).put("equipped",true).put("selectedDefense",true).put("picked",203)
+        val finished=row(10315,3).put("equipped",true).put("selectedDefense",true).put("picked",203).put("targetAction",52)
         val b=board(r,locked,finished).put("focused",true).put("defenseTargets",JSONArray()
             .put(JSONObject().put("action",52).put("control",402)))
         val s=state(auto.copy(guardTurns=-1,rules=emptyList()))
@@ -652,27 +1165,181 @@ class SmartBattleTest {
     }
 
     @Test fun regularReconnectionUsesTheRuleInsteadOfTheOriginalOrAlternateCard() {
-        val first=row(10115);val tail=row(10315,2)
+        val first=row(10115).put("targetAction",0);val tail=row(10315,2).put("targetAction",0)
         val b=board(first,tail).put("focused",false).put("endEnabled",true)
         val s=state(auto.copy(rules=listOf(SmartRule(move=SmartMove.Second))))
         fun step(g:Long,now:Long):CruiseBattle.Action? {
             val f=frame(b,g)
+            f.raw.put("capturedElapsed",now).put("displayEpoch",1)
             val c=listOf(11,21,22,23).map{CruiseControl(it,"Battle/$it",emptyList(),it*15.0,500.0,"battle_smart_skill")}
             return CruiseBattle.next(s,f.copy(controls=f.controls+c),now)
         }
         assertEquals(12,step(1,1000)?.control?.id)
+        assertTrue(OrdinaryLink.ownsPlan(s.getJSONObject("smartHand")))
         first.put("picked",12);tail.put("picked",0);b.put("selectedAll",false)
-        assertEquals(22,step(2,1400)?.control?.id)
+        assertNull(step(2,1400))
+        assertEquals(22,step(3,1480)?.control?.id)
+        s.put("pending",JSONObject().put("id","ordered-tail").put("purpose",SmartBattle.PURPOSE)
+            .put("control",22).put("generation",3).put("createdAt",1483).put("pid",12)
+            .put("battleController",54).put("battleRound",1).put("smartInput",JSONObject(s.getJSONObject("smartInput").toString())))
+        assertTrue(CruiseReceipts.settle(s,JSONObject().put("id","ordered-tail").put("attempted",true)
+            .put("delivered",true).put("at",1500)))
         // Unity rebinds the hand and the first receipt only opened the drawer.
         tail.getJSONArray("hand").getJSONObject(1).put("id",23)
-        assertEquals(23,step(3,3100)?.control?.id)
+        assertNull(step(4,3100))
+        assertEquals(23,step(5,3400)?.control?.id)
         val link=s.getJSONObject("smartHand").getJSONArray("links").getJSONObject(1)
         assertEquals(1031502,link.getInt("skill"))
         assertFalse(link.has("alternate"))
-        assertNull(step(4,3400))
         tail.put("picked",23);b.put("selectedAll",true)
-        assertEquals("start",step(5,3600)?.purpose)
+        assertEquals("start",step(6,3600)?.purpose)
         assertTrue(s.getString("smartEvidence").contains("confirmed=2"))
+    }
+
+    private data class OrderedOcclusionCase(val s:JSONObject,val b:JSONObject,val slots:List<JSONObject>) {
+        val hand get()=s.getJSONObject("smartHand")
+        val first get()=slots.first()
+        val picked get()=slots.map{it.getInt("picked")}
+    }
+
+    private fun orderedOcclusionCase():OrderedOcclusionCase {
+        val ids=listOf(10115,10212,10315,10415,10507,10614)
+        val slots=ids.mapIndexed { i,id -> row(id,i+1).also { r ->
+            if(i in 1..3) r.put("picked",(i+1)*10+2)
+        } }
+        val b=board(*slots.toTypedArray()).put("focused",false).put("round",1)
+            .put("endEnabled",true).put("tacticsDetail",true)
+        val rules=ids.take(4).map{SmartRule(identity=it,move=SmartMove.Second,encounter=CruiseEgoEncounter.Normal)}
+        return OrderedOcclusionCase(state(auto.copy(rules=rules)).put("status","running"),b,slots)
+    }
+
+    private fun OrderedOcclusionCase.orderTick(gen:Long,now:Long,userAt:Long=0,hide:Int=0,
+        capturedAt:Long=now-20,epoch:Long=1):CruiseBattle.Action? {
+        val f=frame(b,gen)
+        val controls=f.controls.filterNot{it.role=="battle_smart_skill"}+slots.flatMap { r ->
+            val hand=r.getJSONArray("hand")
+            (0 until hand.length()).mapNotNull { i ->
+                val id=hand.getJSONObject(i).getInt("id")
+                if(id==hide)null else CruiseControl(id,"Battle/Order/$id",emptyList(),id*13.0,485.0,"battle_smart_skill")
+            }
+        }
+        if(userAt>0)f.raw.put("lastUserInput",JSONObject().put("at",userAt))
+        f.raw.put("capturedElapsed",capturedAt).put("displayEpoch",epoch)
+        return SmartBattle.next(s,f.copy(controls=controls,elapsed=capturedAt),now).action
+    }
+
+    private fun OrderedOcclusionCase.orderRequest(gen:Long,sentAt:Long):JSONObject {
+        val input=JSONObject(s.getJSONObject("smartInput").toString())
+        return JSONObject().put("id","order-$gen").put("purpose",SmartBattle.PURPOSE)
+            .put("pid",12).put("generation",gen).put("createdAt",sentAt).put("battleController",54)
+            .put("battleRound",1).put("displayEpoch",1).put("control",input.getInt("control")).put("smartInput",input)
+    }
+
+    private fun OrderedOcclusionCase.rejectOrderBeforeDown(gen:Long,sentAt:Long,receiptAt:Long) {
+        val pending=orderRequest(gen,sentAt)
+        val receipt=JSONObject().put("id",pending.getString("id")).put("attempted",false)
+            .put("delivered",false).put("at",receiptAt).put("reason","occluded")
+        s.put("pending",pending)
+        assertTrue(SmartBattle.rejected(s,pending,receipt))
+        CruiseReceipts.settle(s,receipt)
+    }
+
+    @Test fun firstOrderedSkillRetriesAReboundSameSlotAfterTwoOccludedNoDownReceipts() {
+        val c=orderedOcclusionCase()
+        val picks=c.picked
+        assertEquals(12,c.orderTick(21,1000)?.control?.id)
+        assertEquals(4,c.hand.getInt("orders"));assertEquals(1,c.hand.getJSONArray("moves").length())
+        assertFalse(c.hand.getBoolean("partial"));assertEquals(0,c.hand.getInt("at"))
+        c.rejectOrderBeforeDown(21,1000,1500)
+        assertNull(c.orderTick(21,2000)) // Do not send another touch against the same generation.
+        assertEquals(12,c.orderTick(25,2300)?.control?.id)
+        c.rejectOrderBeforeDown(25,2300,2750)
+        assertNull(c.orderTick(25,3100))
+        assertNull(c.orderTick(26,3475,hide=12)) // Same complete hand, briefly no hittable view.
+        assertEquals(0,c.hand.getInt("at"));assertEquals(picks,c.picked)
+        c.first.getJSONArray("hand").getJSONObject(0).put("id",18)
+        c.first.put("picked",18) // Same originally selected skill, new view id.
+        c.first.getJSONArray("hand").getJSONObject(1).put("id",17)
+        val retry=c.orderTick(27,3700)
+        assertEquals("Retry the rebound same skill, not another slot or P",17,retry?.control?.id)
+        assertEquals(SmartBattle.PURPOSE,retry?.purpose)
+        val exact=c.s.getJSONObject("smartInput")
+        assertEquals(1,exact.getInt("action"));assertEquals(10115,exact.getInt("identity"))
+        assertEquals(1011502,exact.getInt("skill"));assertEquals(18,exact.getInt("picked"))
+        assertEquals(picks.drop(1),c.picked.drop(1))
+        c.first.put("picked",17)
+        assertNull(c.orderTick(28,4100))
+        assertTrue(com.lody.virtual.client.automation.LimbusSmartInput.ordersMatch(c.b,c.hand))
+        assertEquals(picks.drop(1),c.picked.drop(1));assertEquals(1,c.hand.getInt("confirmed"))
+    }
+
+    @Test fun repeatedlyOccludedOrderStopsWithoutChangingAnyOtherCardOrStarting() {
+        val c=orderedOcclusionCase()
+        val picks=c.picked
+        var attempts=0
+        for(i in 0..12) {
+            if(c.s.optString("status")=="paused")break
+            val gen=21L+i
+            val now=1000L+i*1200
+            c.orderTick(gen,now)?.also { a ->
+                assertEquals(SmartBattle.PURPOSE,a.purpose);assertEquals(12,a.control.id)
+                assertEquals(1,c.s.getJSONObject("smartInput").getInt("action"))
+                c.rejectOrderBeforeDown(gen,now,now+200)
+                attempts++
+            }
+        }
+        assertTrue("Same-slot retries must be bounded",attempts in 2..4)
+        assertEquals("paused",c.s.getString("status"))
+        assertEquals(0,c.hand.getInt("at"));assertEquals(0,c.hand.optInt("verified"))
+        assertEquals(picks,c.picked)
+        assertFalse(com.lody.virtual.client.automation.LimbusSmartInput.ordersMatch(c.b,c.hand))
+    }
+
+    @Test fun playerTakingOverAfterAnOccludedOrderPreventsTheOutstandingRetry() {
+        val c=orderedOcclusionCase()
+        assertEquals(12,c.orderTick(21,1000)?.control?.id)
+        c.rejectOrderBeforeDown(21,1000,1500)
+        c.slots[1].put("picked",21)
+        val picks=c.picked
+        assertNull("A newer manual touch invalidates the old occluded request",c.orderTick(25,2400,userAt=1750))
+        assertNull(c.orderTick(26,4300,userAt=1750))
+        assertEquals(picks,c.picked);assertEquals(0,c.hand.optInt("verified"))
+    }
+
+    @Test fun occludedOrderedSkillCannotRetryWhileTheSelectedViewRepresentsADifferentSkill() {
+        val c=orderedOcclusionCase()
+        assertEquals(12,c.orderTick(21,1000)?.control?.id)
+        c.rejectOrderBeforeDown(21,1000,1500)
+        val selected=c.first.getJSONArray("hand").getJSONObject(0)
+        assertEquals(c.first.getInt("picked"),selected.getInt("id"))
+        selected.put("skill",1011503).put("tier",3)
+        assertNull(c.orderTick(25,2300));assertNull(c.orderTick(26,4100))
+        assertEquals(0,c.hand.getInt("at"));assertEquals(0,c.hand.optInt("verified"))
+        assertEquals(11,c.first.getInt("picked"))
+    }
+
+    @Test fun occludedOrderedSkillWaitsForAPostReceiptCaptureAndRejectsDisplayEpochChanges() {
+        val c=orderedOcclusionCase()
+        assertEquals(12,c.orderTick(21,1000)?.control?.id)
+        c.rejectOrderBeforeDown(21,1000,1500)
+        assertNull("A larger generation alone is not a post-receipt observation",
+            c.orderTick(25,2300,capturedAt=1490))
+        assertNull("Do not replay a request on another display epoch",c.orderTick(26,2450,epoch=2))
+        assertEquals(0,c.hand.getInt("at"));assertEquals(0,c.hand.optInt("verified"))
+    }
+
+    @Test fun orderedOccludedReceiptWithoutKnownNoDownNeverRefundsATouchOrAddsRetries() {
+        for(outcome in listOf("attempted","unknown","delivered")) {
+            val c=orderedOcclusionCase()
+            assertEquals(12,c.orderTick(21,1000)?.control?.id)
+            val pending=c.orderRequest(21,1000)
+            val receipt=JSONObject().put("id",pending.getString("id")).put("reason","occluded")
+                .put("at",1500).put("delivered",outcome=="delivered")
+            if(outcome!="unknown")receipt.put("attempted",outcome=="attempted")
+            val before=c.hand.toString()
+            assertFalse(outcome,SmartBattle.rejected(c.s,pending,receipt))
+            assertEquals(before,c.hand.toString())
+        }
     }
 
     @Test fun recycledControlCannotFalselyConfirmAndUndoTheRuleAtStart() {
@@ -824,7 +1491,7 @@ class SmartBattleTest {
     @Test fun spiderOpeningUsesLiveRoundThenLeavesTheHandAlone() {
         val p=auto.copy(guardTurns=2,guardIdentity=10415)
         val s=state(p)
-        val spider=row(10415)
+        val spider=row(10415).put("targetAction",52)
         val b=board(spider,row(10115,2)).put("endEnabled",true).put("focused",true).put("round",2)
         assertEquals(101,CruiseBattle.next(s,frame(b),1000)?.control?.id)
         assertEquals(1,s.getJSONObject("smartHand").getJSONArray("moves").length())
@@ -1175,6 +1842,57 @@ class SmartBattleTest {
         assertTrue(SmartBattle.canSubmit(s,b))
     }
 
+    @Test fun interruptedPortraitUsesOnlyTheUnsentActionOfTheSameSinner() {
+        // The same sinner occupies two action slots after another sinner dies.
+        for(case in listOf("retry","attempted","unknown","receipt","wrongSlot","changedPick","target","manual","guarded","old")) {
+            val s=state(auto.copy(guardTurns=2,guardIdentity=10415))
+            val first=row(10415,1,1).put("targetAction",7).put("equipped",false)
+            val second=row(10415,13,1).put("targetAction",8).put("portrait",102).put("equipped",false)
+            val b=board(first,second,row(10115,3)).put("focused",false).put("waveIndex",0)
+            fun poll(gen:Long,now:Long):Int? {
+                val f=liveFrame(b,gen)
+                f.raw.put("capturedElapsed",now-5).put("displayEpoch",2)
+                if(case=="manual" && gen>6)f.raw.put("lastUserInput",JSONObject().put("at",1500))
+                return SmartBattle.next(s,f,now).action?.control?.id
+            }
+            assertEquals(case,101,poll(5,1000))
+            first.put("equipped",true).put("selectedDefense",true).put("picked",201)
+            assertEquals(case,102,poll(6,1300))
+            val hand=s.getJSONObject("smartHand")
+            fun interrupt(gen:Long,now:Long) {
+                val input=JSONObject(s.getJSONObject("smartInput").toString())
+                if(case=="wrongSlot")input.put("action",1)
+                val p=JSONObject().put("id","command-$gen").put("purpose","battle_smart")
+                    .put("pid",12).put("generation",gen).put("battleController",54).put("battleRound",1)
+                    .put("createdAt",now).put("battleWave",0).put("displayEpoch",2).put("control",102)
+                    .put("slotTopology",hand.getString("slotTopology")).put("smartInput",input)
+                val receipt=JSONObject().put("id",if(case=="receipt")"other" else p.getString("id"))
+                    .put("delivered",false).put("attempted",case=="attempted")
+                    .put("reason","session_or_frame_changed").put("at",now+30)
+                if(case=="unknown")receipt.remove("delivered")
+                SmartBattle.rejected(s,p,receipt)
+                SmartBattle.resumed(s,now+50)
+            }
+            interrupt(6,1300)
+            when(case) {
+                "changedPick"->second.put("picked",132)
+                "target"->second.put("targetAction",7)
+                "guarded"->second.put("selectedDefense",true).put("equipped",true).put("picked",202)
+            }
+            if(case=="old") {
+                assertNull(poll(6,1500))
+                assertEquals(1,hand.getInt("preparing"))
+            }
+            val retry=poll(7,1700)
+            if(case=="retry" || case=="old") {
+                assertEquals(case,102,retry)
+                assertEquals(13,s.getJSONObject("smartInput").getInt("action"))
+                interrupt(7,1700)
+                assertNull("one retry per action",poll(8,2000))
+            } else assertNull(case,retry)
+        }
+    }
+
     @Test fun incompleteOrdinaryHandMustNotDropQueuedGuardsOrRetoggleTheFirst() {
         val s=state(auto.copy(guardTurns=-1))
         val first=row(10415)
@@ -1236,7 +1954,7 @@ class SmartBattleTest {
         assertTrue(hand.getBoolean("boardReady"))
     }
 
-    @Test fun ordinaryOcclusionCanUseOtherLiveAttackWithoutErasingGuardOrLooping() {
+    @Test fun ordinaryOcclusionNeverChangesTheOriginalSkillToGetPastTheGate() {
         val s=state(auto.copy(rules=listOf(SmartRule(identity=10115,move=SmartMove.Second))))
         val left=row(10115);val middle=row(10212,2);val right=row(10507,3)
         val battle=board(left,middle,right).put("focused",false)
@@ -1256,11 +1974,12 @@ class SmartBattleTest {
         assertTrue(SmartBattle.rejected(s,req,receipt))
         assertEquals(31,step(3))
         assertTrue(SmartBattle.rejected(s,req,receipt))
-        assertEquals(32,step(4))
-        right.put("picked",32);battle.put("selectedAll",true)
+        assertEquals(31,step(4))
+        assertTrue(SmartBattle.rejected(s,req,receipt))
+        right.put("picked",31);battle.put("selectedAll",true)
         assertNull(step(5))
         assertTrue(middle.getBoolean("selectedDefense"))
-        assertTrue(s.getJSONObject("smartHand").getBoolean("usedAlternate"))
+        assertFalse(s.getJSONObject("smartHand").optBoolean("usedAlternate"))
     }
 
     @Test fun guardDroppedByLaterEditIsReconnectedBeforeTheRemainingAttacks() {
@@ -1269,6 +1988,7 @@ class SmartBattleTest {
         val battle=board(left,right).put("focused",false)
         fun step(gen:Long):Int? {
             val f=frame(battle,gen)
+            f.raw.put("capturedElapsed",gen*650).put("displayEpoch",1)
             return SmartBattle.next(s,f.copy(controls=f.controls+
                 CruiseControl(21,"Battle/right-card",emptyList(),300.0,150.0,role="battle_smart_skill")),gen*650).action?.control?.id
         }
@@ -1278,7 +1998,13 @@ class SmartBattleTest {
         left.put("selectedDefense",false).put("picked",0)
         right.put("picked",0);battle.put("selectedAll",false)
         assertEquals(201,step(3))
-        left.put("selectedDefense",true)
+        s.put("pending",JSONObject().put("purpose",SmartBattle.PURPOSE).put("id","left-guard")
+            .put("pid",12).put("battleController",54).put("battleRound",1).put("control",201)
+            .put("generation",3).put("createdAt",1951)
+            .put("smartInput",JSONObject(s.getJSONObject("smartInput").toString())))
+        assertTrue(CruiseReceipts.settle(s,JSONObject().put("id","left-guard").put("attempted",true)
+            .put("delivered",true).put("at",1952)))
+        left.put("selectedDefense",true).put("picked",201)
         assertEquals(21,step(4))
     }
 }

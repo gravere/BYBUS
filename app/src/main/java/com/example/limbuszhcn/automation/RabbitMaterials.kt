@@ -65,14 +65,14 @@ internal object RabbitMaterials {
     }
 
     fun plan(groups:Map<Int,List<JSONObject>>,scores:Map<Int,Int>,ranges:Map<Int,IntRange>,
-             maximum:Int,recipes:Set<List<Int>>,remaining:Int):Step? {
+             maximum:Int,recipes:Set<List<Int>>,remaining:Int,triplesOnly:Boolean=false):Step? {
         if(remaining<=0||maximum !in 2..5||4 !in ranges||groups.keys.any{it !in 1..5}||
             scores.values.any{it !in 0..10000}||ranges.any{it.value.first<=0||it.value.isEmpty()})return null
         val size=IntArray(6){groups[it]?.size?:0}
         val direct=mutableListOf<Batch>()
         val upgrades=mutableListOf<Batch>()
         fun visit(tiers:List<Int>,points:Int){
-            if(tiers.size>=2){
+            if(tiers.size>=2 && (!triplesOnly || tiers.size==3)){
                 val output=ranges.entries.singleOrNull{points in it.value}?.key
                 if(output==4)direct+=Batch(tiers,points,4)
                 else if(output!=null&&output in 2..3&&output>tiers.last()&&scores[output]!=null)
@@ -114,14 +114,15 @@ internal object RabbitMaterials {
             return if(find(0,0))Step(slots,b.result)else null
         }
         val choices=direct.filter{possible(it,size)}.sortedWith(
-            compareByDescending<Batch>{b->val left=after(b,size);remaining>1&&direct.any{possible(it,left)}}
+            compareBy<Batch>{it.tiers.size!=3||it.tiers.first()>2}
+                .thenByDescending{b->val left=after(b,size);remaining>1&&direct.any{possible(it,left)}}
                 .thenBy{MirrorGuide.Rabbit.ingredients(it.tiers)}.thenBy{it.score}.thenBy{it.tiers.size})
         choices.firstNotNullOfOrNull(::pick)?.let{return it}
         // A bridge must end in a real IV within this visit. At most two
         // promotions (e.g. seven II -> three II to III twice, then III+III+II).
         // Recalculate with the actual result after every receipt.
         if(remaining<2)return null
-        val steps=upgrades.filter{possible(it,size)}.sortedBy{it.score}
+        val steps=upgrades.filter{possible(it,size)}.sortedWith(compareBy<Batch>{it.tiers.size!=3}.thenBy{it.score})
         for(depth in 1..minOf(2,remaining-1))for(b in steps){
             val left=after(b,size)
             val feasible=if(depth==1)direct.any{possible(it,left)}

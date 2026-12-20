@@ -171,6 +171,8 @@ internal object CruiseBattle {
             state.put("battlePhase","ready").put("label","回合已变化，重新选招")
             return null
         }
+        if(phase=="selecting"&&(CruiseSelectAnimation.defer(state,frame,now)||
+                CruiseBackgroundBattleReadback.defer(state,frame,now))) return null
         val decision=HelmBattle.turn(state,frame,now,battle,phase)
         if(decision.handled)return decision.action
         val manual = manualStep(frame)

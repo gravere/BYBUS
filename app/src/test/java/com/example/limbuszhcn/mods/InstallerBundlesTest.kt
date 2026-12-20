@@ -32,7 +32,7 @@ class InstallerBundlesTest {
         }
     }
 
-    @Test fun realMobileArchiveFollowsAnimatorRedirectAndLooseSpritesWhenProvided() {
+    @Test fun realMobileInstallerKeepsWholeAppearanceInsteadOfFrameProjectionWhenProvided() {
         val pack=System.getenv("BYBUS_MOBILE_PACK")?.let(::File)
         Assume.assumeTrue(pack?.isFile==true)
         val root=tmp.newFolder().toPath()
@@ -47,18 +47,14 @@ class InstallerBundlesTest {
         }
         val pair=InstallerBundles.find(paths).single()
         assertNotNull(pair.reference)
-        // This headless test verifies object bindings, payload lengths and
-        // routing. Actual block decompression requires the Android GL driver.
-        val formats=mutableSetOf<Int>()
-        val parts=PortableSkin.read(root,pair){ _,w,h,format->
-            formats+=format
-            ByteArray(w*h*4)
-        }
-        val frames=parts.filter{it.kind==ModStore.Kind.FRAME}.map{it.target.substringAfter('/')}
-        assertTrue(parts.any{it.kind==ModStore.Kind.PORTRAIT})
-        assertTrue("Missing poses: $frames",frames.containsAll(listOf("Default.png","Move.png","Damaged.png")))
-        assertTrue(frames.any{it.startsWith("skill")})
-        assertEquals(setOf(50,56),formats)
-        assertEquals(parts.size,parts.distinctBy{it.kind to it.target}.size)
+        val store=ModStore(tmp.newFolder().toPath())
+        val source=requireNotNull(pack)
+        val item=source.inputStream().use{store.import(it,source.name).item}
+        assertEquals(setOf(ModStore.Kind.APPEARANCE),item.kinds)
+        val resource=item.assets.single()
+        assertEquals(ModStore.digest(root.resolve(pair.path)),resource.sha256)
+        assertEquals(ModStore.digest(root.resolve(pair.path)),ModStore.digest(store.assetPath(item,resource)))
+        assertFalse(item.enabled)
+        assertFalse(java.nio.file.Files.exists(store.root.resolve("active.json")))
     }
 }

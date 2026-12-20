@@ -86,6 +86,10 @@ static jstring jni_nativeReadLimbusAutomation(JNIEnv *env, jclass, jint leaseMil
     const std::string state = limbus_automation::snapshot();
     return env->NewStringUTF(state.c_str());
 }
+static jlong jni_nativeLimbusAutomationLinkPoint(JNIEnv *, jclass, jlong capture, jint controller,
+                                                jint round, jint action, jint rect, jlong frame) {
+    return limbus_automation::link_point(capture,controller,round,action,rect,frame);
+}
 static jlong jni_nativeLimbusAutomationInputFrame(JNIEnv *, jclass, jint leaseMillis) {
     return limbus_automation::input_frame(leaseMillis);
 }
@@ -248,6 +252,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *_vm, void *) {
             {"nativeLimbusBackgroundAudio", "(Z)V", (void *) jni_nativeLimbusBackgroundAudio},
             {"nativeReadLimbusAutomation", "(III)Ljava/lang/String;", (void *) jni_nativeReadLimbusAutomation},
             {"nativeLimbusAutomationInputFrame", "(I)J", (void *) jni_nativeLimbusAutomationInputFrame},
+            {"nativeLimbusAutomationLinkPoint", "(JIIIIJ)J", (void *) jni_nativeLimbusAutomationLinkPoint},
             {"nativeLimbusBattleFeatures", "(I[I)V", (void *) jni_nativeLimbusBattleFeatures},
             {"nativeReverseRedirectedPath",            "(Ljava/lang/String;)Ljava/lang/String;",                      (void *) jni_nativeReverseRedirectedPath},
             {"nativeGetRedirectedPath",                "(Ljava/lang/String;)Ljava/lang/String;",                      (void *) jni_nativeGetRedirectedPath},

@@ -31,7 +31,7 @@ final class LimbusCruiseDisplay {
     private static volatile long epoch,handoffUntil;
     private static volatile String status="idle";
     private static volatile boolean guestWindow;
-    private static volatile long frames,lastFrameElapsed;
+    private static final LimbusDisplayHandoff handoff=new LimbusDisplayHandoff();
     private static String task="";
     private static WeakReference<Activity> stoppedPlayer=new WeakReference<>(null);
     private static long nextRepair,repairFrame;
@@ -60,8 +60,8 @@ final class LimbusCruiseDisplay {
     static boolean transitioning(){return SystemClock.elapsedRealtime()<handoffUntil;}
     static boolean inputTransitioning(){return transitioning()||LimbusGameResolution.transitioning();}
     static boolean owns(Activity a){return a!=null&&bound.get()==a&&background;}
-    static long frames(){return frames;}
-    static long lastFrameElapsed(){return lastFrameElapsed;}
+    static long frames(){return handoff.frames();}
+    static long lastFrameElapsed(){return handoff.lastFrameElapsed();}
     static boolean armed(Activity a){return a==bound.get()&&!task.isEmpty()&&!guestWindow;}
 
     static void prepare(Activity a,String id) {
@@ -75,20 +75,29 @@ final class LimbusCruiseDisplay {
         long now=SystemClock.elapsedRealtime();
         if(!LimbusCruiseLifecycle.canRepair(armed(a),stoppedPlayer.get()==a,a.hasWindowFocus(),
             transitioning()||returning,repairs,now,nextRepair))return;
-        if(background) {
-            if(frames!=repairFrame){repairFrame=frames;nextRepair=now+4500;return;}
-            if(presentation==null||!presentation.isShowing())return;
+        if(background && backgroundSurfaceReady()) {
+            long rendered=frames();
+            if(rendered!=repairFrame){repairFrame=rendered;nextRepair=now+4500;return;}
             repairs++;nextRepair=now+6500;resumeRenderer();
-        } else if(guestWindow==false&&presentation==null) {
-            repairs++;nextRepair=now+8000;leaving(a);
+        } else {
+            // The authorized, stopped owner can lose its private surface while
+            // retaining the Presentation object. Also retire orphaned resources
+            // left after a renderer exception dropped background ownership.
+            // canRepair above still excludes pauses, focus, transitions and
+            // exhausted attempts; do not change the Activity lifecycle itself.
+            repairs++;nextRepair=now+8000;
+            if(background||hasPrivateResources())restore(a,false);
+            leaving(a);
         }
     }
     static void leaving(Activity a) {
         if(!armed(a))return;
         if(background||transitioning()){if(!audioMuteRequested)mute(true);return;}
+        if(returning||hasPrivateResources())return;
         mute(true);
+        long serial=handoff.begin();
         handoffUntil=SystemClock.elapsedRealtime()+6500;status="preparing";
-        MAIN.postDelayed(()->enter(a),200);
+        MAIN.postDelayed(()->enter(a,serial),200);
     }
     /** After the real lifecycle; never suppress Activity onPause/onStop. */
     static void stopped(Activity a) {
@@ -96,8 +105,10 @@ final class LimbusCruiseDisplay {
         nextRepair=SystemClock.elapsedRealtime()+4500;
         if(armed(a)) {
             if(!background&&!transitioning())leaving(a);
+            long serial=handoff.current();
             MAIN.post(()->{
-            if(owns(a))resumeRenderer();else if(transitioning())enter(a);
+            if(!handoff.isCurrent(serial))return;
+            if(owns(a))resumeRenderer();else if(transitioning())enter(a,serial);
             });
         }
     }
@@ -146,12 +157,13 @@ final class LimbusCruiseDisplay {
             throw new NoSuchMethodException(name);
         return m;
     }
-    private static void enter(Activity a) {
-        if(!armed(a)||a.isDestroyed()||a.isFinishing()||background||returning||!transitioning())return;
+    private static void enter(Activity a,long serial) {
+        if(!handoff.isCurrent(serial)||!armed(a)||a.isDestroyed()||a.isFinishing()||background||returning||
+            hasPrivateResources()||!transitioning())return;
         // HOME's exit animation can retain focus beyond the initial callback. Wait for the
         // actual handoff; an early sample must not disarm onPause/onStop's continuation.
         // foregrounded() cancels this lease if the user returns before leaving completes.
-        if(a.hasWindowFocus()){MAIN.postDelayed(()->enter(a),100);return;}
+        if(a.hasWindowFocus()){MAIN.postDelayed(()->enter(a,serial),100);return;}
         String phase="bind";
         try {
             player=findPlayer(a);
@@ -177,9 +189,8 @@ final class LimbusCruiseDisplay {
             Context host=VirtualCore.get().getContext();
             drain=new HandlerThread("bybus-game-display");drain.start();
             reader=ImageReader.newInstance(Math.round(w*scale),Math.round(h*scale),PixelFormat.RGBA_8888,2);
-            frames=0;lastFrameElapsed=0;
             reader.setOnImageAvailableListener(r->{try(android.media.Image image=r.acquireLatestImage()){
-                if(image!=null){frames++;lastFrameElapsed=SystemClock.elapsedRealtime();}
+                if(image!=null)handoff.frame(serial,SystemClock.elapsedRealtime());
             }catch(RuntimeException ignored){}},new Handler(drain.getLooper()));
             display=host.getSystemService(DisplayManager.class).createVirtualDisplay("BYBUS cruise",reader.getWidth(),reader.getHeight(),
                 Math.max(120,Math.round(metrics.densityDpi*scale)),reader.getSurface(),
@@ -197,7 +208,7 @@ final class LimbusCruiseDisplay {
             LimbusGameResolution.background(true);
             mute(true);
             resumeRenderer();
-            MAIN.postDelayed(()->{if(owns(a)){resumeRenderer();handoffUntil=0;}},500);
+            MAIN.postDelayed(()->{if(handoff.isCurrent(serial)&&owns(a)){resumeRenderer();handoffUntil=0;}},500);
             Log.i("BybusCruise","Unity presentation ready display="+display.getDisplay().getDisplayId()+" epoch="+epoch);
         }catch(Throwable e) {
             String failure="handoff_"+phase+"_"+e.getClass().getSimpleName();restore(a);status=failure;handoffUntil=0;
@@ -209,12 +220,21 @@ final class LimbusCruiseDisplay {
         try{resume.invoke(player);focus.invoke(player,true);}
         catch(Exception e){background=false;status="renderer_"+e.getClass().getSimpleName();}
     }
+    /** A retained Presentation reference does not prove a live render surface. */
+    private static boolean backgroundSurfaceReady() {
+        try {
+            return presentation!=null && presentation.isShowing() && display!=null &&
+                display.getDisplay()!=null && display.getDisplay().isValid() &&
+                reader!=null && reader.getSurface()!=null && reader.getSurface().isValid() &&
+                unity!=null && unity.getDisplay()!=null &&
+                unity.getDisplay().getDisplayId()==display.getDisplay().getDisplayId();
+        } catch(RuntimeException unavailable) { return false; }
+    }
     /** Main-thread input rechecks actual attachment to this exact display. */
     static View inputRoot(Activity a) {
         if(a==null||guestWindow)return null;
         if(owns(a)) {
-            if(presentation==null||!presentation.isShowing()||unity==null||unity.getDisplay()==null||display==null||
-                unity.getDisplay().getDisplayId()!=display.getDisplay().getDisplayId())return null;
+            if(!backgroundSurfaceReady())return null;
             return presentation.getWindow().getDecorView();
         }
         return a.hasWindowFocus()?a.getWindow().getDecorView():null;
@@ -248,30 +268,50 @@ final class LimbusCruiseDisplay {
                 && audioMuteRequested) mute(false);
     }
     static void paused(Activity a) { if(a!=null&&resumedPlayer.get()==a)resumedPlayer.clear(); }
+    private static boolean hasPrivateResources() {
+        return presentation!=null||display!=null||reader!=null||drain!=null;
+    }
+    private static void cleanupWarning(String resource,RuntimeException error) {
+        Log.w("BybusCruise","Private display cleanup pending: "+resource+" "+error.getClass().getSimpleName());
+    }
+    private static void releasePrivateResources() {
+        // Keep only the handles whose API did not confirm cleanup. They are
+        // non-owning and block a new handoff, while the other resources close.
+        if(presentation!=null)try{presentation.dismiss();presentation=null;}
+        catch(RuntimeException e){cleanupWarning("presentation",e);}
+        if(display!=null)try{display.release();display=null;}
+        catch(RuntimeException e){cleanupWarning("display",e);}
+        if(reader!=null)try{reader.close();reader=null;}
+        catch(RuntimeException e){cleanupWarning("reader",e);}
+        if(drain!=null)try{drain.quitSafely();drain=null;}
+        catch(RuntimeException e){cleanupWarning("drain",e);}
+    }
     private static void restore(Activity a,boolean foreground) {
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->restore(a,foreground));return;}
         if(a!=bound.get()||returning)return;
+        handoff.invalidate();
         returning=true;boolean wasBackground=background;background=false;handoffUntil=0;
-        LimbusGameResolution.background(false);
-        // If the game remains behind another Activity/Home, do not unmute it
-        // merely because its private presentation has been torn down.
-        if(a!=null && LimbusCruiseLifecycle.foregroundAudio(a.hasWindowFocus(),guestWindow,wasBackground,resumedPlayer.get()==a)
-                && audioMuteRequested)mute(false);
         try {
-            if(unity!=null&&originalParent!=null&&unity.getParent()!=originalParent) {
-                if(pause!=null)try{pause.invoke(player);}catch(Exception ignored){}
-                if(unity.getParent() instanceof ViewGroup)((ViewGroup)unity.getParent()).removeView(unity);
-                originalParent.addView(unity,Math.min(originalIndex,originalParent.getChildCount()),originalLayout);epoch++;
-                if(a!=null&&!a.isDestroyed()&&resumedPlayer.get()==a&&(foreground||a.hasWindowFocus())){resume.invoke(player);focus.invoke(player,a.hasWindowFocus());}
+            LimbusGameResolution.background(false);
+            // If the game remains behind another Activity/Home, do not unmute it
+            // merely because its private presentation has been torn down.
+            if(a!=null && LimbusCruiseLifecycle.foregroundAudio(a.hasWindowFocus(),guestWindow,wasBackground,resumedPlayer.get()==a)
+                    && audioMuteRequested)mute(false);
+            try {
+                if(unity!=null&&originalParent!=null&&unity.getParent()!=originalParent) {
+                    if(pause!=null)try{pause.invoke(player);}catch(Exception ignored){}
+                    if(unity.getParent() instanceof ViewGroup)((ViewGroup)unity.getParent()).removeView(unity);
+                    originalParent.addView(unity,Math.min(originalIndex,originalParent.getChildCount()),originalLayout);epoch++;
+                    if(a!=null&&!a.isDestroyed()&&resumedPlayer.get()==a&&(foreground||a.hasWindowFocus())){resume.invoke(player);focus.invoke(player,a.hasWindowFocus());}
+                }
+            }catch(Exception e){Log.w("BybusCruise","Restore Unity view failed: "+e.getClass().getSimpleName());}
+        } finally {
+            try {releasePrivateResources();} finally {
+                unity=null;player=null;originalParent=null;originalLayout=null;resume=null;pause=null;focus=null;
+                returning=false;
+                if(hasPrivateResources())status="cleanup_pending";
+                else if(wasBackground||"cleanup_pending".equals(status))status="ready";
             }
-        }catch(Exception e){Log.w("BybusCruise","Restore Unity view failed: "+e.getClass().getSimpleName());}
-        finally {
-            if(presentation!=null){try{presentation.dismiss();}catch(Exception ignored){}presentation=null;}
-            if(display!=null){display.release();display=null;}
-            if(reader!=null){reader.close();reader=null;}
-            if(drain!=null){drain.quitSafely();drain=null;}
-            unity=null;player=null;originalParent=null;originalLayout=null;resume=null;pause=null;focus=null;
-            returning=false;if(wasBackground)status="ready";
         }
     }
     /** Park a paused/ended cruise. Keep normal foreground play; disarm all late handoffs. */

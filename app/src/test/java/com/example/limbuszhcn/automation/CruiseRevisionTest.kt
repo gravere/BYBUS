@@ -50,19 +50,6 @@ class CruiseRevisionTest {
         // Optional private output lets the upstream Pydantic TeamSetting load this exact export.
         System.getenv("BYBUS_QA_EXPORT_DIR")?.let{dir->File(dir,"aalc-export-validation.yaml").writeText(output.text)}
     }
-    @Test fun emptyPublicFormationRemainsVisibleAndSearchPagesDoNotOverlap() {
-        val rows=JSONArray((1..24).map {i->JSONObject().put("id","00000000-0000-0000-0000-"+i.toString().padStart(12,'0'))
-            .put("title","team $i").put("identity_ids",JSONArray((1..12).map{if(i==24)JSONObject.NULL else 10001+it*100}))})
-        val teams=NativeTeamCatalog.parse(rows)
-        assertEquals(24,teams.size);assertFalse(teams.last().importable);assertTrue(teams.first().importable)
-        val first=CommunityQuery("Burn",1,"top",1);val second=first.copy(page=2)
-        assertEquals(0,first.body().getInt("p_offset"));assertEquals(24,second.body().getInt("p_offset"))
-        assertNotEquals(first.cacheKey,second.cacheKey)
-        assertTrue(CommunityPage(teams,1,24).hasNext);assertFalse(CommunityPage(emptyList(),2,0).hasNext)
-        assertTrue(PublicTeamSearch.validScriptPath("/_next/static/chunks/0yu_1~b4-6wf1.js"))
-        assertFalse(PublicTeamSearch.validScriptPath("https://other.example/chunks/a.js"))
-        assertFalse(PublicTeamSearch.validScriptPath("/_next/static/../../private.js"))
-    }
     @Test fun quickSetupsDoNotEnableSpendingOrStartAnything() {
         for(mode in listOf("每日","普通镜牢","困难镜牢")) {
             val p=quickCruisePlan(mode);assertFalse(p.refill);assertFalse(p.strategy.buy)

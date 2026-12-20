@@ -85,13 +85,17 @@ internal object SkinIdle {
         }.groupBy { it.getString("target").substringBefore('/') }
         var prepared=0
         for(items in byId.values) {
-            if(prepared>=8)break
             val paths=items.associateBy { it.getString("kind")+"/"+it.getString("target").substringAfter('/') }
             val style=paths["STYLE/style.json"]?:continue
             fun file(row:JSONObject)=dir.resolve(row.getString("file"))
             val frames=paths.keys.filter { it.startsWith("FRAME/") }.map { it.removePrefix("FRAME/") }
             val stems=paths.keys.filter { it.startsWith("SPINE/")&&it.endsWith(".json") }.map { it.substringAfter('/').removeSuffix(".json") }
             val spec=ModStore.readObject(file(style))
+            val frameSpec=spec.optJSONObject("frame")
+            val exact=spec.optBoolean("portableVisuals") && frameSpec?.keys()?.asSequence()?.any {
+                frameSpec.optJSONObject(it)?.optBoolean(PortableFrameCanvas.MARKER)==true
+            }==true
+            if(prepared>=8 && !exact)continue
             val declared=spec.optJSONObject("spine")?.takeIf { it.length()>0 }
             val name=if(declared==null)stems.singleOrNull() else stems.singleOrNull { declared.optString(it)=="sd" }
             if(name==null)continue
@@ -99,6 +103,12 @@ internal object SkinIdle {
             val atlas=paths["SPINE/$name.atlas"]?:continue
             val doc=ModStore.readObject(file(data))
             val targets=layers(name,declared?.optString(name),frames,spec,doc)
+            val unsupported=targets.firstOrNull { layer ->
+                exact && frameSpec?.optJSONObject(layer.frame.removeSuffix(".png"))
+                    ?.optBoolean(PortableFrameCanvas.MARKER)==true
+            }
+            if(unsupported!=null)
+                throw PortableSkin.Incomplete("待机动作 "+unsupported.frame+" 同时使用了扩展画布和骨骼动画，当前不能完整合成")
             if(targets.isEmpty() || prepared+targets.size>8)continue
             val layout=String(Files.readAllBytes(file(atlas)),Charsets.UTF_8)
             for(layer in pairForms(targets,paths,doc,layout)) {

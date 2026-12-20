@@ -71,8 +71,10 @@
         </receiver>
         <activity android:name=".migration.MigrationActivity" android:exported="false" />
         <activity android:name=".mods.ModsActivity" android:exported="false" android:resizeableActivity="true" />
+        <activity android:name=".automation.CruiseShadeActivity" android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".automation.AutomationActivity" android:exported="false" android:resizeableActivity="true" android:windowSoftInputMode="adjustResize" />
-        <activity android:name=".automation.CommunityTeamsActivity" android:exported="false" android:resizeableActivity="true" />
         <service android:name=".automation.CruiseService" android:exported="false" android:foregroundServiceType="specialUse" android:stopWithTask="false">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-controlled foreground game automation with persistent pause and end controls" />
         </service>

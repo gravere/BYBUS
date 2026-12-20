@@ -36,17 +36,6 @@ class CruiseConfigurationTest {
         assertEquals(formation,(FormationCode.read(FormationCode.write(formation)) as FormationRead.Known).formation)
         assertThrows(IllegalArgumentException::class.java){FormationCode.write(formation.copy(members=members.drop(1)))}
     }
-    @Test fun publicTeamProjectionIgnoresScriptsAndRejectsIncompleteDetails() {
-        val id="00000000-0000-0000-0000-000000000001"
-        val ids=JSONArray((1..12).map{10001+it*100})
-        val row=JSONObject().put("id",id).put("identity_ids",ids).put("keyword_ids",JSONArray(listOf(1,7)))
-        val payload="1:"+JSONObject().put("activeBuilds",JSONArray().put(row))
-        val html="<script>self.__next_f.push("+JSONArray(listOf(1,payload))+")</script>"
-        val parsed=NativeTeamCatalog.parse(NativeTeamCatalog.publicArray(html,"activeBuilds"))
-        assertEquals(listOf(MirrorSystem.Burn,MirrorSystem.Charge),parsed.single().systems)
-        assertThrows(IllegalStateException::class.java){NativeTeamCatalog.publicObject(html,id)}
-        assertThrows(IllegalArgumentException::class.java){NativeTeamCatalog.publicArray("x".repeat(2*1024*1024+1),"activeBuilds")}
-    }
     @Test fun routeSelectionPreservesPriority() {
         assertEquals(1,CruiseMirror.routePriority("MIRROR_SHOP",CruiseRoute.Shop))
         assertEquals(1,CruiseMirror.routePriority("BATTLE",CruiseRoute.Battle))

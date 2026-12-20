@@ -37,6 +37,32 @@ class Cruise188Test {
     }
     private fun gift(id:Int,keyword:String="Combustion",upgrade:Int=0)=JSONObject().put("gift",id).put("allowed",true)
         .put("tier",2).put("keyword",keyword).put("upgrade",upgrade).put("maximum",2).put("price",50).put("constraint",false).put("hardship",false)
+    @Test fun spareSaleRequiresExplicitLimitsAndProtectsGoalMaterials() {
+        val base=MirrorStrategy(system=MirrorSystem.Burn,systems=setOf(MirrorSystem.Burn,MirrorSystem.Charge),
+            protectedGifts=setOf(6),shop=CruiseShopOptions(sellSpare=true))
+        val off=gift(7,"Sinking").put("tier",3)
+        val plain=gift(8,"None")
+        val keep=listOf(gift(1),gift(2,"Charge"),gift(3,"Random"),gift(4,""),gift(5,"Mystery"),
+            gift(6,"Sinking"),gift(9,"None",1),gift(10,"None").put("constraint",true),
+            gift(11,"Keywordless").put("stack",2),gift(12,"None").put("hardship",true),
+            gift(13,"Burn"),gift(14,"None").put("price",0),gift(15,"None").put("tier",4))
+        assertNull(CruiseShopServices.sale(keep+off+plain,base))
+        val custom=base.copy(shop=base.shop.copy(sellKeywordless=true,sellTierLimit=3))
+        assertEquals(custom,MirrorStrategy.parse(custom.json()))
+        assertNull(CruiseShopServices.sale(keep,custom))
+        assertSame(off,CruiseShopServices.sale(keep+off,custom))
+        assertSame(plain,CruiseShopServices.sale(keep+off+plain,custom))
+        assertNull(CruiseShopServices.sale(listOf(plain),custom.copy(system=MirrorSystem.Any,systems=emptySet())))
+        val target=custom.copy(fusionGoals=listOf(CruiseFusionGoal(7,3,"Sinking")))
+        val row=JSONObject().put("gift",7).put("slot",0)
+        val inventory=JSONObject().put("inventory",JSONArray().put(row))
+        assertNull(CruiseShopServices.sale(listOf(plain),target))
+        assertSame(plain,CruiseShopServices.sale(listOf(off,plain),target,inventory))
+        assertNull(CruiseShopServices.sale(listOf(off),target,inventory))
+        row.put("slot",2)
+        assertNull(CruiseShopServices.sale(listOf(plain),target,inventory))
+    }
+
     @Test fun shopServicesPreserveProtectedGiftsAndOneCombinedBudget() {
         val rule=MirrorStrategy(system=MirrorSystem.Burn,protectedGifts=setOf(3),preferredGifts=setOf(4))
         assertEquals(1,CruiseShopServices.enhancement(listOf(gift(1),gift(2,"Charge")),rule)?.getInt("gift"))

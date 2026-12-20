@@ -1,0 +1,501 @@
+{
+  "schema": 1,
+  "evidenceKind": "diagnostic-derived-normalized",
+  "scope": "Original diagnostic counters and ordering; PID, generations and monotonic time origins normalized. Controls, panel identity, balances and intermediate captures in the JVM replay are synthetic, not archived UI frames.",
+  "samples": [
+    {
+      "collectedElapsed": 2512,
+      "capture": {
+        "pid": 7,
+        "generation": 998,
+        "receivedElapsed": 2427,
+        "capturedElapsed": 2380,
+        "ageMs": 85,
+        "usable": true,
+        "focused": true,
+        "privateDisplay": false,
+        "truncated": false,
+        "displayTransition": false,
+        "touchActive": false,
+        "displayEpoch": 2
+      },
+      "lastInput": {
+        "pid": 7,
+        "at": 2504,
+        "generation": 997,
+        "attempted": true,
+        "delivered": true,
+        "purpose": "plan_mirror_summary_open",
+        "reason": "delivered"
+      }
+    },
+    {
+      "collectedElapsed": 4106,
+      "capture": {
+        "pid": 7,
+        "generation": 1003,
+        "receivedElapsed": 4078,
+        "capturedElapsed": 3927,
+        "ageMs": 28,
+        "usable": true,
+        "focused": true,
+        "privateDisplay": false,
+        "truncated": false,
+        "displayTransition": false,
+        "touchActive": false,
+        "displayEpoch": 2
+      },
+      "lastInput": {
+        "pid": 7,
+        "at": 3000,
+        "generation": 1000,
+        "attempted": false,
+        "delivered": false,
+        "purpose": "plan_mirror_review",
+        "reason": "occluded"
+      },
+      "settlement": {
+        "moduleCost": 5,
+        "selectedBonus": 0,
+        "rewardBonus": 0,
+        "remainingBonus": 0,
+        "starlightCost": 0,
+        "hard": false,
+        "confirmable": true,
+        "review": {},
+        "expectedTextReadable": true,
+        "directReceiveBound": false,
+        "confirmation": []
+      }
+    },
+    {
+      "collectedElapsed": 5720,
+      "capture": {
+        "pid": 7,
+        "generation": 1008,
+        "receivedElapsed": 5106,
+        "capturedElapsed": 5021,
+        "ageMs": 614,
+        "usable": true,
+        "focused": true,
+        "privateDisplay": false,
+        "truncated": false,
+        "displayTransition": false,
+        "touchActive": false,
+        "displayEpoch": 2
+      },
+      "lastInput": {
+        "pid": 7,
+        "at": 4301,
+        "generation": 1003,
+        "attempted": true,
+        "delivered": true,
+        "purpose": "recover",
+        "reason": "delivered"
+      },
+      "settlement": {
+        "moduleCost": 5,
+        "selectedBonus": 0,
+        "rewardBonus": 0,
+        "remainingBonus": 0,
+        "starlightCost": 0,
+        "hard": false,
+        "confirmable": true,
+        "review": {},
+        "expectedTextReadable": true,
+        "directReceiveBound": false,
+        "confirmation": [
+          {
+            "textMatches": false,
+            "ownerMatches": true,
+            "ownerReadable": true,
+            "descriptionReadable": true,
+            "receiveBound": true
+          }
+        ]
+      }
+    }
+  ],
+  "rejectedReviews": [
+    {
+      "at": 3000,
+      "generation": 1000
+    },
+    {
+      "at": 6183,
+      "generation": 1009
+    },
+    {
+      "at": 7700,
+      "generation": 1011
+    },
+    {
+      "at": 9220,
+      "generation": 1012
+    },
+    {
+      "at": 12216,
+      "generation": 1017
+    },
+    {
+      "at": 13825,
+      "generation": 1018
+    },
+    {
+      "at": 15271,
+      "generation": 1021
+    },
+    {
+      "at": 16851,
+      "generation": 1022
+    },
+    {
+      "at": 18322,
+      "generation": 1025
+    },
+    {
+      "at": 19909,
+      "generation": 1026
+    },
+    {
+      "at": 21349,
+      "generation": 1029
+    },
+    {
+      "at": 22137,
+      "generation": 1030
+    },
+    {
+      "at": 23676,
+      "generation": 1031
+    },
+    {
+      "at": 25202,
+      "generation": 1033
+    },
+    {
+      "at": 26740,
+      "generation": 1035
+    },
+    {
+      "at": 28272,
+      "generation": 1037
+    },
+    {
+      "at": 30576,
+      "generation": 1041
+    },
+    {
+      "at": 32129,
+      "generation": 1042
+    },
+    {
+      "at": 33588,
+      "generation": 1044
+    },
+    {
+      "at": 35206,
+      "generation": 1047
+    },
+    {
+      "at": 36630,
+      "generation": 1049
+    },
+    {
+      "at": 38208,
+      "generation": 1050
+    },
+    {
+      "at": 39748,
+      "generation": 1052
+    },
+    {
+      "at": 41280,
+      "generation": 1055
+    },
+    {
+      "at": 42772,
+      "generation": 1056
+    },
+    {
+      "at": 44350,
+      "generation": 1058
+    },
+    {
+      "at": 45809,
+      "generation": 1061
+    },
+    {
+      "at": 47413,
+      "generation": 1062
+    },
+    {
+      "at": 48871,
+      "generation": 1065
+    },
+    {
+      "at": 50467,
+      "generation": 1067
+    },
+    {
+      "at": 51922,
+      "generation": 1069
+    },
+    {
+      "at": 53503,
+      "generation": 1071
+    },
+    {
+      "at": 54971,
+      "generation": 1073
+    },
+    {
+      "at": 56573,
+      "generation": 1075
+    },
+    {
+      "at": 58058,
+      "generation": 1077
+    },
+    {
+      "at": 59638,
+      "generation": 1078
+    },
+    {
+      "at": 61073,
+      "generation": 1081
+    },
+    {
+      "at": 62677,
+      "generation": 1083
+    },
+    {
+      "at": 64172,
+      "generation": 1084
+    },
+    {
+      "at": 65740,
+      "generation": 1086
+    },
+    {
+      "at": 67166,
+      "generation": 1089
+    },
+    {
+      "at": 68773,
+      "generation": 1091
+    },
+    {
+      "at": 70259,
+      "generation": 1093
+    },
+    {
+      "at": 71781,
+      "generation": 1095
+    },
+    {
+      "at": 73252,
+      "generation": 1096
+    },
+    {
+      "at": 74867,
+      "generation": 1098
+    },
+    {
+      "at": 76321,
+      "generation": 1101
+    },
+    {
+      "at": 79375,
+      "generation": 1104
+    },
+    {
+      "at": 80966,
+      "generation": 1106
+    },
+    {
+      "at": 82523,
+      "generation": 1109
+    },
+    {
+      "at": 84076,
+      "generation": 1111
+    },
+    {
+      "at": 85529,
+      "generation": 1113
+    },
+    {
+      "at": 87073,
+      "generation": 1115
+    },
+    {
+      "at": 88568,
+      "generation": 1117
+    },
+    {
+      "at": 90092,
+      "generation": 1118
+    },
+    {
+      "at": 91624,
+      "generation": 1121
+    },
+    {
+      "at": 93187,
+      "generation": 1123
+    },
+    {
+      "at": 94680,
+      "generation": 1125
+    },
+    {
+      "at": 96295,
+      "generation": 1126
+    },
+    {
+      "at": 97815,
+      "generation": 1129
+    },
+    {
+      "at": 99372,
+      "generation": 1130
+    },
+    {
+      "at": 100868,
+      "generation": 1133
+    },
+    {
+      "at": 102413,
+      "generation": 1134
+    },
+    {
+      "at": 103954,
+      "generation": 1137
+    },
+    {
+      "at": 105494,
+      "generation": 1139
+    },
+    {
+      "at": 106997,
+      "generation": 1141
+    },
+    {
+      "at": 108511,
+      "generation": 1142
+    },
+    {
+      "at": 110020,
+      "generation": 1145
+    },
+    {
+      "at": 111605,
+      "generation": 1146
+    },
+    {
+      "at": 113085,
+      "generation": 1149
+    },
+    {
+      "at": 114660,
+      "generation": 1150
+    },
+    {
+      "at": 116160,
+      "generation": 1152
+    },
+    {
+      "at": 117779,
+      "generation": 1154
+    },
+    {
+      "at": 119236,
+      "generation": 1157
+    },
+    {
+      "at": 120796,
+      "generation": 1158
+    },
+    {
+      "at": 122356,
+      "generation": 1160
+    },
+    {
+      "at": 123872,
+      "generation": 1163
+    },
+    {
+      "at": 125367,
+      "generation": 1164
+    },
+    {
+      "at": 126927,
+      "generation": 1166
+    },
+    {
+      "at": 128468,
+      "generation": 1169
+    },
+    {
+      "at": 130003,
+      "generation": 1171
+    },
+    {
+      "at": 133075,
+      "generation": 1174
+    },
+    {
+      "at": 134614,
+      "generation": 1176
+    },
+    {
+      "at": 136172,
+      "generation": 1179
+    },
+    {
+      "at": 137654,
+      "generation": 1180
+    },
+    {
+      "at": 139216,
+      "generation": 1182
+    },
+    {
+      "at": 140698,
+      "generation": 1185
+    },
+    {
+      "at": 142286,
+      "generation": 1187
+    },
+    {
+      "at": 143748,
+      "generation": 1189
+    },
+    {
+      "at": 145300,
+      "generation": 1190
+    },
+    {
+      "at": 146837,
+      "generation": 1192
+    },
+    {
+      "at": 148364,
+      "generation": 1194
+    },
+    {
+      "at": 149882,
+      "generation": 1196
+    },
+    {
+      "at": 151412,
+      "generation": 1199
+    },
+    {
+      "at": 152153,
+      "generation": 1200
+    }
+  ]
+}

@@ -20,8 +20,9 @@ internal object CruiseHistory {
         }
     }
     private val timedStates=setOf("waiting","running","recovering")
+    private fun historyKey(s:JSONObject)=s.optString("historySegment").ifBlank{s.optString("id")}
     fun track(previous:JSONObject?,s:JSONObject,now:Long) {
-        val same=previous?.optString("id")==s.optString("id")
+        val same=previous?.let(::historyKey)==historyKey(s)
         val complete=if(same)previous!!.optBoolean("runTimingComplete") else true
         var elapsed=if(!complete)-1 else if(same)previous!!.optLong("runElapsedMs",0) else 0
         if(complete&&same&&previous!!.optBoolean("runTimed")&&previous.optString("hostSession")==s.optString("hostSession"))
@@ -35,13 +36,14 @@ internal object CruiseHistory {
             .put("reason",reason).put("at",now))
     }
     fun project(s:JSONObject,now:Long):List<JSONObject> {
-        val id=s.optString("id");if(id.isBlank())return emptyList()
+        val id=historyKey(s);if(id.isBlank())return emptyList()
         val plan=runCatching{AutomationPlan.parse(s.getJSONObject("plan"))}.getOrNull()
         val current=s.optInt("planStep");val phase=s.optString("status")
         val total=plan?.steps?.size?:1
         return (0 until total).map {i->
             val step=plan?.steps?.get(i);val result=s.optJSONObject("stepResults")?.optJSONObject(i.toString())
             val title=when {
+                s.has("historySegment")->"既有探索 · 单回合验收"
                 step?.job==AutomationJob.RefillEnergy&&step.options.optString("source")=="boxes"->"使用脑啡肽盒子"
                 step!=null->step.job.title
                 s.optBoolean("inventoryOnly")->"读取观测数据"

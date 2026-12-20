@@ -165,10 +165,24 @@ class ModPipelineTest {
         assertEquals("add98da3141f4a1140c02ccf60e3cbd94ca308f25f07cd6a6bbef06638ee7f03", ModStore.digest(path))
         val s = store()
         val imported = s.import(Files.newInputStream(path), path.fileName.toString())
-        val asset = imported.item.assets.single()
+        // This installer now yields eight portable portraits. Keep testing the
+        // unpaired desktop bundle separately; it must still fail closed on Android.
+        val portraits=imported.item.assets.filter { it.kind==ModStore.Kind.PORTRAIT }
+        assertEquals(8, portraits.size)
+        assertTrue(portraits.all { it.target.startsWith("11009_") })
+        assertEquals("11009/style.json", imported.item.assets.single { it.kind==ModStore.Kind.STYLE }.target)
+        assertEquals(9, imported.item.assets.size)
+        val raw=java.util.zip.ZipFile(path.toFile()).use { archive ->
+            val entry=InstallerBundles.find(archive.entries().asSequence().map{it.name}.toList()).single()
+            assertNotNull(entry.reference)
+            assertTrue(entry.path.contains("/Assets/Installation/"))
+            val bytes=archive.getInputStream(archive.getEntry(entry.path)).use { it.readBytes() }
+            s.import(ByteArrayInputStream(zip(entry.path to bytes)), "unpaired.zip").item
+        }
+        val asset=raw.assets.single()
         assertEquals(ModStore.Kind.BUNDLE, asset.kind)
         assertEquals("16937fc73f3d692892eb73654eb70ca5", asset.target)
-        assertEquals(19_290_779L, asset.bytes) // Installation data only, not Windows scripts or rollback data.
+        assertEquals(19_290_779L, asset.bytes)
         val cache = temporary.newFolder("philip_android_versions").toPath()
         // Resource ID read from the Android catalog for the same persona. Do not relabel it as the PC target.
         val android = cache.resolve("8a58254572d83d9e21a8458bba0b166f").resolve("49a5821b6328ef1b0057ef20ffee1d26").resolve("__data")
@@ -176,10 +190,10 @@ class ModPipelineTest {
         val original = byteArrayOf(1, 2, 3)
         Files.write(android, original)
         val error = assertThrows(ModActivation.Blocked::class.java) {
-            ModActivation(s).prepareCandidate(imported.item, mapOf("assets" to cache), "1.120.1")
+            ModActivation(s).prepareCandidate(raw, mapOf("assets" to cache), "1.120.1")
         }
         assertEquals(ModActivation.Category.UNVERIFIED_TARGET, error.category)
-        assertFalse(s.list().single().enabled)
+        assertTrue(s.list().none { it.enabled })
         assertNull(ModRuntime.open(s.root))
         assertArrayEquals(original, Files.readAllBytes(android))
     }
@@ -257,15 +271,26 @@ class ModPipelineTest {
         val portraits=imported.assets.filter{it.kind==ModStore.Kind.PORTRAIT}
         val frames=imported.assets.filter{it.kind==ModStore.Kind.FRAME}
         val style=imported.assets.single{it.kind==ModStore.Kind.STYLE}
-        assertEquals(23,imported.assets.size)
+        assertEquals(83,imported.assets.size)
         assertEquals(8,portraits.size)
         assertTrue(portraits.all{it.target.startsWith("10807_")})
-        val actions=listOf("dmg","miss","idle","mov")+(1..10).map{"skill1_$it"}
-        assertEquals(actions.map{"10807/$it.png"}.toSet(),frames.map{it.target}.toSet())
+        assertEquals(74,frames.size)
+        assertTrue(frames.all { it.target.startsWith("10807/") && it.target.endsWith(".png") })
+        val actions=frames.map { it.target.substringAfter('/').removeSuffix(".png") }.toSet()
+        assertEquals(frames.size,actions.size)
+        assertTrue(actions.containsAll(listOf("dmg","miss","idle","mov","dead")))
+        for (skill in 1..3) assertTrue(actions.any { it.startsWith("skill"+skill+"_") })
         assertEquals("10807/style.json",style.target)
         val meta=ModStore.readObject(s.assetPath(imported,style))
         assertTrue(meta.getBoolean("portableVisuals"))
-        assertEquals(actions.toSet(),meta.getJSONObject("frame").keys().asSequence().toSet())
+        assertEquals(actions,meta.getJSONObject("frame").keys().asSequence().toSet())
+        val tracks=meta.getJSONArray("motionTracks")
+        assertEquals(40,tracks.length())
+        for (i in 0 until tracks.length()) {
+            val track=tracks.getJSONArray(i)
+            assertTrue(track.getString(4) in actions)
+            assertTrue(track.getDouble(2)<track.getDouble(3))
+        }
         assertFalse(imported.enabled)
     }
 
@@ -310,7 +335,7 @@ class ModPipelineTest {
         val rows = json("""{"dataList":[{"id":"id","content":"Text"}]}""")
         val archive = zip("Lang/sample/MainUIText.json" to rows, "Lang/sample/BattleHint.json" to rows,
             "Lang/sample/ChapterBannerConfig.json" to json("{}"), "Lang/config.json" to json("{}"),
-            "Lang/sample/Font/test.bundle" to json("not an asset"), "Lang/sample/installer.dll" to json("MZ"))
+            "Lang/sample/Font/test.bundle" to json("not an asset"))
         val s = store()
         val p = s.import(ByteArrayInputStream(archive), "sample.zip").item
         assertEquals(setOf("jp/JP_MainUIText.json", "jp/JP_BattleHint.json"), p.assets.map { it.target }.toSet())

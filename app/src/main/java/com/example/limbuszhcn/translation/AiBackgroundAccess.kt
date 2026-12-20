@@ -11,6 +11,12 @@ internal object AiBackgroundAccess {
     fun allowed(context: Context): Boolean = context.getSystemService(PowerManager::class.java)
         .isIgnoringBatteryOptimizations(context.packageName)
 
+    /** Independent of the Doze exemption. A false result is not an OEM guarantee. */
+    fun backgroundRestricted(context:Context):Boolean? {
+        if(android.os.Build.VERSION.SDK_INT<28)return null
+        return runCatching { context.getSystemService(android.app.ActivityManager::class.java)?.isBackgroundRestricted }.getOrNull()
+    }
+
     fun open(context: Context): Boolean {
         val request = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
             Uri.parse("package:${context.packageName}"))

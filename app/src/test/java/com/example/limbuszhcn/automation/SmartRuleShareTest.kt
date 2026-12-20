@@ -16,7 +16,7 @@ class SmartRuleShareTest {
         val target = CruiseBattleOptions(firstRoundDefense = true, soloDefenseTurns = 4, requireEvade = true,
             egoRules = listOf(CruiseEgoRule(10101, 20107)), accelerateEgo = true)
         val code = SmartRuleShare.export(source)
-        assertTrue(code.startsWith("BYBUS-P1:"))
+        assertTrue(code.startsWith("BYBUS-P1:") || code.startsWith("BYBUS-P2:"))
         assertEquals(code, SmartRuleShare.export(source.copy(enabled = false)))
         val preview = SmartRuleShare.preview(code.chunked(35).joinToString("\n"), target.smart)
         assertEquals(source.copy(enabled = false), preview)

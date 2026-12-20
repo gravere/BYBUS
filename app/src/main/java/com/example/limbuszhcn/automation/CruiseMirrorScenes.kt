@@ -59,15 +59,29 @@ internal object CruiseMirrorScenes {
 
     fun event(s:JSONObject,f:CruiseFrame,now:Long,eventChoices:List<CruisePackEventChoice> = emptyList()):CruiseBattle.Action? {
         val controllers=CruisePlanRunner.data(f,"ChoiceEvent.ChoiceEventController").filter{it.optBoolean("active")}
-        val controller=controllers.singleOrNull()?:return CruisePlanRunner.waitOrPause(s,now,"等待事件画面就绪")
-        if(CruisePlanRunner.data(f,"TutorialUIManager").any{it.optBoolean("blocksEvent")})
+        val controller=controllers.singleOrNull()?:run {
+            clearPickerProof(s)
+            return CruisePlanRunner.waitOrPause(s,now,"等待事件画面就绪")
+        }
+        if(CruisePlanRunner.data(f,"TutorialUIManager").any{it.optBoolean("blocksEvent")}) {
+            clearPickerProof(s)
             return CruisePlanRunner.waitOrPause(s,now,"等待事件引导结束")
+        }
         val choices=CruisePlanRunner.data(f,"ActionChoiceButton")
         val people=CruisePlanRunner.data(f,"ChoiceEvent.PersonalityChoiceButton")
         val confirms=CruisePlanRunner.data(f,"ChoiceEvent.ChoiceConfirmButton").filter{it.optBoolean("opened")}
             .mapNotNull{CruisePlanRunner.button(f,it,"confirm")}.distinctBy{it.id}
         val skip=skipControl(f,controller)
         val root=controller.optJSONArray("root")?.let { p->(0 until p.length()).joinToString("/"){p.optString(it)} }.orEmpty()
+        // The map and the battle UI can both retain a result section. Only this
+        // controller's descendants can confirm its result or reset its page timer.
+        fun ownedRole(c:CruiseControl)=root.isNotBlank() && c.path.startsWith("$root/")
+        val eventSurfaces=f.controls.filter{ownedRole(it) && it.role in setOf("event_continue","event_dialogue","event_result_dialogue")}
+        val continues=eventSurfaces.filter{it.role=="event_continue"}
+        if(continues.size>1) {
+            clearPickerProof(s)
+            return CruisePlanRunner.waitOrPause(s,now,"等待确认当前事件的结果按钮")
+        }
         val resultSections=CruisePlanRunner.data(f,"ChoiceEvent.ResultSectionUI")
         val section=resultSections.singleOrNull()
         val resultText=dialogue(f,controller,"event_result_dialogue")
@@ -79,6 +93,14 @@ internal object CruiseMirrorScenes {
         // the same event id belongs to the judgement controller.
         val restricted=!judging && CruisePackEventChoices.restricted(eventChoices,controller)
         val packChoiceTx=CruisePackEventChoices.current(s,f,controller)
+        // The question preceding the roll can already be live before its
+        // personality field is shown. Never skip a configured choice or a real result.
+        val coinPreamble=!resultPhase && !restricted && packChoiceTx==null && options.isEmpty() &&
+            confirms.isEmpty() && controller.optString("eventType")=="COIN_EVENT" &&
+            controller.opt("judgementVisible")==false && controller.opt("participantsVisible")==false
+        if((judging||coinPreamble) && f.raw.has("capturedElapsed") && controller.has("participantsVisible") &&
+            continues.isEmpty())
+            return personPicker(s,f,now,controller,root,people,confirms,skip)
         fun waitForConfiguredChoice():CruiseBattle.Action? {
             s.put("label","等待核对卡包指定事件选项")
             return if(CruiseWaitClock.expired(s,packChoiceTx?.optLong("at",now)?:s.optLong("eventSince",now),now))
@@ -94,14 +116,14 @@ internal object CruiseMirrorScenes {
             ":"+controller.optBoolean("participantsVisible")+
             ":"+confirms.joinToString(","){it.id.toString()}+
             ":"+controller.optBoolean("resultVisible")+":"+section?.opt("blocked")+":"+(skip?.id?:0)+
-            ":"+f.controls.filter{it.role in setOf("event_continue","event_dialogue","event_result_dialogue")}.joinToString("|"){it.id.toString()+it.role+it.labels.joinToString()}
+            ":"+eventSurfaces.joinToString("|"){it.id.toString()+it.role+it.labels.joinToString()}
         if(s.optString("eventState")!=signature) {
             s.put("eventState",signature).put("eventSince",now).put("eventGeneration",f.generation).put("eventFrameAt",f.elapsed)
             s.remove("planWait")
             s.remove("planNavigation");return null
         }
         if(f.elapsed<=s.optLong("eventFrameAt",s.optLong("eventSince"))&&f.generation<=s.optLong("eventGeneration")||!CruisePacing.settled(f,s.optLong("eventGeneration"),s.optLong("eventSince"),now))return null
-        f.controls.singleOrNull{it.role=="event_continue"}?.let {
+        continues.singleOrNull()?.let {
             return CruisePlanRunner.send(s,f,it,"继续事件结果",now)
         }
         if(resultPhase) {
@@ -183,6 +205,97 @@ internal object CruiseMirrorScenes {
         }
         s.put("label","等待事件继续")
         return if(now-s.optLong("eventSince",now)>CruiseWaitClock.RESPONSE_LIMIT)CruisePlanRunner.stop(s,"事件暂时无法继续，进度已保留") else null
+    }
+
+    private fun clearPickerProof(s:JSONObject) {
+        if(s.optString("eventState").startsWith("picker:"))s.remove("eventState")
+    }
+
+    private fun personPicker(s:JSONObject,f:CruiseFrame,now:Long,controller:JSONObject,root:String,
+                             people:List<JSONObject>,confirms:List<CruiseControl>,skip:CruiseControl?):CruiseBattle.Action? {
+        fun waitForPicker():CruiseBattle.Action? {
+            // Never carry first-frame proof through a blocked, stale or unowned UI.
+            clearPickerProof(s)
+            return CruisePlanRunner.waitOrPause(s,now,"等待事件判定界面")
+        }
+        val raw=f.raw
+        val captured=raw.optLong("capturedElapsed")
+        if(root.isBlank() || controller.optInt("instance")==0 || controller.optInt("event")<=0 ||
+            !CruiseFrame.current(raw,now) || raw.optInt("pid")!=f.pid || raw.optLong("generation")!=f.generation ||
+            !(raw.optBoolean("focused") || raw.optBoolean("privateDisplay")) ||
+            raw.optBoolean("displayTransition") || raw.optBoolean("touchActive") || s.has("pending") ||
+            !CruisePacing.fresh(s,f))return waitForPicker()
+        fun owned(c:CruiseControl?)=c?.takeIf{it.path.startsWith("$root/")}
+        val owner=listOf(f.pid,controller.optInt("instance"),controller.optInt("event"),controller.optInt("mirrorPack"),root).joinToString(":")
+        val visible=controller.opt("participantsVisible")
+        val selected=controller.optInt("selectedPeople",-1)
+        val count=controller.optInt("participantCount",-1)
+        val alpha=controller.optDouble("participantsAlpha")
+        val judgement=controller.opt("judgementReady")
+        val selectable=controller.opt("canSelectPersonality")
+        val step:String
+        val target:CruiseControl
+        val label:String
+        val available=people.mapNotNull{p->owned(CruisePlanRunner.button(f,p,"select"))?.let{p to it}}
+        val selectedIds=available.filter{it.first.opt("selected")==true}.map{it.second.id}.sorted()
+        when {
+            visible==false || visible==true && alpha==0.0 && count==0 -> {
+                // Pooled portrait buttons can report a valid ID and success even while
+                // their manager is hidden. Only the event's own Skip/text may open it.
+                if(selected!=0 || judgement!=false)return waitForPicker()
+                target=owned(skip) ?: dialogue(f,controller) ?: return waitForPicker()
+                step=if(skip?.id==target.id)"open" else "text"
+                label=if(step=="open")"展开事件罪人选择" else "继续事件判定说明"
+            }
+            visible==true -> {
+                // Wait out a CanvasGroup fade rather than mistaking a pooled control
+                // for a genuinely presented participant/confirmation button.
+                if(controller.has("participantsAlpha") && !(alpha in 0.99..1.01) ||
+                    selected<0 || count==0)return waitForPicker()
+                if(judgement==true && selected>0) {
+                    target=confirms.mapNotNull(::owned).singleOrNull() ?: return waitForPicker()
+                    step="roll";label="开始事件判定"
+                } else {
+                    if(selectable!=true)return waitForPicker()
+                    val best=available.filter{(p,_)->p.opt("blocked")==false && p.opt("selected")==false &&
+                        p.optDouble("success").isFinite()}.maxByOrNull{it.first.getDouble("success")} ?: return waitForPicker()
+                    target=best.second;step="select";label="选择判定成功率最高的罪人"
+                }
+            }
+            else -> return waitForPicker()
+        }
+        // Prove the actual action on two independently captured frames. Presentation
+        // labels, typewriter text and unrelated buttons are intentionally not part of
+        // this proof. A new winning portrait, owner, selection or manual touch is.
+        val picked=if(step=="open"||step=="text")emptyList() else selectedIds
+        val intent="$step:${target.id}:${target.path}:$selected:$picked"
+        val touch=raw.optJSONObject("lastUserInput")?.optLong("at")?:0L
+        val proof="picker:$owner:$intent:$touch"
+        if(s.optString("eventState")!=proof || captured-s.optLong("eventFrameAt",captured)>2500) {
+            s.put("eventState",proof).put("eventSince",now).put("eventGeneration",f.generation)
+                .put("eventFrameAt",captured)
+            return null
+        }
+        if(f.generation<=s.optLong("eventGeneration") || captured<=s.optLong("eventFrameAt"))return null
+        s.put("eventGeneration",f.generation).put("eventFrameAt",captured)
+        val last=s.optJSONObject("planNavigation")
+        if(last?.optString("pickerOwner")==owner) {
+            // A first tap isn't a selection receipt. Don't submit a second winner
+            // while probability rows redraw; wait for the game's selected count.
+            val pendingSelection=last.optString("pickerStep")=="select" && step!="roll" &&
+                selected<=last.optInt("pickerSelected")
+            if(pendingSelection || step!="text" && last.optString("pickerIntent")==intent)
+                return CruisePlanRunner.waitOrPause(s,now,"等待事件判定操作结果")
+            // Paths elsewhere in the scene can change without yielding a new page.
+            // Keep advanceText's receipt/page/backoff checks for the same narrative.
+            if(step=="text" && last.optString("pickerIntent")==intent) last.put("scene",f.scene)
+        }
+        val action=if(step=="text")advanceText(s,f,target,
+            CruisePlanRunner.data(f,"ChoiceEvent.ChoiceSectionUI").singleOrNull(),label,now)
+        else CruisePlanRunner.send(s,f,target,label,now)
+        if(action!=null)s.optJSONObject("planNavigation")?.put("pickerOwner",owner)?.put("pickerIntent",intent)
+            ?.put("pickerStep",step)?.put("pickerSelected",selected)?.put("pickerPath",target.path)
+        return action
     }
 
     // Successive pages can reuse the exact same button, path and label.

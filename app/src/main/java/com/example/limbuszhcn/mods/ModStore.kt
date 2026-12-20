@@ -11,9 +11,12 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.CancellationException
 
 /** Packages are immutable. The switch list and the compiled activation are separate transactions. */
-internal class ModStore(val root: Path) {
+internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> List<String>) {
+    constructor(root: Path) : this(root, AndroidRar5Decoder::unpack)
+
     enum class Kind(val label: String) { TEXT("文本"), OBJECT("对象补丁"), BUNDLE("图片与资源"), BANK("音频资源"), WAVE("事件音效"), PLUGIN("代码插件"),
         PORTRAIT("立绘"), FRAME("战斗帧"), APPEARANCE("战斗外观"), SPINE("骨骼"), FX("特效"), VOICE("语音"), LOCALE("专属文本"), SHARED("共享词条"), STYLE("样式"), FONT("字体") }
     data class Asset(val kind: Kind, val target: String, val file: String, val sha256: String, val bytes: Long)
@@ -23,10 +26,18 @@ internal class ModStore(val root: Path) {
         val font get() = assets.singleOrNull()?.takeIf { it.kind == Kind.FONT }
         val kinds = assets.mapTo(linkedSetOf()) { it.kind }
         val cover = assets.firstOrNull { it.kind == Kind.PORTRAIT && it.target.endsWith("_profile") }
+        val artworkNote get() = if (format == ARTWORK) {
+            val portraits = assets.count { it.kind == Kind.PORTRAIT }
+            val frames = assets.count { it.kind == Kind.FRAME }
+            "画面兼容 · 立绘 $portraits 张 · 战斗帧 $frames 张。" + note +
+                "未转换的骨骼、特效和脚本不会加载。"
+        } else null
         val portraitHint by lazy {
             val names=assets.filter { it.kind==Kind.PORTRAIT }.map { it.target }
             when {
                 Kind.APPEARANCE in kinds -> "保留原包的战斗模型、移动与特效。需匹配游戏资源，重启游戏后生效。"
+                format == ARTWORK -> artworkNote
+                ExactSceneProfile.identified(id,format)!=null -> "已保留作者的骨骼与战斗动作。启用或停用后，请重启游戏再查看效果。"
                 format == "Unity · 战斗动作" -> "已转换战斗动作，兼容的粒子参数会随对应特效生效。"
                 format == "Unity · 外观转换" -> "已转换立绘和战斗帧。桌面脚本和专用着色器不会加载。"
                 names.isEmpty() -> null
@@ -40,6 +51,18 @@ internal class ModStore(val root: Path) {
         val summary by lazy { assets.groupingBy { it.kind }.eachCount().entries.joinToString(" · ") { "${it.key.label} ${it.value}" } }
     }
     data class Imported(val item: Package, val duplicate: Boolean, val convertedArchives: Int = 0, val convertedAudio: Int = 0)
+    data class LibraryImport(val items: List<Imported>, val skipped: List<String> = emptyList())
+
+    private class ImportBudget {
+        var remaining = MAX_PACKAGE
+        var entriesLeft = MAX_ENTRIES
+        fun charge(root: Path, files: List<String>) {
+            entriesLeft -= files.size
+            remaining -= files.sumOf { Files.size(root.resolve(it)) }
+            require(remaining >= 0 && entriesLeft >= 0) { "合集解压体积或文件数超过上限" }
+        }
+    }
+
     val packages: Path get() = root.resolve("packages")
     private val orderFile get() = root.resolve("selection.json")
 
@@ -108,19 +131,57 @@ internal class ModStore(val root: Path) {
         items.forEach { put(JSONObject().put("id", it.id).put("enabled", it.enabled).put("shared",it.shared).apply { if(it.font!=null)put("fontRoles",it.fontRoles) }) }
     }))
 
-    fun import(input: InputStream, displayName: String, audioConverter: ((Path, Path) -> Unit)? = null): Imported = synchronized(lock) {
+    // Single-package callers require lossless conversion and atomic results.
+    fun import(input: InputStream, displayName: String, audioConverter: ((Path, Path) -> Unit)? = null): Imported =
+        importPackage(input, displayName, audioConverter, null, false).items.single()
+
+    // The file picker can report partial archive results and clearly label derived artwork.
+    fun importLibrary(input: InputStream, displayName: String, audioConverter: ((Path, Path) -> Unit)? = null): LibraryImport =
+        importPackage(input, displayName, audioConverter, ImportBudget(), true)
+
+    private fun importPackage(input: InputStream, displayName: String, audioConverter: ((Path, Path) -> Unit)?,
+                              budget: ImportBudget?, allowGroup: Boolean): LibraryImport = synchronized(lock) {
         Files.createDirectories(packages)
         val stage = root.resolve("import-${UUID.randomUUID()}"); Files.createDirectory(stage)
         try {
             val source = stage.resolve("source"); input.use { copyBounded(it, source, MAX_PACKAGE) }
             val raw = stage.resolve("raw"); Files.createDirectory(raw)
             val magic = prefix(source,8)
+            val available = budget?.remaining ?: MAX_PACKAGE
             val outerEntries = when {
-                magic.size >= 4 && magic[0] == 0x50.toByte() && magic[1] == 0x4b.toByte() -> unpackZip(source, raw)
+                magic.size >= 4 && magic[0] == 0x50.toByte() && magic[1] == 0x4b.toByte() -> unpackZip(source, raw, available)
+                Rar5Index.isRar5(magic) -> unpackRar5(source, raw)
                 magic.take(6) == listOf(0x52,0x61,0x72,0x21,0x1a,0x07).map { it.toByte() } ->
                     throw IllegalArgumentException("请先解压 RAR，保留原目录结构重新压成 ZIP 或 7z 后导入。直接改后缀无效。")
-                magic.take(6) == listOf(0x37,0x7a,0xbc,0xaf,0x27,0x1c).map { it.toByte() } -> unpackSeven(source, raw)
+                magic.take(6) == listOf(0x37,0x7a,0xbc,0xaf,0x27,0x1c).map { it.toByte() } -> unpackSeven(source, raw, available)
                 else -> { val name = safePath(displayName.substringAfterLast('/').substringAfterLast('\\')); Files.copy(source, raw.resolve(name)); listOf(name) }
+            }
+            budget?.charge(raw, outerEntries)
+            // Process actual standalone archives in separate staging trees. Don't
+            // merge install/rollback files across packages or recurse indefinitely.
+            if (allowGroup && displayName.substringAfterLast('.').lowercase() in setOf("7z", "zip", "rar")) {
+                val children = outerEntries.filter { it.substringAfterLast('.').lowercase() in setOf("zip", "7z", "rar", "carra", "carra2") }
+                if (children.any { !it.endsWith(".carra", true) && !it.endsWith(".carra2", true) } &&
+                    (outerEntries - children.toSet()).all { it.substringAfterLast('.').lowercase() in setOf("txt", "md") }) {
+                    require(children.size <= 8) { "一次最多导入 8 个子包，请分批导入" }
+                    val items = mutableListOf<Imported>()
+                    val skipped = mutableListOf<String>()
+                    for (file in children) {
+                        val name = file.substringAfterLast('/')
+                        try {
+                            Files.newInputStream(raw.resolve(file)).use {
+                                items += importPackage(it, name, audioConverter, budget, false).items
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            val detail = (e as? IllegalArgumentException)?.message ?: "文件损坏或不支持该格式"
+                            skipped += "「$name」$detail".take(145)
+                        }
+                    }
+                    require(items.isNotEmpty()) { skipped.joinToString("\n") }
+                    return@synchronized LibraryImport(items, skipped)
+                }
             }
             val wrapped = outerEntries.filter {
                 it.endsWith(".carra", true) || it.endsWith(".carra2", true)
@@ -136,7 +197,8 @@ internal class ModStore(val root: Path) {
                 require(outerEntries.none { it.substringBefore('/').equals(prefix,true) })
                 val dest = raw.resolve(prefix)
                 Files.createDirectory(dest)
-                val extracted = unpackZip(raw.resolve(entry), dest, (MAX_PACKAGE - expandedBytes).coerceAtLeast(0))
+                val extracted = unpackZip(raw.resolve(entry), dest, minOf(MAX_PACKAGE - expandedBytes, budget?.remaining ?: MAX_PACKAGE))
+                budget?.charge(dest, extracted)
                 require(extracted.isNotEmpty() && extracted.all {
                     it.matches(Regex("[a-fA-F0-9]{32}/[a-fA-F0-9]{32}/-?\\d+(?:\\.\\d+)?"))
                 }) { "Carra 压缩包含不支持的目录或文件" }
@@ -177,11 +239,18 @@ internal class ModStore(val root: Path) {
                 validate(kind, target, destination)
                 assets += Asset(kind, if(kind==Kind.TEXT) textTarget(target) else safePath(target), file, digest(destination), size)
             }
+            var artwork = manifest?.optBoolean("artworkOnly", false) == true
             val skin = if(manifest==null && converted.isEmpty()) SkinPack.read(raw,entries) else null
             val community = if (manifest == null && skin==null && converted.isEmpty()) CommunityLanguagePack.entries(raw, entries) else emptyList()
             // Legacy community installers ship both replacements and stock rollback files.
             // Rollback data is not a second mod, and installer scripts are never run.
             val legacyInstall = if (manifest == null && skin==null && community.isEmpty()) InstallerBundles.find(entries) else emptyList()
+            val exactScene=ExactSceneProfile.candidate(source,raw,entries,legacyInstall)
+            if (manifest == null && (community.isNotEmpty() || legacyInstall.isNotEmpty())) {
+                require(entries.none { it.endsWith(".dll", true) }) {
+                    "此包同时含有运行库或代码插件，无法确认它只是安装器附件；请提供明确分离的完整资源包，未导入任何部分。"
+                }
+            }
             if (manifest == null && (community.isNotEmpty() || legacyInstall.isNotEmpty())) {
                 require(entries.none { AudioModImport.eventTarget(it) != null }) {
                     "此混合包同时包含安装资源和事件音频，请用 BYBUS Mod 清单明确列出所有资源。"
@@ -204,26 +273,56 @@ internal class ModStore(val root: Path) {
                 skin.parts.forEach { add(it.kind,it.target,it.source) }
             } else if (community.isNotEmpty()) {
                 community.forEach { (path, target) -> add(Kind.TEXT, target, raw.resolve(path)) }
+            } else if (exactScene!=null) {
+                add(Kind.BUNDLE,exactScene.androidKey,raw.resolve(legacyInstall.single().path))
             } else if (legacyInstall.isNotEmpty()) {
-                val parts = legacyInstall.filter { entry ->
-                    val appearance=AndroidAppearance.detect(raw,entry)
-                    if(appearance!=null)add(Kind.APPEARANCE,appearance,raw.resolve(entry.path))
-                    appearance==null
-                }.map { entry ->
-                    entry to runCatching { PortableSkin.read(raw,entry) }.getOrDefault(emptyList())
+                val appearances=legacyInstall.mapNotNull { entry ->
+                    AndroidAppearance.detect(raw,entry)?.let{entry to it}
+                }.toMap()
+                for(group in appearances.values.groupBy{it.proof.unit}.values) {
+                    require(group.size<=4 && group.count{!it.proof.portraitCompanion}<=1 &&
+                        group.map{AndroidAppearance.parse(it.target)[1]}.distinct().size==group.size) {
+                        "同一人格的整包包含冲突的战斗或附属外观资源"
+                    }
+                }
+                for((entry,appearance) in appearances)add(Kind.APPEARANCE,appearance.target,raw.resolve(entry.path))
+                val parts = legacyInstall.filterNot(appearances::containsKey).map { entry ->
+                    var failure: PortableSkin.Incomplete? = null
+                    val complete = try {
+                        PortableSkin.read(raw,entry)
+                    } catch (e: PortableSkin.Incomplete) {
+                        if (budget == null || entry.reference == null) throw e
+                        failure = e
+                        emptyList()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    val parts = if (budget != null && complete.isEmpty() && entry.reference != null) {
+                        val images = PortableSkin.artwork(raw, entry)
+                        if (images.isEmpty()) failure?.let { throw it } else artwork = true
+                        images
+                    } else complete
+                    entry to parts
                 }
                 val mapped=parts.flatMap { it.second }
                 val style=mapped.singleOrNull { it.kind==Kind.STYLE }
                 val withFrames=style!=null && mapped.any { it.kind==Kind.FRAME }
-                val companions=JSONArray()
+                val companions=linkedMapOf<InstallerBundles.Entry,JSONObject>()
                 for((entry,converted) in parts) {
                     if(converted.isNotEmpty())continue
-                    val patch=if(withFrames) runCatching { PortableSkin.particleCompanion(raw,entry) }.getOrNull() else null
-                    if(patch!=null)companions.put(patch)
+                    val patch=if(withFrames) runCatching { PortableSkin.particleCompanion(raw,entry) }.getOrElse {
+                        if(it is PortableSkin.Incomplete)throw it
+                        null
+                    } else null
+                    if(patch!=null)companions[entry]=patch
                     else add(Kind.BUNDLE,entry.target,raw.resolve(entry.path))
                 }
-                if(style!=null && companions.length()>0) {
-                    val spec=readObject(style.source).put("shared_bundle_patches",companions)
+                if(style!=null && companions.isNotEmpty()) {
+                    PortableSkin.requireDisjointCompanionScopes(raw,legacyInstall,companions)
+                    val spec=readObject(style.source).put("shared_bundle_patches",JSONArray(companions.values))
+                    SkinEffects.requireCompleteExact(spec,style.target.substringBefore('/'))
                     writeJson(style.source,spec)
                 }
                 mapped.forEach { add(it.kind,it.target,it.source) }
@@ -268,13 +367,20 @@ internal class ModStore(val root: Path) {
                 else "没有找到可识别的 Mod 文件。请导入原始 Mod 包或带 bybus-mod.json 的资源包"
             }
             require(assets.map { it.kind to it.target }.distinct().size == assets.size) { "同一个包重复修改了相同资源" }
+            if (artwork) require(assets.all { it.kind in setOf(Kind.PORTRAIT,Kind.FRAME,Kind.STYLE) } &&
+                assets.any { it.kind == Kind.PORTRAIT || it.kind == Kind.FRAME }) {
+                "画面兼容包还含未能单独转换的资源，已保留原文件"
+            }
             val deps = manifest?.optJSONArray("dependencies")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
             require(deps.size <= 64 && deps.all { it.matches(Regex("[a-f0-9]{64}")) }) { "依赖需要完整的 Mod 指纹" }
             if(assets.any { it.kind==Kind.FONT })require(assets.size==1 && deps.isEmpty()) { "请将字体和其他 Mod 分开导入" }
             val name = skin?.name ?: manifest?.optString("name")?.takeIf { it.isNotBlank() } ?: displayName.substringBeforeLast('.', displayName)
             require(name.length in 1..120 && name.none { it.isISOControl() })
-            val id = sha256((assets.sortedWith(compareBy({it.kind.name}, {it.target})).joinToString("\n") { "${it.kind}|${it.target}|${it.sha256}" } + "\n" + deps.sorted().joinToString()).toByteArray())
+            // Keep an explicit visual projection separate from a complete scene with similar assets.
+            val id = exactScene?.archiveId ?: sha256(((if (artwork) "artwork-only-v1\n" else "") + assets.sortedWith(compareBy({it.kind.name}, {it.target})).joinToString("\n") { "${it.kind}|${it.target}|${it.sha256}" } + "\n" + deps.sorted().joinToString()).toByteArray())
             val format = when {
+                artwork -> ARTWORK
+                exactScene!=null -> exactScene.format
                 assets.any { it.kind==Kind.APPEARANCE } -> "Unity · 战斗外观"
                 assets.first().kind==Kind.FONT -> assets.first().target.substringAfterLast('.').uppercase()
                 legacyInstall.isNotEmpty() && assets.any { it.kind==Kind.PORTRAIT } -> "Unity · 外观转换"
@@ -283,14 +389,17 @@ internal class ModStore(val root: Path) {
                 community.isNotEmpty() -> "LANG"
                 else -> displayName.substringAfterLast('.', "包").uppercase()
             }
-            val item = Package(id, name, assets, dependencies = deps, format = format)
+            val note=if(artwork) artworkSummary(assets.filter { it.kind==Kind.STYLE }.map { output.resolve(it.file) }) else ""
+            val item = Package(id, name, assets, dependencies = deps, format = format, note=note)
             val destination = packages.resolve(id)
             if (Files.isDirectory(destination)) {
                 val existing = list().single { it.id == id }
-                return@synchronized Imported(existing, true, converted.size, convertedAudio)
+                if(exactScene?.retainsAuthorOriginal==true) LeiHengLowHeapTransport.requireVerifiedOriginal(destination)
+                return@synchronized LibraryImport(listOf(Imported(existing, true, converted.size, convertedAudio)))
             }
+            if(exactScene?.retainsAuthorOriginal==true) LeiHengLowHeapTransport.retainOriginal(raw,output)
             writeJson(output.resolve("package.json"), serialize(item)); AtomicFiles.move(output, destination)
-            saveSelection(list()); Imported(item, false, converted.size, convertedAudio)
+            saveSelection(list()); LibraryImport(listOf(Imported(item, false, converted.size, convertedAudio)))
         } finally { AtomicFiles.deleteOwnedTree(root, stage) }
     }
 
@@ -304,7 +413,8 @@ internal class ModStore(val root: Path) {
 
     fun export(id: String, output: java.io.OutputStream) = synchronized(lock) {
         val p = list().single { it.id == id }
-        val manifest = JSONObject().put("schema",1).put("name",p.name).put("dependencies",JSONArray(p.dependencies))
+        ExactSceneProfile.exportNotice(p)?.let { throw IllegalArgumentException(it) }
+        val manifest = JSONObject().put("schema",1).put("name",p.name).apply { if (p.format == ARTWORK) put("artworkOnly", true) }.put("dependencies",JSONArray(p.dependencies))
             .put("assets",JSONArray().apply { p.assets.forEach { put(JSONObject().put("kind",it.kind.name).put("target",it.target).put("file",it.file)) } })
         java.util.zip.ZipOutputStream(output).use { zip ->
             zip.putNextEntry(java.util.zip.ZipEntry("bybus-mod.json"));zip.write(manifest.toString(2).toByteArray());zip.closeEntry()
@@ -334,7 +444,7 @@ internal class ModStore(val root: Path) {
             }
         }; return names
     }
-    private fun unpackSeven(source: Path, root: Path): List<String> {
+    private fun unpackSeven(source: Path, root: Path, budget: Long): List<String> {
         val names = mutableListOf<String>();val seen=hashSetOf<String>(); var total = 0L
         SevenZFile.builder().setPath(source).setMaxMemoryLimitKiB(decoderMemoryKiB()).get().use { zip ->
             while (true) {
@@ -342,12 +452,13 @@ internal class ModStore(val root: Path) {
                 require(!e.isAntiItem && names.size < MAX_ENTRIES && seen.add(path.lowercase()))
                 val target = root.resolve(path); Files.createDirectories(target.parent)
                 val stream = object : InputStream() { override fun read() = zip.read(); override fun read(b: ByteArray, off: Int, len: Int) = zip.read(b, off, len) }
-                total += copyBounded(stream, target, MAX_FILE); require(total <= MAX_PACKAGE); names += path
+                total += copyBounded(stream, target, minOf(MAX_FILE, budget - total)); require(total <= budget); names += path
             }
         }; return names
     }
 
     companion object {
+        const val ARTWORK = "Unity · 画面兼容"
         internal val lock = Any()
         const val MAX_FILE = 256L * 1024 * 1024
         const val MAX_PACKAGE = 1024L * 1024 * 1024
@@ -419,7 +530,39 @@ internal class ModStore(val root: Path) {
                 else when(c){'"'->quoted=true;'[','{'->{depth++;require(depth<=64){"Mod JSON 嵌套过深"}};']','}'->{depth--;require(depth>=0)}}
             };require(depth==0&&!quoted){"Mod JSON 不完整"}
         }
-        private fun serialize(p: Package) = JSONObject().put("schema",1).put("id",p.id).put("name",p.name).put("format",p.format)
+        internal fun artworkSummary(styles:List<Path>):String {
+            val missing=linkedSetOf<String>()
+            val unmatched=linkedSetOf<String>()
+            var clips=0
+            for(file in styles) {
+                val style=readObject(file)
+                val absentClips=style.optJSONArray("unmatchedActions")
+                if (absentClips!=null) for (i in 0 until absentClips.length()) {
+                    val clip=absentClips.optString(i)
+                    if(SpriteMotion.clipName.matches(clip)) unmatched.add(clip)
+                }
+                val tracks=style.optJSONArray("motionTracks") ?: continue
+                val actions=linkedSetOf<String>()
+                for(i in 0 until tracks.length()) {
+                    val action=tracks.optJSONArray(i)?.optString(1) ?: continue
+                    if(SpriteMotion.clipName.matches(action))actions.add(action)
+                }
+                clips+=actions.size
+                val absent=style.optJSONArray("missingExternalActions") ?: continue
+                for(i in 0 until absent.length()) {
+                    val name=absent.optString(i)
+                    if(SpriteMotion.clipName.matches(name))missing.add(name)
+                }
+            }
+            val timelines=if(clips==0)"" else "已映射 $clips 段动作。"
+            val count=timelines+if(unmatched.isEmpty())"" else
+                "替换控制器缺少对应动作，以下仍沿用原动作："+unmatched.joinToString("、") { it.substringAfterLast('_').takeLast(32) }+"。"
+            if(missing.isEmpty())return count
+            val detail=missing.take(3).joinToString("、") { it.takeLast(48) }
+            return count+"原包缺少外部贴图，未替换的动作包括 $detail。"
+        }
+
+        private fun serialize(p: Package) = JSONObject().put("schema",1).put("id",p.id).put("name",p.name).put("format",p.format).put("artworkNotice",p.note)
             .put("dependencies",JSONArray(p.dependencies)).put("assets",JSONArray().apply { p.assets.forEach { a -> put(JSONObject().put("kind",a.kind.name).put("target",a.target).put("file",a.file).put("sha256",a.sha256).put("bytes",a.bytes)) } })
         private fun readPackage(path: Path): Package {
             val j = readObject(path); require(j.getInt("schema") == 1)
@@ -427,7 +570,7 @@ internal class ModStore(val root: Path) {
             val a = j.getJSONArray("assets"); require(a.length() in 1..MAX_ENTRIES)
             val assets = (0 until a.length()).map { val x = a.getJSONObject(it); Asset(Kind.valueOf(x.getString("kind")), safePath(x.getString("target")),safePath(x.getString("file")),x.getString("sha256"),x.getLong("bytes")) }
             val deps = j.optJSONArray("dependencies") ?: JSONArray()
-            return Package(id, j.getString("name"), assets, dependencies = (0 until deps.length()).map { deps.getString(it) }, format = j.optString("format"))
+            return Package(id, j.getString("name"), assets, dependencies = (0 until deps.length()).map { deps.getString(it) }, format = j.optString("format"), note=j.optString("artworkNotice").take(256))
         }
     }
 }

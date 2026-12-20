@@ -179,7 +179,7 @@ public final class LimbusAutomationGuest {
      * Read only the existing durable task; never create or resume a paused task. */
     private static void armBeforeLeaving(Activity activity) {
         File dir=directory;
-        if(dir==null||activity==null||foreground.get()!=activity||LimbusCruiseDisplay.armed(activity))return;
+        if(com.lody.virtual.BuildConfig.ENTRANCE_ONLY_QA || dir==null||activity==null||foreground.get()!=activity||LimbusCruiseDisplay.armed(activity))return;
         File file=new File(dir,"cruise.json");
         if(!file.isFile()||file.length()>512*1024||!enabled(dir))return;
         JSONObject task=read(dir,"cruise.json");
@@ -246,7 +246,7 @@ public final class LimbusAutomationGuest {
                 lastInputId = cancelledId;
                 if (prior == null || !cancelledId.equals(prior.optString("id"))) reportInput(dir,cancelledId,false);
             }
-            if(running)LimbusCruiseDisplay.prepare(current,task.optString("id"));
+            if(running&&!com.lody.virtual.BuildConfig.ENTRANCE_ONLY_QA)LimbusCruiseDisplay.prepare(current,task.optString("id"));
             else LimbusCruiseDisplay.park(current);
             JSONObject displayCommand=read(dir,"display-command.json");
             if(displayCommand!=null && displayCommand.optInt("pid")==android.os.Process.myPid() &&
@@ -270,7 +270,7 @@ public final class LimbusAutomationGuest {
                 return;
             }
             synchronized(LimbusAutomationGuest.class) {lastParkReport="";}
-            requested = running || requested || "paused".equals(phase);
+            requested = com.lody.virtual.BuildConfig.ENTRANCE_ONLY_QA || running || requested || "paused".equals(phase);
             JSONObject battleOptions=task==null?null:task.optJSONObject("battleOptions");
             if (!LimbusHelmCapture.usesOrders(task)) battleOptions=null;
             JSONArray egoRules=battleOptions==null?null:battleOptions.optJSONArray("egoRules");
@@ -279,6 +279,8 @@ public final class LimbusAutomationGuest {
                 if(rule!=null){selectedEgos[2*i]=rule.optInt("identity");selectedEgos[2*i+1]=rule.optInt("ego");}}
             JSONObject helm=battleOptions==null?null:battleOptions.optJSONObject("smart");
             int tactics=LimbusHelmCapture.flags(task,helm);
+            if(com.lody.virtual.BuildConfig.SPIDER_EXECUTION_QA&&LimbusHelmCapture.spiderExecutionQa(helm,true))
+                tactics|=LimbusHelmCapture.SPIDER_EXECUTION_TRACE;
             int parts=running&&selectedEgos.length>0&&LimbusEgoInput.observeRoseParts(task)?32:0;
             NativeEngine.nativeLimbusBattleFeatures(running&&battleOptions!=null?
                 ((egoRules!=null&&egoRules.length()>0?1:0)|(battleOptions.optBoolean("accelerateEgo")?2:0)|
@@ -343,7 +345,23 @@ public final class LimbusAutomationGuest {
         }
     }
 
+    private static JSONObject entranceTrial(File dir) {
+        JSONObject task = read(dir, "entrance-qa-task.json");
+        if (task == null || task.optInt("schema") != 1 || !"running".equals(task.optString("status"))
+                || task.optInt("pid") != android.os.Process.myPid()) return null;
+        long now = SystemClock.elapsedRealtime(), started = task.optLong("started"), end = task.optLong("expires");
+        return started > 0 && end - started == 24000 && now >= started && now < end ? task : null;
+    }
+
+    private static JSONObject inputTask(File dir, JSONObject request) {
+        if (!com.lody.virtual.BuildConfig.ENTRANCE_ONLY_QA) return read(dir, "cruise.json");
+        return "plan_navigate".equals(request.optString("purpose"))
+                && !request.has("holdMs") && !request.has("dragX") && !request.has("dragY")
+                && !request.has("battleStartReplan") ? entranceTrial(dir) : null;
+    }
+
     private static JSONObject readPollTask(File dir) {
+        if (com.lody.virtual.BuildConfig.ENTRANCE_ONLY_QA) return entranceTrial(dir);
         try {
             File file = new File(dir,"cruise.json");
             return pollTask.read(file.isFile() && file.length() <= 512 * 1024 ?
@@ -429,13 +447,14 @@ public final class LimbusAutomationGuest {
             JSONObject occlusionEvidence = null;
             String rejection = "user_input";
             try {
-                if (!gestures.canBeginAutomatic(request.optLong("createdAt"))) return;
+                if (!gestures.canBeginAutomatic(LimbusSmartInput.manualCutoff(request))) return;
                 Activity activity;
                 synchronized (LimbusAutomationGuest.class) {
                     activity = activityId == activityGeneration ? foreground.get() : null;
-                    if (lastUserInput != null && lastUserInput.optLong("at") >= request.optLong("createdAt")) return;
+                    if (lastUserInput != null && lastUserInput.optLong("at") >= LimbusSmartInput.manualCutoff(request)) return;
                 }
-                JSONObject current = read(dir, "input.json"), task = read(dir, "cruise.json");
+                JSONObject current = read(dir, "input.json"), task = inputTask(dir,request);
+                if (!LimbusSmartInput.restoredCutoffMatches(task,request)) return;
                 long now = SystemClock.elapsedRealtime();
                 boolean codeInput=request.optString("purpose").equals("plan_team_input");
                 android.widget.EditText codeEditor=codeInput?LimbusTeamCodeInput.editor(activity):null;
@@ -475,11 +494,45 @@ public final class LimbusAutomationGuest {
                 if (!target.optBoolean("hittable")) {
                     if ("plan_navigate".equals(request.optString("purpose")))
                         occlusionEvidence = LimbusShopOcclusionEvidence.capture(frame,target);
+                    else if ("battle_smart".equals(request.optString("purpose")))
+                        occlusionEvidence = LimbusSmartOcclusionEvidence.capture(frame,request,target);
                     return;
+                }
+                if (LimbusMirrorDirectoryEvidence.REFRESH.equals(request.optString("purpose"))) {
+                    rejection="mirror_directory_changed";
+                    if (!LimbusMirrorDirectoryEvidence.refresh(task,frame,target.optInt("id"),path(target),true)) return;
+                }
+                if (LimbusMirrorDirectoryEvidence.PURPOSE.equals(request.optString("purpose"))) {
+                    rejection="mirror_directory_changed";
+                    if (!LimbusMirrorDirectoryEvidence.matches(task,frame,target.optInt("id"),path(target))) return;
+                }
+                if (LimbusParkedMirrorDirectory.PURPOSE.equals(request.optString("purpose"))) {
+                    rejection="parked_existing_directory_changed";
+                    if (!LimbusParkedMirrorDirectory.matches(task,frame,request,now)) return;
+                }
+                if(LimbusConsentedMirrorTrial.required(task,request)) {
+                    rejection="consented_trial_scope_changed";
+                    if(!LimbusConsentedMirrorTrial.matches(task,frame,request,target,now))return;
+                }
+                if (LimbusMirrorSavedBattleEntry.required(task,request)) {
+                    rejection="mirror_saved_battle_cost_changed";
+                    if (!LimbusMirrorSavedBattleEntry.matches(task,frame,request)) return;
+                }
+                if (request.has("slotTopology") || request.has("slotSelections")) {
+                    rejection="battle_slot_topology_changed";
+                    if (!LimbusBattleSlots.matches(frame,request)) return;
                 }
                 if ("battle_smart".equals(request.optString("purpose"))) {
                     rejection="battle_hand_changed";
                     if (!LimbusSmartInput.matches(task,frame,request,target)) return;
+                    JSONObject smartHand=task.optJSONObject("smartHand");
+                    rejection="battle_spider_target_changed";
+                    if(smartHand!=null && !LimbusSpiderProof.matchesAim(frame.optJSONObject("battle"),
+                            smartHand.optJSONObject("spiderProof"),request.optJSONObject("smartInput")))return;
+                }
+                if ("battle_defense".equals(request.optString("purpose"))) {
+                    rejection="battle_defense_changed";
+                    if (!LimbusSmartInput.matchesFixed(task,frame,request,target)) return;
                 }
                 if ("plan_shop_service".equals(request.optString("purpose"))) {
                     JSONObject tx=task.optJSONObject("shopTransaction");
@@ -493,6 +546,14 @@ public final class LimbusAutomationGuest {
                 if (request.has("paidOpeningGrace")) {
                     rejection = "opening_grace_quote_changed";
                     if (!LimbusOpeningGraceInput.matches(request, frame)) return;
+                }
+                if (LimbusBackgroundBattleStart.required(task,request)) {
+                    rejection="background_start_proof_changed";
+                    final long manualAt;
+                    synchronized (LimbusAutomationGuest.class) {
+                        manualAt=lastUserInput==null?0:lastUserInput.optLong("at");
+                    }
+                    if (!LimbusBackgroundBattleStart.matches(task,frame,request,now,manualAt)) return;
                 }
                 if (request.optBoolean("battleStartReplan")) {
                     rejection = "battle_round_changed";
@@ -509,8 +570,39 @@ public final class LimbusAutomationGuest {
                         JSONObject hand=task.optJSONObject("smartHand");
                         if(hand==null || hand.optInt("orders")<=0 || !LimbusSmartInput.ordersMatch(battle,hand)) return;
                     }
-                    if (request.optBoolean("guardStartRetry") &&
-                            !request.optString("guardChain").equals(LimbusSmartInput.guardChain(battle))) return;
+                    if (request.has("guardChain")) {
+                        rejection="battle_guard_changed";
+                        if (!request.optString("guardChain").equals(LimbusSmartInput.guardChain(battle))) return;
+                    }
+                    if (request.has("selectionChain")) {
+                        rejection="user_input";
+                        long originalAt=LimbusBattleStartEvidence.unchangedSince(request);
+                        if(originalAt<=0 || !gestures.canBeginAutomatic(originalAt))return;
+                        synchronized (LimbusAutomationGuest.class) {
+                            if(lastUserInput!=null && lastUserInput.optLong("at")>=originalAt)return;
+                        }
+                        rejection="battle_selection_changed";
+                        if (!request.optString("selectionChain").equals(LimbusBattleStartEvidence.mixedChain(battle))) return;
+                    }
+                }
+                if ("start".equals(request.optString("purpose"))) {
+                    JSONObject hand=task.optJSONObject("smartHand");
+                    if(hand!=null&&hand.has("spiderProof")) {
+                        rejection="battle_spider_plan_changed";
+                        if(!"battle_start".equals(target.optString("role")) ||
+                                !LimbusSpiderProof.matches(frame.optJSONObject("battle"),hand.optJSONObject("spiderProof"))) return;
+                    }
+                }
+                if (request.has("guardSelections")) {
+                    rejection="battle_guard_changed";
+                    JSONObject battle=frame.optJSONObject("battle");
+                    if (!"start".equals(request.optString("purpose")) ||
+                            !"battle_start".equals(target.optString("role")) || battle==null ||
+                            !battle.optBoolean("active") || !battle.optBoolean("turnKnown") ||
+                            !request.has("battleRound") || request.optInt("battleController")==0 ||
+                            battle.optInt("controllerId")!=request.optInt("battleController") ||
+                            battle.optInt("round",-1)!=request.optInt("battleRound") ||
+                            !LimbusSmartInput.guardsMatch(battle,request.optJSONArray("guardSelections"))) return;
                 }
                 if(codeInput) {
                     rejection="team_code_target_mismatch";
@@ -603,10 +695,16 @@ public final class LimbusAutomationGuest {
                         ? LimbusSmartInput.linkEndpoint(frame,request) : LimbusEgoInput.linkEndpoint(frame,request);
                 rejection="skill_slot_changed";
                 if(linking&&(endpoint==null||drag!=0||dragX!=0||holdMillis!=0))return;
-                final boolean dragging=linking||drag!=0||dragX!=0;
-                final float endX=linking?location[0]+(float)(endpoint.optDouble("x")*surface.getWidth()/width):x+(float)dragX*surface.getWidth();
+                final int linkControl=request.optInt("slotEnd");
+                final int linkAction=linking?LimbusSmartInput.linkAction(liveBattle,linkControl):0;
+                if(linking&&linkAction==0)return;
+                final JSONObject smart=purpose.equals("battle_smart")?request.optJSONObject("smartInput"):null;
+                final float[] swap=smart!=null&&smart.has("swapTo")?LimbusSmartInput.swapEnd(frame,smart):null;
+                if(smart!=null&&smart.has("swapTo")&&(swap==null||linking||drag!=0||dragX!=0||holdMillis!=0))return;
+                final boolean dragging=swap!=null||linking||drag!=0||dragX!=0;
+                final float endX=swap!=null?location[0]+swap[0]*surface.getWidth()/width:linking?location[0]+(float)(endpoint.optDouble("x")*surface.getWidth()/width):x+(float)dragX*surface.getWidth();
                 if(endX<location[0]||endX>=location[0]+surface.getWidth())return;
-                final float endY=linking?location[1]+(float)(endpoint.optDouble("y")*surface.getHeight()/height):y+(float)drag*surface.getHeight();
+                final float endY=swap!=null?location[1]+swap[1]*surface.getHeight()/height:linking?location[1]+(float)(endpoint.optDouble("y")*surface.getHeight()/height):y+(float)drag*surface.getHeight();
                 if(!Float.isFinite(endX)||!Float.isFinite(endY))return;
                 if(endY<location[1]||endY>=location[1]+surface.getHeight())return;
                 if(purpose.equals("plan_scroll_fusion")||purpose.equals("plan_scroll_observation")||purpose.equals("plan_scroll_shop")||
@@ -683,11 +781,11 @@ public final class LimbusAutomationGuest {
                     String reason = "touch_cancelled";
                     long gameFrame = -1;
                     try {
-                        JSONObject latest = read(dir, "input.json"), currentTask = read(dir, "cruise.json");
+                        JSONObject latest = read(dir, "input.json"), currentTask = inputTask(dir,request);
                         boolean valid;
                         synchronized (LimbusAutomationGuest.class) {
                             valid = activityId == activityGeneration && foreground.get() == activity;
-                            if (lastUserInput != null && lastUserInput.optLong("at") >= request.optLong("createdAt")) valid = false;
+                            if (lastUserInput != null && lastUserInput.optLong("at") >= LimbusSmartInput.manualCutoff(request)) valid = false;
                         }
                         valid = valid && request.optLong("displayEpoch")==LimbusCruiseDisplay.epoch() &&
                             (!LimbusCruiseDisplay.inputTransitioning() || activity.hasWindowFocus()&&!LimbusCruiseDisplay.owns(activity)) &&
@@ -696,7 +794,12 @@ public final class LimbusAutomationGuest {
                             // gesture; expiring its queue window must not cancel UP halfway through.
                             !latest.optBoolean("cancelled") &&
                             currentTask != null && request.optString("task").equals(currentTask.optString("id")) &&
+                            LimbusSmartInput.restoredCutoffMatches(currentTask,request) &&
                             (currentTask.optString("status").equals("running") || currentTask.optString("status").equals("recovering"));
+                        if(LimbusParkedMirrorDirectory.PURPOSE.equals(request.optString("purpose")))
+                            valid=valid&&LimbusParkedMirrorDirectory.armed(currentTask,request,SystemClock.elapsedRealtime());
+                        if(LimbusConsentedMirrorTrial.required(currentTask,request))
+                            valid=valid&&LimbusConsentedMirrorTrial.armed(currentTask,request,SystemClock.elapsedRealtime());
                         int[] currentLocation=new int[2];surface.getLocationInWindow(currentLocation);
                         valid=valid&&surface.isShown()&&surface.getWidth()==originalWidth&&surface.getHeight()==originalHeight&&
                             currentLocation[0]==location[0]&&currentLocation[1]==location[1]&&
@@ -708,7 +811,10 @@ public final class LimbusAutomationGuest {
                         if (guardTap && SystemClock.uptimeMillis() - downAt >= 180) valid = false;
                         int action=valid&&downAccepted?
                             (egoSpeed?pacing.nextAnimation(clock,gameFrame,egoAnimationTarget,liveAnimation):
-                                linking?pacing.nextSlotLink(clock,gameFrame):
+                                linking?pacing.followSlot(clock,gameFrame,
+                                            NativeEngine.nativeLimbusAutomationLinkPoint(frame.optLong("generation"),
+                                                    liveBattle.optInt("controllerId"),liveBattle.optInt("round"),
+                                                    linkAction,linkControl,gameFrame),width,height):
                                 quickCard&&gameFrame>=firstFrame?LimbusGestureFrames.UP:pacing.next(clock,gameFrame,backgroundHold)):
                             LimbusGestureFrames.CANCEL;
                         if(action==LimbusGestureFrames.WAIT) {
@@ -717,11 +823,11 @@ public final class LimbusAutomationGuest {
                             return;
                         }
                         if(action==LimbusGestureFrames.CANCEL&&valid&&downAccepted)
-                            reason=egoSpeed&&liveAnimation!=egoAnimationTarget?"animation_ended":"game_frames_stalled";
+                            reason=linking?"skill_slot_changed":egoSpeed&&liveAnimation!=egoAnimationTarget?"animation_ended":"game_frames_stalled";
                         final boolean moving=action==LimbusGestureFrames.MOVE;
                         if(dragging&&action!=LimbusGestureFrames.CANCEL) {
-                            currentY=y+(endY-y)*pacing.fraction();
-                            currentX=x+(endX-x)*pacing.fraction();
+                            currentY=y+((linking?location[1]+pacing.slotY()*originalHeight/height:endY)-y)*pacing.fraction();
+                            currentX=x+((linking?location[0]+pacing.slotX()*originalWidth/width:endX)-x)*pacing.fraction();
                         }
                         MotionEvent up = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action==LimbusGestureFrames.CANCEL ? MotionEvent.ACTION_CANCEL : moving?MotionEvent.ACTION_MOVE:MotionEvent.ACTION_UP, currentX, currentY, 0);
                         up.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);

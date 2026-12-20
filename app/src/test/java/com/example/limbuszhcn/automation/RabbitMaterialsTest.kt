@@ -18,6 +18,21 @@ class RabbitMaterialsTest {
             .put("fusionTiers",JSONArray((1..4).map{i->JSONObject().put("tier",i).put("min",floors[i-1]).put("max",floors[i]-1)}))
     }
     private fun gifts(vararg tiers:Int)=tiers.mapIndexed{i,t->row(600+i,t)}
+    @Test fun preferThreeBeforeReservingAnotherPairAndRespectLiveTierThresholds() {
+        val strict=strategy.copy(fusionTriplesOnly=true)
+        assertTrue(MirrorStrategy.parse(strict.json()).fusionTriplesOnly)
+        fun pick(policy:MirrorStrategy,hard:Boolean,vararg tiers:Int)=
+            CruiseTargetFusion.materials(panel(hard),gifts(*tiers),policy,target)?.items?.map{it.getInt("tier")}?.sortedDescending()
+        for(policy in listOf(strategy,MirrorStrategy(fusionGoals=listOf(target)))) {
+            assertEquals(listOf(4,3,1),pick(policy,false,4,3,1))
+            assertEquals(listOf(4,2,2),pick(policy,false,4,3,2,2))
+            assertEquals(listOf(3,2,2),pick(policy,true,3,2,2))
+            assertEquals(listOf(4,3),pick(policy,false,4,3))
+        }
+        assertNull(pick(strict,false,4,3))
+        assertNull(pick(strict,false,3,2,2))
+        assertEquals(listOf(3,2,2),pick(strict,true,3,2,2))
+    }
     @Test fun useOnlyLiveScoringAndOnlyPrepareForAReachableFour(){
         fun choose(vararg tiers:Int)=CruiseTargetFusion.materials(panel(),gifts(*tiers),strategy,target)
         assertEquals(4,choose(3,3,2)!!.resultTier)

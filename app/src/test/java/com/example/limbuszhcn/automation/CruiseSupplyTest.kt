@@ -103,14 +103,15 @@ class CruiseSupplyTest {
         CruiseReceipts.settle(s,JSONObject().put("id","b").put("delivered",false).put("attempted",false))
         assertTrue(s.has("supplyTransaction"))
     }
-    @Test fun rewardShortageKeepsRewardAndStartsSupplyInsteadOfClaiming() {
+    @Test fun rewardShortagePausesWithoutGuessingWhichButtonPreservesTheReward() {
         val p=CruisePlanSettings(mirror=true,saveRewards=false,mirrorRuns=0,constraints=0).plan()
         val s=JSONObject().put("plan",p.json()).put("planStep",0).put("status","running")
         val reward=model("MainUI.MirrorDungeonRewardPopup_Season4").put("hard",true).put("remainingBonus",3)
             .put("selectedBonus",0).put("rewardBonus",0).put("moduleCost",5).put("starlightCost",0)
             .put("confirmable",false).put("confirm",1).put("close",2).put("cancel",3)
-        assertEquals(3,CruiseMirrorRewards.next(s,frame(resources(),reward),p.steps.single(),1000)?.control?.id)
+        assertNull(CruiseMirrorRewards.next(s,frame(resources(),reward),p.steps.single(),1000))
         assertTrue(CruiseSupply.pending(s));assertFalse(s.has("mirrorRewardTx"))
-        assertEquals("running",s.getString("status"))
+        assertEquals("paused",s.getString("status"));assertTrue(s.getString("label").contains("保留奖励"))
+        assertFalse(s.has("existingMirrorTx"));assertFalse(s.has("planNavigation"));assertFalse(s.has("supplyTransaction"))
     }
 }

@@ -105,7 +105,7 @@ class ModLiveGenerationTest {
         assertEquals(firstPointer,ModLivePointer.read(root))
         val receipt = JSONObject().put("schema",2).put("key",first.key).put("revision",firstPointer.revision)
             .put("pid",42).put("elapsed",1000)
-        assertTrue(isCurrentModReceipt(receipt,firstPointer,1001))
+        assertTrue(isCurrentModReceipt(receipt,firstPointer,1001,42))
 
         store.select(item.id,false)
         activation.prepare(emptyMap(),"1")
@@ -114,7 +114,7 @@ class ModLiveGenerationTest {
         val current = ModLivePointer.read(root)
         assertEquals(firstPointer.key,current.key)
         assertNotEquals(firstPointer.revision,current.revision)
-        assertFalse(isCurrentModReceipt(receipt,current,1001))
+        assertFalse(isCurrentModReceipt(receipt,current,1001,42))
         val refreshed = watcher.refresh()
         assertSame(first.runtime,refreshed.runtime)
         assertNotEquals(first.portraitReceiptToken,refreshed.portraitReceiptToken)

@@ -26,6 +26,44 @@ internal object CruiseDiagnostics {
         return out
     }
 
+    private fun guardEvidence(task:JSONObject?,frame:JSONObject?):JSONObject? {
+        // This record outlives the planner hand. Do not export that hand, its
+        // recovery proof, or use an unrelated paused frame as the after-state.
+        val source=task?.optJSONObject("smartGuardEvidence")?:return null
+        fun int(row:JSONObject?,key:String)=(row?.opt(key) as? Number)?.let { n ->
+            n.toInt().takeIf{it.toDouble()==n.toDouble()}
+        }
+        val pid=int(source,"pid")?.takeIf{it>0}?:return null
+        val controller=int(source,"controller")?.takeIf{it!=0}?:return null
+        val round=int(source,"round")?.takeIf{it>=0}?:return null
+        val action=int(source,"action")?.takeIf{it!=0}?:return null
+        val identity=int(source,"identity")?.takeIf{it>0}?:return null
+        val unit=int(source,"unit")?.takeIf{it!=0}?:return null
+        val stage=source.optString("stage").takeIf{it=="open"||it=="card"}?:return null
+        val status=source.optString("status").takeIf{it in setOf("sent","delivered","reopen_planned","reopen_delivered",
+            "commit_planned","commit_delivered","blocked","confirmed")}?:return null
+        val battle=frame?.optJSONObject("battle")
+        val observedPid=int(frame,"pid")?.takeIf{it>0}
+        val observedController=int(battle,"controllerId")?.takeIf{it!=0}
+        val observedRound=int(battle,"round")?.takeIf{it>=0&&battle?.opt("turnKnown")==true}
+        val different=observedPid!=null&&observedPid!=pid||observedController!=null&&observedController!=controller||
+            observedRound!=null&&observedRound!=round
+        if(different&&status!="blocked")return null
+        val before=source.optJSONObject("before")?.takeIf {
+            int(it,"action")==action&&int(it,"identity")==identity&&int(it,"unit")==unit
+        }?:return null
+        fun slot(row:JSONObject)=select(row,"action identity unit portrait defense picked","equipped selectedDefense")
+        val out=select(source,"pid controller round action identity unit generation epoch deliveredAt")
+            .put("stage",stage).put("status",status).put("before",slot(before))
+        if(different||observedPid!=null&&observedController!=null&&observedRound!=null)
+            out.put("scopeMatchesFrame",!different)
+        source.optJSONObject("after")?.takeIf{int(it,"action")==action}?.let{out.put("after",slot(it))}
+        source.optString("reason").takeIf{status=="blocked"&&it in setOf("missing_matching_delivery","readback_timeout",
+            "context_changed","other_slots_changed","collapsed_slot_changed","shared_portrait","invalid_portrait","recovery_exhausted","recovery_input_rejected")}
+            ?.let{out.put("reason",it)}
+        return out
+    }
+
     private fun formationCatalogue(rows:org.json.JSONArray?):JSONObject {
         val count=rows?.length()?:0
         val out=JSONObject().put("present",rows!=null).put("count",count)
@@ -66,6 +104,7 @@ internal object CruiseDiagnostics {
         val out=JSONObject().put("schema",2).put("collectedElapsed",now)
             .put("task",select(task,"startedAt updatedAt planStep completedInStep mirrorFloor mirrorFloors turns",
                 "takeoverRequested","status"))
+        exportPauseDisplay(task)?.let{out.put(BACKGROUND_PAUSE,it)}
         val capture=select(frame,"pid generation receivedElapsed capturedElapsed capturedMs width height totalControls visited queryMs walkBudgetMs walkMs hitTestMs captureMs handMs helmFlags controlsMs inventoryMs formationsMs modelsMs objectQueries objectQueryHits displayEpoch displayFrames displayLastFrameElapsed backgroundFrameLimit backgroundCpuPercent",
             "truncated focused privateDisplay displayTransition touchActive battleRosterDeferred audioMuteAvailable audioMuteRequested audioMuteKnown audioMuted unityAudioKnown unityAudioMuted","status truncatedReason displayState ioError")
         capture.put("present",frame!=null)
@@ -84,15 +123,32 @@ internal object CruiseDiagnostics {
                     .put("enemySlots",battle.optJSONArray("defenseTargets")?.length()?:0)
                     .put("stageKnown",battle.optString("stageType").isNotBlank())
                     .put("giftsKnown",battle.optJSONArray("guardGifts")!=null)
+                if (battle.optBoolean("focused")) {
+                    val unlinked = slots.filter { it.optBoolean("playable") && !it.optBoolean("selectedDefense") &&
+                        it.optInt("targetAction", -1) == 0 && it.has("picked") }
+                    summary.put("unlinkedEquipped", unlinked.count { it.optBoolean("equipped") && it.optInt("picked") == 0 })
+                        .put("pickedWithoutTarget", unlinked.count { it.optInt("picked") != 0 })
+                }
             }
             capture.put("battle",summary)
         }
         task?.optJSONObject("smartHand")?.let { hand ->
-            out.put("helm", select(hand,"at preparing verified skipped confirmed linkAt linkRetries orders orderWait","logged partial repaired boardReady usedAlternate")
+            out.put("helm", select(hand,"at preparing verified skipped confirmed linkAt linkRetries orders orderWait pairRepairs","logged partial repaired boardReady usedAlternate")
                 .put("planned",hand.optJSONArray("moves")?.length()?:0)
                 .put("orderedAttempts",SmartPlanner.rows(hand.optJSONArray("links")).sumOf{it.optInt("sends").coerceIn(0,2)})
+                .put("orderedPreDownRejects",SmartPlanner.rows(hand.optJSONArray("links")).sumOf{it.optInt("preDownRejects").coerceIn(0,4)})
+                .put("orderCardRecheck",hand.has("orderCardRetry"))
                 .put("pairedTarget",task.optJSONObject("smartInput")?.optInt("slotEnd")?.let{it!=0}==true))
+            hand.optJSONObject("ordinaryLink")?.let { link ->
+                out.put("linkRepair",select(link,
+                    "action identity unit control skill generation sent deliveredAt corrections targetAtSend readGeneration readPicked readSkill readTarget",
+                    "quick blocked privateDisplay","readback blockReason"))
+            }
         }
+        task?.optJSONObject("slotRecoveryEvent")?.let{
+            out.put("slotRecovery",select(it,"round before after at",identifiers="cause"))
+        }
+        guardEvidence(task,frame)?.let{out.put("smartGuardEvidence",it)}
         task?.optJSONObject(ThrillTempo.KEY)?.let {
             out.put("thrill",select(it,"round since through","lure"))
         }
@@ -116,17 +172,33 @@ internal object CruiseDiagnostics {
         }
         val controls=frame?.optJSONArray("controls")
         capture.put("controlCount",controls?.length()?:0)
-        var enabled=0;var located=0;var centered=0
+        var enabled=0;var located=0;var centered=0;var startRows=0;var startGeometryReady=0
         for(i in 0 until minOf(controls?.length()?:0,512)) {
             val c=controls?.optJSONObject(i)?:continue
             if(c.optBoolean("enabled"))enabled++
             if(c.optBoolean("located"))located++
             if(c.optBoolean("centered"))centered++
+            if(c.optString("role")=="battle_start") {
+                startRows++
+                if(c.optBoolean("enabled")&&c.optBoolean("located")&&c.optBoolean("centered"))startGeometryReady++
+            }
         }
         capture.put("enabledControls",enabled).put("locatedControls",located).put("centeredControls",centered)
+        if(controls!=null)capture.optJSONObject("battle")
+            ?.put("startRows",startRows)?.put("startGeometryReady",startGeometryReady)
         out.put("capture",capture)
+        val directoryModels=frame?.optJSONArray("models")
+        val directory=(0 until (directoryModels?.length()?:0)).mapNotNull{directoryModels?.optJSONObject(it)}
+            .singleOrNull{it.optString("type")=="MainUI.MirrorDungeonEntranceScrollUIPanel"}
+        if(directory!=null)out.put("mirrorEntranceEvidence",select(directory,"instance dungeon enter resumeConfirm",
+            "running ended cleared directoryModelRunning").put("directory",select(
+                directory.optJSONObject("existingDirectory"),"schema panel item dungeon floor clearedFloor theme review confirm",
+                "running ended cleared hard infinity")))
         out.put("window",select(window,"pid observedElapsed","foreground focused"))
         out.put("input",select(receipt,"pid at generation frames touchMillis gameFrames","attempted delivered","reason"))
+        val battleOcclusion=com.lody.virtual.client.automation.LimbusSmartOcclusionEvidence.sanitized(receipt?.optJSONObject("occlusionEvidence"))
+            ?:com.lody.virtual.client.automation.LimbusSmartOcclusionEvidence.sanitized(task?.optJSONObject("battleCardOcclusion"))
+        battleOcclusion?.let{out.put("battleCardOcclusion",it)}
         task?.optJSONObject("failedMirror")?.let {
             out.put("restart",select(it,"pid floor step at").put("used",task.optInt("failedRestarts")))
         }
@@ -154,8 +226,12 @@ internal object CruiseDiagnostics {
                 .put("readyFrameSeen",it.has("readyFrame")))
         }
         task?.optJSONObject(CruiseBattleWait.KEY)?.let { check ->
-            val response = select(check, "pid generation samples observedMs maxGapMs round", "start")
-            if (check.optString("limit") in setOf("stalled", "unchanged")) response.put("limit", check.getString("limit"))
+            val response = select(check, "pid generation samples observedMs maxGapMs round epoch draws", "start guardStart mixedStart")
+            if (check.optString("limit") in setOf("stalled", "unchanged", "manual_animation")) response.put("limit", check.getString("limit"))
+            check.optJSONObject(CruiseSelectAnimation.KEY)?.let {
+                response.put("manualAnimation", if (it.optBoolean("confirmed")) "observing" else "candidate")
+            }
+            response.put("linkedStartWitness", check.has("linkedStart"))
             out.put("battleResponse", response)
         }
         task?.optJSONObject("battleStartEvidence")?.let {
@@ -195,6 +271,13 @@ internal object CruiseDiagnostics {
         out.put("dungeonStarlight",select(rows.singleOrNull{it.optString("type")=="Cruise.MirrorSave"},
             "totalStarlight ownedStarlight reservedStarlight observationConsumed","running"))
         val reward=rows.singleOrNull{it.optString("type")=="MainUI.MirrorDungeonRewardPopup_Season4"}
+        // A rejected-before-DOWN review clears mirrorRewardTx, but its bounded
+        // retry intent survives. Report that distinction without exporting UI
+        // text, balances, control signatures or treating the intent as consent.
+        task?.optJSONObject("mirrorRewardReviewIntent")?.let {
+            out.put("settlementReviewIntent",select(it,
+                "pid at reviewPanel reviewGeneration reviewIntentAt reviewAttempts planStep completedInStep"))
+        }
         task?.optJSONObject("mirrorRewardTx")?.let { tx->
             val roots=linkedSetOf<String>()
             val technicalRoot=Regex("[A-Za-z][A-Za-z0-9_]{0,69}Popup[A-Za-z0-9_]{0,12}(?:\\(Clone\\))?")
@@ -224,6 +307,32 @@ internal object CruiseDiagnostics {
             })))
         task?.optJSONObject("shopTransaction")?.optJSONObject("saleWindow")?.let {
             out.put("saleWindow",select(it,"first last generation gift price"))
+        }
+        task?.optJSONObject(CruiseShopServices.LAST_ENHANCEMENT_READBACK)?.let {
+            out.put(CruiseShopServices.LAST_ENHANCEMENT_READBACK,select(it,
+                "gift target beforeCost afterCost pid at requestGeneration observedGeneration","inventoryTarget slotTarget"))
+        }
+        task?.optJSONObject("shopTransaction")?.takeIf{it.optString("kind") in setOf("enhance","sell")}?.let { tx ->
+            // Record only the pending gift's receipt, never the player's inventory,
+            // UI captions, account data or a serialized input command.
+            val enhancing=tx.optString("kind")=="enhance"
+            val panel=rows.singleOrNull{it.optString("type")==if(enhancing)CruiseShopServices.UPGRADE else CruiseShopServices.SELL}
+            val confirmation=rows.singleOrNull{it.optString("type")==if(enhancing)CruiseShopServices.UPGRADE_CONFIRM else CruiseShopServices.SELL_CONFIRM}
+            val shop=rows.singleOrNull{it.optString("type")=="Dungeon.Shop.MirrorDungeonShopUIController"}
+            val inventory=shop?.optJSONArray("inventory")
+            val matching=(0 until minOf(inventory?.length()?:0,512)).mapNotNull{inventory?.optJSONObject(it)}
+                .filter{tx.optInt("gift")>0&&it.optInt("gift")==tx.optInt("gift")}
+            val slot=rows.singleOrNull{it.optString("type")==CruiseShopServices.UPGRADE_SLOT&&
+                tx.optInt("gift")>0&&it.optInt("gift")==tx.optInt("gift")}
+            val evidence=select(shop,"cost").put("panelPresent",panel!=null).put("confirmationPresent",confirmation!=null)
+                .put("inventoryPresent",inventory!=null).put("inventoryComplete",inventory!=null&&inventory.length()<=512)
+                .put("matchingInventoryRows",matching.size)
+                .put("selectedGiftMatches",tx.optInt("gift")>0&&panel?.optInt("gift")==tx.optInt("gift"))
+                .put("quote",select(confirmation,"instance gift upgrade target beforeCost afterCost confirm"))
+                .put("slot",select(slot,"upgrade maximum"))
+                .put("window",select(tx.optJSONObject(if(enhancing)"enhancementWindow" else "saleWindow"),"first last generation gift price upgrade target before after"))
+            if(matching.size==1)evidence.put("owned",select(matching.single(),"upgrade"))
+            out.put("shopPayment",evidence)
         }
         out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation gift price before from to currencySwitchAt fusionGoal targetTier target",
             "","kind phase"))
@@ -374,10 +483,57 @@ internal object CruiseDiagnostics {
     // and interrupted inputs in the task, not frame history or arbitrary strings.
     private const val MAX_SWITCHES=12
     private const val SWITCHES="displayHistory"
+    private const val BACKGROUND_PAUSE="lastBackgroundPauseDisplay"
+    private const val PAUSE_FRAME_NUMBERS="pid displayEpoch generation capturedElapsed receivedElapsed displayLastFrameElapsed displayFrames"
+    private fun pauseFrame(raw:JSONObject,now:Long):JSONObject? {
+        val out=JSONObject().put("at",now)
+        for(key in PAUSE_FRAME_NUMBERS.split(' ')) {
+            val value=raw.opt(key)
+            if(value !is Int&&value !is Long)return null
+            out.put(key,value)
+        }
+        return out
+    }
+    // Keep one observed background pause outside the rolling display history.
+    // A later parked envelope can carry the same capture; it is not a live draw.
+    private fun notePauseDisplay(task:JSONObject,raw:JSONObject?,now:Long,last:JSONObject?,status:String) {
+        val prior=task.optJSONObject(BACKGROUND_PAUSE)
+        if(status!="paused") {prior?.remove("awaitingPark");return}
+        val from=last?.optString("status")
+        if(from=="running"||from=="recovering") {
+            prior?.remove("awaitingPark")
+            if(raw==null||!CruiseFrame.current(raw,now)||raw.opt("privateDisplay")!=true||
+                raw.opt("displayTransition")!=false||raw.optString("displayState")!="background"||
+                !CruiseFrameLoss.rendering(raw,now)||last.optInt("pid")!=raw.optInt("pid")||
+                last.optLong("displayEpoch")!=raw.optLong("displayEpoch")||
+                raw.optLong("displayFrames")<=last.optLong("displayFrames")||
+                raw.optLong("displayLastFrameElapsed")<=last.optLong("displayLastFrameElapsed"))return
+            val pause=pauseFrame(raw,now)?:return
+            task.put(BACKGROUND_PAUSE,JSONObject().put("pause",pause).put("awaitingPark",true))
+        } else if(from=="paused"&&prior?.opt("awaitingPark")==true) {
+            val pause=prior.optJSONObject("pause")?:return
+            val at=pause.optLong("at")
+            if(now-at !in 1..5_000L) {if(now!=at)prior.remove("awaitingPark");return}
+            if(raw==null||raw.optString("status")!="game_not_foreground"||raw.optString("displayState")!="parked"||
+                raw.opt("privateDisplay")!=false||raw.opt("displayTransition")!=false||raw.optInt("pid")!=pause.optInt("pid")||
+                raw.optLong("displayEpoch")<=pause.optLong("displayEpoch")||raw.optLong("generation")<pause.optLong("generation")||
+                raw.optLong("receivedElapsed")<=at||raw.optLong("receivedElapsed")>now)return
+            val parked=pauseFrame(raw,now)?:return
+            prior.put("parked",parked).remove("awaitingPark")
+        }
+    }
+    private fun exportPauseDisplay(task:JSONObject?):JSONObject? {
+        val evidence=task?.optJSONObject(BACKGROUND_PAUSE)?:return null
+        val pause=evidence.optJSONObject("pause")?:return null
+        return JSONObject().put("pause",select(pause,"at $PAUSE_FRAME_NUMBERS")).apply {
+            evidence.optJSONObject("parked")?.let{put("parked",select(it,"at $PAUSE_FRAME_NUMBERS"))}
+        }
+    }
     internal fun noteTransition(task:JSONObject,raw:JSONObject?,now:Long) {
         val status=task.optString("status")
         val history=task.optJSONArray(SWITCHES)
         val last=history?.optJSONObject(history.length()-1)
+        notePauseDisplay(task,raw,now,last,status)
         val display=raw?.optLong("displayEpoch")?:0L
         val pid=raw?.optInt("pid")?:0
         val receipt=task.optJSONObject("lastInput")
@@ -415,7 +571,7 @@ internal object CruiseDiagnostics {
         return out
     }
 
-    fun collect(root:File,now:Long):String {
+    fun collect(root:File,now:Long,installedAt:Long=0L):String {
         fun read(name:String):JSONObject?=runCatching {
             val file=File(root,name)
             if(!Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS))return@runCatching null
@@ -435,6 +591,8 @@ internal object CruiseDiagnostics {
         val task=read("cruise.json")
         return snapshot(task,frame,read("window.json"),read("input-result.json"),now)
             .put(SWITCHES,exportSwitches(task))
+            .put("backgroundFrameEvidence",CruiseBackgroundEvidence.classify(
+                frame,File(root,"snapshot.json").lastModified(),installedAt,now).name.lowercase(java.util.Locale.ROOT))
             .apply { CruiseGiftRegistryDiagnostics.export(frame,read(CruiseGiftRegistryDiagnostics.CACHE_FILE),observer,now)?.let{put("rawGiftRegistry",it)} }
             .put("gate",select(read("enabled.json"),"","enabled"))
             .put("observer",select(observer,"pid at","nativeEnabled gatePresent gateEnabled gamePackage","event activity"))

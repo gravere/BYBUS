@@ -1,0 +1,165 @@
+{
+  "provenance": "Projection of PA2573 post-install title observations under 1e08; excludes account, task identifiers, coordinates not related to the three typed title controls, and absolute clock. They are not adjacent captures. No bootstrap capture exists for this launch.",
+  "g48": {
+    "schema": 1,
+    "status": "observing",
+    "pid": 6678,
+    "generation": 48,
+    "width": 3096,
+    "height": 2064,
+    "navigationSchema": 1,
+    "truncated": false,
+    "totalControls": 2,
+    "focused": true,
+    "privateDisplay": false,
+    "displayTransition": false,
+    "displayState": "ready",
+    "displayEpoch": 1,
+    "displayFrames": 0,
+    "touchActive": false,
+    "teamCodeEditor": false,
+    "elapsedAfterRecovery": 35809,
+    "models": [
+      {
+        "type": "Cruise.Localization"
+      },
+      {
+        "type": "LoginSceneManager",
+        "instance": 490298,
+        "inputReady": true
+      }
+    ],
+    "controls": [
+      {
+        "id": 492018,
+        "path": [
+          "[Script]LoginSceneManager",
+          "[Canvas]",
+          "Button_AllCacheClear"
+        ],
+        "role": "",
+        "enabled": true,
+        "located": true,
+        "centered": true,
+        "x": 624.36,
+        "y": 1907.14
+      },
+      {
+        "id": 492024,
+        "path": [
+          "[Script]LoginSceneManager",
+          "[Canvas]",
+          "Button_SwitchAccount"
+        ],
+        "role": "",
+        "enabled": true,
+        "located": true,
+        "centered": true,
+        "x": 263.16,
+        "y": 1907.14
+      },
+      {
+        "id": 490312,
+        "path": [
+          "[Script]LoginSceneManager",
+          "[Canvas]",
+          "[Trigger]TouchArea"
+        ],
+        "role": "login_start",
+        "enabled": true,
+        "located": true,
+        "centered": true,
+        "x": 1519.1,
+        "y": 1504.66
+      }
+    ],
+    "battle": {
+      "active": false,
+      "controllerId": 0
+    },
+    "inventory": {
+      "ready": false
+    }
+  },
+  "g125": {
+    "schema": 1,
+    "status": "observing",
+    "pid": 6678,
+    "generation": 125,
+    "width": 3096,
+    "height": 2064,
+    "navigationSchema": 1,
+    "truncated": false,
+    "totalControls": 2,
+    "focused": true,
+    "privateDisplay": false,
+    "displayTransition": false,
+    "displayState": "parked",
+    "displayEpoch": 1,
+    "displayFrames": 0,
+    "touchActive": false,
+    "teamCodeEditor": false,
+    "elapsedAfterRecovery": 94396,
+    "models": [
+      {
+        "type": "Cruise.Localization"
+      },
+      {
+        "type": "LoginSceneManager",
+        "instance": 490298,
+        "inputReady": true
+      }
+    ],
+    "controls": [
+      {
+        "id": 492018,
+        "path": [
+          "[Script]LoginSceneManager",
+          "[Canvas]",
+          "Button_AllCacheClear"
+        ],
+        "role": "",
+        "enabled": true,
+        "located": true,
+        "centered": true,
+        "x": 624.36,
+        "y": 1907.14
+      },
+      {
+        "id": 492024,
+        "path": [
+          "[Script]LoginSceneManager",
+          "[Canvas]",
+          "Button_SwitchAccount"
+        ],
+        "role": "",
+        "enabled": true,
+        "located": true,
+        "centered": true,
+        "x": 263.16,
+        "y": 1907.14
+      },
+      {
+        "id": 490312,
+        "path": [
+          "[Script]LoginSceneManager",
+          "[Canvas]",
+          "[Trigger]TouchArea"
+        ],
+        "role": "login_start",
+        "enabled": true,
+        "located": true,
+        "centered": true,
+        "x": 1519.1,
+        "y": 1504.66
+      }
+    ],
+    "battle": {
+      "active": false,
+      "controllerId": 0
+    },
+    "inventory": {
+      "ready": false
+    }
+  }
+}

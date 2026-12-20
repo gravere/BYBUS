@@ -21,26 +21,40 @@ internal object SpriteMotion {
         val continuous=b.getShort(end).toInt() and 65535
         val discrete=b.getShort(end+2).toInt() and 65535
         val streamed=continuous+discrete
-        require(streamed in 1..n)
+        require(streamed in 1..(4 * n))
         val paths=mutableSetOf<Int>()
         val slots=mutableMapOf<Int,Int>()
-        repeat(n) { channel->
-            val at=bindings.first+4+channel*28
+        var channel = 0
+        repeat(n) { binding ->
+            val at=bindings.first+4+binding*28
             val type=b.getInt(at+20)
-            // Trailing constant transforms have no streamed samples. A
-            // transform inside the stream would shift scalar indices.
-            if(channel>=streamed){
-                require(type==4 || type==224)
+            // A Transform binding occupies several scalar curves. The index
+            // stored in a streamed sample counts scalars, not bindings.
+            if (channel == streamed) {
+                // Non-streamed constants can follow the last sprite channel.
+                // Never infer a renderer key from an unparsed reference curve.
+                require(type == 4 || type == 224 || (type == 114 || type == 120) && b.get(at + 25).toInt() == 0)
                 return@repeat
             }
-            require(type!=4 && type!=224)
+            if (type == 4 || type == 224) {
+                val width = when (b.getInt(at + 4)) {
+                    1, 3, 4 -> 3 // position, scale, Euler rotation
+                    2 -> 4       // quaternion
+                    else -> throw IllegalArgumentException("未知的变换曲线类型")
+                }
+                require(b.get(at + 25).toInt() == 0 && channel + width <= continuous)
+                channel += width
+                return@repeat
+            }
             if(type==212 && b.get(at+25).toInt()==1 && b.get(at+24).toInt()==23 &&
                 b.getInt(at+4)==0 && b.getInt(at+8)==0 && b.getLong(at+12)==0L) {
                 val path=b.getInt(at)
                 require(paths.add(path))
                 slots[channel]=path
             }
+            channel++
         }
+        require(channel == streamed)
         val result=mutableMapOf<Int,MutableList<Key>>()
         var cursor=stream.first+4
         while(cursor<end) {
@@ -73,27 +87,66 @@ internal object SpriteMotion {
         return result
     }
 
+    /** Controllers from different prefabs may animate shadows or emitters with
+     * the same pose names. Only the explicitly bound body drives this renderer.
+     * The animator paths are resolved separately on the two hierarchies. */
+    fun redirectedBody(
+        clip: String, before: Map<Int,List<Key>>, after: Map<Int,List<Key>>,
+        originalBody: Int?, replacementBody: Int?
+    ): List<Span> {
+        fun select(curves: Map<Int,List<Key>>, body: Int?): List<Key> {
+            if (body != null) return curves[body].orEmpty()
+            return curves.values.singleOrNull().orEmpty()
+        }
+        return intersect(clip, select(before, originalBody), select(after, replacementBody), true)
+    }
+
     fun pair(clip:String,before:Map<Int,List<Key>>,after:Map<Int,List<Key>>):List<Span> {
         if(!clipName.matches(clip))return emptyList()
+        return before.flatMap { (path,old) ->
+            intersect(clip, old, after[path].orEmpty(), false)
+        }
+    }
+
+    private fun intersect(clip:String,old:List<Key>,next:List<Key>,redirected:Boolean):List<Span> {
+        if(!clipName.matches(clip))return emptyList()
         val out=mutableListOf<Span>()
-        for((path,old) in before) {
-            val next=after[path] ?: continue
-            var i=0
-            var j=0
-            while(i<old.size && j<next.size) {
-                val a=old[i]
-                val b=next[j]
-                val from=maxOf(a.at,b.at)
-                val ae=old.getOrNull(i+1)?.at?:1f
-                val be=next.getOrNull(j+1)?.at?:1f
-                val until=minOf(ae,be)
-                if(a.sprite!=0L && b.sprite!=0L && a.sprite!=b.sprite && until-from>0.0001f)
-                    out+=Span(clip,from,until,a.sprite,b.sprite)
-                if(ae<=be)i++
-                if(be<=ae)j++
-            }
+        var i=0
+        var j=0
+        while(i<old.size && j<next.size) {
+            val a=old[i]
+            val b=next[j]
+            val from=maxOf(a.at,b.at)
+            val ae=old.getOrNull(i+1)?.at?:1f
+            val be=next.getOrNull(j+1)?.at?:1f
+            val until=minOf(ae,be)
+            if(a.sprite!=0L && b.sprite!=0L && (redirected || a.sprite!=b.sprite) && until>from)
+                out+=Span(clip,from,until,a.sprite,b.sprite)
+            if(ae<=be)i++
+            if(be<=ae)j++
         }
         return out
+    }
+
+    // Runtime lookup has no renderer path. Two paths that disagree about the
+    // picture at any instant cannot be represented by a single body renderer.
+    fun verifyIntervals(tracks:JSONArray) {
+        require(tracks.length() in 1..8192)
+        val byAction=(0 until tracks.length()).map { tracks.getJSONArray(it) }
+            .groupBy { it.getString(0) to it.getString(1) }
+        for((key,rows) in byAction) {
+            var end=0.0
+            var image=""
+            for(row in rows.sortedBy { it.getDouble(2) }) {
+                val from=row.getDouble(2)
+                val until=row.getDouble(3)
+                require(from.isFinite() && until<=1.0 && from>=0 && until>from)
+                val next=row.getString(4)
+                require(from>=end || image==next) { "动作「${key.second}」有重叠且互斥的画面" }
+                end=maxOf(end,until)
+                image=next
+            }
+        }
     }
 
     /** Restrict requests to generated keys inside the same unit. No file or

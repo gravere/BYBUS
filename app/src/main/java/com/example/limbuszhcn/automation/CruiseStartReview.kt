@@ -19,6 +19,7 @@ internal fun cruiseResourceReview(plan:CruisePlanSettings,openingWarning:String?
         if(supply.lunacy)row("循环补给 · 狂气",if(supply.refillLimit==0)"不限次数" else "最多 ${supply.refillLimit} 次",true)
     }
     if(plan.mirror) {
+        if(plan.strategy.fusionStars>0)row("合成提概率","每局最多 ${plan.strategy.fusionStars} 星芒",true)
         val picks=plan.strategy.picks
         if(picks.packBudget>0)row(if(picks.line2Only)"第五层补选 2 号线" else "卡包观测",
             if(picks.packPerFloor>0)"每层 ≤ ${picks.packPerFloor} · 每局 ≤ ${picks.packBudget} 星芒"

@@ -132,14 +132,15 @@ internal object CruiseTargetFusion {
                 scores.size!=panel.optJSONArray("fusionScores")?.length())return null
             val bounds=table.associate{it.getInt("tier") to it.getInt("min")..it.getInt("max")}
             val fixed=recipes.map{ids(it.optJSONArray("ingredients")).sorted()}.toSet()
-            val plan=RabbitMaterials.plan(groups,scores,bounds,max,fixed,remaining)?:return null
+            val plan=RabbitMaterials.plan(groups,scores,bounds,max,fixed,remaining,strategy.fusionTriplesOnly)?:return null
             return Choice(goal,plan.slots,false,plan.tier)
         }
         var best:List<JSONObject>?=null;var bestScore=Int.MAX_VALUE;var bestPriority=Int.MAX_VALUE
         fun search(tiers:List<Int>,start:Int,count:Int) {
             if(tiers.size==count) {
                 val score=tiers.sumOf{scores.getValue(it)}
-                val priority=strategy.guide?.ingredients(tiers)?:0
+                if(strategy.fusionTriplesOnly && tiers.size!=3)return
+                val priority=(if(tiers.size==3 && tiers.first()<=2)0 else 10)+(strategy.guide?.ingredients(tiers)?:0)
                 if(priority>bestPriority||priority==bestPriority&&score>=bestScore||ranges.none{score in it.optInt("min")..it.optInt("max")})return
                 val taken=mutableListOf<JSONObject>()
                 tiers.groupingBy{it}.eachCount().forEach{(tier,n)->val g=groups[tier].orEmpty();if(g.size<n)return;taken+=g.take(n)}
@@ -150,7 +151,19 @@ internal object CruiseTargetFusion {
             for(tier in groups.keys.sorted().filter{it>=start})search(tiers+tier,tier,count)
         }
         for(count in 2..minOf(3,max))search(emptyList(),1,count)
-        return best?.let{Choice(goal,it,false)}
+        val chosen=best?:return null
+        // A 4+3 target roll can use a tier-I filler if the live table still
+        // predicts the requested tier. Prefer it without changing fixed recipes
+        // or any other pair, consuming protected gifts, or crossing a tier band.
+        if(max>=3&&chosen.map{it.optInt("tier")}.sorted()==listOf(3,4)&&scores[1]!=null&&
+            ranges.any{bestScore.toLong()+scores.getValue(1) in it.optInt("min").toLong()..it.optInt("max").toLong()}) {
+            val filler=groups[1].orEmpty().firstOrNull{candidate->
+                val proposed=(chosen+candidate).map{it.optInt("gift")}.sorted()
+                recipes.none{ids(it.optJSONArray("ingredients")).sorted()==proposed}
+            }
+            if(filler!=null)return Choice(goal,chosen+filler,false)
+        }
+        return Choice(goal,chosen,false)
     }
     fun previewMatches(tx:JSONObject,panel:JSONObject):Boolean {
         if(!tx.has("fusionGoal"))return true

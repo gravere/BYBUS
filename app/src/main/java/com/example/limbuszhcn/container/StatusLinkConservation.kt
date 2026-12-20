@@ -15,7 +15,9 @@ internal object StatusLinkConservation {
     private val nextSourceTurn = Regex("""\bnext turn\b|次のターン|다음 턴""", RegexOption.IGNORE_CASE)
     private val nextTargetTurn = Regex("""下(?:一|个)?回合""")
     private val chainHeader = setOf("<For Chain Battles>", "<連続戦闘専用>", "<연속 전투 전용>", "<连续遭遇战专属>")
-    private val quotedName = Regex("""[A-Z][A-Za-z .'’\-]{1,60}|[\p{IsHan}\p{IsHiragana}\p{IsKatakana}\p{IsHangul}· ]{2,60}""")
+    private val quotedEnglishName = Regex("""[A-Z][A-Za-z .'’\-]{1,60}""")
+    private fun quotedName(value: String): Boolean = quotedEnglishName.matches(value) ||
+        KeywordNameScripts.quotedAsianName(value)
     private val implicitFrequency = Regex(
         """(?:每场战斗最多1次|每回合最多1次|1戦闘につき1回|戦闘につき1回|1ターンにつき1回|전투당 1회|턴당 1회)"""
     )
@@ -61,7 +63,7 @@ internal object StatusLinkConservation {
                                 val suffix = value.substring(end + 1).trimStart()
                                 if (!(prefix.endsWith("E.G.O Skill") || prefix.endsWith("E.G.O技能") ||
                                         suffix.startsWith("E.G.Oスキル") || suffix.startsWith("E.G.O 스킬")) ||
-                                    !quotedName.matches(tag.substring(1, tag.length - 1))) return null
+                                    !quotedName(tag.substring(1, tag.length - 1))) return null
                             }
                         }
                         i = end + 1

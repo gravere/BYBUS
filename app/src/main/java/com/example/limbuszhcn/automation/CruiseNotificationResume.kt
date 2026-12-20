@@ -9,14 +9,31 @@ internal object CruiseNotificationResume {
     private const val LIMIT=60_000L
     private const val WINDOW_FRESH=2_000L
     enum class Decision { NONE, WAIT, READY, EXPIRED }
+    class Launch private constructor(val openedAt:Long,val window:JSONObject,
+        private val task:String,private val host:String) {
+        private var consumed=false
+        fun consumeFor(state:JSONObject):Boolean {
+            if(consumed||task!=state.optString("id")||host!=state.optString("hostSession"))return false
+            consumed=true
+            return true
+        }
+        companion object {
+            internal fun take(state:JSONObject,frame:CruiseFrame,window:JSONObject?,now:Long):Launch? {
+                if(window==null||CruiseNotificationResume.decision(state,frame,window,now)!=Decision.READY)return null
+                val opened=state.getLong(KEY)
+                state.remove(KEY)
+                return Launch(opened,JSONObject(window.toString()),state.optString("id"),state.optString("hostSession"))
+            }
+        }
+    }
 
     fun eligible(state:JSONObject,taskId:String):Boolean =
         taskId.isNotBlank()&&taskId==state.optString("id")&&state.optString("status")=="paused"&&
             !state.has("teamDuplicate")&&!state.has(CruiseTeamChanges.TASK)
 
     fun request(state:JSONObject,taskId:String,now:Long):Boolean {
-        if(!eligible(state,taskId)||now<=0)return false
-        state.put(KEY,now).put("label","正在返回游戏，等待新画面后继续")
+        if(!eligible(state,taskId)||state.has(KEY)||now<=0)return false
+        state.put(KEY,now).put("label","正在返回游戏")
         return true
     }
 
@@ -31,6 +48,16 @@ internal object CruiseNotificationResume {
             now-frame.raw.optLong("capturedElapsed",-1)>2_500L)return Decision.WAIT
         val observedAt=window.optLong("observedElapsed",-1)
         if(observedAt !in requestedAt..now || now-observedAt>WINDOW_FRESH)return Decision.WAIT
+        // A new Unity process can be rendering a valid surface before it has
+        // any scene at all. Leave the original foreground request pending.
+        // An empty frame never counts as title, window or guest input proof.
+        val raw=frame.raw
+        if (CruiseColdSavedTitle.needed(state,frame) && raw.opt("status")=="observing" &&
+            raw.optInt("totalControls",-1)==0 && raw.optJSONArray("controls")?.length()==0 &&
+            raw.optJSONArray("models")?.length()==0 && raw.opt("truncated")==false &&
+            raw.optJSONObject("battle")?.opt("active")==false &&
+            raw.optJSONObject("inventory")?.opt("ready")==false &&
+            raw.opt("teamCodeEditor")==false && !raw.has("lastUserInput")) return Decision.WAIT
         return Decision.READY
     }
 }

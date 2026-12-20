@@ -86,7 +86,8 @@ internal class DebugLogExporter(private val context: Context) {
             zip.writeText("app-install.txt", com.example.limbuszhcn.selfupdate.AppUpdateInstaller(context).summary())
             zip.writeText("game-install.txt", GameInstallationDiagnostics.collect(context))
             zip.writeText("cruise-state.json", com.example.limbuszhcn.automation.CruiseDiagnostics.collect(
-                File(context.filesDir,"automation-runtime"),android.os.SystemClock.elapsedRealtime()))
+                File(context.filesDir,"automation-runtime"),android.os.SystemClock.elapsedRealtime(),
+                runCatching{context.packageManager.getPackageInfo(context.packageName,0).lastUpdateTime}.getOrDefault(0L)))
             val displayState=File(context.filesDir,"game-display/status.json")
             if(displayState.isFile)zip.writeText("game-display.json",diagnosticTail(displayState,4096).redactedAndBounded(4096))
             for(name in listOf("input-state.json","storage-state.json")) {
@@ -241,6 +242,7 @@ internal class DebugLogExporter(private val context: Context) {
             appendLine("pageSizeBytes=${compatibility.pageSizeBytes}")
             appendLine("lowRamDevice=${compatibility.isLowRamDevice}")
             appendLine("ignoringBatteryOptimizations=${compatibility.isIgnoringBatteryOptimizations}")
+            appendLine("systemBackgroundRestricted=${com.example.limbuszhcn.translation.AiBackgroundAccess.backgroundRestricted(context) ?: "unavailable"}")
             appendLine("compatibilitySupported=${compatibility.isSupported}")
             appendLine("compatibilityWarnings=${compatibility.warnings.joinToString("|")}")
             appendLine("runtimeMaxBytes=${runtime.maxMemory()}")
@@ -262,7 +264,10 @@ internal class DebugLogExporter(private val context: Context) {
             val startup = com.example.limbuszhcn.container.TranslationIndexStore(indexRoot).bootstrapManifest()
             appendLine("translationStartupAvailable=${startup != null}")
             appendLine("translationStartupRecords=${startup?.getProperty("sourceRecordCount")?.toIntOrNull() ?: 0}")
-            append(com.example.limbuszhcn.container.RuntimeReceipt(indexRoot).diagnosticSummary(versionCode, packageInfo.lastUpdateTime) { pid, started ->
+            append(com.example.limbuszhcn.container.RuntimeReceipt(indexRoot).diagnosticSummary(
+                versionCode, packageInfo.lastUpdateTime,
+                findExit = { pid -> SystemStartupDiagnostics.gameProcessExit(context, pid) }
+            ) { pid, started ->
                 val exit = SystemStartupDiagnostics.gameProcessExit(context, pid)
                 val until = exit?.timestamp?.takeIf { it >= started } ?: Long.MAX_VALUE
                 readGameExitCodes(context, pid, started, until)

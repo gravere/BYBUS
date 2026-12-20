@@ -15,7 +15,9 @@ start = source.index("acquisition0_fn g_original_ui_text_implicit =")
 end = source.index("\ntypedef void (*ui_loader_fn)", start)
 conversion = source[start:end]
 start = source.index("std::unordered_map<void *, const void *> g_localized_validators;")
-end = source.index("\nvoid translate_object_string_fields(", start)
+# Only this validator belongs to the UI conversion fixture. Adjacent native
+# helpers (e.g. JNI voice resources) have independent dependencies and tests.
+end = source.index("\n}", source.index("bool missing_localized_model(", start)) + 2
 (output / "runtime-ui-conversion-under-test.inc").write_text(source[start:end] + conversion, encoding="utf-8")
 start = source.index("    if (!story_dialog && object_context.empty() && !stable_id.empty()) {")
 end = source.index("\n    for (void *klass = g_object_get_class(instance);", start)

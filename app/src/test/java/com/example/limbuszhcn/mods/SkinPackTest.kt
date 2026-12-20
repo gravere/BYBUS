@@ -316,7 +316,7 @@ class SkinPackTest {
         val effectNodes=runtime.request("skin-fx-index",unit)?.lines().orEmpty()
         println("portable particle nodes="+effectNodes.size)
         for (line in effectNodes) {
-            assertTrue(line.startsWith("S|"))
+            assertTrue(line.startsWith("S|") || line.startsWith("E|"))
             assertNotNull(runtime.request("skin-fx-spec",unit+"/"+line.split('|')[1]))
         }
         for(frame in frames) {

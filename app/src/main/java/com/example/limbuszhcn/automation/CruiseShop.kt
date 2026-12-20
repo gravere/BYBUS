@@ -122,7 +122,7 @@ internal object CruiseShop {
         if(strategy.fusion==FusionPolicy.Off)return emptyList()
         return eligible.filter {it.optInt("tier") in 1..2&&
             (strategy.fusion==FusionPolicy.Aggressive||it.has("keyword")&&(strategy.selectedSystems.isEmpty()||it.optString("keyword") !in strategy.keywords))}
-            .sortedBy{it.optInt("tier")}.take(minOf(3,maximum)).takeIf{it.size>=2}.orEmpty()
+            .sortedBy{it.optInt("tier")}.take(minOf(3,maximum)).takeIf{it.size>=2 && (!strategy.fusionTriplesOnly || it.size==3)}.orEmpty()
     }
 
     fun next(s:JSONObject,f:CruiseFrame,strategy:MirrorStrategy,now:Long):CruiseBattle.Action? {
@@ -159,7 +159,8 @@ internal object CruiseShop {
             // A process/window identity is not the saved shop visit. Reopen only its read
             // page; a new payment is never issued for this already-sent transaction.
             previous.put("key",key).put("instance",shop!!.getInt("instance"))
-            pending.put("inspectAfterRestart",true).put("generation",f.generation).put("at",now)
+            pending.put("inspectAfterRestart",true).put("generation",f.generation)
+            if(pending.optLong("at") !in 1..now)pending.put("at",now)
             s.remove("planNavigation")
         } else if(previous!=null&&previous.optString("key")!=key&&pending!=null&&
             (canRestartFusionSelection(s,f,previous,shop,pending)||canRestartPurchase(s,f,previous,shop,pending)||
@@ -430,7 +431,7 @@ internal object CruiseShop {
         if(selected.any{it.optInt("instance") !in slots})return CruisePlanRunner.stop(s,"合成材料发生变化，未确认")
         if(confirmation!=null) {
             if(selected.size!=slots.size||selected.map{it.optInt("gift")}.sorted()!=ids.sorted()||
-                !confirmation.has("starlight")||confirmation.optBoolean("starlight"))
+                confirmation.opt("starlight")!=tx.has("starPrice"))
                 return CruisePlanRunner.stop(s,"合成材料或额外消耗未能核对，未确认")
             if(tx.has("expectedResult")&&panel.optInt("resultId")!=tx.getInt("expectedResult"))
                 return CruisePlanRunner.stop(s,"当前游戏未确认这份固定配方，未消耗材料")
@@ -439,6 +440,8 @@ internal object CruiseShop {
             if(!tx.has("fusionGoal")&&tx.has("expectedResult")&&strategy.selectedSystems.isNotEmpty()&&panel.optString("resultKeyword") !in strategy.keywords)
                 return CruisePlanRunner.stop(s,"固定配方结果与所选体系不符，材料已保留")
             val button=CruisePlanRunner.button(f,confirmation,"confirm")?:return wait(s,tx,now,"等待合成确认")
+            if(!CruiseFusionStars.reserve(s,tx,panel,confirmation,strategy.fusionStars))
+                return CruisePlanRunner.stop(s,"合成星芒报价已变化，未确认")
             tx.put("phase","sent").put("generation",f.generation).put("at",now);s.remove("planNavigation")
             return CruisePlanRunner.send(s,f,button,"确认饰品合成",now,"plan_shop_fuse")
         }
@@ -452,12 +455,47 @@ internal object CruiseShop {
             return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,remaining,"select"),"选择合成材料 · ${selected.size+1}/${slots.size}",now)
         }
         if(selected.size!=slots.size||panel.optInt("selectedCount")!=slots.size)return wait(s,tx,now,"等待材料核对")
-        if(!panel.has("starlight")||panel.optBoolean("starlight"))return CruisePlanRunner.stop(s,"合成存在额外消耗或无法核对，未提交")
+        if(panel.opt("starlight") !is Boolean)return wait(s,tx,now,"读取合成星芒开关")
         if(tx.has("expectedResult")&&panel.optInt("resultId")!=tx.getInt("expectedResult"))
             return CruisePlanRunner.stop(s,"当前游戏未确认这份固定配方，未消耗材料")
         if(!CruiseTargetFusion.previewMatches(tx,panel))return CruisePlanRunner.stop(s,"合成预览与目标不符，材料未消耗")
         if(!tx.has("fusionGoal")&&tx.has("expectedResult")&&strategy.selectedSystems.isNotEmpty()&&panel.optString("resultKeyword") !in strategy.keywords)
             return CruisePlanRunner.stop(s,"固定配方结果与所选体系不符，材料已保留")
+        val hasPrompt=panel.optBoolean("starAskVisible") ||
+            f.controls.any{ it.path.contains("/EgoGiftCombinePanel") && it.path.contains("/DefaultModal/") }
+        if(hasPrompt) {
+            if(tx.has("starAsked"))return wait(s,tx,now,"等待祈愿确认关闭")
+            if(!tx.has("starPrice"))return CruisePlanRunner.stop(s,"合成台有未核对的祈愿确认，未消耗材料")
+            if(!CruiseFusionStars.promptMatches(s,tx,panel,strategy.fusionStars)) {
+                if(CruiseWaitClock.elapsed(s,tx.optLong("starAt"),now)<4000)return wait(s,tx,now,"核对祈愿报价")
+                return CruisePlanRunner.stop(s,"祈愿弹窗与报价不一致，未确认")
+            }
+            val ok=CruisePlanRunner.button(f,panel,"starAskConfirm")
+            val cancel=CruisePlanRunner.button(f,panel,"starAskCancel")
+            if(ok==null || cancel==null || !ok.path.contains("/DefaultModal/") ||
+                ok.path.substringBeforeLast('/')!=cancel.path.substringBeforeLast('/'))return wait(s,tx,now,"等待祈愿确认按钮")
+            val action=CruisePlanRunner.send(s,f,ok,"确认祈愿 · "+tx.getInt("starPrice")+" 星芒",now)?:return null
+            tx.put("starAsked",true).put("starAt",now)
+            return action
+        }
+        if(tx.has("starPrice")) {
+            if(!panel.optBoolean("starlight")) {
+                if(CruiseWaitClock.elapsed(s,tx.optLong("starAt"),now)<3000)return wait(s,tx,now,"核对星芒加成")
+                if(tx.has("starAsked"))return CruisePlanRunner.stop(s,"祈愿结果待核对，未重复确认")
+                // E.g. an already guaranteed keyword. Never toggle twice.
+                tx.remove("starPrice");tx.put("starRejected",true)
+            } else if(!CruiseFusionStars.matches(s,tx,panel,strategy.fusionStars))
+                return CruisePlanRunner.stop(s,"合成星芒报价已变化，未确认")
+        } else if(panel.optBoolean("starlight"))return CruisePlanRunner.stop(s,"未授权这次合成星芒，未提交")
+        else if(!tx.has("starRejected")) {
+            val price=CruiseFusionStars.quote(s,tx,panel,strategy.fusionStars)
+            val toggle=CruisePlanRunner.button(f,panel,"starToggle")
+            if(price!=null&&toggle!=null) {
+                val action=CruisePlanRunner.send(s,f,toggle,"提高合成概率 · $price 星芒",now)?:return null
+                CruiseFusionStars.remember(tx,panel,price,now)
+                return action
+            }
+        }
         return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,panel,"combine"),"查看合成确认",now)
     }
     // GetEgoGifts supplies a complete inventory, unlike the virtualized material

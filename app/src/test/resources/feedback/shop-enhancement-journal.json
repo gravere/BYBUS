@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "evidenceKind": "diagnostic-derived-normalized",
+  "scope": "Relative diagnostic timings and receipt predicates, not raw frames. Gift IDs and opening balances replaced; quote and ledger deltas preserved. All UI/control and eventual matching observations in JVM tests are synthetic.",
+  "cases": [
+    {
+      "label": "prompt-observed",
+      "gift": 101,
+      "quoteLevel": 0,
+      "targetLevel": 2,
+      "openingBalanceSynthetic": 1000,
+      "quotedDebit": 300,
+      "confirmTapDelivered": true,
+      "journalAgeMs": 3933,
+      "journalFinalPhase": "select",
+      "journalSpentDelta": 300,
+      "journalEnhancedDelta": 1,
+      "historicalRecoverySamplesMs": [],
+      "lastPurpose": "plan_scroll_shop"
+    },
+    {
+      "label": "late-observed",
+      "gift": 102,
+      "quoteLevel": 0,
+      "targetLevel": 2,
+      "openingBalanceSynthetic": 1000,
+      "quotedDebit": 150,
+      "confirmTapDelivered": true,
+      "journalAgeMs": 80693,
+      "journalFinalPhase": "select",
+      "journalSpentDelta": 150,
+      "journalEnhancedDelta": 1,
+      "historicalRecoverySamplesMs": [
+        53143,
+        61970,
+        69373
+      ],
+      "lastPurpose": "plan_shop_service",
+      "previousPurchaseDebit": 149,
+      "otherQuoteWhileAwaiting": {
+        "differentGift": true,
+        "elapsedMs": 69373,
+        "level": 0,
+        "targetLevel": 1,
+        "quotedDebit": 50
+      }
+    },
+    {
+      "label": "unresolved",
+      "gift": 103,
+      "quoteLevel": 0,
+      "targetLevel": 2,
+      "openingBalanceSynthetic": 1000,
+      "quotedDebit": 150,
+      "confirmTapDelivered": true,
+      "journalAgeMs": 260016,
+      "journalFinalPhase": "sent",
+      "journalSpentDelta": 0,
+      "journalEnhancedDelta": 0,
+      "historicalRecoverySamplesMs": [
+        44811,
+        48183,
+        51582,
+        59027,
+        78716,
+        85144,
+        89238,
+        118946,
+        129714,
+        142580,
+        149046,
+        152359,
+        162901,
+        185266,
+        187406,
+        191786,
+        198657,
+        245380
+      ],
+      "lastPurpose": "plan_battle_entry",
+      "previousPurchaseDebit": 148
+    }
+  ]
+}

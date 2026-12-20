@@ -4,9 +4,17 @@ import org.json.JSONObject
 
 /** Advances the existing session through the title only. Never selects an account or accepts terms. */
 internal object CruiseLogin {
+    private const val ACCOUNT_BUTTONS="[Script]LoginSceneManager/Canvas/[Script]SwitchAccount/MainPanel/[Layout]Buttons/Button_"
+    fun choosingAccount(frame:CruiseFrame):Boolean {
+        if(frame.models("LoginSceneManager").size!=1)return false
+        return frame.controls.asSequence().map { it.path }.filter { it.startsWith(ACCOUNT_BUTTONS) }
+            .map { it.removePrefix(ACCOUNT_BUTTONS) }.filter { it=="Google"||it=="Apple"||it=="Guest" }
+            .distinct().take(2).count()==2
+    }
     fun present(frame:CruiseFrame)=frame.controls.any {it.role=="login_start"||it.path.contains("TitleLogin")||it.path.startsWith("[Script]LoginSceneManager/")||
         it.path.startsWith("GlobalGameManager/AddressableManager/")&&it.path.contains("DownloadUI/")}
     fun next(task:JSONObject,frame:CruiseFrame,now:Long):CruiseBattle.Action? {
+        if(CruiseLateColdSavedTitle.owns(task))return null
         if(frame.controls.any { it.path.startsWith("GlobalGameManager/AddressableManager/") && it.path.contains("DownloadUI/") }) {
             task.put("label","等待游戏资源更新").remove("loginSentAt")
             // This overlays the title trigger. Don't tap through it or spend the

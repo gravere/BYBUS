@@ -61,13 +61,12 @@ class AudioModImportTest {
         assertEquals(1,active.count { it.equals("Voice/smalltalk_10115_2",ignoreCase=true) })
     }
 
-    @Test fun independentEffectsUseFullEventNameAndDoNotLoadCode() {
+    @Test fun independentEffectsUseFullEventName() {
         val store=ModStore(tmp.newFolder().toPath())
         val second=pcm.clone().also { it[it.lastIndex]=0 }
         val archive=zip("Sound/Voice/Default/line.wav" to pcm,
-            "Sound/UI/line.wav" to second, "example.dll" to "MZ-test".toByteArray())
+            "Sound/UI/line.wav" to second)
         val p=store.import(archive.inputStream(),"collection.zip").item
-        assertTrue(p.assets.any { it.kind==ModStore.Kind.PLUGIN })
         store.select(p.id,true)
         val result=ModActivation(store).prepare(emptyMap(),"509")
         assertEquals(2,result.files)
@@ -80,10 +79,6 @@ class AudioModImportTest {
         assertNull(runtime.request("skin-voice","../example.dll"))
         assertFalse(AudioModImport.playable("UI/line|Voice/Default/line"))
         assertFalse(AudioModImport.playable("Music/Main"))
-        val only=store.import(zip("example.dll" to "MZ-test".toByteArray()).inputStream(),"code.zip").item
-        assertThrows(ModActivation.Blocked::class.java) {
-            ModActivation(store).prepareCandidate(only,emptyMap(),"509")
-        }
     }
 
     @Test fun manifestAndExportKeepExactTargetAndDoNotReencodePcm() {

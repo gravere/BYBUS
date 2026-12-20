@@ -157,4 +157,64 @@ class CruiseResumeTest {
         assertEquals(8, s.getInt("modulesUsed")); assertEquals("result_seen", s.getString("jobState"))
         assertEquals(1, s.getInt("completedInStep")) // Completion waits for the result to close.
     }
+    @Test fun typedResumeDoesNotUseCoveredSlotOrLegacyIndex() {
+        val tab = control("UI/[Script]LowerMenuButtonSlot (2)",4)
+        val stage=JSONObject().put("type","MainUI.LowerMenuButtonSlot").put("instance",4)
+            .put("navigationPhase","Stage").put("navigationSelected",false)
+        val s=task()
+        val f=frame("different",tab,models=listOf(stage))
+        val raw=JSONObject().put("id",4).put("navigationReachable",false)
+        f.raw.put("navigationSchema",1).put("controls",JSONArray(listOf(raw)))
+        CruiseResume.begin(s,f,null,5000)
+        assertNull(stable(s,f))
+        assertEquals("recovering",s.optString("status"))
+        raw.put("navigationReachable",true)
+        assertNull(CruiseResume.next(s,f.copy(elapsed=8100),8100))
+        assertEquals("running",s.optString("status"))
+    }
+
+    @Test fun typedUnknownConfirmationCannotReplayLearnedClose() {
+        val s=task(AutomationJob.ClaimMail)
+        val f=frame("dialog",control("UI/UnknownPopup/[Button]Cancel",9),models=listOf(
+            JSONObject().put("type","MainUI.TextOkUIPopup").put("cancel",9)))
+        f.raw.put("navigationSchema",1).put("controls",JSONArray(listOf(JSONObject()
+            .put("id",9).put("navigationReachable",true))))
+        val routes=JSONArray(listOf(JSONObject().put("pid",10).put("from","dialog")
+            .put("to","old-screen").put("control",f.controls.single().path)))
+        CruiseResume.begin(s,f,null,5000)
+        assertNull(CruiseResume.next(s,f,5000,routes))
+        assertNull(CruiseResume.next(s,f.copy(elapsed=6300),6300,routes))
+        assertEquals("recovering",s.optString("status"))
+        assertFalse(s.has("resumeNavigation"))
+    }
+
+    @Test fun typedResumeKeepsForeignBattleUntouched() {
+        val s=task().put("seenBattle",true)
+        s.getJSONObject("checkpoint").put("battle",8)
+        val f=frame("unrelated").also { it.raw.put("navigationSchema",1)
+            .put("battle",JSONObject().put("active",true).put("controllerId",42)) }
+        CruiseResume.begin(s,f,null,5000)
+        assertNull(stable(s,f))
+        assertEquals("paused",s.optString("status"))
+        assertEquals(8,s.getJSONObject("checkpoint").optInt("battle"))
+        assertEquals(6,s.optInt("modulesUsed"))
+    }
+
+    @Test fun typedResumeHandsExistingMirrorPreflightItsOwnPage() {
+        val s=task()
+        s.put("plan",AutomationPlan(listOf(AutomationStep(AutomationJob.MakeModules,3),
+            AutomationStep(AutomationJob.Mirror,1,JSONObject().put("existingMirror","Discard"))),AutomationBudget(60,2)).json())
+        val back=control("UI/MirrorDungeonEntranceScrollUIPanel(Clone)/[Button]Back",9)
+        val f=frame("mirror-directory",back,models=listOf(JSONObject()
+            .put("type","MainUI.MirrorDungeonEntranceScrollUIPanel").put("running",false)))
+        f.raw.put("navigationSchema",1)
+            .put("controls",JSONArray(listOf(JSONObject().put("id",9).put("navigationReachable",true))))
+        s.put("blockedNavigation",JSONObject().put("pid",10).put("scene",f.scene))
+        CruiseResume.begin(s,f,null,5000)
+        assertNull(stable(s,f))
+        assertEquals("running",s.optString("status"))
+        assertEquals(0,s.optInt("planStep"))
+        assertEquals(6,s.optInt("modulesUsed"))
+        assertFalse(s.optBoolean("existingMirrorChecked"))
+    }
 }

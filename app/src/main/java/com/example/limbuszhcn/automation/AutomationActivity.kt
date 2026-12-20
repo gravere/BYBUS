@@ -225,6 +225,28 @@ class AutomationActivity : ComponentActivity() {
                 busy=false;preparedExport=null;exportDraft.clear()
             } else {preparedExport=null;exportDraft.clear()}
         }
+        var importingPost by remember {mutableStateOf<String?>(null)}
+        fun importPost(post:CruisePost) {
+            if(busy || importingPost!=null)return
+            importingPost=post.id
+            busy=true;error=null;notice=null
+            scope.launch {
+                try {
+                    val (saved,existing)=withContext(Dispatchers.IO) {
+                        store.importDiscovered(post.read(importer))
+                    }
+                    profiles=withContext(Dispatchers.IO){store.profiles()}
+                    // Do not change the selected task or any game slot while running/paused.
+                    val available=if(CruiseTeams.hasTask(saved))"和任务" else ""
+                    notice=if(existing)"「${saved.displayName}」已在我的队伍"
+                        else "已将队伍${available}保存到「我的队伍」"
+                } catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception) {
+                    error=e.message?.takeIf{it.length<140 && it.any{c->c in '\u4e00'..'\u9fff'}}
+                        ?:if(e is java.io.IOException)"无法读取在线短码，请检查网络后重试" else "配置不完整，未能导入"
+                } finally {busy=false;importingPost=null}
+            }
+        }
         fun selectProfile(profile:AutomationProfile) {
             runCatching{CruisePresetSelection.withTeam(draft,profile)}.onSuccess {
                 if(it!=draft)saveDraft(it)
@@ -431,7 +453,7 @@ class AutomationActivity : ComponentActivity() {
                                         busy=false
                                     }
                                 } else selectProfile(profile)
-                            } ,onDelete={pendingDelete=it},onImport={result->preview=result},onFile={picker.launch(arrayOf("*/*"))},onCode={weights=it;code="";codeError=null;codeDialog=true},
+                            } ,onDelete={pendingDelete=it},canImport=!busy,importing=importingPost,onImport=::importPost,onFile={picker.launch(arrayOf("*/*"))},onCode={weights=it;code="";codeError=null;codeDialog=true},
                             onExport={exportProfile=it},onEdit=::editTeam,onRemark={remarkProfile=it},onGameSync={scope.launch {
                                     if(enabled && gameRunning==true){requestTeamRefresh=true;return@launch}
                                     busy=true
@@ -625,17 +647,48 @@ class AutomationActivity : ComponentActivity() {
                 }.onFailure{error=it.message?:"无法清空队伍，请重试"}
                 busy=false
             }}){Text("清空队伍",color=C.Error)}},dismissButton={TextButton({clearTeams=false}){Text("取消")}})
-        exportProfile?.let{profile->BybusDialog(onDismissRequest={exportProfile=null},title={Text("导出")},
+        exportProfile?.let{profile->
+            var copying by remember(profile.id) { mutableStateOf(false) }
+            var online by remember(profile.id){mutableStateOf(false)}
+            var shortCode by remember(profile.id){mutableStateOf<String?>(null)}
+            var shareError by remember(profile.id){mutableStateOf<String?>(null)}
+            fun copyCode(kind:ShortShareKind,label:String,success:String,build:()->String) {
+                if(copying)return
+                val document=runCatching(build).getOrElse{shareError=it.message;return}
+                error=null;notice=null;shareError=null;copying=true
+                scope.launch {
+                    try {
+                        val code=withContext(Dispatchers.Default){
+                            val raw=CruiseShareCode.encode(document)
+                            if(online)raw else CruiseShareCode.forClipboard(raw)
+                        }
+                        if(online) {
+                            shortCode=withContext(Dispatchers.IO){CruiseOnlineShare.local(applicationContext).publish(kind,code)}
+                            return@launch
+                        }
+                        val clipboard=requireNotNull(getSystemService(android.content.ClipboardManager::class.java))
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label,code))
+                        notice=success;exportProfile=null
+                    } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch(failure:Exception) { shareError=failure.message?:"无法生成配置码" }
+                    finally { copying=false }
+                }
+            }
+            val uploaded=shortCode
+            if(uploaded!=null)ShortCodeReady(uploaded){exportProfile=null}
+            else BybusDialog(onDismissRequest={if(!copying)exportProfile=null},title={Text("导出")},
             text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text(profile.displayName,style=MaterialTheme.typography.titleSmall)
-                if(profile.kind!=AalcImportKind.ThemeWeights)CruiseDialogChoice("复制完整配置码",CruiseIcon.Crew){
-                    runCatching {
-                        val code=CruiseShareCode.encode(CruiseConfigExport.build(profile,CruiseTeams.exportPlan(profile,selected,nextPlan),
-                            if(profile.id==selected)policy else profile.configuration.optString("_bybus_policy",policy),false).text)
-                        getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("BYBUS 巡航配置",code))
-                    }.onSuccess{notice="完整配置码已复制";exportProfile=null}.onFailure{error=it.message}
+                ShareMethod(online,!copying){online=it;shareError=null}
+                shareError?.let{Text(it,color=C.Error)}
+                if(copying)Text(if(online)"正在生成在线短码…" else "正在生成配置码…",style=MaterialTheme.typography.bodySmall)
+                if(profile.kind!=AalcImportKind.ThemeWeights)CruiseDialogChoice(if(online)"上传队伍与任务" else "复制完整配置码",CruiseIcon.Crew,!copying,primary=online){
+                    copyCode(ShortShareKind.Team,"BYBUS 巡航配置","完整配置码已复制") {
+                        CruiseConfigExport.build(profile,CruiseTeams.exportPlan(profile,selected,nextPlan),
+                            if(profile.id==selected)policy else profile.configuration.optString("_bybus_policy",policy),false).text
+                    }
                 }
-                if(profile.kind!=AalcImportKind.ThemeWeights)listOf(true).forEach{aalc->CruiseDialogChoice("队伍文件（AALC）",if(aalc)CruiseIcon.Export else CruiseIcon.Plans){
+                if(!online && profile.kind!=AalcImportKind.ThemeWeights)listOf(false,true).forEach{aalc->CruiseDialogChoice(if(aalc)"队伍文件（AALC）" else "完整配置文件（BYBUS）",if(aalc)CruiseIcon.Export else CruiseIcon.Plans,!copying){
                     error=null;notice=null
                     runCatching{CruiseConfigExport.build(profile,CruiseTeams.exportPlan(profile,selected,nextPlan),
                         if(profile.id==selected)policy else profile.configuration.optString("_bybus_policy",policy),aalc).also(exportDraft::save)}.onSuccess {
@@ -643,15 +696,14 @@ class AutomationActivity : ComponentActivity() {
                         if(it.warnings.isEmpty())exportPicker.launch(it.name)else exportWarnings=true
                     }.onFailure{error=it.message;exportProfile=null}
                 }}
-                CruiseDialogChoice("复制主题权重码",CruiseIcon.Library){
-                    runCatching {
+                CruiseDialogChoice(if(online)"仅上传主题权重" else "复制主题权重码",CruiseIcon.Library,!copying){
+                    copyCode(ShortShareKind.Theme,"BYBUS 主题权重","主题权重码已复制") {
                         val strategy=if(profile.kind==AalcImportKind.ThemeWeights)MirrorThemeImport.apply(MirrorStrategy(),profile.configuration)
                             else CruiseTeams.exportPlan(profile,selected,nextPlan).strategy
-                        val code=CruiseShareCode.encode(CruiseThemeExport.build(profile.displayName,strategy,false).text)
-                        getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("BYBUS 主题权重",code))
-                    }.onSuccess{notice="主题权重码已复制";exportProfile=null}.onFailure{error=it.message}
+                        CruiseThemeExport.build(profile.displayName,strategy,false).text
+                    }
                 }
-                listOf(true).forEach{aalc->CruiseDialogChoice("主题权重文件（AALC）",CruiseIcon.Library){
+                if(!online)listOf(true).forEach{aalc->CruiseDialogChoice("主题权重文件（AALC）",CruiseIcon.Library,!copying){
                     error=null;notice=null
                     runCatching {
                         val strategy=if(profile.kind==AalcImportKind.ThemeWeights)MirrorThemeImport.apply(MirrorStrategy(),profile.configuration)
@@ -660,7 +712,7 @@ class AutomationActivity : ComponentActivity() {
                     }.onSuccess{preparedExport=it;exportProfile=null;if(it.warnings.isEmpty())exportPicker.launch(it.name)else exportWarnings=true}
                         .onFailure{error=it.message;exportProfile=null}
                 }}
-            }},confirmButton={TextButton({exportProfile=null},Modifier.bybusTrailingAction()){Text("取消")}})}
+            }},confirmButton={TextButton({exportProfile=null},Modifier.bybusTrailingAction(),enabled=!copying){Text("取消")}})}
         if(exportWarnings)BybusDialog(onDismissRequest={exportWarnings=false;preparedExport=null;exportDraft.clear()},title={Text("导出前请留意")},
             text={Column(verticalArrangement=Arrangement.spacedBy(10.dp)){preparedExport?.warnings?.forEach{Text(it,style=MaterialTheme.typography.bodyMedium)}}},
             confirmButton={TextButton({exportWarnings=false;preparedExport?.let{exportPicker.launch(it.name)}}){Text("继续导出")}},
@@ -755,15 +807,16 @@ class AutomationActivity : ComponentActivity() {
                     busy=busy,dismiss={if(!busy)dismissedDuplicate=token},reuse={choose(it)},create={choose(null)})
             }
         }
-        if(codeDialog)BybusDialog(onDismissRequest={codeDialog=false},title={Text(if(weights)"主题包分享码" else "导入编队")},
+        if(codeDialog)BybusDialog(onDismissRequest={if(!busy)codeDialog=false},title={Text(if(weights)"主题包分享码" else "导入编队")},
             text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(code,{if(it.length<=AalcImport.MAX_BYTES){code=it;codeError=null}},Modifier.fillMaxWidth(),minLines=2,maxLines=4,
                     enabled=!busy,isError=codeError!=null,textStyle=MaterialTheme.typography.bodyMedium,shape=RoundedCornerShape(16.dp),
-                    placeholder={Text(if(weights)"粘贴分享码" else "BYBUS 码含队伍与任务。",style=MaterialTheme.typography.bodyMedium)})
+                    placeholder={Text(if(weights)"粘贴主题权重码或 BB- 短码" else "粘贴编队码、BYBUS 码或 BB- 短码",style=MaterialTheme.typography.bodyMedium)})
+                if(CruiseOnlineShare.isOnline(code))Text("继续后从 bybus.org 读取配置，确认前不会保存。",color=C.Muted)
                 codeError?.let{Text(it,style=MaterialTheme.typography.bodyMedium,color=C.Error)}
             }},
             confirmButton={TextButton(enabled=code.isNotBlank()&&!busy,onClick={busy=true;scope.launch {
-                runCatching {withContext(Dispatchers.IO){importer.read(code.toByteArray(),if(weights)AalcImportKind.ThemeWeights else AalcImportKind.TeamCode).also { AalcTeamTemplate.validatePreview(it) }}}
+                runCatching {withContext(Dispatchers.IO){CruiseOnlineShare().preview(importer,code,weights)}}
                     .onSuccess {preview=it;codeDialog=false;codeError=null}.onFailure {codeError=it.message}
                 busy=false
             }}){Text(if(busy)"正在读取" else "继续")}},dismissButton={TextButton({codeDialog=false},enabled=!busy){Text("取消")}})

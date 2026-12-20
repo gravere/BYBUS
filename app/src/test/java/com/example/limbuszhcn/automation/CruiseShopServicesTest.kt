@@ -41,8 +41,13 @@ class CruiseShopServicesTest {
     private fun enhancement()=JSONObject().put("kind","enhance").put("phase","selected").put("gift",10).put("at",1000)
     private fun slot()=model(CruiseShopServices.UPGRADE_SLOT).put("gift",10).put("upgrade",0).put("maximum",2)
     private fun panel()=model(CruiseShopServices.UPGRADE).put("gift",10).put("close",5).put("upgrade",2)
-    private fun confirm(target:Int=1)=model(CruiseShopServices.UPGRADE_CONFIRM).put("gift",10).put("upgrade",0)
+    private fun confirm(target:Int=1)=model(CruiseShopServices.UPGRADE_CONFIRM).put("instance",44).put("gift",10).put("upgrade",0)
         .put("target",target).put("beforeCost",1000).put("afterCost",950).put("confirm",3).put("close",6)
+    private fun stableConfirm(s:JSONObject,f:CruiseFrame,strategy:MirrorStrategy,p:JSONObject,shop:JSONObject,tx:JSONObject,now:Long):CruiseShopServices.Step {
+        assertNull(CruiseShopServices.pending(s,f.copy(generation=f.generation-1,elapsed=now-400),strategy,p,shop,tx,now-400).action)
+        assertEquals("selected",tx.getString("phase"))
+        return CruiseShopServices.pending(s,f.copy(elapsed=now),strategy,p,shop,tx,now)
+    }
 
     @Test fun exhaustedBudgetAndDisabledQuotesDoNotLoopOrCommit() {
         val rule=MirrorStrategy(reserve=100,shop=CruiseShopOptions(enhance=true,targetLevel=1))
@@ -222,7 +227,9 @@ class CruiseShopServicesTest {
         fun step(g:Long,balance:Int,quote:JSONObject?=null):Int? {
             val ui=listOfNotNull(pane,first,second,quote)
             val inventory=shop(balance).put("inventory",JSONArray().put(first).put(second))
-            return CruiseShopServices.pending(s,frame(*ui.toTypedArray(),generation=g),strategy,p,inventory,tx,g*1000).action?.control?.id
+            val f=frame(*ui.toTypedArray(),generation=g)
+            return (if(quote!=null)stableConfirm(s,f,strategy,p,inventory,tx,g*1000)
+                else CruiseShopServices.pending(s,f,strategy,p,inventory,tx,g*1000)).action?.control?.id
         }
         assertEquals(3,step(3,1000,confirm()))
         first.put("upgrade",1)
@@ -249,7 +256,7 @@ class CruiseShopServicesTest {
         val secondLevel=confirm(2).put("levels",JSONArray().put(JSONObject().put("level",1).put("select",4)))
         assertEquals(4,CruiseShopServices.pending(s,frame(panel(),slot(),secondLevel),strategy,p,shop(1000),tx,2000).action?.control?.id)
         assertEquals("selected",tx.getString("phase"));assertFalse(tx.has("price"))
-        val action=CruiseShopServices.pending(s,frame(panel(),slot(),confirm(),generation=4),strategy,p,shop(1000),tx,3000).action
+        val action=stableConfirm(s,frame(panel(),slot(),confirm(),generation=4),strategy,p,shop(1000),tx,3000).action
         assertEquals(3,action?.control?.id);assertEquals("sent",tx.getString("phase"))
         // Restoring a paused task retains the receipt, so another confirm is never emitted.
         val restored=JSONObject(s.toString());val receipt=restored.getJSONObject("shopTransaction")
@@ -283,7 +290,7 @@ class CruiseShopServicesTest {
         assertEquals(8,select?.control?.id);assertEquals(9045,tx.getInt("gift"))
         assertEquals("selected",tx.getString("phase"))
         val quote=confirm(2).put("gift",9045).put("afterCost",820)
-        assertEquals(3,CruiseShopServices.pending(s,frameHere(true,5,quote),strategy,p,shop(1000),tx,4000).action?.control?.id)
+        assertEquals(3,stableConfirm(s,frameHere(true,5,quote),strategy,p,shop(1000),tx,4000).action?.control?.id)
         assertEquals("sent",tx.getString("phase"));assertEquals(2,tx.getInt("target"))
         assertEquals(0,p.optInt("enhanced"))
         tierFour.put("upgrade",2)
@@ -315,7 +322,7 @@ class CruiseShopServicesTest {
             .put("levels",JSONArray().put(JSONObject().put("level",2).put("select",4)))
         assertEquals(4,CruiseShopServices.pending(s,actual(quote,generation=5),strategy,p,shop(747),tx,4000).action?.control?.id)
         quote.put("target",2).put("afterCost",447)
-        assertEquals(3,CruiseShopServices.pending(s,actual(quote,generation=6),strategy,p,shop(747),tx,5000).action?.control?.id)
+        assertEquals(3,stableConfirm(s,actual(quote,generation=6),strategy,p,shop(747),tx,5000).action?.control?.id)
         item.put("upgrade",2)
         assertNull(CruiseShopServices.pending(s,actual(generation=7),strategy,p,shop(447),tx,6000).action)
         assertEquals(1,p.getInt("enhanced"));assertEquals(300,p.getInt("spent"))
@@ -342,7 +349,7 @@ class CruiseShopServicesTest {
         val wrongLevel=confirm(2).put("levels",JSONArray().put(JSONObject().put("level",1).put("select",4)))
         assertEquals(4,CruiseShopServices.pending(s,frame(panel(),slot(),wrongLevel),strategy,JSONObject(),shop(1000),tx,2000).action?.control?.id)
         assertEquals("selected",tx.getString("phase"));assertFalse(tx.has("price"))
-        assertEquals(3,CruiseShopServices.pending(s,frame(panel(),slot(),confirm(),generation=4),strategy,JSONObject(),shop(1000),tx,3000).action?.control?.id)
+        assertEquals(3,stableConfirm(s,frame(panel(),slot(),confirm(),generation=4),strategy,JSONObject(),shop(1000),tx,3000).action?.control?.id)
         assertEquals(1,tx.getInt("target"));assertEquals(50,tx.getInt("price"))
     }
 

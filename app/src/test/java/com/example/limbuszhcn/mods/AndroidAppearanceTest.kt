@@ -17,6 +17,77 @@ class AndroidAppearanceTest {
             assertThrows(IllegalArgumentException::class.java){AndroidAppearance.parse(invalid)}
         }
     }
+    @Test fun localBoundsNamesAreEquivalentButTypeAndDependencyChangesAreNot() {
+        fun encoded(local:String?,ref:Long=42,index:Int=1,dependency:Int=3):ByteArray {
+            val data=java.nio.ByteBuffer.allocate(160).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            data.putInt(213).position(23)
+            val pool=local?.let { (it+"\u0000").toByteArray() } ?: byteArrayOf()
+            data.putInt(1).putInt(pool.size)
+            data.putInt(1).putInt(if(local==null) Int.MIN_VALUE else 0).putInt(Int.MIN_VALUE+427)
+            data.putInt(24).putInt(index).putInt(0).putLong(ref)
+            data.put(pool).putInt(1).putInt(dependency)
+            return data.array().copyOf(data.position())
+        }
+        val stock=encoded(null)
+        assertTrue(AndroidVisualPair.sameArtType(stock,encoded("AABB")))
+        for (other in listOf(encoded("AAAB"),encoded("AABB",ref=43),
+                encoded("AABB",index=0),encoded("AABB",dependency=4))) {
+            assertFalse(AndroidVisualPair.sameArtType(stock,other))
+        }
+    }
+
+    @Test fun particleChildrenMayOnlyAppendLocalReferencesAndCannotRescaleTheirParent() {
+        fun matrix(vararg ids:Long,scale:Int=1,file:Int=0):ByteArray {
+            val data=java.nio.ByteBuffer.allocate(16+12*ids.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            data.putInt(scale).putInt(ids.size)
+            ids.forEach { data.putInt(file).putLong(it) }
+            return data.putLong(99).array()
+        }
+        val old=matrix(7,8)
+        fun append(next:ByteArray)=AndroidVisualPair.appendedChildren(old,4 until old.size-8,next,4 until next.size-8)
+        assertEquals(listOf(9L),append(matrix(7,8,9)))
+        for (invalid in listOf(matrix(7,8,9,scale=2),matrix(8,7,9),matrix(7,8,8),matrix(7,8,9,file=1),
+                matrix(7,8),matrix(7,8,9).also { it[it.lastIndex]=1 })) {
+            assertThrows(IllegalArgumentException::class.java) { append(invalid) }
+        }
+    }
+
+    @Test fun androidAppearanceWithParticleChildrenKeepsItsOriginalBundle() {
+        val file=System.getenv("BYBUS_ANDROID_PARTICLE_ARCHIVE")?.let(::File)
+        Assume.assumeTrue(file?.isFile==true)
+        val archive=requireNotNull(file)
+        val root=tmp.newFolder().toPath()
+        val files=root.resolve("files")
+        val cache=files.resolve("UnityCache/Shared")
+        val store=ModStore(root.resolve("mods"))
+        val item=archive.inputStream().use { store.import(it,archive.name).item }
+        val visual=item.assets.single { it.kind==ModStore.Kind.APPEARANCE }
+        assertTrue(item.assets.none { it.kind==ModStore.Kind.BUNDLE })
+        assertEquals(4,item.assets.count { it.kind==ModStore.Kind.PORTRAIT })
+        val (id,group,version)=AndroidAppearance.parse(visual.target)
+        assertEquals("10110",id)
+        val original=cache.resolve(group).resolve(version).resolve("__data")
+        Files.createDirectories(original.parent)
+        ZipFile(archive).use { zip ->
+            val source=zip.entries().asSequence().single { it.name.endsWith("/original/$group/$version/__data") }
+            zip.getInputStream(source).use { Files.copy(it,original) }
+            val patched=zip.entries().asSequence().single { it.name.endsWith("/patched/$group/$version/__data") }
+            val copy=zip.getInputStream(patched).use { Files.copy(it,root.resolve("author")) }
+            assertEquals(visual.bytes,copy)
+            assertEquals(visual.sha256,ModStore.digest(root.resolve("author")))
+        }
+        store.select(item.id,true)
+        val runtime=ModActivation(store)
+        val roots=mapOf("game" to files)
+        runtime.prepare(roots,"511")
+        val live=requireNotNull(ModRuntime.open(store.root))
+        val path=original.toString().replace('\\','/')
+        assertEquals(visual.sha256,ModStore.digest(Paths.get(requireNotNull(live.appearanceRead(path)))))
+        Files.write(original,byteArrayOf(0))
+        assertFalse(runtime.prepareForLaunch(roots,"511"))
+        assertNull(ModRuntime.open(store.root))
+    }
+
     @Test fun retainedAndroidPrefabRoundTripAndRefusalOnSourceChange() {
         val originalZip=System.getenv("BYBUS_ANDROID_APPEARANCE")?.let(::File)
         Assume.assumeTrue(originalZip?.isFile==true)

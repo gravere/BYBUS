@@ -60,15 +60,17 @@ internal class CruiseOverlay(private val context:Context) {
         task=state
         gameVisible=visible
         if(!CruiseSettings(context).enabled||!prefs.getBoolean("overlay_enabled",true)||!Settings.canDrawOverlays(context)) {close();return}
-        if(!visible){tasksView?.dismissReview();setVisible(false);return}
+        CruiseShade.check(state)
+        if(!visible||CruiseShade.visible){tasksView?.dismissReview();setVisible(false);return}
         val metrics=android.util.DisplayMetrics().also {wm.defaultDisplay.getRealMetrics(it)}
         screenW=metrics.widthPixels;screenH=metrics.heightPixels
-        val collapsed=prefs.getBoolean("overlay_collapsed",false)
+        val parkedOffer=CruiseInactiveMirrorMigration.visibleOffer(state,android.os.SystemClock.elapsedRealtime())
+        val collapsed=prefs.getBoolean("overlay_collapsed",false)&&parkedOffer==null
         val edge=prefs.getString("overlay_dock","auto")?:"auto"
         val horizontal=CruiseOverlayPlacement.horizontal(edge,screenW,screenH)
         val active=CruiseRecovery.unfinished(state)
-        val key="$screenW/$screenH/$collapsed/$edge/$details/$active/$resolutionMenu/$tasksMenu/$modsMenu/${smartMode()}"
-        if(root==null||layoutKey!=key) {layoutKey=key;create(collapsed,horizontal)}
+        val key="$screenW/$screenH/$collapsed/$edge/$details/$active/${CruiseShade.active(state)}/$resolutionMenu/$tasksMenu/$modsMenu/${smartMode()}/${parkedOffer?.nonce}"
+        if(root==null||layoutKey!=key) {layoutKey=key;create(collapsed,horizontal,parkedOffer)}
         setVisible(true)
         val headline=if(collapsed) "巡航" else if(!active)"巡航待命" else if(state.optString("status")=="paused")"巡航已暂停"
             else if(CruiseProgress.navigatorWaiting(state))"领航待命"
@@ -104,7 +106,12 @@ internal class CruiseOverlay(private val context:Context) {
         p.alpha=if(show)prefs.getFloat("overlay_opacity",.92f).coerceIn(.35f,1f) else 0f
         runCatching{wm.updateViewLayout(view,p)}
     }
-    private fun TextView.setChangedText(value:String){if(text.toString()!=value)text=value}
+    private fun TextView.setChangedText(value:String) {
+        if(text.toString()==value)return
+        text=value
+        // A short paused hint should start at the left edge even after a long marquee.
+        if(!isSelected && scrollX!=0)scrollTo(0,scrollY)
+    }
     private fun TextView.scrollWhileRunning(running:Boolean) {
         val mode=if(running)TextUtils.TruncateAt.MARQUEE else TextUtils.TruncateAt.END
         if(ellipsize!=mode)ellipsize=mode
@@ -118,7 +125,7 @@ internal class CruiseOverlay(private val context:Context) {
     private fun button(action:String,description:String,click:()->Unit)=CruiseOverlayButton(context,action,description,click).apply {
         layoutParams=LinearLayout.LayoutParams(dp(48),dp(48))
     }
-    private fun create(collapsed:Boolean,horizontal:Boolean) {
+    private fun create(collapsed:Boolean,horizontal:Boolean,parkedOffer:CruiseInactiveMirrorMigration.Offer?) {
         val existing=root
         title=null;subtitle=null;toggle=null;badge=null
         val box=(existing?:LinearLayout(context)).apply {
@@ -129,8 +136,9 @@ internal class CruiseOverlay(private val context:Context) {
                 cornerRadius=dp(24).toFloat();setStroke(dp(1),0x9997AFA0.toInt())}
             elevation=if(collapsed)0f else dp(5).toFloat()
         }
-        val width=(if(collapsed)dp(48) else if(details)dp(380) else if(horizontal)dp(420) else dp(144)).coerceAtMost(screenW-dp(16))
-        val bar=LinearLayout(context).apply {orientation=if(horizontal||collapsed||details)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL;gravity=Gravity.CENTER_VERTICAL}
+        val wide=horizontal||collapsed||details||parkedOffer!=null
+        val width=(if(collapsed)dp(48) else if(details||parkedOffer!=null)dp(380) else if(horizontal)dp(420) else dp(144)).coerceAtMost(screenW-dp(16))
+        val bar=LinearLayout(context).apply {orientation=if(wide)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL;gravity=Gravity.CENTER_VERTICAL}
         box.addView(bar,LinearLayout.LayoutParams(-1,-2))
         val info=LinearLayout(context).apply {orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(6),dp(6),dp(6),dp(6))}
         if(collapsed) {
@@ -138,7 +146,7 @@ internal class CruiseOverlay(private val context:Context) {
             badge=CruiseOverlayBadge(context);info.addView(badge,LinearLayout.LayoutParams(dp(48),dp(48)))
         } else {title=text("巡航",14f).apply{typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)};info.addView(title)}
         if(!collapsed) {subtitle=text("准备中",12f).apply{setTextColor(0xFF56675F.toInt());setPadding(0,dp(5),0,0)};info.addView(subtitle)}
-        bar.addView(info,if(horizontal||collapsed||details)LinearLayout.LayoutParams(0,-2,1f) else LinearLayout.LayoutParams(-1,-2))
+        bar.addView(info,if(wide)LinearLayout.LayoutParams(0,-2,1f) else LinearLayout.LayoutParams(-1,-2))
         info.contentDescription=if(CruiseRecovery.unfinished(task))"查看巡航任务进度" else "展开巡航选项"
         info.setOnClickListener {
             savePosition()
@@ -165,10 +173,11 @@ internal class CruiseOverlay(private val context:Context) {
             }
         }
         if(!collapsed) {
-            val actions=LinearLayout(context).apply {orientation=if(horizontal||details)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL;gravity=Gravity.CENTER}
+            val actions=LinearLayout(context).apply {orientation=if(wide)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL;gravity=Gravity.CENTER}
             if(CruiseRecovery.unfinished(task)) {
                 toggle=button("pause","暂停巡航") {task?.let {if(it.optString("status")=="paused") {
-                    if(!CruiseService.resume(context))Toast.makeText(context,"游戏画面尚未就绪，请先返回游戏",Toast.LENGTH_SHORT).show()
+                    if(parkedOffer!=null)Toast.makeText(context,"请先确认是否继续探索",Toast.LENGTH_SHORT).show()
+                    else if(!CruiseService.resume(context))Toast.makeText(context,"游戏画面尚未就绪，请先返回游戏",Toast.LENGTH_SHORT).show()
                 } else CruiseService.pause(context,"已暂停")}}
                 actions.addView(toggle)
                 actions.addView(button("stop","结束巡航"){CruiseService.end(context) })
@@ -199,6 +208,30 @@ internal class CruiseOverlay(private val context:Context) {
             actions.addView(button(CruiseOverlayPlacement.arrow(prefs.getString("overlay_dock","auto")?:"auto",false),"收起巡航状态条"){savePosition();details=false;resolutionMenu=false;tasksMenu=false;modsMenu=false;prefs.edit().putBoolean("overlay_collapsed",true).apply();task?.let{update(it)}})
             bar.addView(actions)
         }
+        if(parkedOffer!=null) {
+            val summary=TextView(context).apply {
+                text=parkedOffer.description;textSize=13f;setTextColor(ink);setPadding(dp(7),dp(5),dp(7),dp(8))
+            }
+            box.addView(summary,LinearLayout.LayoutParams(-1,-2))
+            val choices=LinearLayout(context).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER}
+            for((label,accept) in listOf("继续探索" to true,"暂不继续" to false)) {
+                val choice=TextView(context).apply {
+                    text=label;textSize=13f;gravity=Gravity.CENTER
+                    setTextColor(if(accept)Color.WHITE else ink)
+                    background=GradientDrawable().apply{
+                        setColor(if(accept)0xFF276149.toInt() else 0x121E493C)
+                        cornerRadius=dp(12).toFloat()
+                    }
+                    setOnClickListener {
+                        val ok=runCatching{CruiseService.answerParkedMirror(context,parkedOffer,accept)}.getOrDefault(false)
+                        if(!ok)Toast.makeText(context,"确认已过期，请重试",Toast.LENGTH_SHORT).show()
+                        CruiseService.snapshot(context)?.let{update(it)}
+                    }
+                }
+                choices.addView(choice,LinearLayout.LayoutParams(0,dp(44),1f).apply{marginStart=dp(4);marginEnd=dp(4)})
+            }
+            box.addView(choices,LinearLayout.LayoutParams(-1,-2))
+        }
         detailList=null;detailKey="";tasksView=null
         if(details&&!collapsed&&modsMenu) {
             box.addView(CruiseOverlayMods(context,{modsMenu=false;task?.let{update(it)}}),
@@ -208,7 +241,7 @@ internal class CruiseOverlay(private val context:Context) {
             val content=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;addView(list)}
             val scroll=ScrollView(context).apply {isFillViewport=false;addView(content);isVerticalScrollBarEnabled=false}
             val count=task?.let{CruiseProgress.tasks(it).size}?:1
-            val contentHeight=when { tasksMenu->dp(500);resolutionMenu->dp(480);else->dp(count*56+272) }
+            val contentHeight=when { tasksMenu->dp(500);resolutionMenu->dp(480);else->dp(count*56+324) }
             box.addView(scroll,LinearLayout.LayoutParams(-1,minOf(contentHeight,(screenH-dp(110)).coerceAtLeast(dp(100)))))
             detailList=if(resolutionMenu||tasksMenu)null else list
             fun menu(label:String,danger:Boolean=false,action:()->Unit) {
@@ -248,6 +281,12 @@ internal class CruiseOverlay(private val context:Context) {
                 menu(if(smartMode()!=null)"关闭战斗领航" else "开启战斗领航") {toggleHelm()}
                 menu("任务设置") {showTasks(review=false)}
                 menu("Mod 与背景音乐") {modsMenu=true;task?.let{update(it)}}
+                if(CruiseShade.active(task))menu("息屏挂机 · 双击返回") {
+                    details=false;layoutKey=""
+                    runCatching { context.startActivity(Intent(context,CruiseShadeActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)) }
+                        .onFailure { Toast.makeText(context,"无法打开息屏界面，请回到 BYBUS 后重试",Toast.LENGTH_SHORT).show() }
+                }
                 menu("游戏画面") {resolutionMenu=true;task?.let{update(it)}}
                 menu("关闭悬浮窗") {
                     savePosition();details=false;tasksMenu=false;resolutionMenu=false;modsMenu=false

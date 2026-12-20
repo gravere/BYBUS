@@ -13,6 +13,110 @@ internal object CruisePlanRunner {
     fun hasPlan(s:JSONObject)=s.optJSONObject("plan")!=null &&
         runCatching {AutomationPlan.parse(s.getJSONObject("plan")).steps.any {it.job!=AutomationJob.Battle}}.getOrDefault(false)
     fun ready(f:CruiseFrame)=f.controls.size>2 && !CruiseLogin.present(f)
+
+    /** Only normal task startup gains the sparse-frame path. Login, read-only
+     * acquisition and a pure battle job keep their original owners/criteria. */
+    fun readyForPlan(s:JSONObject,f:CruiseFrame):Boolean {
+        if(!navigationBattleReady(s,f))return false
+        if(ready(f))return true
+        val step=currentStep(s) ?: return false
+        // A sparse task-owned page is also a starting surface. Hand it to
+        // that exact task; this is not authority to close or spend on it.
+        if(step.job==AutomationJob.ClaimMail && data(f,"MainUI.MailUIPopup").size==1)return true
+        if(step.job==AutomationJob.Mirror && CruiseMirrorRewards.present(s,f))return true
+        if(CruiseEntranceSafety.protectedSurface(f))return false
+        if(step.job==AutomationJob.Battle)return false
+        if(CruiseEntranceSafety.knownInspection(f))return CruiseEntranceSafety.verifiedClose(f)!=null
+        val preflight = CruiseExistingMirror.pending(s)
+        val driving = preflight || step.job in setOf(AutomationJob.Mirror,AutomationJob.Experience,AutomationJob.Thread)
+        return CruiseEntranceTargets.bottomTab(f,"Lobby")!=null ||
+            driving && (CruiseEntranceTargets.bottomTab(f,"Stage")!=null ||
+                CruiseEntranceTargets.stageMapBack(f)!=null ||
+                CruiseEntranceTargets.stageEntry(f,step.job==AutomationJob.Mirror||preflight)!=null) ||
+            (step.job==AutomationJob.Mirror||preflight) && mirrorEntranceReady(f)
+    }
+
+    private fun currentStep(s:JSONObject)=runCatching {
+        AutomationPlan.parse(s.getJSONObject("plan")).steps.getOrNull(s.optInt("planStep"))
+    }.getOrNull()
+
+    // The announcer momentarily reports controller=0 between the last active
+    // frame and the loss dialog. Keep provenance separate from the live
+    // checkpoint. It must never confer control over another playable turn.
+    private const val OUTRO_ORIGIN="defeatOrigin"
+    internal fun observeCheckpoint(s:JSONObject,f:CruiseFrame) {
+        if(!navigationBattleReady(s,f))return
+        val next=f.checkpoint()
+        val prev=s.optJSONObject("checkpoint")
+        if(prev!=null && next.opt("battleActive")==false && s.optBoolean("seenBattle") &&
+            prev.optInt("pid")==f.pid && prev.optString("mirrorRun").isNotEmpty() &&
+            prev.optString("mirrorRun")==next.optString("mirrorRun") &&
+            prev.optInt("mirrorDungeon")>0 && prev.optInt("mirrorDungeon")==next.optInt("mirrorDungeon") &&
+            prev.optLong("lastInputAt")==next.optLong("lastInputAt") &&
+            currentStep(s)?.job==AutomationJob.Mirror && !s.has("expectedBattleEntry") &&
+            data(f,"Dungeon.Mirror.MirrorDungeonUIManager").isEmpty() && data(f,"MainUI.BattleResultUIPanel").isEmpty()) {
+            val origin=if(prev.opt("battleActive")==true && prev.optInt("battle")!=0)
+                JSONObject().put("battle",prev.optInt("battle")).put("at",prev.optLong("capturedAt"))
+                    .put("step",s.optInt("planStep")).put("round",prev.optInt("battleRound"))
+            else prev.optJSONObject(OUTRO_ORIGIN)
+            if(origin!=null && origin.optLong("at")>0 && f.elapsed-origin.optLong("at") in 0..CruiseWaitClock.RESPONSE_LIMIT)
+                next.put(OUTRO_ORIGIN,origin)
+        }
+        s.put("checkpoint",next)
+    }
+
+    private fun sameDefeat(s:JSONObject,f:CruiseFrame,previous:JSONObject,battle:JSONObject):Boolean {
+        val origin=previous.optJSONObject(OUTRO_ORIGIN)?:return false
+        val receipt=s.optJSONObject("lastInput")?:return false
+        val start=origin.optLong("at")
+        return start>0 && f.elapsed-start in 0..CruiseWaitClock.RESPONSE_LIMIT && origin.optInt("step")==s.optInt("planStep") &&
+            origin.optInt("battle")==battle.optInt("controllerId") && origin.optInt("round")>0 &&
+            battle.optInt("round")==origin.optInt("round") && battle.optString("stageType")=="MIRROR_DUNGEON" &&
+            receipt.optString("purpose")=="battle_outro" && receipt.opt("delivered")==true &&
+            receipt.optInt("pid")==f.pid && receipt.optLong("at") in start..f.elapsed &&
+            s.optBoolean("outroSent") && currentStep(s)?.job==AutomationJob.Mirror &&
+            previous.optString("mirrorRun")==CruiseNavigation.mirrorRun(f) &&
+            previous.optInt("mirrorDungeon")==f.models("Cruise.MirrorSave").singleOrNull()?.optInt("dungeon") &&
+            (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L)==previous.optLong("lastInputAt") &&
+            data(f,"AskAfterDefeatBattlePopup").singleOrNull()?.optString("selection")=="None"
+    }
+
+    /** The current frame cannot authorize itself by overwriting the old checkpoint. */
+    internal fun ownsNavigationBattle(s:JSONObject,f:CruiseFrame):Boolean {
+        val battle=f.raw.optJSONObject("battle")?:return false
+        val controller=battle.optInt("controllerId")
+        if(!CruiseEntranceSafety.activeBattle(f)||controller==0)return false
+        if(expectedBattleEntry(s,f))return true
+        val previous=s.optJSONObject("checkpoint")?:return false
+        return s.optBoolean("seenBattle") && previous.optInt("pid")==f.pid &&
+            (previous.opt("battleActive")==true && previous.optInt("battle")==controller ||
+                sameDefeat(s,f,previous,battle))
+    }
+    internal fun navigationBattleReady(s:JSONObject,f:CruiseFrame):Boolean =
+        !CruiseEntranceTargets.hasTypedTabs(f) || !CruiseEntranceSafety.activeBattle(f) ||
+            currentStep(s)?.job.let{it==null||it==AutomationJob.Battle} || ownsNavigationBattle(s,f)
+
+    // A result touch can reveal the next menu before the old combat controller
+    // detaches. Keep the ownership gate and its original timeout untouched.
+    internal fun waitForBattleTransition(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
+        val pending = waitOrPause(s,now,"当前战斗不属于本任务，任务进度已保留")
+        val last = s.optJSONObject("lastInput") ?: return pending
+        val at = last.optLong("at",-1)
+        if (s.optString("status")!="paused" && s.optBoolean("seenBattle") &&
+            last.optString("purpose")=="battle_outro" && last.opt("delivered")==true &&
+            f.pid>0 && last.optInt("pid")==f.pid && last.optLong("generation",-1) in 0L until f.generation.toLong() &&
+            at>=0 && f.elapsed-at in 0L..8_000L && now-at in 0L..8_000L)
+            s.put("label","等待战斗结算画面切换")
+        return pending
+    }
+
+    internal fun mirrorEntranceReady(f:CruiseFrame):Boolean {
+        val m=models(f,"MainUI.MirrorDungeonEntranceScrollUIPanel").singleOrNull()?:return false
+        if(listOf("entryConfirm","entryCancel","resumeConfirm","resumeCancel").any{m.optInt(it)!=0})return false
+        return control(f,m,"enter")?.path?.startsWith(
+            "[Canvas]RatioMainUI/[Rect]PanelRoot/[UIPanel]MirrorDungeonEntranceScrollUIPanel(Clone)/") == true
+    }
+
     fun loadingGrace(s:JSONObject):Long = if(s.optJSONObject("planTransaction")?.optString("kind")=="daily_entry" ||
         s.has("expectedBattleEntry") || s.optBoolean("seenBattle") || s.optString("battlePhase")=="await_transition") 90_000 else 10_000
     fun expectedBattleEntry(s:JSONObject,f:CruiseFrame):Boolean {
@@ -73,7 +177,7 @@ internal object CruisePlanRunner {
         }
     }
     internal fun clearRound(s:JSONObject) {
-            for(key in listOf("packSpent","packPaidThrough","packDraw","packFallback",CruisePackObservation.KEY,
+            for(key in listOf("fusionStarsSpent","packSpent","packPaidThrough","packDraw","packFallback",CruisePackObservation.KEY,
                 "themeRefreshClosed","battleRetry","battleRetries","openingSelection","openingCheck","battlePhase",
                 "seenBattle","selectedStage","shopTransaction","targetFusion","guideChoice","guideRoute","guideReward","floorRewardChoice","expectedBattleEntry","egoLedger","egoIntent"))s.remove(key)
             s.remove("startBuffConfirm");s.remove("startBuffSelection");s.remove("openingStarlightReceipt")
@@ -97,6 +201,8 @@ internal object CruisePlanRunner {
         if(step==null) {s.put("status","done").put("label",s.optString("stopReason","本次任务已全部完成"));return null}
         if(step.job==AutomationJob.Mirror&&step.options.optBoolean(CruiseSettlementConsent.PREVIEW))
             return CruiseMirrorRewards.preview(s,f,step,now)
+        if(!navigationBattleReady(s,f))
+            return waitForBattleTransition(s,f,now)
         if(CruiseSupply.pending(s))return CruiseSupply.next(s,f,now)
         CruiseProgress.observe(s,f)
         if(CruiseDefeat.present(f))return CruiseDefeat.next(s,f,now)
@@ -113,10 +219,21 @@ internal object CruisePlanRunner {
         // These informational overlays can appear on navigation even on an existing account.
         // Their underlying controls stay alive; never try to click through them.
         informationalClose(f)?.let { return action(s,f,it,"关闭游戏说明",now,"plan_notice") }
+        // The battle controller and event dialogue can outlive the visible post-elite gift.
+        // Route the complete single-offer model first. Never infer selection from a label.
+        if(step.job==AutomationJob.Mirror && !s.has("mirrorRewardTx") && !f.raw.optBoolean("truncated")) {
+            val single=data(f,PossibilityGifts.PANEL).singleOrNull()
+            if(single!=null && single.optInt("maximum")==1 && single.has("giveUp") &&
+                data(f,PossibilityGifts.ITEM).size==1)
+                return CruiseMirror.singleReward(s,f,single,now)
+        }
         // Pause/resume leaves the immutable plan and outstanding transaction intact.
         if(s.optBoolean("seenBattle")&&step.job in setOf(AutomationJob.Experience,AutomationJob.Thread,AutomationJob.Mirror,AutomationJob.Battle)&&
             CruiseBattle.outro(f)!=null)return CruiseBattle.next(s,f,now)
         val battle=f.raw.optJSONObject("battle")?.let{it.optBoolean("active")||it.optInt("egoAnimation")!=0}==true
+        if(CruiseEntranceTargets.hasTypedTabs(f) && CruiseMirrorScenes.eventPresent(f) &&
+            step.job !in setOf(AutomationJob.Mirror,AutomationJob.Battle))
+            return waitOrPause(s,now,"当前镜牢事件不属于这项巡航任务，未代选")
         if(CruiseMirrorScenes.eventPresent(f) && step.job in setOf(AutomationJob.Experience,AutomationJob.Thread,AutomationJob.Mirror,AutomationJob.Battle))
             return CruiseMirrorScenes.event(s,f,now,if(step.job==AutomationJob.Mirror)
                 CruiseTreatment.strategy(step.options.optJSONObject("strategy"),s.optJSONObject("teamSnapshot")).eventChoices
@@ -343,21 +460,41 @@ internal object CruisePlanRunner {
             .filter{it.optBoolean("unlocked")&&!it.optBoolean("skip")&&it.optInt("stage")>0}
             .maxByOrNull{it.optInt("stage")}
 
+    private fun navigationBlocked(s:JSONObject,f:CruiseFrame,now:Long):Boolean {
+        if(!CruiseEntranceSafety.protectedSurface(f))return false
+        waitOrPause(s,now,"当前界面需原任务处理，进度已保留")
+        return true
+    }
     internal fun goHome(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
-        val energyClose=f.controls.filter{it.path.contains("PurchaseEnkephalinUIPopup")&&it.path.endsWith("/[Button]Cancel")}.singleOrNull()
-        val close=energyClose?:CruiseNavigation.close(f)
-        val home=f.controls.filter{it.path.endsWith("/[Script]LowerMenuButtonSlot")}.singleOrNull()
-        val target=close?:home
-        return if(target!=null)action(s,f,target,"返回首页",now) else waitOrPause(s,now,"等待首页入口")
+        if(navigationBlocked(s,f,now))return null
+        if(CruiseEntranceSafety.knownInspection(f))
+            return action(s,f,CruiseEntranceSafety.verifiedClose(f),"关闭查看页面",now)
+        val typed=CruiseEntranceTargets.hasTypedTabs(f)
+        val home=if(typed)CruiseEntranceTargets.bottomTab(f,"Lobby") ?: CruiseEntranceTargets.stageMapBack(f)
+                 else f.controls.singleOrNull{it.path.endsWith("/[Script]LowerMenuButtonSlot")}
+        return if(home!=null)action(s,f,home,"返回首页",now) else waitOrPause(s,now,"等待首页入口")
     }
     internal fun goDrive(s:JSONObject,f:CruiseFrame,target:String,now:Long):CruiseBattle.Action? {
-        val entry=f.controls.filter{when(target){
-            "mirror"->it.path.contains("EnterMirrorDungeon")
-            else->it.path.contains("EnterRewardDungeon")
-        }}.singleOrNull()
-        val drive=f.controls.filter{it.path.contains("LowerMenuButtonSlot (2)")}.singleOrNull()
-        val control=entry?:drive
-        return if(control!=null)action(s,f,control,"打开${if(target=="mirror")"镜像迷宫" else "采光"}",now) else goHome(s,f,now)
+        if(navigationBlocked(s,f,now))return null
+        if(CruiseEntranceSafety.knownInspection(f))
+            return action(s,f,CruiseEntranceSafety.verifiedClose(f),"关闭查看页面",now)
+        val mirror=target=="mirror"
+        val typed=CruiseEntranceTargets.hasTypedTabs(f)
+        val entry=if(typed)CruiseEntranceTargets.stageEntry(f,mirror) else f.controls.singleOrNull{
+            it.path.contains(if(mirror)"EnterMirrorDungeon" else "EnterRewardDungeon")
+        }
+        if(entry!=null)return action(s,f,entry,"打开${if(mirror)"镜像迷宫" else "采光"}",now)
+        if(typed) {
+            val back=CruiseEntranceTargets.stageMapBack(f)
+            if(back!=null)return action(s,f,back,"返回驶入章节列表",now)
+            if(CruiseEntranceTargets.selected(f,"Stage"))return waitOrPause(s,now,"等待驶入任务入口")
+            val stage=CruiseEntranceTargets.bottomTab(f,"Stage")
+            if(stage!=null)return action(s,f,stage,"打开驶入",now)
+        } else {
+            val drive=f.controls.singleOrNull{it.path.contains("LowerMenuButtonSlot (2)")}
+            if(drive!=null)return action(s,f,drive,"打开${if(mirror)"镜像迷宫" else "采光"}",now)
+        }
+        return goHome(s,f,now)
     }
     internal fun waitOrPause(s:JSONObject,now:Long,label:String):CruiseBattle.Action? {
         s.put("label",label)

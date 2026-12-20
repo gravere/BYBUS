@@ -69,7 +69,7 @@ internal object SystemStartupDiagnostics {
             }
             GameProcessExit(pid, info.timestamp, detail,
                 exitCheckpoint(info.processStateSummary).endsWith(":GAME_BOUND"),
-                exitVersionCode(info.processStateSummary))
+                exitVersionCode(info.processStateSummary), info.reason, info.status)
         }.getOrNull()
     }
 

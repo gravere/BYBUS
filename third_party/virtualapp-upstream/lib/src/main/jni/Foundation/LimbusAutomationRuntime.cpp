@@ -4,6 +4,7 @@
 #include "LimbusShopSkillTier.h"
 #include "LimbusCodeIntegrityCompat.h"
 #include "LimbusManagedState.h"
+#include "LimbusSpiderExecutionWitness.h"
 #include "LimbusSkinMetrics.h"
 #include "LimbusCaptureBudget.h"
 #include "LimbusCruiseOutputs.h"
@@ -18,6 +19,7 @@
 #include "LimbusResourceBridge.h"
 #include <functional>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -105,8 +107,8 @@ struct Api {
     const void *(*fields)(void *, void **);
 #if defined(BYBUS_LOCAL_MUSIC_SCENE_TRACE)
     const char *(*field_name)(const void *) = nullptr;
-    void *(*declaring_type)(void *) = nullptr;
 #endif
+    void *(*declaring_type)(void *) = nullptr;
     uint32_t (*field_flags)(const void *);
     const void *(*field_type)(const void *);
     void (*static_value)(const void *, void *);
@@ -382,6 +384,9 @@ std::string labels(void *component) {
 struct Vector3 { float x,y,z; };
 struct Vector2 { float x,y; };
 struct Rect { float x,y,width,height; };
+bool stacked_skill_card(const char *role) {
+    return std::strcmp(role,"battle_ego_slot")==0 || std::strcmp(role,"battle_smart_skill")==0;
+}
 // A graphic may cover only the centre of an otherwise accessible button. Every
 // candidate stays inside that button's live RectTransform and must pass the same
 // first-hit ownership check. Never click through a covering graphic or modal.
@@ -606,15 +611,38 @@ bool owned_by(void *component,void *owner) {
     }
     return false;
 }
+// During a fold the slot root can be entirely behind the sibling card while its
+// own raycast graphics are translated away from the root. Project the live
+// graphics in their own local space. Only a top hit under the requested card
+// may win. Never use the sibling's centre as a substitute.
+template<class Project,class Hit>
+bool find_card_graphic_hit(Vector2 &point,int width,int height,int count,int &samples,int64_t started,Project project,Hit hit) {
+    if(count<1||count>64)return false;
+    Vector2 tried[12];int used=0;
+    const Vector2 anchors[]={{.5f,.5f},{.5f,.83f},{.5f,.17f},{.23f,.5f},{.77f,.5f}};
+    for(const auto &anchor:anchors)for(int i=0;i<count;++i) {
+        if(used==12||millis()-started>20)return false;
+        Vector2 p{};
+        if(!project(i,anchor,p)||!std::isfinite(p.x)||!std::isfinite(p.y)||
+           p.x<0||p.y<0||p.x>=width||p.y>=height)continue;
+        bool duplicate=false;
+        for(int n=0;n<used;++n)if(std::fabs(p.x-tried[n].x)<1&&std::fabs(p.y-tried[n].y)<1){duplicate=true;break;}
+        if(duplicate)continue;
+        tried[used++]=p;++samples;
+        if(hit(p)){point=p;return true;}
+    }
+    return false;
+}
 void publish(const std::string &text) {std::lock_guard<std::mutex> guard(result_lock);result=text;}
 
 // Only a handful of dismissal controls need a foreground check. Active hierarchy
 // alone includes panels underneath popups. This reads EventSystem; it sends no input.
-bool control_reachable(void *button) {
+bool control_reachable(void *button,bool reject_nested=false) {
     if(!button||!visible(button))return false;
     for(float x:{.5f,.25f,.75f}) {
         Vector2 point{};bool centered=false;std::string hit;
-        if(position(button,point,centered,x,.5f)&&centered&&hit_test(button,point,hit))return true;
+        if(position(button,point,centered,x,.5f)&&centered&&
+            hit_test(button,point,hit,false,nullptr,false,reject_nested))return true;
     }
     return false;
 }
@@ -628,7 +656,27 @@ bool navigation_close_name(const std::string &name) {
 #include "LimbusAutomationModels.inc"
 #include "LimbusAutomationTactics.inc"
 #include "LimbusAutomationDefense.inc"
+#include "LimbusAutomationSpiderExecution.inc"
 #include "LimbusAutomationEgo.inc"
+bool card_graphic_hit(void *card,Vector2 &point,int width,int height,int &samples,int64_t started,std::string &hit_path) {
+    if(!get_children||millis()-started>20)return false;
+    void *graphic=api.klass("UnityEngine.UI.Graphic");if(!graphic)return false;
+    void *type=api.type_object(api.class_type(graphic));if(!type)return false;
+    bool inactive=false;void *args[]={type,&inactive};
+    void *all=api.call(get_children,card,args);Root hold(all);
+    if(!hold.valid()||length(all)>64)return false;
+    void *views[64];int n=0;
+    for(int i=0;i<length(all);++i){
+        if(millis()-started>20)return false;
+        void *v=element(all,i);bool ray=false,on=false;
+        if(v&&get_bool(v,"get_raycastTarget",ray)&&ray&&get_bool(v,"get_isActiveAndEnabled",on)&&on&&
+           visible(v)&&owned_by(v,card))views[n++]=v;
+    }
+    return find_card_graphic_hit(point,width,height,n,samples,started,
+        [&](int i,Vector2 f,Vector2 &p){bool centered=false;return position(views[i],p,centered,f.x,f.y)&&centered;},
+        [&](Vector2 p){return hit_test(card,p,hit_path);});
+}
+
 
 // ActTypoController owns WaitForTouchForSkipResultAnnouncer. It reads the
 // screen touch, not the portrait button (which can also toggle unrelated audio).
@@ -653,6 +701,7 @@ void refresh_outro_wait() {
 void capture() {
     const int64_t started=millis();
     CaptureObjectQueries queries;
+    reset_link_observation();
     const uint64_t pair=requested_pair.load();
     const int32_t hit_target=static_cast<int32_t>(pair);
     const int32_t hit_end=static_cast<int32_t>(pair >> 32);
@@ -683,7 +732,7 @@ void capture() {
         <<",\"backgroundFrameLimit\":"<<background_frame_limit<<",\"backgroundCpuPercent\":"<<cruise_cpu.percent
         <<",\"generation\":"<<++generation<<",\"capturedMs\":"<<started
         <<",\"width\":"<<width<<",\"height\":"<<height<<",\"hitTestTarget\":"<<hit_target<<",\"hitTestEnd\":"<<hit_end
-        <<",\"geometry\":"<<geometry_capabilities()<<",\"controls\":[";
+        <<",\"geometry\":"<<geometry_capabilities()<<",\"navigationSchema\":1,\"controls\":[";
     int emitted=0,visited=0;
     std::string visible_paths;
     bool truncated=false;
@@ -692,7 +741,103 @@ void capture() {
     // with many loaded objects. Keep the bounded walk separate and expose both timings.
     const int64_t walking_started=millis();
     int64_t hit_test_ms=0;
-    int navigation_checks=0;
+    int navigation_checks=0,typed_navigation_checks=0;
+    const auto lower_menu_slot=api.klass("MainUI.LowerMenuButtonSlot");
+    auto open_stage_panel=[&](const char *type) -> void * {
+        auto panels=objects(api.klass(type));Root root(panels);
+        if(!root.valid()||length(panels)>8)return nullptr;
+        void *found=nullptr;
+        for(int i=0;i<length(panels);++i) {
+            void *panel=element(panels,i);bool opened=false;
+            if(!panel||!bool_field(panel,"_isOpened",opened)||!opened||!visible(panel))continue;
+            if(found)return nullptr;
+            found=panel;
+        }
+        return found;
+    };
+    void *chapter_panel=open_stage_panel("MainUI.ChapterSelectionUIPanel");Root chapter_root(chapter_panel);
+    void *map_panel=open_stage_panel("MainUI.StageMapUIPanel");Root map_root(map_panel);
+    auto banner_button=[&](const char *field,const char *type,const char *key,bool mirror) -> void * {
+        if(!chapter_panel||!chapter_root.valid()||map_panel)return nullptr;
+        void *banner=model_field(chapter_panel,field,type);bool enterable=false;
+        if(!banner||!visible(banner)||!owned_by(banner,chapter_panel)||
+            (mirror&&(!bool_field(banner,"_isEnterable",enterable)||!enterable)))return nullptr;
+        void *button=button_field(banner,key);
+        return button&&owned_by(button,banner)?button:nullptr;
+    };
+    void *mirror_entry=banner_button("_mirrorDungeonBanner","MainUI.MirrorDungeonBanner","btn_main",true);Root mirror_entry_root(mirror_entry);
+    void *mining_entry=banner_button("_rewardDungeonBanner","MainUI.RewardDungeonBanner","btn_enter",false);Root mining_entry_root(mining_entry);
+    void *map_back=map_panel&&map_root.valid()?button_field(map_panel,"_backButton"):nullptr;
+    if(map_back&&!owned_by(map_back,map_panel))map_back=nullptr;
+    Root map_back_root(map_back);
+    int inspection_nav_checks=0;
+    std::array<int32_t,5> inspection_buttons{};
+    std::array<bool,5> inspection_scanned{};
+    auto bound_inspection_close=[&](int32_t id,const std::string &p) {
+        // A hierarchy name only avoids unrelated type queries. Authority
+        // comes from the exact distinct Close field on its live owner.
+        auto binds=[&](unsigned key,const char *type,const char *field,bool needs_open,const char *child_field=nullptr,const char *child_type=nullptr) {
+            auto &cached=inspection_buttons[key];
+            if(inspection_scanned[key])return id==cached&&id!=0;
+            inspection_scanned[key]=true;
+            auto owners=objects(api.klass(type));Root root(owners);
+            if(!root.valid()||length(owners)>8)return false;
+            int32_t matched=0;
+            for(int i=0;i<length(owners);++i) {
+                void *owner=element(owners,i);bool opened=false;
+                if(!owner||!visible(owner)||(needs_open&&(!bool_field(owner,"_isOpened",opened)||!opened)))continue;
+                void *panel=child_field?model_field(owner,child_field,child_type):owner;
+                if(!panel||!visible(panel)||(child_field&&!owned_by(panel,owner)))continue;
+                void *button=button_field(panel,field);
+                if(!button||!owned_by(button,panel))continue;
+                const int32_t bound_id=id_of(button);
+                if(bound_id==0)continue;
+                if(std::strcmp(type,"MainUI.AskSettingsPopup")==0) {
+                    void *settings=model_field(owner,"_settingsPopup","MainUI.SettingsPopup");
+                    bool editing=false;
+                    if(settings&&visible(settings)&&(!bool_field(settings,"_isOpened",editing)||editing))continue;
+                }
+                if(std::strcmp(type,"MainUI.InventoryUIPopup")==0) {
+                    const std::pair<const char *,const char *> inventory_overlays[]={
+                        {"_itemDescriptionPopup","MainUI.Inventory.ItemDescriptionUIPopup"},
+                        {"_usingEnkephalineBoxPopup","MainUI.Inventory.UsingEnkephalineBoxUIPopup"},
+                        {"_usingSingleItemPopup","MainUI.Inventory.UsingSingleItemUIPopup"},
+                        {"_leapUpTicketPopup","MainUI.Inventory.LeapUpTicketUIPopup"},
+                        {"_leapUpTicketPopup_moduleDevice","MainUI.Inventory.LeapUpTicketUIPopup"},
+                        {"_currentLeapUpTicketPopup","MainUI.Inventory.LeapUpTicketUIPopup"},
+                        {"_egoLeapUpTicketPopup","MainUI.Inventory.LeapUpTicketEGOUIPopup"},
+                        {"_identitySelectionUIPopup","MainUI.IdentitySelectionUIPopup"},
+                        {"_egoSelectionUIPopup","MainUI.EGOSelectionUIPopup"}
+                    };
+                    bool blocked=false;
+                    for(const auto &entry:inventory_overlays) {
+                        void *overlay=model_field(owner,entry.first,entry.second);
+                        bool overlay_open=false;
+                        if(overlay&&visible(overlay)&&(!bool_field(overlay,"_isOpened",overlay_open)||overlay_open)) {
+                            blocked=true;break;
+                        }
+                    }
+                    if(blocked)continue;
+                }
+                if(matched!=0)return false;
+                matched=bound_id;
+            }
+            cached=matched;
+            return id==matched&&id!=0;
+        };
+        if(p.find("AskSettingsPopup")!=std::string::npos)
+            return binds(0,"MainUI.AskSettingsPopup","btn_close",true);
+        if(p.find("UISettingsPopup")!=std::string::npos)
+            return binds(1,"MainUI.UISettingsPopup","btn_back",true);
+        if(p.find("StoryTheater")!=std::string::npos)
+            return binds(2,"MainUI.StoryTheaterUIPopup","_closeBtn",true,
+                "_storyEnterPopup","StoryTheaterStoryEnterPopup");
+        if(p.find("InventoryUIPopup")!=std::string::npos)
+            return binds(3,"MainUI.InventoryUIPopup","backbutton",true);
+        if(p.find("GachaHistory")!=std::string::npos)
+            return binds(4,"MainUI.Gacha.GachaHistoryScrollViewUI","btn_onBackButton",false);
+        return false;
+    };
     auto emit=[&](void *button,bool enabled,const char *role="",void *geometry=nullptr,void *input_owner=nullptr,const Vector2 *anchor=nullptr) {
         if(!button||!visible(button))return;
         int32_t id=0;if(!api.value(instance_id,button,id))return;
@@ -714,14 +859,34 @@ void capture() {
             <<",\"role\":"<<quote(role)<<",\"path\":"<<control_path<<",\"labels\":"<<((ego_hold||outro)?"[]":labels(geometry?geometry:button))
             <<",\"located\":"<<(located?"true":"false")<<",\"centered\":"<<(centered?"true":"false");
         if(ego_hold)json<<",\"inputOwnerType\":"<<quote(input_owner?api.type(api.class_type(api.object_class(input_owner))):"");
-        if(enabled&&navigation_checks<8&&navigation_close_name(managed_json(api.call(get_name,button),96))) {
+        const char *tab_phase=lower_menu_slot&&api.object_class(button)==lower_menu_slot?lower_menu_phase(button):nullptr;
+        const char *stage_route=button==mirror_entry&&mirror_entry_root.valid()&&button!=mining_entry?"MirrorDirectory":
+            button==mining_entry&&mining_entry_root.valid()&&button!=mirror_entry?"MiningDirectory":
+            button==map_back&&map_back_root.valid()?"StageMapBack":nullptr;
+        if(!stage_route&&!*role&&enabled&&inspection_nav_checks<5&&bound_inspection_close(id,control_path)) {
+            ++inspection_nav_checks;
+            stage_route="InspectionClose";
+        }
+        const bool typed_nav=stage_route||(tab_phase&&std::strcmp(tab_phase,"Personality")!=0);
+        if(stage_route) {
+            json<<",\"navigationStageRoute\":"<<quote(stage_route)
+                <<",\"navigationReachable\":"<<(enabled&&*role=='\0'&&control_reachable(button,true)?"true":"false");
+        } else if(tab_phase&&std::strcmp(tab_phase,"Personality")!=0) {
+            // A saturated probe budget means unknown, never a reachable tab.
+            bool reachable=false;
+            if(enabled&&typed_navigation_checks<6) {
+                ++typed_navigation_checks;
+                reachable=control_reachable(button,true);
+            }
+            json<<",\"navigationReachable\":"<<(reachable?"true":"false");
+        } else if(enabled&&navigation_checks<8&&navigation_close_name(managed_json(api.call(get_name,button),96))) {
             ++navigation_checks;
             json<<",\"navigationReachable\":"<<(enabled&&control_reachable(button)?"true":"false");
         }
         if(id==hit_target||(hit_end&&id==hit_end&&std::string(role)=="battle_defense_target")) {
             const auto hit_started=millis();
             std::string hit_path="[]",centre_hit_path="[]",hit_types="[]",hit_ancestors="[]";int samples=0;
-            const bool hittable=located&&centered&&enabled&&
+            bool hittable=located&&centered&&enabled&&
                 find_button_hit(point,width,height,opening_dismiss||starting_gift||keyword_dismiss||(!*role&&!geometry)||std::string(role)=="battle_ego_slot"||
                     std::string(role)=="battle_smart_skill"||std::string(role)=="battle_defense_skill"||
                     std::string(role)=="battle_defense_portrait"||std::string(role)=="network_retry",samples,
@@ -732,10 +897,15 @@ void capture() {
                         // Only the requested control needs a raycast diagnostic, and
                         // only its centre needs component metadata. Do not reflect
                         // every control on every observation frame.
-                        const bool hit=hit_test(button,candidate,hit_path,ego_hold||opening_dismiss||outro,(ego_hold||samples==1)?&hit_types:nullptr,opening_dismiss,starting_gift||keyword_dismiss||opening_gift||std::string(role)=="formation_team_scroll",samples==1?&hit_ancestors:nullptr,outro)||(input_owner&&hit_test(input_owner,candidate,hit_path));
+                        const bool hit=hit_test(button,candidate,hit_path,ego_hold||opening_dismiss||outro,(ego_hold||samples==1)?&hit_types:nullptr,opening_dismiss,starting_gift||keyword_dismiss||opening_gift||typed_nav||std::string(role)=="formation_team_scroll",samples==1?&hit_ancestors:nullptr,outro)||(input_owner&&hit_test(input_owner,candidate,hit_path));
                         if(samples==1)centre_hit_path=hit_path;
                         return hit;
-                    },std::string(role)=="battle_ego_slot");
+                    },stacked_skill_card(role));
+            if(!hittable&&located&&centered&&enabled&&stacked_skill_card(role)&&!geometry&&!anchor&&
+               card_graphic_hit(button,point,width,height,samples,hit_started,hit_path)) {
+                hittable=true;
+                json<<",\"cardGraphicHit\":true";
+            }
             json<<",\"hittable\":"<<(hittable?"true":"false")<<",\"hitPath\":"<<hit_path
                 <<",\"hitSamples\":"<<samples<<",\"centreHitPath\":"<<centre_hit_path;
             if(ego_hold)json<<",\"hitComponents\":"<<hit_types;
@@ -804,6 +974,10 @@ void capture() {
     // Resolve the foreground before constructing the playable hand. The operation
     // controller (and its slots) may outlive the last attack. A real Start action,
     // E.G.O selection or animation still wins, as do any network/choice modals.
+    static bool spider_trace_was_on=false;
+    const bool spider_trace=(smart_observation.load()&limbus_spider_execution::kObserverMask)!=0;
+    const int32_t battle_owner_before_outro=spider_trace&&battle_found?controller_id:0;
+    bool spider_outro=false;
     const int previous_outro=outro_id.exchange(0);
     outro_owner.reset();
     if(!ego_action&&!ego_animation_id.load()) {
@@ -819,6 +993,7 @@ void capture() {
                 eligible=owner;
                 wait.observe_armed(visible(owner)?id_of(owner):0);
             }
+            spider_outro=spider_trace&&(any_touch||any_playing);
             defense_json+=std::string(",\"outroTouch\":")+(any_touch?"true":"false")+
                 ",\"outroPlaying\":"+(any_playing?"true":"false");
             const int id=wait.target(can_start);
@@ -840,7 +1015,7 @@ void capture() {
     }
     if(battle_found) {
         const auto hand_started=millis();
-        defense_json+=capture_defense(controller,selected_all,active_slots,emit,(battle_features.load()&1)!=0);
+        defense_json+=capture_defense(controller,selected_all,active_slots,emit,(battle_features.load()&1)!=0,hit_end,width,height);
         defense_json+=capture_ego(controller,emit,ego_action);
         hand_ms=millis()-hand_started;
         auto announcers=objects(api.klass("BattleUI.Announcer.AnnouncerUIController"));Root hold_announcers(announcers);
@@ -854,6 +1029,11 @@ void capture() {
                 emit(omen,true,"battle_description");
         }
     }
+    // No display/input path consumes this proof. The opt-in sample can see
+    // the last completed turn even after the usable command bar retires.
+    if(spider_trace||spider_trace_was_on)
+        defense_json+=spider_execution_frame(battle_owner_before_outro,spider_outro,started);
+    spider_trace_was_on=spider_trace;
     // A network retry can also be a UISlot in the generic walk. Emit it once,
     // with its exact role, before the generic budget can truncate that walk.
     std::vector<int32_t> network_control_ids;
@@ -1221,7 +1401,7 @@ void apply_frame_limit(int64_t now, bool background) {
         if(clock_gettime(CLOCK_PROCESS_CPUTIME_ID,&ts)==0)
             cruise_cpu.sample(now,ts.tv_sec*1000LL+ts.tv_nsec/1000000);
     }
-    const int request=cruise_frame_target(background,user,fps_previous,cruise_cpu.cap);
+    const int request=cruise_frame_target(background,user);
     int32_t desired=request!=0?request:fps_previous;
     if(current!=desired) {
         void *args[]={&desired};void *error=nullptr;
@@ -1299,7 +1479,12 @@ void render(Method method) {
         if(now>=input_until.load())
             battle_bundle_trace::poll(now,limbus_mods::observedBattleOpens(),limbus_mods::observedBattleSidecars());
 #endif
-    }else skin_visual::suspend();
+    } else {
+        skin_visual::suspend();
+#if defined(BYBUS_LOCAL_TITLE_MUSIC) || defined(BYBUS_LOCAL_LOBBY_MUSIC)
+        skin_voice::suspend(now);
+#endif
+    }
     if(mute!=last_mute_request||((mute||fmod_mixer.owned||unity_mixer.owned)&&now-audio_checked>=500)) {
         audio_checked=now;
         last_mute_request=mute;
@@ -1316,6 +1501,7 @@ void render(Method method) {
         int32_t frame=0;
         if(api.value(time_frame_count,nullptr,frame)&&frame!=last_input_frame) {
             last_input_frame=frame;
+            sample_link(input_frames.load()+1);
             input_frames.fetch_add(1);
         }
         // Full discovery can occupy hundreds of milliseconds on large panels.
@@ -1353,8 +1539,16 @@ void request_frame_limit(int limit) {
 void background_audio(bool muted) {background_muted.store(muted&&available.load());}
 void battle_feature_flags(int flags,const std::vector<int32_t> &rules) {
     {std::lock_guard<std::mutex> lock(ego_rules_lock);ego_requested_rules=rules.size()<=48?rules:std::vector<int32_t>{};}
-    smart_observation.store(available.load()&&(flags&4)?(flags&(28|kHelmLinksOnly)):0);
+    smart_observation.store(available.load()&&(flags&4)?(flags&(28|512|kHelmLinksOnly|kHelmSpiderVideo|limbus_spider_execution::kObserverMask)):0);
     battle_features.store(available.load()?(flags&(3|32)):0);if(!(flags&2))ego_animation_id=0;
+}
+int64_t link_point(int64_t capture,int controller,int round,int action,int rect,int64_t min_frame) {
+    if(!available.load()||millis()>=input_until.load())return -1;
+    std::lock_guard<std::mutex> lock(link_sample_lock);
+    const auto &p=link_sample;
+    if(!controller||round<=0||!action||!rect||capture<=0||p.capture!=uint64_t(capture)||
+       p.controller!=controller||p.round!=round||p.action!=action||p.rect!=rect||p.frame<min_frame)return -1;
+    return p.point;
 }
 int64_t input_frame(int lease) {
     if(lease==0 && input_until.exchange(0)>0) released_at.store(millis());
@@ -1428,8 +1622,8 @@ void initialize(const limbus_runtime::Symbols &symbols) {
     api.string_new=symbols.resolve<decltype(api.string_new)>("il2cpp_string_new");
 #if defined(BYBUS_LOCAL_MUSIC_SCENE_TRACE)
     api.field_name=symbols.resolve<decltype(api.field_name)>("il2cpp_field_get_name");
-    api.declaring_type=symbols.resolve<decltype(api.declaring_type)>("il2cpp_class_get_declaring_type");
 #endif
+    api.declaring_type=symbols.resolve<decltype(api.declaring_type)>("il2cpp_class_get_declaring_type");
 #if defined(BYBUS_LOCAL_BATTLE_SIDECAR)
     api.resolve_battle_qa_icall=symbols.resolve<decltype(api.resolve_battle_qa_icall)>("il2cpp_resolve_icall");
 #endif

@@ -32,7 +32,7 @@ internal object CruiseConfigExport {
     fun build(profile:AutomationProfile,plan:CruisePlanSettings,policy:String,aalc:Boolean):CruiseExport {
         require(policy in setOf("winrate","damage"))
         val frozen=CruiseTeams.resolve(profile)
-        val team=JSONObject().apply{allowedTeamKeys.forEach{key->if(frozen.has(key))put(key,frozen.get(key))}}
+        val team=portableTeam(frozen)
         // Synced formations keep their code in _gameCode. Export the complete requested
         // formation, never a device-local slot or a temporary unowned-personality fallback.
         val code=CruiseTeams.displayCode(frozen)
@@ -43,7 +43,7 @@ internal object CruiseConfigExport {
         if(plan.strategy.picks!=MirrorPicks())warnings+="分层商店、饰品与苦难顺序、通用卡包和重开规则仅保存在 BYBUS 格式中。"
         if(!aalc) {
             // Older importers clamp adversity to 15. Schema 3 prevents silently weakening a full run.
-            val version=if(plan.strategy.possibilityGifts.isNotEmpty()||plan.strategy.picks.needsSplitShopFormat)16 else if(plan.strategy.picks!=MirrorPicks())15 else if(plan.strategy.guide!=null||plan.battleOptions.smart.floors.isNotEmpty()||plan.battleOptions.helmMode!=HelmMode.Legacy)14 else if(plan.battleOptions.smart.guardTurns!=0||plan.strategy.preferShop)13 else if(plan.hardFromFloor>0||plan.battleOptions.hasSoloUnstable())12 else if(plan.battleOptions.smart!=SmartPolicy())11 else if(plan.battleOptions.egoRules.any{it.allowUnstableOverclock||it.shortage!=CruiseEgoShortage.Skip})10 else if(plan.strategy.hasAdvancedStartBuffs)9 else if(plan.battleOptions.egoRules.any{it.ignoreSanityThreshold})8 else if(plan.battleOptions.egoRules.isNotEmpty()||plan.battleOptions.accelerateEgo||plan.strategy.fusionGoals.isNotEmpty())7 else if(plan.expSkip>0||plan.threadSkip>0||plan.strategy.selectedSystems.size>1)6 else if(plan.strategy.shop.skillPersonalities!=null)5 else if(plan.floorConstraints!=null)4 else if(plan.constraintTarget()>15||plan.strategy.manualStartBuffs)3 else if(plan.strategy.shop.usesSpecificRules())2 else 1
+            val version=if(plan.strategy.fusionTriplesOnly||plan.strategy.fusionStars>0||plan.battleOptions.smart.usesOpeningBattle)17 else if(plan.strategy.possibilityGifts.isNotEmpty()||plan.strategy.picks.needsSplitShopFormat)16 else if(plan.strategy.picks!=MirrorPicks())15 else if(plan.strategy.guide!=null||plan.battleOptions.smart.floors.isNotEmpty()||plan.battleOptions.helmMode!=HelmMode.Legacy)14 else if(plan.battleOptions.smart.guardTurns!=0||plan.strategy.preferShop)13 else if(plan.hardFromFloor>0||plan.battleOptions.hasSoloUnstable())12 else if(plan.battleOptions.smart!=SmartPolicy())11 else if(plan.battleOptions.egoRules.any{it.allowUnstableOverclock||it.shortage!=CruiseEgoShortage.Skip})10 else if(plan.strategy.hasAdvancedStartBuffs)9 else if(plan.battleOptions.egoRules.any{it.ignoreSanityThreshold})8 else if(plan.battleOptions.egoRules.isNotEmpty()||plan.battleOptions.accelerateEgo||plan.strategy.fusionGoals.isNotEmpty())7 else if(plan.expSkip>0||plan.threadSkip>0||plan.strategy.selectedSystems.size>1)6 else if(plan.strategy.shop.skillPersonalities!=null)5 else if(plan.floorConstraints!=null)4 else if(plan.constraintTarget()>15||plan.strategy.manualStartBuffs)3 else if(plan.strategy.shop.usesSpecificRules())2 else 1
             val root=JSONObject().put("format","bybus-cruise").put("version",version).put("name",profile.name)
                 .put("team",team).put("plan",plan.json()).put("policy",policy)
             if(profile.remark.isNotEmpty())root.put("remark",CruiseTeamLabels.normalize(profile.remark))
@@ -70,6 +70,10 @@ internal object CruiseConfigExport {
         if(plan.strategy.shop.enhancements.isNotEmpty()||plan.strategy.shop.onlySelectedEnhancements) {
             exportTeam.put("do_not_enhance",true)
             warnings+="逐件强化规则仅保存在 BYBUS 格式中；AALC 导出已关闭自动强化，请在 AALC 中重新设置。"
+        }
+        if(plan.strategy.shop.customSale()&&plan.strategy.shop.sellSpare) {
+            exportTeam.put("do_not_sell",true)
+            warnings+="出售范围保存在 BYBUS 配置中，AALC 导出已关闭自动出售。"
         }
         if(plan.strategy.shop.freeRefreshOnly) {
             exportTeam.put("max_normal_refresh",0).put("max_keyword_refresh",0)
@@ -115,6 +119,38 @@ internal object CruiseConfigExport {
         return CruiseExport("BYBUS-AALC队伍.yaml",bounded(Yaml(options).dump(output)),warnings)
     }
     private fun bounded(text:String)=text.also{require(it.toByteArray(Charsets.UTF_8).size<=AalcImport.MAX_BYTES)}
+    // Imported/synced profiles may retain arbitrary upstream metadata. Only portable
+    // options cross the export boundary: simple scalars/lists plus the known weights grammar.
+    // An unexpected container must not quietly leak a local credential inside an allowed key.
+    private fun portableTeam(source:JSONObject):JSONObject = JSONObject().also { out ->
+        fun scalar(v:Any):Boolean = v===JSONObject.NULL || v is Boolean || v is String || v is Number
+        fun weightTree(node:JSONObject,depth:Int):JSONObject {
+            require(depth<=8){"主题权重分组层级过多"}
+            val clean=JSONObject()
+            node.keys().forEach { key ->
+                val norm=key.lowercase(java.util.Locale.ROOT).filter { it.isLetterOrDigit() }
+                require(norm !in setOf("apikey","apitoken","accesstoken","refreshtoken","password","passwd","clientsecret","authorization","authorizationtoken","bearertoken","privatekey","token","secret","passwordhash")) { "主题权重中含有私密字段，无法分享" }
+                val value=node.get(key)
+                when {
+                    key==CruiseThemeRules.ORDER -> clean.put(key,JSONArray(CruiseThemeRules.parse(node.getJSONArray(key)).map { it.json() }))
+                    value is JSONObject -> clean.put(key,weightTree(value,depth+1))
+                    value is Number && value.toDouble().isFinite() -> clean.put(key,value)
+                    else -> throw IllegalArgumentException("主题权重含有非数字选项，无法分享")
+                }
+            }
+            return clean
+        }
+        for(key in allowedTeamKeys) if(source.has(key)) {
+            val v=source.get(key)
+            val safe=when {
+                key=="custom_theme_pack_weight" -> weightTree(source.getJSONObject(key),0)
+                scalar(v) -> v
+                v is JSONArray && (0 until v.length()).all { scalar(v.get(it)) } -> v
+                else -> throw IllegalArgumentException("队伍配置字段结构不受支持，无法分享")
+            }
+            out.put(key,safe)
+        }
+    }
     internal val allowedTeamKeys=("team_system team_number shop_strategy sinners_be_select chosen_sinners sinner_order "+
         "system_burn system_bleed system_tremor system_rupture system_poise system_sinking system_charge system_slash system_pierce system_blunt "+
         "do_not_heal do_not_buy do_not_fuse do_not_sell do_not_enhance only_aggressive_fuse do_not_system_fuse only_system_fuse "+
@@ -125,8 +161,9 @@ internal object CruiseConfigExport {
         "skill_replacement skill_replacement_select skill_replacement_mode ignore_shop max_keyword_refresh max_normal_refresh remark_name "+
         "use_custom_theme_pack_weight custom_theme_pack_weight use_team_code team_code").split(' ').toSet()
     fun read(root:JSONObject):AalcImportResult {
-        require(root.optString("format")=="bybus-cruise"&&root.optInt("version") in 1..16){"巡航配置版本不支持，请更新 BYBUS"}
+        require(root.optString("format")=="bybus-cruise"&&root.optInt("version") in 1..17){"巡航配置版本不支持，请更新 BYBUS"}
         val plan=CruisePlanSettings.parse(root.getJSONObject("plan"));plan.plan()
+        require(root.getInt("version")>=17||!plan.strategy.fusionTriplesOnly&&plan.strategy.fusionStars==0&&!plan.battleOptions.smart.usesOpeningBattle){"首战守备或合成星芒需要新版巡航格式"}
         require(root.getInt("version")>=16||plan.strategy.possibilityGifts.isEmpty()){"随机饰品顺序需要新版巡航格式"}
         require(root.getInt("version")>=16||!plan.strategy.picks.needsSplitShopFormat){"分层商店独立操作需要新版巡航格式"}
         require(root.getInt("version")>=15||plan.strategy.picks==MirrorPicks()){"分层商店和选取规则需要新版巡航格式"}

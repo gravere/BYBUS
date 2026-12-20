@@ -112,6 +112,16 @@ bool enum_is(int32_t value,const char *type,const char *literal) {
     if(!f||!(api.field_flags(f)&0x10u)||api.type(api.field_type(f))!=type||api.value_size(c,&align)!=sizeof(known))return false;
     api.static_value(f,&known);return value==known;
 }
+// Read the bound phase, not the GameObject name or the bottom-bar index.
+const char *lower_menu_phase(void *o) {
+    const char *type="MainUI.MAINUI_PHASE_TYPE";
+    auto f=typed_field(o,"_phaseType",type);int32_t phase=0;uint32_t alignment=0;
+    if(!f||api.value_size(api.klass(type),&alignment)!=sizeof(phase))return nullptr;
+    api.field_value(o,f,&phase);
+    for(const char *v:{"Lobby","Stage","Personality"})
+        if(enum_is(phase,type,v))return v;
+    return nullptr;
+}
 void add_mirror_theme_difficulty(std::ostringstream &s,int32_t difficulty) {
     const char *type="Dungeon.Mirror.MIRROR_DUNGEON_DIFFICULTY_TYPEINDEX";
     const bool hard=enum_is(difficulty,type,"HARD");
@@ -130,11 +140,318 @@ void add_mirror_save(std::ostringstream &s,void *save) {
     add_get_bool(s,save,"get_IsEndDungeon","ended");
     add_get_bool(s,save,"CanEnter_InfinityFloor","canExtend");
     add_get_bool(s,save,"CanEnter_ExtremeFloor","canExtendExtreme");
-    add_get_int(s,save,"GetCurrentThemeId","theme");
+    add_get_int(s,save,"GetCurrentThemeId","theme");add_get_int(s,save,"get_DungeonId","dungeon");
     add_get_bool(s,save,"IsHardAllFloor","hardAllFloors");add_get_int(s,save,"GetMaxFloorCount","floors");
     void *current=ref_field(save,"currentInfo","MirrorDungeonCurrentInfo");
     add_get_int(s,current,"GetCurrentFloorIndex","floor");add_get_int(s,current,"GetLastClearedFloorIndex","clearedFloor");
     add_get_int(s,current,"get_Cost","cost");
+}
+// Additional read-only directory provenance for interrupted tasks. The main tile
+// and the side Enter button are distinct controls. Never invoke either callback.
+void *popup_unwrap_action(void *callback);
+struct MirrorDirectoryRun {
+    int32_t dungeon=0,floor=-1,cleared=-2,theme=0;
+    bool hard=false,infinity=false;
+    bool read(void *save) {
+        bool running=false,ended=true,cleared_run=true;
+        Root current(ref_field(save,"currentInfo","MirrorDungeonCurrentInfo"));
+        return current.valid()&&get_bool(save,"IsRunnginMirrorDungeon",running)&&running&&
+            get_bool(save,"get_IsEndDungeon",ended)&&!ended&&
+            get_bool(save,"IsClearDungeon",cleared_run)&&!cleared_run&&
+            get_bool(save,"IsHardModeOrHigher",hard)&&get_bool(save,"IsInfinityOrHigher",infinity)&&
+            get_int(save,"get_DungeonId",dungeon)&&dungeon>0&&get_int(save,"GetCurrentThemeId",theme)&&theme>0&&
+            get_int(current.reference->get(),"GetCurrentFloorIndex",floor)&&floor>=0&&floor<=14&&
+            get_int(current.reference->get(),"GetLastClearedFloorIndex",cleared)&&cleared>=-1&&cleared<=floor;
+    }
+    bool same(const MirrorDirectoryRun &other) const {
+        return dungeon==other.dungeon&&floor==other.floor&&cleared==other.cleared&&theme==other.theme&&
+            hard==other.hard&&infinity==other.infinity;
+    }
+};
+// Read the single bound UnityAction; never run it or follow arbitrary fields.
+// Keep a bounded passive trace so a missing binding is not misreported as a missing save.
+struct MirrorDirectoryButtonTrace {
+    const char *status="missing_button";
+    int32_t button=0, main=0, invocation_count=-1, runtime_count=-1, persistent_count=-1, cached_persistent_count=-1;
+    bool target_matches=false,value_model=false,declaring_matches=false,model_class_matches=false;
+    bool ask_checked=false,ask_scenario=false,ask_panel=false,reentry_event_owner=false,reentry_event_declaring=false;
+    const char *owner_proof="none";
+    std::string slot_type, field_type, method, target_type, invokable_type, reentry_event_method;
+    void append(std::ostringstream &out) const {
+        out<<",\"controlProof\":{\"status\":"<<quote(status)<<",\"button\":"<<button
+            <<",\"main\":"<<main<<",\"invocationCount\":"<<invocation_count
+            <<",\"targetMatches\":"<<(target_matches?"true":"false")
+            <<",\"ownerProof\":"<<quote(owner_proof)
+            <<",\"valueModel\":"<<(value_model?"true":"false")
+            <<",\"declaringMatches\":"<<(declaring_matches?"true":"false")
+            <<",\"modelClassMatches\":"<<(model_class_matches?"true":"false");
+        if(ask_checked)
+            out<<",\"askScenario\":"<<(ask_scenario?"true":"false")
+                <<",\"askPanel\":"<<(ask_panel?"true":"false")
+                <<",\"reentryEventOwner\":"<<(reentry_event_owner?"true":"false")
+                <<",\"reentryEventDeclaring\":"<<(reentry_event_declaring?"true":"false");
+        if(!reentry_event_method.empty())out<<",\"reentryEventMethod\":"<<reentry_event_method;
+        if(!slot_type.empty())out<<",\"slotType\":"<<quote(slot_type.substr(0,100));
+        if(!field_type.empty())out<<",\"fieldType\":"<<quote(field_type.substr(0,100));
+        if(!method.empty())out<<",\"method\":"<<method;
+        if(!target_type.empty())out<<",\"targetType\":"<<quote(target_type.substr(0,100));
+        if(!invokable_type.empty())out<<",\"invokableType\":"<<quote(invokable_type.substr(0,100));
+        if(runtime_count>=0)out<<",\"runtimeCount\":"<<runtime_count;
+        if(persistent_count>=0)out<<",\"persistentCount\":"<<persistent_count;
+        if(cached_persistent_count>=0)out<<",\"cachedPersistentCount\":"<<cached_persistent_count;
+        out<<'}';
+    }
+};
+// UnityClickEvent is the game's concrete UnityEvent subclass. Read only the exact
+// reference fields of Unity's listener containers; no preparation, invocation or
+// arbitrary wrapper traversal. Both serialized and materialized persistent lists
+// must be empty so one valid runtime listener cannot mask a second action.
+void *mirror_directory_runtime_list(void *calls,const char *field,const char *element_type) {
+    if(!calls)return nullptr;
+    const auto f=api.field(api.object_class(calls),field);
+    if(!f||(api.field_flags(f)&0x10u))return nullptr;
+    const auto declared=api.field_type(f);
+    const auto name=api.type(declared);
+    if(name!="System.Collections.Generic.List<"+std::string(element_type)+">"&&
+       name!="System.Collections.Generic.List`1<"+std::string(element_type)+">")return nullptr;
+    void *list=nullptr;api.field_value(calls,f,&list);
+    return list&&api.object_class(list)==api.class_from_type(declared)?list:nullptr;
+}
+void *mirror_directory_single_runtime_action(void *event,MirrorDirectoryButtonTrace &trace) {
+    void *event_class=api.klass("UnityClickEvent");
+    void *unity_event=api.klass("UnityEngine.Events.UnityEvent");
+    if(!event||!event_class||!unity_event||api.object_class(event)!=event_class||api.parent(event_class)!=unity_event) {
+        trace.status="unknown_click_event";return nullptr;
+    }
+    Root calls(ref_field(event,"m_Calls","UnityEngine.Events.InvokableCallList"));
+    Root group(ref_field(event,"m_PersistentCalls","UnityEngine.Events.PersistentCallGroup"));
+    Root serialized(group.valid()?mirror_directory_runtime_list(group.reference->get(),"m_Calls","UnityEngine.Events.PersistentCall"):nullptr);
+    Root cached(calls.valid()?mirror_directory_runtime_list(calls.reference->get(),"m_PersistentCalls","UnityEngine.Events.BaseInvokableCall"):nullptr);
+    Root runtime(calls.valid()?mirror_directory_runtime_list(calls.reference->get(),"m_RuntimeCalls","UnityEngine.Events.BaseInvokableCall"):nullptr);
+    if(!serialized.valid()||!cached.valid()||!runtime.valid()) {
+        trace.status="unreadable_click_event_lists";return nullptr;
+    }
+    if(!get_int(serialized.reference->get(),"get_Count",trace.persistent_count)||
+       !get_int(cached.reference->get(),"get_Count",trace.cached_persistent_count)||
+       !get_int(runtime.reference->get(),"get_Count",trace.runtime_count)) {
+        trace.status="unreadable_listener_counts";return nullptr;
+    }
+    if(trace.persistent_count!=0||trace.cached_persistent_count!=0||trace.runtime_count!=1) {
+        trace.status="ambiguous_click_event_listeners";return nullptr;
+    }
+    const auto at=api.method(api.object_class(runtime.reference->get()),"get_Item","System.Int32","UnityEngine.Events.BaseInvokableCall");
+    int32_t index=0;void *args[]={&index};
+    Root row(api.call(at,runtime.reference->get(),args));
+    void *invokable=api.klass("UnityEngine.Events.InvokableCall");
+    void *row_class=row.valid()?api.object_class(row.reference->get()):nullptr;
+    if(row_class)trace.invokable_type=api.type(api.class_type(row_class));
+    if(!row_class||!invokable||row_class!=invokable) {
+        trace.status="unknown_runtime_invokable";return nullptr;
+    }
+    void *listener=ref_field(row.reference->get(),"Delegate","UnityEngine.Events.UnityAction");
+    if(!listener)trace.status="missing_runtime_delegate";
+    return listener;
+}
+// The observed Model is a nested CLR value type. The field getter boxes one
+// copy and the UnityAction target boxes another. Verify its complete known
+// instance shape and the actual reference-valued fields, not object headers,
+// offsets, a name-only match, or equality code supplied by the game.
+bool mirror_directory_value_owner(void *actual,void *live,void *klass,MirrorDirectoryButtonTrace &trace) {
+    if(!actual||!live||!klass)return false;
+    trace.model_class_matches=api.object_class(actual)==klass&&api.object_class(live)==klass;
+    void *value_type=api.klass("System.ValueType");
+    trace.value_model=api.is_value_type(klass)&&value_type&&api.parent(klass)==value_type;
+    if(!trace.model_class_matches||!trace.value_model)return false;
+    const void *save=api.field(klass,"_userData"),*config=api.field(klass,"_defaultStaticData"),*event=api.field(klass,"_enterEvent");
+    if(!save||!config||!event||save==config||save==event||config==event)return false;
+    if(api.type(api.field_type(save))!="UserMirrorDungeonSaveData"||
+       api.type(api.field_type(config))!="MirrorDungeonStaticData")return false;
+    void *base=api.klass("System.Delegate");
+    void *event_class=api.class_from_type(api.field_type(event));
+    if(!base||!event_class||event_class==base||api.is_value_type(event_class)||!api.assignable(base,event_class))return false;
+    unsigned known=0;int total=0;void *iter=nullptr;
+    while(const void *f=api.fields(klass,&iter)) {
+        if(++total>8)return false;
+        if(api.field_flags(f)&0x10u)continue;  // Ignore type-wide statics, never read them.
+        unsigned bit=f==save?1u:f==config?2u:f==event?4u:0u;
+        if(!bit||known&bit)return false;
+        known|=bit;
+    }
+    if(known!=7u)return false;
+    auto identical=[&](const void *field,bool required) {
+        auto ref=[&](void *o) {void *value=nullptr;api.field_value(o,field,&value);return value;};
+        void *raw_a=ref(actual);Root a(raw_a);
+        void *raw_b=ref(live);Root b(raw_b);
+        if(!raw_a||!raw_b)return !required&&!raw_a&&!raw_b;
+        return a.valid()&&b.valid()&&a.reference->get()==b.reference->get();
+    };
+    // A missing default configuration can be an equal optional field; the
+    // positively identified running save must itself resolve the active config.
+    return identical(save,true)&&identical(config,false)&&identical(event,true);
+}
+bool mirror_directory_method_identity(void *method,void *klass,const std::string &reported,bool &owner_matches) {
+    if(!method||!klass||reported.size()<3||reported.front()!='"'||reported.back()!='"')return false;
+    // Keep the runtime name exact; a truncated or escaped name is not proof.
+    const std::string expected=reported.substr(1,reported.size()-2);
+    if(expected.find('\\')!=std::string::npos)return false;
+    Root declaring(get_ref(method,"get_DeclaringType","System.Type"));
+    Root type(api.type_object(api.class_type(klass)));
+    owner_matches=declaring.valid()&&type.valid()&&declaring.reference->get()==type.reference->get();
+    if(!owner_matches||!api.method(klass,expected.c_str(),"","System.Void"))return false;
+    int candidates=0;void *iter=nullptr;
+    while(Method m=api.methods(klass,&iter)) {
+        const char *name=api.method_name(m);
+        if(name&&expected==name&&++candidates>1)return false;
+    }
+    return candidates==1;
+}
+bool mirror_directory_callback(void *button,void *expected,const char *method_name,MirrorDirectoryButtonTrace &trace,
+        void *boxed_model=nullptr,bool strict_ask=false) {
+    const auto field=api.field(api.object_class(button),"_onClick");
+    if(field)trace.field_type=api.type(api.field_type(field));
+    Root event(trace.field_type=="UnityClickEvent"?ref_field(button,"_onClick","UnityClickEvent"):nullptr);
+    Root action(trace.field_type=="UnityClickEvent"?
+        mirror_directory_single_runtime_action(event.valid()?event.reference->get():nullptr,trace):
+        ref_field(button,"_onClick","UnityEngine.Events.UnityAction"));
+    if(!action.valid()){
+        if(trace.field_type!="UnityClickEvent")trace.status="missing_unity_action";
+        return false;
+    }
+    Root callback(popup_unwrap_action(action.reference->get()));
+    if(!callback.valid()) {
+        Root list(get_ref(action.reference->get(),"GetInvocationList","System.Delegate[]"));
+        if(list.valid())trace.invocation_count=length(list.reference->get());
+        Root raw_method(get_ref(action.reference->get(),"get_Method","System.Reflection.MethodInfo"));
+        if(raw_method.valid())trace.method=managed_json(get_ref(raw_method.reference->get(),"get_Name","System.String"),80);
+        Root raw_target(get_ref(action.reference->get(),"get_Target","System.Object"));
+        if(raw_target.valid())trace.target_type=api.type(api.class_type(api.object_class(raw_target.reference->get())));
+        trace.status="unreadable_single_action";return false;
+    }
+    trace.invocation_count=1;
+    Root target(get_ref(callback.reference->get(),"get_Target","System.Object"));
+    if(target.valid())if(void *k=api.object_class(target.reference->get()))trace.target_type=api.type(api.class_type(k));
+    trace.target_matches=target.valid()&&target.reference->get()==expected;
+    Root method(get_ref(callback.reference->get(),"get_Method","System.Reflection.MethodInfo"));
+    if(method.valid())trace.method=managed_json(get_ref(method.reference->get(),"get_Name","System.String"),80);
+    if(method_name&&trace.method!=quote(method_name)){trace.status="wrong_action_method";return false;}
+    if((boxed_model||strict_ask)&&!mirror_directory_method_identity(method.valid()?method.reference->get():nullptr,
+            boxed_model?boxed_model:api.object_class(expected),trace.method,trace.declaring_matches)) {
+        trace.status="wrong_confirm_declaration";return false;
+    }
+    if(trace.target_matches)trace.owner_proof="same_instance";
+    else if(boxed_model&&target.valid()&&mirror_directory_value_owner(target.reference->get(),expected,boxed_model,trace)) {
+        trace.target_matches=true;trace.owner_proof="same_boxed_value";
+    }
+    if(!trace.target_matches){trace.status="wrong_action_owner";return false;}
+    return true;
+}
+bool mirror_directory_button(void *button,void *main,void *owner,void *target,const char *method,
+        MirrorDirectoryButtonTrace &trace,void *boxed_model=nullptr,bool strict_ask=false) {
+    trace.button=id_of(button);trace.main=id_of(main);
+    if(!button){trace.status="missing_button";return false;}
+    if(button==main){trace.status="same_as_dungeon_tile";return false;}
+    if(!owned_by(button,owner)){trace.status="outside_owner";return false;}
+    if(!mirror_directory_callback(button,target,method,trace,boxed_model,strict_ask))return false;
+    if(!control_reachable(button)){trace.status="blocked_pointer_hit";return false;}
+    trace.status="bound";return true;
+}
+bool mirror_directory_descendant(void *o,void *ancestor) {
+    int32_t parent_id=0;
+    if(!ancestor||!api.value(instance_id,ancestor,parent_id)||parent_id==0)return false;
+    for(int depth=0;o&&depth<20;++depth,o=api.call(transform_parent,o)) {
+        int32_t id=0;
+        if(!api.value(instance_id,o,id))return false;
+        if(id==parent_id)return true;
+    }
+    return false;
+}
+bool mirror_directory_ask_state(void *ask,void *panel,void *button,MirrorDirectoryButtonTrace &trace) {
+    trace.ask_checked=true;
+    const char *state_type="MIRROR_DUNGEON_ASK_POPUP_UI_SCENARIO";
+    const auto state=typed_field(ask,"_status",state_type);
+    void *scenario=api.klass(state_type);
+    uint32_t align=0;int32_t current=0;
+    if(!state||!scenario||api.value_size(scenario,&align)!=sizeof(current))return false;
+    api.field_value(ask,state,&current);
+    trace.ask_scenario=enum_is(current,state_type,"RE_ENTRY");
+    if(!trace.ask_scenario)return false;
+    trace.status="ask_reentry_panel_not_owned";
+    Root reentry(ref_field(ask,"_reEntryPanel","UnityEngine.GameObject"));
+    bool shown=false;
+    if(!button||!reentry.valid()||!api.value(active,reentry.reference->get(),shown)||!shown||!game_object_transform)return false;
+    Root reentry_transform(api.call(game_object_transform,reentry.reference->get()));
+    Root ask_transform(api.call(get_transform,ask));
+    Root button_transform(api.call(get_transform,button));
+    trace.ask_panel=reentry_transform.valid()&&ask_transform.valid()&&button_transform.valid()&&
+        mirror_directory_descendant(reentry_transform.reference->get(),ask_transform.reference->get())&&
+        mirror_directory_descendant(button_transform.reference->get(),reentry_transform.reference->get());
+    if(!trace.ask_panel)return false;
+    for(const char *name:{"_entryConfirmButton","_entryCancelButton","_giveUpConfirmButton","_startOtherConfirmButton"}) {
+        void *other=button_field(ask,name);
+        if(other&&(other==button||visible(other))) {trace.status="ask_conflicting_panel";return false;}
+    }
+    // The inner action may legitimately be a compiler closure, so this
+    // trace does not grant or withhold clicks. The typed visible RE_ENTRY
+    // branch, same save, and exact sole button callback own authorization.
+    Root event(ref_field(ask,"_reEnterEvent","DelegateEvent"));
+    Root d(event.valid()?popup_unwrap_action(event.reference->get()):nullptr);
+    if(!d.valid())return true;
+    Root target(get_ref(d.reference->get(),"get_Target","System.Object"));
+    trace.reentry_event_owner=target.valid()&&target.reference->get()==panel;
+    Root method(get_ref(d.reference->get(),"get_Method","System.Reflection.MethodInfo"));
+    if(method.valid())trace.reentry_event_method=managed_json(get_ref(method.reference->get(),"get_Name","System.String"),80);
+    mirror_directory_method_identity(method.valid()?method.reference->get():nullptr,
+        api.object_class(panel),trace.reentry_event_method,trace.reentry_event_declaring);
+    return true;
+}
+void add_existing_mirror_directory(std::ostringstream &out,void *panel,void *entry,void *ask) {
+    if(!entry||!visible(entry)||!owned_by(entry,panel)||!api.declaring_type)return;
+    void *entry_class=api.klass("MainUI.MirrorDungeonEntranceUIObject");
+    const void *field=api.field(api.object_class(entry),"_model");
+    void *declared=field?api.class_from_type(api.field_type(field)):nullptr;
+    const char *name=declared?api.class_name(declared):nullptr;
+    if(!field||!entry_class||!name||std::strcmp(name,"Model")!=0||
+        (api.field_flags(field)&0x10u)||api.declaring_type(declared)!=entry_class)return;
+    Root model(api.field_object(field,entry));
+    if(!model.valid()||api.object_class(model.reference->get())!=declared)return;
+    bool running=false,ended=true;
+    if(!get_bool(model.reference->get(),"IsRunning",running)||!get_bool(model.reference->get(),"IsEndDungeon",ended))return;
+    out<<",\"directoryModelRunning\":"<<(running?"true":"false");
+    if(!running||ended)return;
+    Root save(ref_field(model.reference->get(),"_userData","UserMirrorDungeonSaveData"));
+    Root config(get_ref(model.reference->get(),"GetStaticData","MirrorDungeonStaticData"));
+    int32_t static_dungeon=0;
+    MirrorDirectoryRun live;
+    if(!save.valid()||!config.valid()||!live.read(save.reference->get())||
+        !get_int(config.reference->get(),"GetID",static_dungeon)||static_dungeon!=live.dungeon)return;
+    int32_t review=0,confirm=0;
+    MirrorDirectoryButtonTrace trace;
+    if(ask&&visible(ask)&&owned_by(ask,panel)) {
+        void *button=button_field(ask,"_reEntryConfirmButton");
+        int32_t ask_dungeon=0;
+        Root own_save(get_ref(ask,"GetSaveData","UserMirrorDungeonSaveData"));MirrorDirectoryRun own;
+        trace.status="ask_save_mismatch";
+        if(ref_field(ask,"_entrancePanel","MainUI.MirrorDungeonEntranceScrollUIPanel")==panel&&
+            int_field(ask,"_dungeonId",ask_dungeon)&&ask_dungeon==live.dungeon&&
+            own_save.valid()&&own.read(own_save.reference->get())&&live.same(own)) {
+            trace.status="ask_wrong_scenario";
+            if(mirror_directory_ask_state(ask,panel,button,trace)&&
+                mirror_directory_button(button,nullptr,ask,ask,nullptr,trace,nullptr,true))confirm=id_of(button);
+        }
+    } else {
+        if(const auto field=api.field(api.object_class(entry),"btn_sub"))trace.slot_type=api.type(api.field_type(field));
+        void *button=button_field(entry,"btn_sub");
+        if(mirror_directory_button(button,button_field(entry,"btn_main"),panel,model.reference->get(),"Confirm",trace,declared))
+            review=id_of(button);
+    }
+    const int32_t panel_id=id_of(panel),item_id=id_of(entry);
+    if(!panel_id||!item_id)return;
+    out<<",\"existingDirectory\":{\"schema\":1,\"panel\":"<<panel_id
+        <<",\"item\":"<<item_id<<",\"dungeon\":"<<live.dungeon
+        <<",\"floor\":"<<live.floor<<",\"clearedFloor\":"<<live.cleared<<",\"theme\":"<<live.theme
+        <<",\"hard\":"<<(live.hard?"true":"false")<<",\"infinity\":"<<(live.infinity?"true":"false")
+        <<",\"running\":true,\"ended\":false,\"cleared\":false,\"review\":"<<review<<",\"confirm\":"<<confirm;
+    trace.append(out);out<<'}';
 }
 void add_text(std::ostringstream &out,void *owner,const char *field,const char *key) {
     if(!owner)return;
@@ -442,10 +759,12 @@ std::string capture_models(const std::string &paths) {
     if(paths.find("ObservationEgoGift")!=std::string::npos)
         visible_models(out,"MainUI.ObservationEgoGiftUI",add_observation_panel);
     visible_models(out,"MainUI.LowerMenuButtonSlot",[](std::ostringstream &s,void *o){
-        auto f=typed_field(o,"_phaseType","MainUI.MAINUI_PHASE_TYPE");int32_t phase=0;uint32_t alignment=0;
-        if(f&&api.value_size(api.klass("MainUI.MAINUI_PHASE_TYPE"),&alignment)==sizeof(phase)) {
-            api.field_value(o,f,&phase);
-            if(enum_is(phase,"MainUI.MAINUI_PHASE_TYPE","Personality"))s<<",\"formation\":"<<id_of(o);
+        const char *phase=lower_menu_phase(o);
+        if(!phase)return;
+        if(std::strcmp(phase,"Personality")==0)s<<",\"formation\":"<<id_of(o);
+        else {
+            s<<",\"navigationPhase\":"<<quote(phase);
+            add_bool(s,o,"_isSelected","navigationSelected");
         }
     });
     if(void *user=initialized_user_data()) {
@@ -876,7 +1195,7 @@ std::string capture_models(const std::string &paths) {
         });
         visible_models(out,"MainUI.SelectEgoGiftPanel",[](std::ostringstream &s,void *o){
             add_get_int(s,o,"GetMaxSelectableCount","maximum");add_get_int(s,o,"GetSelectedItemCount","selectedCount");
-            add_button(s,o,"btn_confirm","confirm");
+            add_button(s,o,"btn_confirm","confirm");add_button(s,o,"btn_giveUp","giveUp");
         });
         visible_models(out,"MainUI.SelectEgoGiftScrollViewItem",[](std::ostringstream &s,void *o){
             add_get_int(s,o,"get_EgoGiftId","gift");add_bool(s,o,"_isSelected","selected");s<<",\"select\":"<<id_of(o);
@@ -918,6 +1237,8 @@ std::string capture_models(const std::string &paths) {
         void *mode=model_field(o,"_infinityFloorModBtn","InfinityFloorModButton");
         if(mode&&owned_by(mode,o)) {add_bool(s,mode,"_isOnMod","infinityMode");add_button(s,mode,"_button","infinityToggle");}
         void *ask=model_field(o,"_checkPopup","MirrorDungeonAskPopup");
+        // The directory record is passive and separate from the ordinary Start/enter model.
+        add_existing_mirror_directory(s,o,entry,ask);
         if(ask&&visible(ask)&&owned_by(ask,o)) {
             add_button(s,ask,"_entryConfirmButton","entryConfirm");add_button(s,ask,"_entryCancelButton","entryCancel");
             add_button(s,ask,"_reEntryConfirmButton","resumeConfirm");add_button(s,ask,"_reEntryCancelButton","resumeCancel");
@@ -1279,6 +1600,24 @@ std::string capture_models(const std::string &paths) {
         visible_models(out,"EGOGift.EgoGiftCombinePanelUI",[](std::ostringstream &s,void *o){
             add_button(s,o,"btn_combine","combine");add_button(s,o,"btn_close","close");
             add_fusion_viewport(s,o);
+            // This is the combine panel's own intermediate confirmation. It is
+            // different from the receipt dialog for actually consuming materials.
+            void *ask=model_field(o,"_modalUI","ModalUI");
+            if(ask&&visible(ask)&&owned_by(ask,o)) {
+                s<<",\"starAskVisible\":true";
+                add_bool(s,ask,"_isOpened","starAskOpen");
+                add_text(s,ask,"tmp_desc","starAskText");
+                add_text(s,ask,"tmp_title","starAskTitle");
+                add_button(s,ask,"btn_confirm","starAskConfirm");
+                add_button(s,ask,"btn_cancel","starAskCancel");
+            }
+            add_button(s,o,"btn_enableStarlight","starToggle");
+            add_text(s,o,"_enableStarlightReqText","starPrice");
+            add_text(s,o,"_currentStarlightText","starBalance");
+            void *save=get_ref(initialized_user_data(),"get_MirrorDungeonSaveData","UserMirrorDungeonSaveData");
+            void *current=ref_field(save,"currentInfo","MirrorDungeonCurrentInfo");
+            add_get_int(s,current,"GetTotalStarlight","starAvailable");
+            add_get_int(s,current,"GetStarlightCombineCount","starCount");
             void *m=model_field(o,"_combineModel","EGOGift.EgoGiftCombineModel");
             add_get_int(s,m,"GetCurrentSelectedEgoGiftCount","selectedCount");add_get_int(s,m,"GetMaxSelectableCount","maximum");
             s<<",\"selectedIds\":"<<int_list(get_ref(m,"GetSelectedEgoGiftIdList","System.Collections.Generic.List<System.Int32>"));
@@ -1297,6 +1636,7 @@ std::string capture_models(const std::string &paths) {
             void *result=model_field(o,"_resultData","EGOGift.CombineResultData");Root result_hold(result);
             if(result_hold.valid()) {
                 add_get_int(s,result,"get_expectedTier","resultTier");
+                add_get_bool(s,result,"get_EnableStarlight","starApplied");
                 bool fixed=false;
                 if(bool_field(result,"_isFixedCombineGift",fixed)) {
                     s<<",\"fixedResult\":"<<(fixed?"true":"false");
