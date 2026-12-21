@@ -157,8 +157,8 @@ class AutomationActivity : ComponentActivity() {
             val team=runCatching{CruiseTeams.resolve(it)}.getOrDefault(it.configuration)
             (FormationCode.read(CruiseTeams.displayCode(team)) as? FormationRead.Known)?.formation?.members
         }.orEmpty()}
-        // The allowance belongs to exactly this draft, not to a saved team or a shared code.
-        var settlementLimit by remember(draft) { mutableIntStateOf(0) }
+        // A one-time allowance expires with its plan or when the review is dismissed.
+        var settlementLimit by remember(draft,nextPlan) { mutableIntStateOf(0) }
         DisposableEffect(settings) {
             val listener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
                 if(CruisePresetSelection.affectsDraft(key))draft=CruisePresetSelection.load(this@AutomationActivity)
@@ -199,7 +199,7 @@ class AutomationActivity : ComponentActivity() {
         var risk by remember {mutableStateOf(false)}
         var query by rememberSaveable {mutableStateOf("")}
         var category by rememberSaveable {mutableStateOf("全部")}
-        var confirmPlan by remember {mutableStateOf(false)}
+        var confirmPlan by remember(draft,nextPlan) {mutableStateOf(false)}
         var observationTask by remember {mutableStateOf<Pair<String,MirrorStrategy>?>(null)}
         var quickDraft by remember {mutableStateOf(runCatching {
             settings.preferences.getString("quick_setup_draft",null)?.let{CruisePlanSettings.parse(JSONObject(it))}
@@ -294,14 +294,15 @@ class AutomationActivity : ComponentActivity() {
             if(granted)beginCruise() else {plannedStart=null;error="允许通知后即可开始，暂停和结束按钮会显示在通知中。"}
         }
         fun launchDraft(readOnly:Boolean) {
+            val reviewedLimit=settlementLimit
+            if(!readOnly)settlementLimit=0
             if(!settings.enabled){error="请先启用巡航";return}
             runCatching {
                 val plan=if(readOnly)CruisePlanSettings(mirror=true,hard=nextPlan.hard,battle=false).plan(selected)
                     else nextPlan.plan(selected)
-                CruiseSettlementConsent.freeze(plan,settlementLimit,readOnly)
+                CruiseSettlementConsent.freeze(plan,reviewedLimit,readOnly)
             }.onSuccess {
                 plannedStart=policy to it
-                if(!readOnly)settlementLimit=0
                 if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
                     permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                 else beginCruise()
@@ -726,7 +727,7 @@ class AutomationActivity : ComponentActivity() {
                 } else null
             }
             CruiseStartDialog(nextPlan,profiles.firstOrNull{it.id==selected},inventory,
-                dismiss={confirmPlan=false},start={confirmPlan=false;launchDraft(false)},
+                dismiss={settlementLimit=0;confirmPlan=false},start={confirmPlan=false;launchDraft(false)},
                 openingWarning=openingWarning,settlementLimit=settlementLimit,onLimit={settlementLimit=it})
         }
         if(pendingEnd)BybusDialog(onDismissRequest={pendingEnd=false},title={Text("结束本次巡航？")},

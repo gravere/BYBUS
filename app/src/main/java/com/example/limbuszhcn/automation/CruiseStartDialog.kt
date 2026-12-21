@@ -53,8 +53,8 @@ import org.json.JSONObject
                 if(onLimit!=null && CruiseSettlementConsent.available(plan)) {
                     HorizontalDivider(color=C.Line)
                     NumberOption("本次领奖最多扣除（星芒）",settlementLimit,0..CruiseSettlementConsent.MAX,true,onLimit)
-                    Text(if(settlementLimit==0)"仅接受已核实的开局和观测费用。"
-                        else "所有轮次合计，仅本次有效。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
+                    Text(CruiseSettlementConsent.reviewHint(plan,settlementLimit),
+                        style=MaterialTheme.typography.bodySmall,color=C.Muted)
                 }
                 val review = remember(plan,openingWarning,settlementLimit) {
                     cruiseResourceReview(plan,openingWarning,settlementLimit)

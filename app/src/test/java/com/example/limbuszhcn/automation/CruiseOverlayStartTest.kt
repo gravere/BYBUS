@@ -12,6 +12,17 @@ class CruiseOverlayStartTest {
     private fun session(status:String)=JSONObject().put("id","last").put("status",status)
     private fun rejects(run:()->Unit){assertThrows(IllegalArgumentException::class.java){run()}}
 
+    @Test fun claimingPreviousRunAndSavingNewRewardsDoesNotCarryOverTheAllowance() {
+        val keep=draft.copy(plan=draft.plan.copy(saveRewards=true,weeklyBonus=0,existingMirror=ExistingMirrorAction.Claim))
+        val first=CruiseOverlayStart.prepare(keep,team,null).withSettlementLimit(7)
+        assertTrue(CruiseSettlementConsent.reviewHint(first.settings,first.settlementLimit).contains("上次探索"))
+        assertTrue(CruiseSettlementConsent.reviewHint(draft.plan,7).contains("所有轮次"))
+        val reopened=CruiseOverlayStart.prepare(keep,team,null)
+        assertEquals(0,reopened.settlementLimit)
+        assertFalse(reopened.plan.steps.single().options.has(CruiseSettlementConsent.LIMIT))
+        assertTrue(CruiseSettlementConsent.reviewHint(reopened.settings,0).contains("已核实"))
+    }
+
     @Test fun netStarsBelongOnlyToThisReviewAndDoNotReplaceThePlanOrTeamChecks() {
         val review=CruiseOverlayStart.prepare(draft,team,null)
         val approved=review.withSettlementLimit(118)

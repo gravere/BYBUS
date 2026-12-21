@@ -12,6 +12,12 @@ internal object CruiseSettlementConsent {
     fun available(plan:CruisePlanSettings) = plan.mirror &&
         (!plan.saveRewards || plan.existingMirror==ExistingMirrorAction.Claim)
 
+    fun reviewHint(plan:CruisePlanSettings,limit:Int):String = when {
+        limit==0 -> "仅接受已核实的开局和观测费用。"
+        plan.saveRewards -> "只用于领取上次探索的奖励，本轮保留奖励。"
+        else -> "所有轮次合计，仅本次有效。"
+    }
+
     fun freeze(plan:AutomationPlan,limit:Int,preview:Boolean):AutomationPlan {
         require(limit in 0..MAX)
         val mirror=plan.steps.singleOrNull{it.job==AutomationJob.Mirror}

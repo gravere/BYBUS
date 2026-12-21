@@ -226,7 +226,7 @@ internal class CruiseOverlayTasks(
         if(CruiseSettlementConsent.available(request.settings)) {
             val box=card()
             choice(box,Field.NetStars,"本次领奖扣星芒上限",if(limit>0)"$limit 星芒" else "仅已核实费用"){ options ->
-                options.addView(label("所有轮次合计，仅本次有效。清零后只接受已核实的开局和观测费用。",12f,muted))
+                options.addView(label(CruiseSettlementConsent.reviewHint(request.settings,limit),12f,muted))
                 fun adjust(amount:Int) {
                     if(active || review!==value || busy)return
                     review=value.copy(request=request.withSettlementLimit(amount))
