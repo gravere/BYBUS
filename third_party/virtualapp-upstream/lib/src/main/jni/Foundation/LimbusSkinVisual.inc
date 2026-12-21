@@ -192,11 +192,15 @@ struct Api {
         if(!l.owner)return {};
         l.skin=keep(ref_field(l.owner->get(),"_currentSpineSkin","CharacterSpineSkin"));
         if(!l.skin)return {};
-        auto mesh=keep(ref_field(l.skin->get(),"_spine_renderer","UnityEngine.MeshRenderer"));
-        if(!mesh&&spineMesh)mesh=keep(api.call(spineMesh,l.skin->get()));
+        auto mesh=meshOf(l.skin);
         bool hidden=false,showing=false;
         if(!mesh||!live(mesh->get())||(forced&&(!api.value(forced,mesh->get(),hidden)||hidden))||
            !api.value(enabled,mesh->get(),showing)||!showing)return {};
+        return mesh;
+    }
+    Ref meshOf(const Ref &skin) {
+        auto mesh=keep(ref_field(skin->get(),"_spine_renderer","UnityEngine.MeshRenderer"));
+        if(!mesh&&spineMesh)mesh=keep(api.call(spineMesh,skin->get()));
         return mesh;
     }
     bool layerMatches(const Lease &l) {
@@ -204,7 +208,10 @@ struct Api {
         return parent&&parent->get()==l.owner->get();
     }
     bool currentSkin(const Lease &l) {
-        return l.mesh&&l.owner&&l.skin&&live(l.mesh->get())&&
+        if(!l.mesh||!l.owner||!l.skin||!live(l.mesh->get()))return false;
+        // Some appearances swap the renderer while retaining their skin.
+        auto mesh=meshOf(l.skin);
+        return mesh&&mesh->get()==l.mesh->get()&&
             (l.layered ? layerMatches(l) :
                 ref_field(l.owner->get(),"sprenderer_charactermotion",renderer)==l.component->get())&&
             ref_field(l.owner->get(),"_currentSpineSkin","CharacterSpineSkin")==l.skin->get();
@@ -267,8 +274,15 @@ struct Api {
             __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-visible mesh=%d loop=%d",!!l.mesh,int(l.loop.size()));
         }
         if(!ready){reveal(l);return true;}
-        if(l.mesh&&!l.hiddenMesh&&!(l.hiddenMesh=hide(l.mesh,true)))return false;
-        return l.hiddenBody||(l.hiddenBody=hide(l.component,true));
+        // Animators can restore forceRenderingOff without changing sprite
+        // or controller. The lease records ownership, not current visibility.
+        if(l.mesh) {
+            if(!hide(l.mesh,true))return false;
+            l.hiddenMesh=true;
+        }
+        if(!hide(l.component,true))return false;
+        l.hiddenBody=true;
+        return true;
     }
     struct Vector {float x,y,z;};
     struct Bounds {Vector center,extent;};
@@ -277,7 +291,7 @@ struct Api {
     Method position=find("UnityEngine.Transform","get_position","","UnityEngine.Vector3");
     Method setPosition=find("UnityEngine.Transform","set_position","UnityEngine.Vector3","System.Void");
     std::map<std::string,limbus_skin::StandingScale> standing;
-    bool fit(const Lease &l,void *node,const std::string &unit) {
+    bool fit(const Lease &l,void *node,const std::string &unit,float foot) {
         auto scaleTo=[&](float k){
             Vector v{k*l.axisX,k*l.axisY,k};void *args[]={&v};
             return (!l.importedGeometry && v.x==1.f && v.y==1.f && k==1.f)||(setScale&&api.perform(setScale,node,args));
@@ -302,15 +316,17 @@ struct Api {
             void *args[]={&offset};
             if(!setLocalPosition||!api.perform(setLocalPosition,node,args))return false;
         }
-        if(l.importedGeometry||!l.mesh||!bounds||!setScale)return true;
-        if(!api.value(bounds,l.mesh->get(),base)||!api.value(bounds,l.display->get(),drawn))return true;
-        const float k=limbus_skin::heightFit(base.extent.y,drawn.extent.y);
-        if(k!=1.f){
-            if(!scaleTo(l.unitScale*k))return false;
+        if(l.importedGeometry||(!l.mesh&&foot==0)||!bounds||!setScale)return true;
+        auto reference=l.mesh?l.mesh->get():l.component->get();
+        if(!api.value(bounds,reference,base)||!api.value(bounds,l.display->get(),drawn))return true;
+        const float k=l.mesh?limbus_skin::heightFit(base.extent.y,drawn.extent.y):1.f;
+        if(k!=1.f||foot>0){
+            if(k!=1.f&&!scaleTo(l.unitScale*k))return false;
             Vector p{};
             if(position&&setPosition&&api.value(position,node,p)&&api.value(bounds,l.display->get(),drawn)){
-                const float offset=(base.center.y-base.extent.y)-(drawn.center.y-drawn.extent.y);
-                if(std::isfinite(offset)&&std::abs(offset)<2*base.extent.y) {
+                const float offset=limbus_skin::standingShift(base.center.y,base.extent.y,
+                        drawn.center.y,drawn.extent.y,foot>0?foot:1.f);
+                if(offset!=0) {
                     p.y+=offset;
                     void *args[]={&p};api.perform(setPosition,node,args);
                 }
@@ -324,7 +340,7 @@ struct Api {
         }
         return true;
     }
-    bool attach(Lease &l,const std::string &unit) {
+    bool attach(Lease &l,const std::string &unit,float foot) {
         if(!(gameCtor||emptyCtor)||!add||!parent||!transform||!enabled||!setEnabled||!layer||!setLayer)return false;
         auto src=l.component->get();
         bool initial=false;
@@ -354,7 +370,7 @@ struct Api {
             }
             void *arg[]={l.replacement->get()};
             if(!api.perform(setSprite,dst,arg)||api.call(sprite,dst)!=l.replacement->get()||
-                !show(dst,true)||!onScreen||!tint||!fit(l,node->get(),unit))return false;
+                !show(dst,true)||!onScreen||!tint||!fit(l,node->get(),unit,foot))return false;
             return follow(l);
         };
         if(configure()){l.child=go;return true;}
@@ -497,6 +513,14 @@ struct Api {
             if(placement.size()!=4)return false;
             spec.pop_back();
         }
+        float foot=0;
+        if((spec.size()==6||spec.size()==8)&&spec[spec.size()-2].compare(0,1,"I")==0){
+            const auto marker=spec[spec.size()-2];
+            const float value=strtof(marker.c_str()+1,nullptr);
+            if(!(value>=.5f&&value<=1.f))return false;
+            foot=value;
+            spec.erase(spec.end()-2);
+        }
         if(spec.size()==5||spec.size()==7){
             canvas=spec.back();spec.pop_back();
             const auto size=split(canvas,'x');
@@ -513,7 +537,7 @@ struct Api {
         stage="await-renderer";
         // A Spine-backed motion can have an enabled but fully transparent
         // SpriteRenderer. Bind only its own current mesh, never an FX sibling.
-        if(!visibleBody||animated||limbus_skin::layeredBody(nameOf(src)))l.mesh=activeMesh(l);
+        if(foot>0 || !visibleBody || animated || limbus_skin::layeredBody(nameOf(src)))l.mesh=activeMesh(l);
         if(!visibleBody&&!l.mesh)return false;
         // Pool detached Unity assets, never scene objects. A new stock pivot or
         // density requires a new sprite even if the action filename is identical.
@@ -544,7 +568,7 @@ struct Api {
             l.image=decode(animated?spec[4]:spec[0],w,h,true);
             if(animated&&(!l.image||w%4||h%4||w>1280||h>1280||cycle<200||cycle>60000)){
                 dispose(l.image);
-                return frame(leases,obj,src,staticWire(spec,canvas),now,unit);
+                return frame(leases,obj,src,staticWire(spec,foot>0?"I"+std::to_string(foot)+"|"+canvas:canvas),now,unit);
             }
             if(!l.image)return false;
             l.bytes=size_t(w)*h*4;
@@ -589,11 +613,11 @@ struct Api {
         }
         if(l.replacement&&(!animated||l.loop.size()==16)){
             stage="attach";
-            const bool child=attach(l,unit);
-            if(child||(!l.importedGeometry&&visibleBody&&l.axisX==1.f&&l.axisY==1.f&&l.unitScale==1.f&&l.localX==0&&l.localY==0&&set(l,false))){leases.push_back(std::move(l));return true;}
+            const bool child=attach(l,unit,foot);
+            if(child||(!l.mesh&&!l.importedGeometry&&visibleBody&&l.axisX==1.f&&l.axisY==1.f&&l.unitScale==1.f&&l.localX==0&&l.localY==0&&set(l,false))){leases.push_back(std::move(l));return true;}
         }
         discard(l);
-        if(animated)return frame(leases,obj,src,staticWire(spec,canvas),now,unit);
+        if(animated)return frame(leases,obj,src,staticWire(spec,foot>0?"I"+std::to_string(foot)+"|"+canvas:canvas),now,unit);
         return false;
     }
     bool effect(std::vector<Lease> &leases,const Ref &obj,const std::string &id,const std::string &overrideImage={},const std::string &slots={},const Ref &cachedImage={}) {

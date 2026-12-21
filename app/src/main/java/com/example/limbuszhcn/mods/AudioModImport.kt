@@ -10,11 +10,21 @@ internal object AudioModImport {
 
     fun isAudioFile(path: String): Boolean = path.substringAfterLast('.', "").lowercase(Locale.ROOT) in extensions
 
+    private val namedVoice=Regex("(?:battle(?:_[a-z0-9]+)*|battleentry|choice|formation|gacksung|get|lobby|neglect|smalltalk)_1(?:0[1-9]|1[0-2])[0-9]{2}_[0-9]+(?:[_-][0-9]+)*",RegexOption.IGNORE_CASE)
+
     fun eventTarget(path: String): String? {
         if (!isAudioFile(path)) return null
         val pieces = path.split('/')
         val sound = pieces.indexOfFirst { it.equals("Sound", ignoreCase = true) }
-        if (sound < 0 || sound == pieces.lastIndex) return null
+        if (sound < 0) {
+            // A standalone Voice folder has no pack manifest. Accept only
+            // a scoped game event, never guess a target for unbound music.
+            if(pieces.size<2 || !pieces[pieces.lastIndex-1].equals("Voice",true))return null
+            val name=pieces.last().substringBeforeLast('.')
+            if(!namedVoice.matches(name))return null
+            return ("Voice/"+name).takeIf(::playable)
+        }
+        if (sound == pieces.lastIndex) return null
         return pieces.drop(sound + 1).joinToString("/").substringBeforeLast('.')
     }
 

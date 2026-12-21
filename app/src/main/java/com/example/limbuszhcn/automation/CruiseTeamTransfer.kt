@@ -87,7 +87,9 @@ internal object CruiseTeamTransfer {
         }
         val desired=profile.configuration.optJSONArray("_pendingGameNameParts")
         val codePopup=CruisePlanRunner.data(f,"LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup").isNotEmpty()
-        val namePopup=CruisePlanRunner.data(f,NAME).singleOrNull()
+        val windows=CruisePlanRunner.data(f,NAME)
+        if(windows.size>1)return wait(s,tx,now,"等待名称窗口稳定")
+        val namePopup=windows.singleOrNull()
         if(same&&!codePopup&&namePopup==null&&(desired==null||
                 row.optJSONArray("nameParts")!=null&&FormationNameCatalog.parts(desired)==FormationNameCatalog.parts(row.optJSONArray("nameParts")))) {
             finish(s,bind(profile.id,row))
@@ -119,12 +121,30 @@ internal object CruiseTeamTransfer {
             return wait(s,tx,now,"等待编队导入完成")
         if(desired!=null) {
             if(row.optJSONArray("nameParts")==null)return wait(s,tx,now,"等待游戏名称读取")
-            val catalog=FormationNameCatalog.parse(f.raw.optJSONObject("formationNames"))
-                ?:return wait(s,tx,now,"等待游戏名称词条")
-            runCatching{catalog.validate(FormationNameCatalog.parts(desired))}.onFailure{return CruisePlanRunner.stop(s,it.message?:"名称词条已变化")}
+            // The background formatter can emit valid names but no filter catalogue.
+            // The selected deck's actual dialog owns its current terms and limit.
+            val want=runCatching {FormationNameCatalog.parts(CruiseConfigExport.nameParts(desired))}
+                .getOrElse{return CruisePlanRunner.stop(s,"名称词条无效，请重新选择")}
+            val portable=profile.configuration.optBoolean("_gameCreatePending") &&
+                profile.configuration.optJSONArray("_bybus_name_parts")?.let{FormationNameCatalog.parts(it)}==want
+            fun localLabel():CruiseBattle.Action? {
+                if(!portable || tx.optBoolean("nameConfirmed"))
+                    return CruisePlanRunner.stop(s,"编队已核对，游戏名称词条无法匹配，请重新选择名称")
+                if(namePopup!=null) {
+                    if(tx.has("cancelName"))return wait(s,tx,now,"等待名称窗口关闭")
+                    val cancel=CruisePlanRunner.button(f,namePopup,"close")?:return wait(s,tx,now,"等待名称取消按钮")
+                    return CruisePlanRunner.send(s,f,cancel,"保留游戏原名，使用导入备注",now)?.also{
+                        tx.put("cancelName",true).put("at",now)
+                    }
+                }
+                finish(s,bind(profile.id,JSONObject(row.toString()).put("_keepImportedName",true)))
+                s.put("keptImportedName",true).put("label","编队已导入，名称保留在 BYBUS 备注中")
+                return null
+            }
+            if(tx.has("cancelName"))return localLabel()
             if(namePopup!=null) {
                 val current=namePopup.optJSONArray("nameParts")?:return wait(s,tx,now,"等待名称读取")
-                val have=FormationNameCatalog.parts(current);val want=FormationNameCatalog.parts(desired)
+                val have=FormationNameCatalog.parts(current)
                 if(have==want) {
                     if(tx.optBoolean("nameConfirmed"))return wait(s,tx,now,"等待名称保存")
                     val confirm=CruisePlanRunner.button(f,namePopup,"confirm")?:return wait(s,tx,now,"等待名称确认")
@@ -132,12 +152,18 @@ internal object CruiseTeamTransfer {
                     return CruisePlanRunner.send(s,f,confirm,"保存游戏队伍名称",now)
                 }
                 if(tx.optBoolean("nameConfirmed"))return CruisePlanRunner.stop(s,"游戏返回的名称不同，未重复提交")
+                val options=FormationNameCatalog.liveChoices(namePopup,want)
+                if(options==null) {
+                    if(!tx.has("termsSince"))tx.put("termsSince",now)
+                    if(CruiseWaitClock.elapsed(s,tx.getLong("termsSince"),now)<4000 || f.raw.optBoolean("truncated"))
+                        return wait(s,tx,now,"核对当前编队名称选项")
+                    return localLabel()
+                }
+                tx.remove("termsSince")
                 val prefix=have.zip(want).takeWhile{it.first==it.second}.size
                 if(prefix!=have.size)return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,namePopup,"clear"),"重新选择名称词条",now)
                 val part=want.getOrNull(have.size)?:return CruisePlanRunner.stop(s,"名称状态已变化")
-                val choices=namePopup.optJSONArray("choices")?:return wait(s,tx,now,"等待名称选项")
-                val option=(0 until choices.length()).map{choices.getJSONObject(it)}.singleOrNull{it.optInt("k",-1)==part.key&&it.optInt("v",-1)==part.value}
-                    ?:return CruisePlanRunner.stop(s,"游戏不再提供所选名称词条，请重新同步")
+                val option=options.getValue(part)
                 val control=CruisePlanRunner.button(f,option,"select")
                 if(control==null)return scroll(s,f,tx,now,"formation_name_scroll","plan_scroll_name","${part.key}:${part.value}")
                 tx.put("at",now);s.remove("planNavigation")
@@ -146,7 +172,15 @@ internal object CruiseTeamTransfer {
             if(FormationNameCatalog.parts(row.optJSONArray("nameParts"))!=FormationNameCatalog.parts(desired)) {
                 if(tx.optBoolean("nameConfirmed"))return wait(s,tx,now,"等待游戏确认名称")
                 val deck=CruisePlanRunner.data(f,DECK).singleOrNull()
-                return CruisePlanRunner.send(s,f,deck?.let{CruisePlanRunner.button(f,it,"rename")},"编辑游戏队伍名称",now)
+                val rename=deck?.let{CruisePlanRunner.button(f,it,"rename")}
+                if(rename==null) {
+                    if(!tx.has("renameSince"))tx.put("renameSince",now)
+                    if(portable && !f.raw.optBoolean("truncated") && CruiseWaitClock.elapsed(s,tx.getLong("renameSince"),now)>=5000)
+                        return localLabel()
+                    return wait(s,tx,now,"等待目标队伍的名称按钮")
+                }
+                tx.remove("renameSince")
+                return CruisePlanRunner.send(s,f,rename,"编辑游戏队伍名称",now)
             }
         } else if(namePopup!=null)return CruisePlanRunner.stop(s,"请关闭名称窗口后继续")
         finish(s,bind(profile.id,row))

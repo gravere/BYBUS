@@ -170,6 +170,7 @@ class AutomationActivity : ComponentActivity() {
             draft=CruisePresetSelection.saveDraft(this@AutomationActivity,value)
         }
         var preview by remember {mutableStateOf<AalcImportResult?>(null)}
+        var benchReviewed by remember {mutableStateOf<AalcImportResult?>(null)}
         var codeError by remember {mutableStateOf<String?>(null)}
         var portraits by remember {mutableStateOf(CruiseInventory.portraits(null))}
         var inventory by remember {mutableStateOf<JSONObject?>(null)}
@@ -232,8 +233,13 @@ class AutomationActivity : ComponentActivity() {
             busy=true;error=null;notice=null
             scope.launch {
                 try {
+                    val incoming=withContext(Dispatchers.IO){post.read(importer)}
+                    if(incoming.data.has(CruiseBench.KEY)) {
+                        preview=incoming
+                        return@launch
+                    }
                     val (saved,existing)=withContext(Dispatchers.IO) {
-                        store.importDiscovered(post.read(importer))
+                        store.importDiscovered(incoming)
                     }
                     profiles=withContext(Dispatchers.IO){store.profiles()}
                     // Do not change the selected task or any game slot while running/paused.
@@ -736,6 +742,7 @@ class AutomationActivity : ComponentActivity() {
             dismissButton={TextButton({pendingEnd=false}){Text("取消")}})
         preview?.let previewBlock@{ result->
             val checked=remember(result,profiles){runCatching {
+                if(result.data.has(CruiseBench.KEY))CruiseBench.validate(result.data)
                 val model=AalcTeamTemplate.preparePreview(result)
                 model to if(model.template==null)AutomationImportIdentity.duplicate(profiles,result) else null
             }}
@@ -745,7 +752,28 @@ class AutomationActivity : ComponentActivity() {
                     confirmButton={TextButton({preview=null}){Text("知道了")}})
                 return@previewBlock
             }
+            if(result!==benchReviewed && result.data.has(CruiseBench.KEY)) {
+                CruiseBenchPicker(result.data,CruiseBench.active(result.data).toList(),true,{preview=null}){ids->
+                    val adjusted=result.copy(data=CruiseBench.withPool(result.data,ids))
+                    benchReviewed=adjusted
+                    preview=adjusted
+                }
+                return@previewBlock
+            }
             val (model,duplicate)=checked.getOrThrow()
+            // A paused transfer still owns its slot. Let the user inspect the
+            // actual import (including bench eligibility) without re-binding it.
+            if(active) {
+                BybusDialog(onDismissRequest={preview=null},title={Text("预览导入配置")},text={
+                    Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                        Text("当前巡航任务已保留。结束任务后可保存这份配置。",color=C.Muted)
+                        val count=CruiseBench.ids(result.data).size
+                        if(count>0)Text("星光替补 · "+count+" 个人格",color=C.Accent)
+                        CruiseImportPreview(result,model)
+                    }
+                },confirmButton={TextButton({preview=null}){Text("关闭预览")}})
+                return@previewBlock
+            }
             val template=model.template
             if(template!=null) {
                 ImportTeamStrategyDialog(template,profiles,busy,active,dismiss={preview=null},

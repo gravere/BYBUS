@@ -174,6 +174,18 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
             }
         }
     }
+    // The animation sheet is compiled into the same ink rectangle as the
+    // reference pose. Send its foot line even when the static pose is used.
+    private val idleFeet = buildMap<String,Double> {
+        for (i in 0 until rows.length()) {
+            val row=rows.getJSONObject(i)
+            val target=row.getString("target")
+            if(target.substringAfter('/') !in setOf("idle.png","Default.png")) continue
+            val rect=row.optJSONArray("ink") ?: continue
+            val bottom=rect.optDouble(3)
+            if(bottom in 0.5..1.0 && bottom-rect.optDouble(1)>=0.25)put(target,bottom)
+        }
+    }
     private val frameSources = buildMap<String,Pair<Int,Int>> {
         for (i in 0 until rows.length()) {
             val r=rows.getJSONObject(i)
@@ -247,7 +259,8 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
                     if(p!=null)return "$frame|G${p.width},${p.height},${p.x},${p.y}"
                 }
                 val wire=loops[target]?.let { "$frame|$it" }?:frame
-                if (size==null) wire else "$wire|${size.first}x${size.second}"
+                val foot=idleFeet[target]?.let{"|I$it"}.orEmpty()
+                if (size==null) wire else "$wire$foot|${size.first}x${size.second}"
             }
             "skin-spine" -> {
                 val paths=listOf("png","atlas","json").map { index[Kind.SPINE to "$input.$it"]?:return null }

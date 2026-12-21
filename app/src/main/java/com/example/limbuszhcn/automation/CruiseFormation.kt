@@ -90,9 +90,11 @@ internal object CruiseFormation {
         val formation=CruisePlanRunner.data(f,"MainUI.FormationUIPanel").singleOrNull()
         val step=s.optJSONObject("plan")?.optJSONArray("steps")?.optJSONObject(s.optInt("planStep"))
         val guide=MirrorGuide.active(s)
+        val supports=if(step?.optString("job")=="Mirror"&&team.has(CruiseBench.KEY))
+            CruiseBench.ids(team).mapNotNull{CruiseSinners.index(it)}.toSet() else emptySet()
         if(guide!=null && step?.optString("job")=="Mirror" && formation?.optBoolean("mirrorFormation")==true &&
             items.size==12 && items.all{it.has("blocked")} && items.mapNotNull{CruiseSinners.index(it.optInt("identity"))}.toSet().size==12) {
-            val visible=items.filterNot{it.getBoolean("blocked")}.map{it.getInt("identity")}
+            val visible=items.filterNot{it.getBoolean("blocked")||CruiseSinners.index(it.optInt("identity")) in supports}.map{it.getInt("identity")}
             if(formation.optBoolean("battle") && formation.opt("showDeck")==false)
                 return guide.deployment(saved.orEmpty(),visible,maximum,formation,
                     step.optJSONObject("options")?.optJSONObject("strategy")?.opt("rabbitReserve")==true)
@@ -107,7 +109,10 @@ internal object CruiseFormation {
                 SmartCombo.singleStarter(formation,items.single{it.optInt("identity")==10212},
                     HelmFloor.deployment(s)))return listOf(10212)
             return if(step.optJSONObject("options")?.optJSONObject("strategy")?.optBoolean("useAvailableSubstitutes")==true)
-                CruiseSinners.withAvailableSubstitutes(wanted,items).take(maximum)
+                CruiseSinners.withAvailableSubstitutes(wanted,items.map{item->
+                    if(CruiseSinners.index(item.optInt("identity")) in supports)JSONObject(item.toString()).put("blocked",true)
+                    else item
+                }).take(maximum)
             else available.take(maximum)
         }
         return wanted.take(maximum)

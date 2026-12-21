@@ -19,7 +19,7 @@ import com.example.limbuszhcn.DetailDisclosure
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 /** Entry actions stay together; an empty library never invents example formations. */
-@Composable internal fun CruiseLibraryActions(empty:Boolean,count:Int,editable:Boolean,canClear:Boolean,
+@Composable internal fun CruiseLibraryActions(empty:Boolean,count:Int,editable:Boolean,canPreview:Boolean,canClear:Boolean,
     onSync:()->Unit,onCode:()->Unit,onFile:()->Unit,onWeights:()->Unit,onClear:()->Unit) {
     var more by remember {mutableStateOf(false)}
     var importing by remember {mutableStateOf(false)}
@@ -30,7 +30,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                 CruiseGlyph(CruiseIcon.Sync,C.Accent,Modifier.size(20.dp));Spacer(Modifier.width(7.dp));Text("同步")
             }
             Box {
-                FilledTonalButton({importing=true},enabled=editable,contentPadding=PaddingValues(horizontal=14.dp)){Text("导入")}
+                FilledTonalButton({importing=true},enabled=canPreview,contentPadding=PaddingValues(horizontal=14.dp)){Text("导入")}
                 CruiseMenu(importing,{importing=false}) {
                     DropdownMenuItem(text={Text("编队码（游戏／BYBUS）")},onClick={importing=false;onCode()})
                     DropdownMenuItem(text={Text("配置文件（BYBUS／AALC）")},onClick={importing=false;onFile()})
@@ -79,7 +79,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                     }
                 }
                 val imports:@Composable (Modifier)->Unit={m->
-                    CruiseImportActions(m,editable,onCode,onFile,wide)
+                    CruiseImportActions(m,canPreview,onCode,onFile,wide)
                 }
                 if(wide)Row(horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
                     sync(Modifier.weight(1f));imports(Modifier.weight(1f))

@@ -16,6 +16,14 @@ inline bool layeredBody(const std::string &name) {
     return name.size()==12 && name.compare(0,9,"idle_f1_l")==0 &&
         name[9]>='1' && name[9]<='9' && name.compare(10,2,"_b")==0;
 }
+// Unity bounds include transparent canvas padding. Match visible feet in
+// world coordinates only on a confirmed standing pose; reject bad bounds.
+inline float standingShift(float stockY,float stockHalf,float drawY,float drawHalf,float inkBottom) {
+    if(!(inkBottom>=.5f && inkBottom<=1.f && stockHalf>0 && drawHalf>0 &&
+         std::isfinite(stockHalf) && std::isfinite(drawHalf)))return 0;
+    const float delta=stockY-stockHalf-(drawY+drawHalf*(1.f-2.f*inkBottom));
+    return std::isfinite(delta)&&std::abs(delta)<2*stockHalf ? delta:0.f;
+}
 struct Metrics {
     float x, y, ppu, localX, localY;
 };

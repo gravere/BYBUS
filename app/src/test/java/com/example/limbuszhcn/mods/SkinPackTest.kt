@@ -382,6 +382,34 @@ class SkinPackTest {
         assertThrows(IllegalArgumentException::class.java) { SkinBattleFrames.verify(dir,row) }
     }
 
+    @Test fun originalPoseAndVoiceArchivesResolveThroughRuntime() {
+        val files=System.getenv("BYBUS_SKIN_REPLAY")?.split(File.pathSeparator).orEmpty()
+        Assume.assumeTrue(files.isNotEmpty())
+        for(path in files) {
+            val archive=File(path)
+            val store=ModStore(tmp.newFolder().toPath().resolve("mods"))
+            val item=archive.inputStream().use{store.import(it,archive.name)}.item
+            store.select(item.id,true)
+            ModActivation(store).prepareLocal { error("declarative skin") }
+            val rt=ModRuntime.open(store.root)!!.skins
+            val expected=java.util.zip.ZipFile(archive).use{z->
+                z.entries().asSequence().filter{it.name.contains("/voice/")&&it.name.endsWith(".wav")}
+                    .map{it.name.substringAfterLast('/').removeSuffix(".wav")}.toSet()
+            }
+            val voices=item.assets.filter{it.kind==ModStore.Kind.VOICE}
+            assertEquals(expected,voices.map{it.target.substringAfter('/')}.toSet())
+            expected.forEach { assertNotNull(rt.request("skin-voice","Voice/"+it)) }
+            val frames=item.assets.filter{it.kind==ModStore.Kind.FRAME}
+            assertTrue(frames.isNotEmpty())
+            frames.forEach { asset ->
+                val wire=requireNotNull(rt.request("skin-frame",asset.target.removeSuffix(".png")))
+                if(asset.target.endsWith("/idle.png"))assertTrue(wire.contains("|I"))
+                else if(!asset.target.endsWith("/Default.png"))assertFalse(wire.contains("|I"))
+            }
+            println("skin replay poses="+frames.size+" voices="+voices.size)
+        }
+    }
+
     @Test fun originalMotionArchiveRetainsAllPosesAndReusesPreparedPixels() {
         val archive=System.getenv("BYBUS_MOTION_PACK")?.let(::File)
         Assume.assumeTrue(archive?.isFile==true)

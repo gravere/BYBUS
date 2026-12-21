@@ -19,6 +19,8 @@ internal object CruisePlanRunner {
     fun readyForPlan(s:JSONObject,f:CruiseFrame):Boolean {
         if(!navigationBattleReady(s,f))return false
         if(ready(f))return true
+        if(CruiseEntranceSafety.activeBattle(f) && ownsNavigationBattle(s,f) &&
+            currentStep(s)?.job==AutomationJob.Mirror)return true
         val step=currentStep(s) ?: return false
         // A sparse task-owned page is also a starting surface. Hand it to
         // that exact task; this is not authority to close or spend on it.
@@ -198,6 +200,13 @@ internal object CruisePlanRunner {
         }
     }
     internal fun clearRound(s:JSONObject) {
+            CruiseBench.clear(s)
+            CruiseMirrorContinuation.clear(s)
+            // Only after a confirmed settlement/discard. A network restart
+            // in the next run must not try to rejoin the previous floor.
+            s.remove("battleRejoin")
+            s.remove("battleNetworkInterrupted")
+            if(s.optJSONObject("checkpoint")?.optBoolean("battleActive")==true)s.remove("checkpoint")
             for(key in listOf("fusionStarsSpent","packSpent","packPaidThrough","packDraw","packFallback",CruisePackObservation.KEY,
                 "themeRefreshClosed","battleRetry","battleRetries","openingSelection","openingCheck","battlePhase",
                 "seenBattle","selectedStage","shopTransaction","targetFusion","guideChoice","guideRoute","guideReward","floorRewardChoice","expectedBattleEntry","egoLedger","egoIntent"))s.remove(key)

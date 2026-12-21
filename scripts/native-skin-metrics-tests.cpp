@@ -51,6 +51,11 @@ int main() {
     assert(metrics(512,512,512,512,100,512,512,-32,-16,1,512,512,reduced));
     assert(near(reduced.localX,-.32f)&&near(reduced.localY,-.16f));
     assert(!metrics(512,512,12,17,100,512,512,NAN,0,1,512,512,reduced));
+    // A 1024-pixel idle with 113 transparent rows must not hover, including at k==1.
+    assert(near(standingShift(1,1,1,1,911.f/1024.f),-226.f/1024.f));
+    assert(near(standingShift(1,1,1,1,1),0.f));
+    assert(near(standingShift(3,1,2,1,.75f),.5f));
+    assert(standingShift(1,1,20,1,.75f)==0.f && standingShift(1,1,1,1,NAN)==0.f);
     StandingScale first,second;
     assert(!first.observe("skill1_1",1.f,5.f) && !first.measured);
     assert(!first.observe("idle",NAN,2.f) && !first.observe("idle",1.f,0.f));

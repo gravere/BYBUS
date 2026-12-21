@@ -111,6 +111,14 @@ class AudioModImportTest {
         assertFalse(Files.list(store.root).use { rows -> rows.anyMatch { it.fileName.toString().startsWith("import-") } })
     }
 
+    @Test fun explicitVoiceDirectoryAcceptsScopedGameEventsOnly() {
+        val input=zip("mod/voice/battle_s2_10115_1_1-02.wav" to pcm, "mod/Voice/lobby_10115_1.wav" to pcm)
+        val item=ModStore(tmp.newFolder().toPath()).import(ByteArrayInputStream(input),"voice.zip").item
+        assertEquals(setOf("Voice/battle_s2_10115_1_1-02","Voice/lobby_10115_1"),item.assets.map{it.target}.toSet())
+        for(bad in listOf("voice/lobby.wav","Voice/Default/battle_dead_10115_1.wav","song/formation_10115_1.wav",
+            "voice/battle_break_00000_1.wav","Voice/Unknown_10115_1.wav"))assertNull(AudioModImport.eventTarget(bad))
+    }
+
     @Test fun neverGuessesAnEventForStandaloneMusic() {
         val store = ModStore(tmp.newFolder().toPath())
         assertThrows(IllegalArgumentException::class.java) {

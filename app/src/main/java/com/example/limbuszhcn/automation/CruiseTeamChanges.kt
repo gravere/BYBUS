@@ -18,6 +18,7 @@ internal object CruiseTeamChanges {
     fun deploymentOnly(team:JSONObject,current:String):Boolean {
         val saved=known(savedCode(team))?:return false
         val observed=known(current)?:return false
+        if(CruiseBench.variant(team,saved,observed))return true
         val actual=observed.active.sortedBy{it.order}.map{it.sinner-1}
         val explicit=CruiseSinners.order(team)
         val priority=explicit ?: saved.active.sortedBy{it.order}.map{it.sinner-1}

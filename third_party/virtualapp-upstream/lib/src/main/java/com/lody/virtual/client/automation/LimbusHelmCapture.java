@@ -62,13 +62,14 @@ public final class LimbusHelmCapture {
         // Reuse this capture's light link data, without enabling skill scoring,
         // effect scans, an additional polling loop or the adaptive policy.
         JSONArray ego=opts==null?null:opts.optJSONArray("egoRules");
+        boolean verifyOpening = task != null && task.optBoolean("verifyOpeningHand") && "waiting".equals(task.optString("status"));
         boolean observeEgo=usesOrders(task) && (task!=null&&task.has("egoIntent") || ego!=null&&ego.length()>0);
-        if (helm == null || !helm.optBoolean("enabled")) return fixed||observeEgo ? HAND | LINKS_ONLY : 0;
+        if (helm == null || !helm.optBoolean("enabled")) return fixed||observeEgo||verifyOpening ? HAND | LINKS_ONLY : 0;
         boolean scripted = helm.optInt("guardTurns") != 0;
         boolean floor = helm.has("floors") || (task != null && task.has("helmBase")) ||
                 (scripted && (helm.optInt("guardFloor") > 0 || helm.optBoolean("guardOpeningBattle")));
         boolean hand = needsHand(helm);
-        if (!floor && !hand) return fixed||observeEgo ? HAND | LINKS_ONLY : 0;
+        if (!floor && !hand) return fixed||observeEgo||verifyOpening ? HAND | LINKS_ONLY : 0;
         int flags = HAND;
         if (scripted || !hand) flags |= LINKS_ONLY;
         if (scripted && helm.optInt("guardGift") > 0) flags |= GIFT;

@@ -103,7 +103,7 @@ internal object CruiseDiagnostics {
     fun snapshot(task:JSONObject?,frame:JSONObject?,window:JSONObject?,receipt:JSONObject?,now:Long):JSONObject {
         val out=JSONObject().put("schema",2).put("collectedElapsed",now)
             .put("task",select(task,"startedAt updatedAt planStep completedInStep mirrorFloor mirrorFloors turns",
-                "takeoverRequested","status"))
+                "takeoverRequested verifyOpeningHand checkAfterBattle checkTeamChange","status"))
         exportPauseDisplay(task)?.let{out.put(BACKGROUND_PAUSE,it)}
         val capture=select(frame,"pid generation receivedElapsed capturedElapsed capturedMs width height totalControls visited queryMs walkBudgetMs walkMs hitTestMs captureMs handMs helmFlags controlsMs inventoryMs formationsMs modelsMs objectQueries objectQueryHits displayEpoch displayFrames displayLastFrameElapsed backgroundFrameLimit backgroundCpuPercent",
             "truncated focused privateDisplay displayTransition touchActive battleRosterDeferred audioMuteAvailable audioMuteRequested audioMuteKnown audioMuted unityAudioKnown unityAudioMuted","status truncatedReason displayState ioError")
@@ -113,6 +113,7 @@ internal object CruiseDiagnostics {
         frame?.optJSONObject("battle")?.let { battle ->
             val summary=select(battle,"slotCount controllerId controllerCount liveControllers barRead round outro guardFloorIndex enemyCoreHp enemyCoreMax listedSlots unusableSlots inactiveSlots staggeredSlots",
                 "supported active selectedAll endEnabled turnKnown tactics defenseComplete guardDrawing focused outroPlaying outroTouch")
+            if(battle.optString("stageType")=="MIRROR_DUNGEON")summary.put("mirror",true)
             if(battle.optBoolean("tactics")) {
                 val slots=SmartPlanner.rows(battle.optJSONArray("defenseSlots"))
                 summary.put("readSlots",slots.size)

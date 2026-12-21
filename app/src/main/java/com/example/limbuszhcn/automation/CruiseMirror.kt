@@ -95,6 +95,7 @@ internal object CruiseMirror {
                 it.has("battle")&&!it.getBoolean("battle")&&it.optBoolean("mirrorFormation")
             }
             if(roster!=null) {
+                if(!CruiseBench.prepare(s,f,now))return null
                 if(!CruiseTeamApply.matches(s,f))return CruiseTeamApply.next(s,f,roster,now)
                 if(!roster.optBoolean("canStart"))return CruisePlanRunner.waitOrPause(s,now,"等待镜像迷宫编队就绪")
                 return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,roster,"start"),"确认镜像迷宫编队",now)

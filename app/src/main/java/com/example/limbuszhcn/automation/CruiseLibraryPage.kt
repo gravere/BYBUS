@@ -133,7 +133,7 @@ import androidx.compose.ui.text.style.TextAlign
     LazyVerticalStaggeredGrid(columns=if(wide)StaggeredGridCells.Adaptive(340.dp*maxOf(1f,LocalDensity.current.fontScale)) else StaggeredGridCells.Fixed(1),modifier=Modifier.fillMaxSize(),state=state,
         contentPadding=PaddingValues(16.dp,8.dp,16.dp,24.dp),verticalItemSpacing=12.dp,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
         if(tab=="我的队伍")item(span=StaggeredGridItemSpan.FullLine) {
-            CruiseLibraryActions(teams.isEmpty(),teams.size,editable,profiles.any{it.kind!=AalcImportKind.ThemeWeights},
+            CruiseLibraryActions(teams.isEmpty(),teams.size,editable,canImport,profiles.any{it.kind!=AalcImportKind.ThemeWeights},
                 if(teams.isEmpty())onGameSync else onGameRefresh,{onCode(false)},onFile,{onCode(true)},onClear)
         }
         if(tab!="我的队伍"||teams.size>3)item(span=StaggeredGridItemSpan.FullLine) {OutlinedTextField(search,{search=it.take(120);page=1},Modifier.fillMaxWidth(),singleLine=true,

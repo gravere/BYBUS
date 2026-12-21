@@ -79,6 +79,24 @@ internal data class FormationNameCatalog(val maximum:Int,val delimiter:String,va
             require(groups.all{it.choices.map{c->c.part}.distinct().size==it.choices.size})
             FormationNameCatalog(maximum,root.optString("delimiter"," · ").take(12),groups)
         }.getOrNull()
+        /** Validate the full request before clearing or changing even one selected term. */
+        fun liveChoices(popup:JSONObject,want:List<FormationNamePart>):Map<FormationNamePart,JSONObject>? {
+            val max=popup.optInt("maximum",-1)
+            if(max !in 1..12 || want.size>max || want.distinct().size!=want.size)return null
+            if(want.isEmpty())return emptyMap()
+            val choices=popup.optJSONArray("choices")?:return null
+            if(choices.length() !in 1..3600)return null
+            val result=mutableMapOf<FormationNamePart,JSONObject>()
+            val controls=mutableSetOf<Int>()
+            for(i in 0 until choices.length()) {
+                val row=choices.optJSONObject(i)?:return null
+                val key=FormationNamePart(row.optInt("k",-1),row.optInt("v",-1))
+                if(key !in want)continue
+                val id=row.optInt("select")
+                if(id==0 || !controls.add(id) || result.put(key,row)!=null)return null
+            }
+            return result.takeIf{it.size==want.size}
+        }
         fun parts(array:JSONArray?):List<FormationNamePart> = if(array==null)emptyList() else
             (0 until array.length()).map{array.getJSONObject(it).let{p->FormationNamePart(p.getInt("k"),p.getInt("v"))}}
         fun json(parts:List<FormationNamePart>)=JSONArray(parts.map{it.json()})

@@ -221,7 +221,7 @@ class CruiseService : Service() {
         if (frame != null) {
             CruiseEarnings.observe(state,frame.raw.optJSONObject("inventory"))
             val inventory=frame.raw.optJSONObject("inventory")
-            if(!CruiseParkedMirrorRecovery.holdsFrozenTeam(state,frame) && inventory?.optBoolean("complete")==true &&
+            if(!state.has(CruiseBench.ROUND) && !CruiseParkedMirrorRecovery.holdsFrozenTeam(state,frame) && inventory?.optBoolean("complete")==true &&
                 (state.optString("executionSession")!=inventory.optString("session")||
                     state.optJSONObject("teamSnapshot")?.optString("_requestedCode").isNullOrBlank())) {
                 state.optJSONObject("teamSnapshot")?.let { team ->
@@ -261,6 +261,9 @@ class CruiseService : Service() {
             if(frameLoss==CruiseFrameLoss.Result.RECOVER||frameLoss==CruiseFrameLoss.Result.PAUSE)
                 invalidate(this)
         }
+        if(!touching && quotePreview==null && frame!=null && executable(frame) &&
+            state.optString("status") in setOf("waiting","running","recovering"))
+            CruiseMirrorContinuation.observe(state,frame,now)
         val teamChangeBlocked=!touching&&quotePreview==null&&frame!=null&&state.optString("status") in setOf("waiting","running","recovering")&&CruiseTeamChanges.checkTask(state,frame)
         if(teamChangeBlocked&&state.optString("status")=="paused")invalidate(this)
         val shopAlarm=!state.optBoolean("smartOnly")&&quotePreview==null&&!teamChangeBlocked&&frame!=null&&executable(frame)&&
@@ -443,7 +446,8 @@ class CruiseService : Service() {
                                     profiles.firstOrNull{it.id==state.optString("profileId")}?.let {bound->
                                         CruiseTeamSession.bound(state,bound)
                                     }
-                                    if(state.optBoolean("teamSyncOnly"))state.put("status","done").put("label","编队已同步到游戏")
+                                    if(state.optBoolean("teamSyncOnly"))state.put("status","done").put("label",
+                                        if(state.optBoolean("keptImportedName"))"编队已同步，未匹配的名称保留在 BYBUS 备注中" else "编队已同步到游戏")
                                     null
                                 } else CruiseTeamTransfer.next(state,frame,now,profiles,library::reserve,library::bind,selectedProfileId)
                             } else if(state.optBoolean("syncOnly")) {
@@ -863,6 +867,9 @@ class CruiseService : Service() {
                 HelmDefaults.resolve(context,profile,plan?.battleOptions?:CruiseBattleOptions.fromAalc(team))
             if(plan!=null)state.put("plan",plan.copy(battleOptions=battle).json()).put("planStep",0).put("completedInStep",0)
                 .put("modulesUsed",0).put("lunacyUsed",0).put("refillsUsed",0)
+            if(!quotePreview && !state.optBoolean("prepareTeams") && plan?.steps?.firstOrNull()?.let{
+                    it.job==AutomationJob.Mirror && it.options.optString("existingMirror")==ExistingMirrorAction.Continue.name
+                }==true)state.put(CruiseMirrorContinuation.VERIFY,true)
             if(soloBattle!=null)state.put("smartOnly",true).put("label","进入战斗后自动选招")
             state.put("battleOptions",battle.json())
             if(plan!=null)MirrorGuide.update(state,state.getLong("startedElapsed"))

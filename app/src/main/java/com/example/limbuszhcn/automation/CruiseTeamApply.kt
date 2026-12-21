@@ -77,9 +77,15 @@ internal object CruiseTeamApply {
         }
         val formation=expected(s)?:return false
         val actual=CruisePlanRunner.data(f,"MainUI.FormationPersonalityUI").filter{it.optBoolean("hasData")}
-        // Include bench identities; unavailable identities may be silently substituted by the game.
+        // A new task may be resuming an already locked expedition. Only explicitly
+        // eligible supports can differ. Once a roster has been frozen, require it exactly.
+        val compatible=if(wanted.has(CruiseBench.KEY)&&!s.has(CruiseBench.ROUND)&&lockedMirror(f))
+            runCatching{CruiseBench.validate(wanted).toSet()}.getOrDefault(emptySet()) else emptySet()
         return formation.members.filter{it.identity>0}.all {member->
-            val unit=actual.singleOrNull{it.optInt("identity")==member.identity}?:return@all false
+            val unit=actual.singleOrNull{
+                val id=it.optInt("identity")
+                id==member.identity || id in compatible && id/100==100+member.sinner
+            }?:return@all false
             val egos=unit.optJSONArray("egos")
             member.egos.none{it>0}||egos!=null&&member.egos.filter{it>0}.all{wanted->(0 until egos.length()).any{egos.optInt(it)==wanted}}
         }

@@ -258,7 +258,16 @@ internal class AutomationStore(private val directory: File) {
         if(!copy.has("_importTemplateCode")&&!CruiseTeamChanges.deploymentOnly(CruiseTeams.resolve(old),row.getString("code")))
             setTeamCode(copy,old.kind,row.getString("code"))
         val requested=copy.optJSONArray("_pendingGameNameParts")
-        if(requested!=null&&requested.toString()==row.optJSONArray("nameParts")?.toString()) {
+        val keptLocal=requested!=null && row.optBoolean("_keepImportedName") &&
+            old.configuration.optBoolean("_gameCreatePending") && copy.has("_bybus_name_parts") &&
+            FormationNameCatalog.parts(requested)==FormationNameCatalog.parts(copy.optJSONArray("_bybus_name_parts"))
+        if(keptLocal && old.remark.isBlank()) {
+            val title=copy.optString("_importTitle",old.name)
+            CruiseTeamLabels.set(copy,title.substring(0,title.offsetByCodePoints(0,
+                minOf(CruiseTeamLabels.MAX_LENGTH,title.codePointCount(0,title.length)))))
+        }
+        if(keptLocal || requested!=null && row.optJSONArray("nameParts")?.let{
+                FormationNameCatalog.parts(requested)==FormationNameCatalog.parts(it)}==true) {
             copy.remove("_pendingGameNameParts");copy.remove("_pendingNameDisplay")
         }
         val updated=old.copy(name=name,configuration=copy)

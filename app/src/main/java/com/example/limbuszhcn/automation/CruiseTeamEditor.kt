@@ -64,6 +64,7 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
     var picked by draft.picked
     var error by draft.error
     var mirrorPage by draft.mirrorPage
+    var pickingBench by remember(draft){mutableStateOf(false)}
     var discarding by remember(draft){mutableStateOf(false)}
     fun back() {
         if(!busy) { if(draft.changed()) discarding=true else onDismiss() }
@@ -84,6 +85,7 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
                     .put("_pendingNameDisplay",catalog.display(nameParts))
             } else {final.remove("_pendingGameNameParts");final.remove("_pendingNameDisplay")}
             CruiseSinners.order(final)
+            CruiseBench.validate(final)
             onSave(name,final,plan)
         }.onFailure{error=it.message?:"无法保存配置"}
     }
@@ -137,6 +139,9 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
                             CruiseActionPair({m->OutlinedButton({order=order.toMutableList().apply{add(at-1,removeAt(at))}},m,enabled=at>0){Text("提前")}},
                                 {m->OutlinedButton({order=order.toMutableList().apply{add(at+1,removeAt(at))}},m,enabled=at>=0&&at<order.lastIndex){Text("后移")}})
                         }}
+                        item("bench"){
+                            CruiseBenchPanel(team,order){pickingBench=true}
+                        }
                         item("strategy"){CruisePanel {
                             SectionTitle(CruiseIcon.Maze,"路线与饰品")
                             MirrorStrategyOptions(plan.strategy,true,identities.values.filter{it>0},{mirrorPage=MirrorPage.Events}){plan=plan.copy(strategy=it)}
@@ -168,6 +173,12 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
                     }
                 }
             }
+        }
+    }
+    if(pickingBench) {
+        CruiseBenchPicker(team,order,false,{pickingBench=false}) {pool->
+            team=CruiseBench.withPool(CruiseSinners.set(team,order),pool)
+            error=null;pickingBench=false
         }
     }
     if(discarding) BybusDialog(onDismissRequest={discarding=false},
