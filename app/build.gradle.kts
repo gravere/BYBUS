@@ -112,8 +112,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // 显示版本使用 BYBUS 命名；内部版本号保持递增，确保旧版可直接覆盖升级。
-        versionCode = 372
-        versionName = "v1.4.0"
+        versionCode = 373
+        versionName = "v1.4.1"
         buildConfigField("boolean", "CRUISE_AVAILABLE", "true")
         buildConfigField("boolean", "MODS_AVAILABLE", "true")
         buildConfigField("boolean", "LOCAL_COMPLETE_BUNDLE_QA",

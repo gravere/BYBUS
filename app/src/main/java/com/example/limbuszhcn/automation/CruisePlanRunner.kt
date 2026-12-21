@@ -105,9 +105,30 @@ internal object CruisePlanRunner {
         if (s.optString("status")!="paused" && s.optBoolean("seenBattle") &&
             last.optString("purpose")=="battle_outro" && last.opt("delivered")==true &&
             f.pid>0 && last.optInt("pid")==f.pid && last.optLong("generation",-1) in 0L until f.generation.toLong() &&
-            at>=0 && f.elapsed-at in 0L..8_000L && now-at in 0L..8_000L)
+            at>=0 && f.elapsed-at in 0L..CruiseWaitClock.RESPONSE_LIMIT && now-at in 0L..CruiseWaitClock.RESPONSE_LIMIT &&
+            (maxOf(f.elapsed,now)-at<=8_000L || sameOutroController(s,f,at)))
             s.put("label","等待战斗结算画面切换")
         return pending
+    }
+
+    // A slow result request can re-expose the just-dismissed controller.
+    // This evidence is for the status line only. It never authorizes a turn.
+    private fun sameOutroController(s:JSONObject,f:CruiseFrame,at:Long):Boolean {
+        val previous=s.optJSONObject("checkpoint")?:return false
+        val origin=previous.optJSONObject(OUTRO_ORIGIN)?:return false
+        val battle=f.raw.optJSONObject("battle")?:return false
+        val save=f.models("Cruise.MirrorSave").singleOrNull()?:return false
+        val dungeon=previous.optInt("mirrorDungeon")
+        val observed=origin.optLong("at")
+        return previous.optInt("pid")==f.pid && previous.opt("battleActive")==false &&
+            observed>0 && at-observed in 0L..CruiseWaitClock.RESPONSE_LIMIT &&
+            previous.optLong("lastInputAt")== (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L) &&
+            origin.optInt("step",-1)==s.optInt("planStep") && origin.optInt("battle")!=0 &&
+            battle.optBoolean("active") && battle.optInt("controllerId")==origin.optInt("battle") &&
+            battle.optString("stageType")=="MIRROR_DUNGEON" && battle.optInt("round")>0 &&
+            battle.optInt("round")==origin.optInt("round") && dungeon>0 && save.optInt("dungeon")==dungeon &&
+            save.optInt("floor",-1)>=0 && save.optInt("floor")==s.optInt("mirrorFloor",-1) &&
+            currentStep(s)?.job==AutomationJob.Mirror
     }
 
     internal fun mirrorEntranceReady(f:CruiseFrame):Boolean {
@@ -475,6 +496,9 @@ internal object CruisePlanRunner {
         return if(home!=null)action(s,f,home,"返回首页",now) else waitOrPause(s,now,"等待首页入口")
     }
     internal fun goDrive(s:JSONObject,f:CruiseFrame,target:String,now:Long):CruiseBattle.Action? {
+        if(target=="mirror")CruiseEntranceSafety.dailyExitForMirror(s,f,now)?.let {
+            return action(s,f,it,"从采光返回驶入",now)
+        }
         if(navigationBlocked(s,f,now))return null
         if(CruiseEntranceSafety.knownInspection(f))
             return action(s,f,CruiseEntranceSafety.verifiedClose(f),"关闭查看页面",now)

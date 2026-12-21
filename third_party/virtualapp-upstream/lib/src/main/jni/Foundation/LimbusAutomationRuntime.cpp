@@ -863,6 +863,25 @@ void capture() {
         const char *stage_route=button==mirror_entry&&mirror_entry_root.valid()&&button!=mining_entry?"MirrorDirectory":
             button==mining_entry&&mining_entry_root.valid()&&button!=mirror_entry?"MiningDirectory":
             button==map_back&&map_back_root.valid()?"StageMapBack":nullptr;
+        // Finishing the daily catalogue leaves the thread level picker open.
+        // Its Background is a real button. Only publish it for its one visible
+        // owner, never a generic backdrop or a stage button below the picker.
+        if(!stage_route&&!*role&&enabled&&control_path==R"ui(["[Canvas]RatioMainUI","[Rect]PanelRoot","[UIPanel]RewardDungeonUIPanel(Clone)","[Script]CheckPopup","Background"])ui") {
+            auto pickers=objects(api.klass("MainUI.ThreadDungeonCheckPopup"));Root keep(pickers);
+            if(keep.valid()&&length(pickers)<=8) {
+                int visible_count=0;int32_t picker_id=0;
+                for(int i=0;i<length(pickers);++i) {
+                    void *picker=element(pickers,i);
+                    if(!picker||!visible(picker))continue;
+                    ++visible_count;
+                    if(owned_by(button,picker))picker_id=id_of(picker);
+                }
+                if(visible_count==1&&picker_id!=0) {
+                    stage_route="ThreadPickerDismiss";
+                    json<<",\"navigationOwner\":"<<picker_id;
+                }
+            }
+        }
         if(!stage_route&&!*role&&enabled&&inspection_nav_checks<5&&bound_inspection_close(id,control_path)) {
             ++inspection_nav_checks;
             stage_route="InspectionClose";

@@ -87,6 +87,10 @@ internal object CruiseExistingMirror {
                 return CruisePlanRunner.waitOrPause(s,now,"等待入口与探索状态同步")
         }
         if(tx==null) {
+            if(failed==null && entrances.isEmpty() && rewards.isEmpty()) {
+                val exit=CruiseEntranceSafety.dailyExitForMirror(s,f,now)
+                if(exit!=null)return CruisePlanRunner.send(s,f,exit,"返回驶入，核对镜像迷宫",now)
+            }
             // The final summary remains visible after MirrorSave resets. Open its
             // reward choices first; neither that reset nor this button claims a reward.
             if(CruiseMirrorSummary.present(f))return CruiseMirrorSummary.next(s,f,original.copy(options=

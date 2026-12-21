@@ -336,6 +336,8 @@ internal object CruiseResume {
         // The task owner must reconcile protected windows. A generic interface
         // search must neither close those windows nor reach through them.
         if (typed) {
+            if (job==AutomationJob.Mirror && !activeShop && !ownResolution)
+                CruiseEntranceSafety.dailyExitForMirror(s,f,now)?.let { return navigate(s,f,it,now) }
             if (!CruiseEntranceSafety.protectedSurface(f)) {
                 val exit = CruiseEntranceSafety.verifiedClose(f)
                 if (exit!=null && (job!=AutomationJob.ClaimMail || !CruiseRewards.ownsMailClose(f,exit)))

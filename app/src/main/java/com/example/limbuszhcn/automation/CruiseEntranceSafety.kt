@@ -2,12 +2,14 @@ package com.example.limbuszhcn.automation
 
 /** Destination navigation is not authority to leave a run, spend, or acknowledge a dialog. */
 internal object CruiseEntranceSafety {
+    private const val THREAD_PICKER = "MainUI.ThreadDungeonCheckPopup"
+    private const val DAILY_ROOT = "[Canvas]RatioMainUI/[Rect]PanelRoot/[UIPanel]RewardDungeonUIPanel(Clone)/"
     private val protected = setOf(
         "MainUI.MirrorDungeonRewardPopup_Season4", CruiseMirrorSummary.TYPE, "MirrorDungeonExitPopup",
         "MirrorDungeonAskPopup", "MirrorDungeonProgressPopup", "InfinityFloorCheckModal", "InfinityExtremeFloorCheckModal",
         "MainUI.BattleResultUIPanel", "AskAfterDefeatBattlePopup", "ElementListUIPopup",
         "MainUI.TextOkUIPopup", "MainUI.MinimalTextOkUIPopup",
-        "MainUI.ThreadDungeonCheckPopup", "MainUI.RewardDungeon.RewardDungeonCheckSkipPopup",
+        THREAD_PICKER, "MainUI.RewardDungeon.RewardDungeonCheckSkipPopup",
         "MainUI.ChargeEnkephalinByLunacyPanel", "MainUI.ChargeEnkephalinByEnkephalinBoxPanel",
         "MainUI.PurchaseEnkephalinModulePanel"
     )
@@ -32,9 +34,47 @@ internal object CruiseEntranceSafety {
     fun activeBattle(f:CruiseFrame):Boolean =
         f.raw.optJSONObject("battle")?.let { it.optBoolean("active") || it.optInt("egoAnimation") != 0 } == true
 
-    fun protectedSurface(f: CruiseFrame): Boolean = activeBattle(f) ||
-        CruiseLogin.present(f) || protected.any { f.models(it).isNotEmpty() } ||
+    fun protectedSurface(f: CruiseFrame): Boolean = protectedSurface(f,false)
+
+    private fun protectedSurface(f: CruiseFrame, pickerExit: Boolean): Boolean = activeBattle(f) ||
+        CruiseLogin.present(f) || protected.any { (!pickerExit || it!=THREAD_PICKER) && f.models(it).isNotEmpty() } ||
             f.controls.any { protectedNavigationPath(it.path) }
+
+    // A daily catalogue read can finish inside the thread picker. Navigation
+    // to the mirror must unwind that exact picker before using the panel Back.
+    // Neither control grants permission to select a stage or confirm a cost.
+    fun dailyExitForMirror(s: org.json.JSONObject, f: CruiseFrame, now: Long): CruiseControl? {
+        if (!CruiseEntranceTargets.hasTypedTabs(f) || f.pid<=0 || f.generation<=0 ||
+            now-f.elapsed !in 0L..2500L || f.raw.optBoolean("truncated") ||
+            f.raw.optBoolean("touchActive") || f.raw.optBoolean("displayTransition")) return null
+        if (f.models("MainUI.ThreadDungeonItem").isEmpty() && f.models("MainUI.ExpDungeonItem").isEmpty()) return null
+        if (listOf("pending","planTransaction","expectedBattleEntry","existingMirrorTx","failedMirror",
+                "mirrorRewardTx","mirrorEarlyExit","supplyTransaction","dailySkipTx","shopTransaction",
+                "observationTx","startBuffConfirm","themeRefreshTx",CruisePackObservation.KEY).any(s::has) ||
+            protectedSurface(f,true) || CruiseMirrorScenes.eventPresent(f) ||
+            f.models("MainUI.FormationUIPanel").isNotEmpty() ||
+            f.models("Dungeon.Mirror.MirrorDungeonUIManager").isNotEmpty() ||
+            f.models("MainUI.MirrorDungeonEntranceScrollUIPanel").isNotEmpty() ||
+            f.raw.optJSONObject("battle")?.let { it.optBoolean("outroPlaying") || it.optBoolean("outroTouch") } == true)
+            return null
+        val pickers = f.models(THREAD_PICKER)
+        val stages = f.models("MainUI.ThreadDungeonSelectStageButton")
+        if (pickers.isEmpty()) {
+            if (stages.isNotEmpty() || f.controls.any { it.path.startsWith(DAILY_ROOT+"[Script]CheckPopup/") }) return null
+            val back = f.controls.singleOrNull { it.path==DAILY_ROOT+"[Button]Back" && it.role.isEmpty() } ?: return null
+            return CruiseEntranceTargets.reachableControl(f,back.id)
+        }
+        val picker = pickers.singleOrNull() ?: return null
+        val owner = picker.optInt("instance")
+        val ids = picker.optJSONArray("stages") ?: return null
+        if (owner==0 || ids.length()==0 || ids.length()!=stages.size || stages.any { it.opt("skip")!=false }) return null
+        val assigned = (0 until ids.length()).map { ids.optInt(it) }.toSet()
+        if (0 in assigned || assigned.size!=stages.size || assigned!=stages.map { it.optInt("instance") }.toSet()) return null
+        return CruiseEntranceTargets.threadPickerDismiss(f,owner)?.takeIf {
+            it.role.isEmpty() && it.path==DAILY_ROOT+"[Script]CheckPopup/Background" &&
+                stages.none { stage -> stage.optInt("enter")==it.id }
+        }
+    }
 
     fun knownInspection(f: CruiseFrame): Boolean = inspectOnly.any { f.models(it).isNotEmpty() } ||
         CruisePlanRunner.informationalClose(f) != null || CruiseEntranceTargets.inspectionClose(f)!=null

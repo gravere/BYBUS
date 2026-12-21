@@ -22,6 +22,62 @@ class CruiseEntrancePlanTest {
     private fun task(job:AutomationJob=AutomationJob.Mirror)=JSONObject().put("status","waiting")
         .put("modulesUsed",2).put("lunacyUsed",3).put("plan",
             AutomationPlan(listOf(AutomationStep(job,1)),AutomationBudget(0,5)).json())
+
+    private val daily="[Canvas]RatioMainUI/[Rect]PanelRoot/[UIPanel]RewardDungeonUIPanel(Clone)/"
+    private fun picker(owner:Int=10, reachable:Boolean=true, skip:Boolean=false, extra:List<JSONObject> = emptyList()) =
+        frame(listOf(control(21,daily+"[Script]CheckPopup/Background",reachable,"ThreadPickerDismiss")
+            .put("navigationOwner",owner), control(22,daily+"[Button]Back",false),
+            control(23,daily+"[Script]CheckPopup/Enter")),
+            listOf(model("MainUI.ThreadDungeonItem"),
+                model("MainUI.ThreadDungeonCheckPopup").put("instance",10).put("stages",JSONArray(listOf(11))),
+                model("MainUI.ThreadDungeonSelectStageButton").put("instance",11).put("enter",23).put("skip",skip)) + extra)
+
+    @Test fun mirrorPreflightUnwindsTheReadOnlyDailyPickerBeforeReturningToDrive() {
+        val s=task().put("status","running").put("plan",AutomationPlan(listOf(
+            AutomationStep(AutomationJob.Mirror,1,JSONObject().put("existingMirror","Discard"))),AutomationBudget(0,5)).json())
+        val f=picker()
+        assertTrue(CruiseEntranceSafety.protectedSurface(f))
+        assertNull(CruiseEntranceSafety.verifiedClose(f))
+        assertEquals(21,CruiseExistingMirror.next(s,f,4000)?.control?.id)
+        assertNull(CruiseExistingMirror.next(s,f,4100))
+        val list=frame(listOf(control(22,daily+"[Button]Back")),listOf(model("MainUI.ThreadDungeonItem")),4500,5)
+        assertEquals(22,CruiseExistingMirror.next(s,list,4500)?.control?.id)
+        val drive=frame(listOf(control(24,"UI/Mirror",route="MirrorDirectory")),at=5100,g=6)
+        assertEquals(24,CruiseExistingMirror.next(s,drive,5100)?.control?.id)
+        assertFalse(s.has("existingMirrorChecked"))
+        assertFalse(s.has("existingMirrorTx"))
+        assertEquals(2,s.optInt("modulesUsed"))
+        assertEquals(3,s.optInt("lunacyUsed"))
+    }
+
+    @Test fun mirrorStartAndResumeAgreeOnDailyExitAndLeaveTheThreadJobInPlace() {
+        val f=picker()
+        assertEquals(21,CruisePlanRunner.goDrive(task(),f,"mirror",4000)?.control?.id)
+        assertNull(CruisePlanRunner.goDrive(task(AutomationJob.Thread),f,"daily",4000))
+        for(job in listOf(AutomationJob.Mirror,AutomationJob.Thread)) {
+            val s=task(job).put("status","recovering").put("resumeStartedAt",3900)
+            assertNull(CruiseResume.next(s,f,4000))
+            val step=CruiseResume.next(s,f.copy(elapsed=5100,generation=5),5100)
+            if(job==AutomationJob.Mirror)assertEquals(21,step?.control?.id) else assertNull(step)
+        }
+        val exp=frame(listOf(control(22,daily+"[Button]Back")),listOf(model("MainUI.ExpDungeonItem")))
+        assertEquals(22,CruisePlanRunner.goDrive(task(),exp,"mirror",4000)?.control?.id)
+    }
+
+    @Test fun dailyExitDoesNotGuessTheOwnerOrLeaveAnUnfinishedTransaction() {
+        val costs=listOf("MainUI.RewardDungeon.RewardDungeonCheckSkipPopup","MainUI.FormationUIPanel",
+            "MainUI.PurchaseEnkephalinModulePanel","MainUI.TextOkUIPopup","MainUI.MirrorDungeonRewardPopup_Season4")
+        for(f in listOf(picker(owner=12),picker(reachable=false),picker(skip=true),
+            picker(extra=listOf(model("MainUI.ThreadDungeonCheckPopup"))),
+            frame(listOf(control(22,daily+"[Button]Back",false)),listOf(model("MainUI.ExpDungeonItem"))),
+            frame(listOf(control(22,"UI/[Button]Back")),listOf(model("MainUI.ThreadDungeonItem")))) +
+            costs.map { picker(extra=listOf(model(it))) }) {
+            assertNull(CruiseEntranceSafety.dailyExitForMirror(task(),f,4000))
+        }
+        for (key in listOf("pending","dailySkipTx","planTransaction","mirrorRewardTx","expectedBattleEntry","failedMirror"))
+            assertNull(CruiseEntranceSafety.dailyExitForMirror(task().put(key,JSONObject()),picker(),4000))
+        assertNull(CruiseEntranceSafety.dailyExitForMirror(task(),picker(),6600))
+    }
     @Test fun lateControllerAfterOutroKeepsTheGateAndTheOriginalWaitClock() {
         val touch=JSONObject().put("purpose","battle_outro").put("at",3000L)
             .put("delivered",true).put("pid",7).put("generation",3)
@@ -38,6 +94,34 @@ class CruiseEntrancePlanTest {
         assertNull(CruisePlanRunner.waitForBattleTransition(s,f,12000))
         assertTrue(s.getString("label").contains("不属于本任务"))
         assertEquals(4000L,s.getJSONObject("planWait").getLong("since"))
+    }
+
+    @Test fun slowMirrorOutroOnlyChangesTheMessageForTheSameControllerAndRound() {
+        val old=JSONObject().put("step",0).put("at",2300L).put("battle",94).put("round",3)
+        val checkpoint=JSONObject().put("pid",7).put("mirrorDungeon",8).put("battleActive",false)
+            .put("defeatOrigin",old).put("lastInputAt",60L)
+        val input=JSONObject().put("pid",7).put("purpose","battle_outro").put("delivered",true)
+            .put("at",3000L).put("generation",3)
+        val s=task().put("status","running").put("seenBattle",true).put("mirrorFloor",2)
+            .put("lastInput",input).put("checkpoint",checkpoint)
+        val save=model("Cruise.MirrorSave").put("dungeon",8).put("floor",2).put("clearedFloor",2)
+        val f=frame(emptyList(),listOf(save),at=12500)
+        val battle=JSONObject().put("active",true).put("stageType","MIRROR_DUNGEON").put("controllerId",94).put("round",3)
+        f.raw.put("battle",battle).put("lastUserInput",JSONObject().put("at",60L))
+        assertFalse(CruisePlanRunner.navigationBattleReady(s,f))
+        assertNull(CruisePlanRunner.waitForBattleTransition(s,f,12500))
+        assertEquals("等待战斗结算画面切换",s.getString("label"))
+        for ((key,value) in listOf("controllerId" to 95,"round" to 4,"stageType" to "STORY")) {
+            f.raw.put("battle",JSONObject(battle.toString()).put(key,value))
+            assertNull(CruisePlanRunner.waitForBattleTransition(s,f,12600))
+            assertTrue(s.getString("label").contains("不属于本任务"))
+        }
+        f.raw.put("battle",battle).getJSONObject("lastUserInput").put("at",70L)
+        assertNull(CruisePlanRunner.waitForBattleTransition(s,f,12700))
+        assertTrue(s.getString("label").contains("不属于本任务"))
+        assertEquals(12500L,s.getJSONObject("planWait").getLong("since"))
+        assertNull(CruisePlanRunner.waitForBattleTransition(s,f,12501+CruiseWaitClock.RESPONSE_LIMIT))
+        assertEquals("paused",s.getString("status"))
     }
 
     private fun settled(s:JSONObject,f:CruiseFrame):CruiseBattle.Action? {

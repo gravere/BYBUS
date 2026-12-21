@@ -28,15 +28,19 @@ internal object CruiseEntranceTargets {
 
     fun inspectionClose(f: CruiseFrame): CruiseControl? = stageRoute(f, "InspectionClose")
 
+    fun threadPickerDismiss(f:CruiseFrame,owner:Int):CruiseControl? =
+        stageRoute(f,"ThreadPickerDismiss",owner)
+
     internal fun qaAllows(f: CruiseFrame, c: CruiseControl): Boolean =
         !CruiseEntranceSafety.activeBattle(f) && !CruiseEntranceSafety.protectedSurface(f) &&
             listOf(bottomTab(f, "Lobby"), bottomTab(f, "Stage"), stageMapBack(f),
                 stageEntry(f, true), stageEntry(f, false), CruiseEntranceSafety.verifiedClose(f))
                 .any { it?.id == c.id && it.path == c.path }
-    private fun stageRoute(f: CruiseFrame, route: String): CruiseControl? {
+    private fun stageRoute(f: CruiseFrame, route: String, owner:Int? = null): CruiseControl? {
         if (!hasTypedTabs(f)) return null
         val witness = rawControls(f).filter { it.optString("navigationStageRoute") == route }
             .singleOrNull() ?: return null
+        if (owner!=null && witness.optInt("navigationOwner")!=owner) return null
         return reachableControl(f, witness.optInt("id"))
     }
 
