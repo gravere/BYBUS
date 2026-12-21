@@ -168,7 +168,7 @@ internal class LiveTranslationStore(private val cache: Path) {
     companion object {
         // Covers typed model proof semantics as well as the wire shape. Existing
         // release files otherwise legitimately reuse a catalogue with old proofs.
-        private const val SCHEMA = 31 // Scoped SuccessRate event odds were added in this revision.
+        private const val SCHEMA = 32 // Include combat odds when rebuilding a cached event-only catalogue.
         private const val OLDEST_COMPATIBLE_SCHEMA = 10
         const val MAX_JSON_BYTES = 16L * 1024 * 1024
         private val SHA = Regex("[0-9a-f]{64}")
@@ -183,9 +183,11 @@ internal class LiveTranslationStore(private val cache: Path) {
 internal class ReleasedModelFields {
     private companion object {
         // b509 RemoteLocalizeFileList.ui loads SuccessRate into the same UI table.
-        // Limit the model fallback to the exact event bands, not combat odds.
-        val EVENT_SUCCESS_RATE_FIELDS = setOf("event-very-high", "event-high", "event-normal",
-            "event-low", "event-very-low", "event-impossible")
+        // Combat and event rows share a table, but not their IDs. A Japanese
+        // combat label (e.g. 有利) can survive an early TextData_UI load.
+        // Preserve the full ID and let the pack provide each distinct label.
+        val SUCCESS_RATE_FIELDS = setOf("very-high", "high", "normal", "low", "very-low", "impossible")
+            .flatMapTo(mutableSetOf()) { listOf(it, "event-$it") }
         val MIRROR_CONFIRM_MAIN_FIELDS = setOf("mainui_ok", "mainui_mirror_entrance_quit", "mainui_mirror_entrance_quit_former")
         val MIRROR_CONFIRM_REWARD_FIELDS = setOf("mirrordungeon_acquire_rewards_no_chance_desc",
             "mirrordungeon_acquire_rewards_no_hard_chance_no_chance_desc")
@@ -217,7 +219,7 @@ internal class ReleasedModelFields {
                 else -> false
             }) "@mirror-confirm:$rawId" else if (row.field=="content" && !rawId.startsWith('@') &&
                 (file=="ChoiceEventUI.json" || file=="EventVerificationUIText.json" ||
-                    (file=="SuccessRate.json" && rawId in EVENT_SUCCESS_RATE_FIELDS) ||
+                    (file=="SuccessRate.json" && rawId in SUCCESS_RATE_FIELDS) ||
                     file=="MirrorDungeonUI.json" || file.startsWith("MirrorDungeonUI_") ||
                     file=="MirrorDungeonRentalUI.json")) "@ui:$rawId" else rawId
             // Bare IDs occur in unrelated UI tables. Only a model namespace is usable.

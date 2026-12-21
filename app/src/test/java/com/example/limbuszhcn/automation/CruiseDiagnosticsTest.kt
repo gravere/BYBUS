@@ -33,7 +33,12 @@ class CruiseDiagnosticsTest {
     @Test fun distinguishesTruncatedStaleAndDisabledCaptureWithoutLeakingGameData() {
         val task=JSONObject("""{"status":"waiting","profileName":"PRIVATE-NAME","teamSnapshot":{"team_code":"PRIVATE-CODE"},"label":"PRIVATE-TEXT","lastInput":{"purpose":"plan_battle","reason":"occluded","delivered":false,"text":"PRIVATE-INPUT"}}""")
         val frame=JSONObject("""{"status":"observing","pid":123,"generation":4,"receivedElapsed":1000,"truncated":true,"truncatedReason":"time_budget","walkMs":23,"walkBudgetMs":20,"controls":[{"enabled":true,"located":true,"centered":true,"labels":["PRIVATE-LABEL"],"path":["PRIVATE-PATH"]}],"inventory":{"session":"PRIVATE-ACCOUNT"},"formations":[{"code":"PRIVATE-CODE"}]}""")
+        task.put(CruiseTouch.KEY,JSONObject().put("sample",1000).put("scene","PRIVATE-ROUTE"))
+            .put("battleRejoin",JSONObject().put("pid",123).put("mirrorRun","PRIVATE-RUN"))
         val blocked=CruiseDiagnostics.snapshot(task,frame,null,null,1100)
+        val recovery=blocked.getJSONObject("recovery")
+        assertTrue(recovery.getBoolean("postTouchSample"));assertTrue(recovery.getBoolean("rejoinSameProcess"))
+        assertFalse(recovery.getBoolean("touchVerified"))
         assertFalse(blocked.toString().contains("PRIVATE"))
         assertEquals("time_budget",blocked.getJSONObject("capture").getString("truncatedReason"))
         assertEquals(1,blocked.getJSONObject("capture").getInt("locatedControls"))

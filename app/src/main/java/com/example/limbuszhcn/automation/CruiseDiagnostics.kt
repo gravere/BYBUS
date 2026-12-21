@@ -264,7 +264,26 @@ internal object CruiseDiagnostics {
                 "charged purchasable spendInventory","decision"))
         }
         out.put("network",select(task?.optJSONObject("popupNetwork"),"attempts failures since sentAt deliveredAt","halted leftError","phase"))
-        out.put("recovery",select(task,"recoverySteps resumeStartedAt popupAckAttempts","takeoverRequested","status"))
+        val recovery=select(task,"recoverySteps resumeStartedAt popupAckAttempts","takeoverRequested","status")
+        task?.let { state ->
+            val gesture=state.optJSONObject(CruiseTouch.KEY)
+            val anchor=state.optJSONObject("battleRejoin")
+            val lastManual=frame?.optJSONObject("lastUserInput")?.optLong("at")?:0L
+            recovery.put("touchPending",gesture!=null).put("postTouchSample",gesture?.has("sample")==true)
+                .put("touchVerified",lastManual>0 && lastManual==state.optLong("resumeTouchAt") &&
+                    state.optInt("touchPid")==frame?.optInt("pid"))
+                .put("battleRejoin",anchor!=null).put("rejoinSameProcess",anchor!=null &&
+                    anchor.optInt("pid")>0 && anchor.optInt("pid")==frame?.optInt("pid"))
+                .put("coldBrowse",anchor?.has("directoryRefresh")==true)
+                .put("startCheck",state.has(CruiseBattleReceipt.KEY)||anchor?.has("startCheck")==true)
+                .put("inputUnconfirmed",state.has("unconfirmedInput"))
+            val step=state.optJSONObject("plan")?.optJSONArray("steps")?.optJSONObject(state.optInt("planStep"))
+            if (step?.optString("job")=="Mirror") {
+                recovery.put("settlementCap",select(step.optJSONObject("options"),CruiseSettlementConsent.LIMIT))
+                    .put("settlementUsed",select(state,CruiseSettlementConsent.SPENT))
+            }
+        }
+        out.put("recovery",recovery)
         val models=frame?.optJSONArray("models")
         val rows=(0 until minOf(models?.length()?:0,512)).mapNotNull{models?.optJSONObject(it)}
         CruiseMailDiagnostics.capture(task,rows,controls)?.let{out.put("mailbox",it)}

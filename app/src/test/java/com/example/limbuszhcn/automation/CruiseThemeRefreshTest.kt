@@ -18,6 +18,28 @@ class CruiseThemeRefreshTest {
     }
     private fun next(s:JSONObject,f:CruiseFrame,now:Long=3000,p:MirrorStrategy=strategy)=CruiseThemes.next(s,f,
         CruisePlanRunner.data(f,"MirrorDungeonSelectThemeItemUI"),p,false,now)
+    @Test fun floorPermissionAppliesAfterClearedFloorBeforeStartingAnyPaidPicker() {
+        val picks=MirrorPicks(packBudget=60,packPerFloor=20,skipPackFloors=setOf(1,2,15))
+        assertEquals(picks,MirrorPicks.parse(JSONObject(picks.json().toString())))
+        for(floor in listOf(null,0,1,2,15,16))assertEquals(0,picks.packLimitFor(10,floor))
+        assertEquals(30,picks.packLimitFor(10,3));assertEquals(60,picks.packLimitFor(59,4))
+        for(bad in listOf("[0]","[16]","[1,1]","[false]","[1.2]","[\"1\"]"))
+            assertThrows(Exception::class.java){MirrorPicks.parse(JSONObject().put("skipPackFloors",JSONArray(bad)))}
+        fun run(cleared:Int):JSONObject {
+            val s=JSONObject()
+            val f=frame("0/3",floor=1)
+            val models=f.raw.getJSONArray("models")
+            models.getJSONObject(0).put("instance",13).put("detect",3).put("detecting",false)
+            models.getJSONObject(1).put("clearedFloor",cleared)
+            models.put(JSONObject().put("type","Cruise.MirrorSave").put("running",true).put("totalStarlight",900))
+            val p=strategy.copy(picks=picks.copy(common=listOf(1109)))
+            next(s,f.copy(controls=f.controls+CruiseControl(3,"Theme/Detect",emptyList(),50.0,60.0)),p=p)
+            return s
+        }
+        assertFalse(run(0).has(CruisePackObservation.KEY))
+        assertEquals(3,run(1).getJSONObject(CruisePackObservation.KEY).getInt("floor"))
+    }
+
     @Test fun guideCanOptInToOneExactLineTwoObservationAfterLastFreePage() {
         val current=MirrorGuide.Rabbit.strategy(160)
         val old=current.copy(floorThemes=mapOf("hard:5" to listOf(1109)),

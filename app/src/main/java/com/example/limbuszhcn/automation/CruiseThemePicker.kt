@@ -177,7 +177,7 @@ internal fun matchesThemePack(id:Int, theme:CruiseTheme?, query:String, hard:Boo
                             }
                             CountOption("每层最多刷新",value.themeRefreshLimit,0..99,true){onChange(value.copy(themeRefreshLimit=it))}
                             Text("先找逐层首选，用完刷新再按通用备选顺序选。只考虑当前难度可用的卡包。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
-                            ThemeBudget(value,onChange)
+                            ThemeBudget(value,if(shared)null else floor,onChange)
                         }}
                         item("catalog",span={GridItemSpan(maxLineSpan)}) {
                             Row(verticalAlignment=Alignment.CenterVertically) {

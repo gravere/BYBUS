@@ -147,13 +147,15 @@ class Issue158TranslationPathsTest {
         assertEquals(allZh, fields["@ui:$all\u001fcontent"])
     }
 
-    @Test fun successRateModelFallbackOnlyUsesKnownEventBandsAndRejectsConflicts() {
+    @Test fun successRateModelSeparatesCombatFromEventBandsAndRejectsConflicts() {
         // The b509 RemoteLocalizeFileList.ui manifest names SuccessRate.
         // Similar combat odds must not become event model substitutions.
         val labels = linkedMapOf("event-very-high" to "极高", "event-high" to "高", "event-normal" to "一般",
-            "event-low" to "低", "event-very-low" to "极低", "event-impossible" to "不可选中")
+            "event-low" to "低", "event-very-low" to "极低", "event-impossible" to "不可选中",
+            "very-high" to "绝对优势", "high" to "优势", "normal" to "均势", "low" to "劣势",
+            "very-low" to "绝对劣势", "impossible" to "不可选中")
         val release = table(rows = (labels.toList() + listOf(
-            "normal" to "均势", "low" to "劣势", "event-unknown" to "不应纳入",
+            "unknown" to "不应纳入", "event-unknown" to "不应纳入",
         )).toTypedArray())
         val other = ReleasedModelFields().apply { add("jp/JP_Unrelated.json", release) }
         assertTrue(other.fields().isEmpty())
@@ -165,6 +167,18 @@ class Issue158TranslationPathsTest {
         models.add("jp/JP_SuccessRate.json", release)
         assertFalse(models.fields().containsKey("@ui:event-normal\u001fcontent"))
         assertEquals("极高", models.fields()["@ui:event-very-high\u001fcontent"])
+        assertEquals("均势", models.fields()["@ui:normal\u001fcontent"])
+        models.add("jp/JP_SuccessRate.json", table(rows = arrayOf("high" to "冲突")))
+        assertFalse(models.fields().containsKey("@ui:high\u001fcontent"))
+        assertEquals("高", models.fields()["@ui:event-high\u001fcontent"])
+    }
+
+    @Test fun japaneseClashLabelIsNotAGlobalReplacement() {
+        val rows = table(rows = arrayOf("high" to "有利", "event-high" to "高い", "other" to "有利"))
+        val run = runtime(mapOf("SuccessRate" to table(rows = arrayOf("high" to "优势", "event-high" to "高"))))
+        val result = rowsById(run.translate("jp/JP_SuccessRate.json", rows)!!)
+        assertEquals(listOf("优势","高","有利"), result.values.map { it.getString("content") })
+        assertNull(run.translate("jp/JP_Unrelated.json", rows))
     }
 
     private fun rowsById(text: String): Map<String, JSONObject> {
@@ -172,14 +186,19 @@ class Issue158TranslationPathsTest {
         return (0 until data.length()).map(data::getJSONObject).associateBy { it.getString("id") }
     }
 
-    @Test fun aReusablePreEventOddsCatalogueIsRebuiltWithoutRedownloadingTheRelease() {
+    @Test fun aReusablePreEventOddsCatalogueIsRebuiltWithoutRedownloadingTheRelease() = verifyRebuild(30)
+
+    @Test fun eventOnlyCatalogueRebuildsCombatOddsFromSamePack() = verifyRebuild(31)
+
+    private fun verifyRebuild(revision: Int) {
         val directory=cache.resolve("patch-cache/158-upgrade")
         Files.createDirectories(directory)
         val prefix="@ui:"
         val suffix="\u001fcontent"
         val id="event_expected_success_rate_format"
         val bands=linkedMapOf("event-very-high" to "极高","event-high" to "高","event-normal" to "一般",
-            "event-low" to "低","event-very-low" to "极低","event-impossible" to "不可选中")
+            "event-low" to "低","event-very-low" to "极低","event-impossible" to "不可选中",
+            "high" to "优势","low" to "劣势")
         val entries=listOf(
             "ChoiceEventUI" to table(rows=arrayOf(id to "预计成功率：{0}")),
             "SuccessRate" to table(rows=bands.toList().toTypedArray())
@@ -200,7 +219,7 @@ class Issue158TranslationPathsTest {
         // Exact old LZFC2 wire shape: 1.3 (revision 30) knew the odds
         // wrapper but had no scoped SuccessRate bands. Its manifest/content
         // hashes remain valid, so only proof-catalogue revision can miss reuse.
-        val stale=fields.filterKeys { it !in expected }
+        val stale=fields.filterKeys { it !in expected || revision == 31 && it.startsWith("@ui:event-") }
         val header=byteArrayOf(76,90,70,67,50,0)
         DataOutputStream(Files.newOutputStream(font)).use { out->
             fun text(value:String) {
@@ -210,12 +229,12 @@ class Issue158TranslationPathsTest {
             out.write(header);out.writeInt(labels.size);labels.forEach(::text)
             out.writeInt(stale.size);stale.forEach { (key,value)->text(key);text(value) }
         }
-        val cached=JSONObject(String(Files.readAllBytes(descriptor), Charsets.UTF_8)).put("schema", 30).put("fontHash", font.sha256())
+        val cached=JSONObject(String(Files.readAllBytes(descriptor), Charsets.UTF_8)).put("schema", revision).put("fontHash", font.sha256())
         descriptor.writeText(cached.toString())
-        assertEquals(30,store.read()?.catalogueRevision)
+        assertEquals(revision,store.read()?.catalogueRevision)
         val prepared=store.prepare(directory,manifest) { it }
         assertEquals(expected,readCatalogue(font).second.filterKeys(expected::containsKey))
-        assertTrue(prepared.catalogueRevision > 30)
+        assertTrue(prepared.catalogueRevision > revision)
         var rebuiltAgain=false
         val reused=store.prepare(directory,manifest,progress={_,_->rebuiltAgain=true}) { it }
         assertFalse(rebuiltAgain)

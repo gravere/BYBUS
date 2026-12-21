@@ -56,6 +56,8 @@ internal object CruiseShopServices {
     internal fun sale(items:List<JSONObject>,strategy:MirrorStrategy,shop:JSONObject?=null):JSONObject? {
         if(!saleReady(strategy,shop))return null
         val rules=strategy.shop
+        val keepMaterials=rules.buyFusionMaterials && rules.sellTierLimit>=3 &&
+            CruiseShop.checkedStock(shop?.optJSONArray("inventory"))?.containsValue(4)!=true
         val protected=strategy.protectedGifts+strategy.preferredGifts+strategy.purchasePriority+
             strategy.fusionGoals.map{it.gift}+rules.enhancements.map{it.gift}+
             strategy.observedGifts+strategy.possibilityGifts+CruiseGiftCatalog.fusionMaterialsOnly
@@ -65,6 +67,7 @@ internal object CruiseShopServices {
             val id=m.optInt("gift")
             m.opt("allowed")==true&&m.optInt("price",-1)>0&&id>0&&id !in protected&&
                 m.optInt("upgrade",-1)==0&&m.optInt("tier") in 1..rules.sellTierLimit&&
+                !(keepMaterials&&m.optInt("tier")==3)&&
                 (!m.has("stack")||m.optInt("stack",-1) in 0..1)&&
                 m.opt("constraint")==false&&m.opt("hardship")==false&&
                 (key in outside||rules.sellKeywordless&&key=="None")

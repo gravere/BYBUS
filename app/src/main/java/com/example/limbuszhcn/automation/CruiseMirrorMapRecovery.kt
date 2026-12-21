@@ -82,6 +82,32 @@ internal object CruiseMirrorMapRecovery {
             o.optString("task")==s.optString("id") && o.optInt("pid")==f.pid}
     }
 
+    /** A tap in an already rebound run is not permission to rebind it again.
+     * Narrow the new touch fence to the same observed session, balance and run. */
+    fun recheckTouch(s:JSONObject,f:CruiseFrame,at:Long) {
+        val scope=s.optJSONObject(SCOPE)?:return
+        val old=s.optJSONObject("checkpoint")?:return
+        val save=f.models(SAVE).singleOrNull()?:return
+        val run=CruiseNavigation.mirrorRun(save)?:return
+        if (s.optString("status")!="running" || scope.optString("task")!=s.optString("id") ||
+            scope.optInt("pid")!=f.pid || old.optInt("pid")!=f.pid || old.optString("mirrorRun")!=run ||
+            manual(f)!=at || at<=scope.optLong("manualAt") || !safePlan(s) || !sameBudget(s,scope) ||
+            save.optInt("dungeon")!=scope.optInt("dungeon") || lowerThanCapture(scope,f) ||
+            bank(f)!=number(scope,"moduleBank") || moneyJournals.any(s::has) ||
+            s.has("pending") || s.has("unconfirmedInput") || s.has("battleRejoin") ||
+            scope.has("rewardSurfaceGuard") || f.models(ENTRANCE).isNotEmpty()) return
+        val session=scope.optString("consentedSession")
+        if(session.isNotBlank() && f.raw.optJSONObject("inventory")?.optString("session")!=session)return
+        if(CruiseEntranceSafety.activeBattle(f)) {
+            if(!CruisePlanRunner.ownsNavigationBattle(s,f))return
+        } else {
+            val map=f.models(MAP).singleOrNull()?:return
+            if(CruiseNavigation.mirrorRun(map)!=run || map.optInt("dungeon")!=scope.optInt("dungeon") ||
+                CruiseEntranceSafety.protectedSurface(f) || reachableNode(f)==null)return
+        }
+        scope.put("manualAt",at).put("capturedElapsed",f.raw.optLong("capturedElapsed",f.elapsed))
+    }
+
     /** Identity of an inactive, still-saved map. This does not publish a replacement gameplay scope. */
     fun coldTitleScopeKey(s:JSONObject,f:CruiseFrame):String? {
         val o=s.optJSONObject(SCOPE)?:return null
@@ -206,6 +232,43 @@ internal object CruiseMirrorMapRecovery {
         anchor.put(REQUEST,confirmed)
     }
 
+    /** A direct return must match both the save and the visible map.
+     * This does not grant any authority to rebind a cold-started game. */
+    fun liveReturn(s:JSONObject,anchor:JSONObject,f:CruiseFrame,map:JSONObject):String? {
+        val dungeon=anchor.optInt("mirrorDungeon")
+        val run=anchor.optString("mirrorRun")
+        val save=f.models(SAVE).singleOrNull()?:return null
+        if (dungeon<=0 || run.isBlank() || anchor.optInt("pid")!=f.pid || anchor.optInt("battle")==0 ||
+            anchor.opt("battleActive")!=true || !s.optBoolean("seenBattle") ||
+            anchor.has("directoryRefresh") || anchor.has("visited") || anchor.has(REQUEST) ||
+            s.has("pending") || s.has("shopTransaction") || s.has("unconfirmedInput") ||
+            s.has(CruiseBattleReceipt.KEY) || save.opt("running")!=true ||
+            save.opt("ended")!=false || save.opt("cleared")!=false ||
+            s.has("expectedBattleEntry") || moneyJournals.any(s::has) ||
+            !CruiseEntranceTargets.hasTypedTabs(f) || CruiseEntranceSafety.protectedSurface(f) ||
+            f.models(ENTRANCE).isNotEmpty() || f.models("MainUI.FormationUIPanel").isNotEmpty() ||
+            opening.any { f.models(it).isNotEmpty() } || f.raw.optJSONObject("battle")?.let {
+                it.optBoolean("outroPlaying") || it.optBoolean("outroTouch") || it.optInt("controllerId")!=0
+            } == true || map.optInt("instance")==0 || map.opt("dungeon")!=dungeon ||
+            save.opt("dungeon")!=dungeon || CruiseNavigation.mirrorRun(save)!=run ||
+            CruiseNavigation.mirrorRun(map)!=run) return null
+        val owner=when {
+            CruiseMirrorScenes.eventPresent(f) -> "event"
+            f.models(PossibilityGifts.PANEL).size==1 -> "offer"
+            CruiseShop.present(f) -> "shop"
+            else -> "node:" + (reachableNode(f) ?: return null)
+        }
+        return "live-map:$run:$dungeon:" + map.getInt("instance") + ":" + owner
+    }
+
+    private fun reachableNode(f:CruiseFrame):Int? = f.models(NODE).firstNotNullOfOrNull {
+        if (it.opt("shown")!=true || it.opt("next")!=true || it.opt("interactable")!=true) null
+        else CruisePlanRunner.button(f,it,"enter")?.takeIf { c ->
+            c.path.startsWith("Map Canvas/MirrorDungeonFloorUI_ScrollRect/") &&
+                c.path.contains("/MirrorDungeonNodeUI") && CruiseNavigation.rejoinControl(f,c)
+        }?.id
+    }
+
     /** The outer recovery loop makes this identity stable over two fresh captures.
      * It does not emit any touch upon adopting the checkpoint. */
     fun key(s:JSONObject,anchor:JSONObject,f:CruiseFrame,map:JSONObject):String? {
@@ -228,14 +291,7 @@ internal object CruiseMirrorMapRecovery {
             f.raw.optJSONObject("battle")?.let{it.optBoolean("outroPlaying")||it.optBoolean("outroTouch")}==true ||
             map.optInt("instance")==0 || map.opt("dungeon")!=dungeon || save.opt("dungeon")!=dungeon ||
             CruiseNavigation.mirrorRun(map)!=run || CruiseNavigation.mirrorRun(save)!=run)return null
-        val node=f.models(NODE).any {
-            it.opt("shown")==true && it.opt("next")==true && it.opt("interactable")==true &&
-                CruisePlanRunner.button(f,it,"enter")?.let{c->
-                    c.path.startsWith("Map Canvas/MirrorDungeonFloorUI_ScrollRect/") &&
-                        c.path.contains("/MirrorDungeonNodeUI") && CruiseNavigation.rejoinControl(f,c)
-                }==true
-        }
-        if(!node)return null
+        if(reachableNode(f)==null)return null
         return "saved-map:$run:$dungeon:${map.optInt("instance")}:${o.optLong("generation")}:$at"
     }
 

@@ -80,20 +80,42 @@ internal object CruiseShop {
         if(strategy.guide==MirrorGuide.Rabbit&&strategy.fusionGoals.any{it.gift==item.optInt("gift")})
             strategy.reserve else keep
 
+    // Native shop inventory is indexed. A partial list cannot prove either
+    // that a tier IV is absent (buy) or that it is safe to sell a material.
+    internal fun checkedStock(stock:JSONArray?):Map<Int,Int>? {
+        if(stock==null || stock.length()>300)return null
+        val owned=mutableMapOf<Int,Int>()
+        for(i in 0 until stock.length()) {
+            val row=stock.optJSONObject(i)?:return null
+            val id=row.opt("gift") as? Int?:return null
+            val tier=row.opt("tier") as? Int?:return null
+            if(row.opt("slot")!=i || id<=0 || tier !in 0..5)return null
+            owned[id]=tier
+        }
+        return owned
+    }
+
     internal fun purchase(items:List<JSONObject>,strategy:MirrorStrategy,balance:Int,spent:Int,inventory:JSONArray?=null):JSONObject? {
         val rabbit=if(strategy.guide==MirrorGuide.Rabbit)rabbitBudget(inventory,strategy)else null
         val tiers=if(strategy.guide==MirrorGuide.Thrill)thrillTierLimit(inventory,strategy)else rabbit?.second
         val keep=maxOf(strategy.reserve,if(strategy.guide==MirrorGuide.Thrill)480 else rabbit?.first?:0)
+        val stock=if(strategy.shop.buyFusionMaterials && strategy.buy)checkedStock(inventory) else null
+        val gathering=stock!=null && 4 !in stock.values
+        fun material(item:JSONObject):Boolean = gathering && item.opt("tier")==3 &&
+            stock?.containsKey(item.optInt("gift"))==false && item.optInt("gift") !in strategy.protectedGifts &&
+            item.opt("noCombine")==false && item.opt("hardship")==false && item.opt("constraint")==false &&
+            (!item.has("upgrade") || item.opt("upgrade")==0)
         return items
         .filter {it.optString("kind")=="gift"&&it.has("sold")&&!it.getBoolean("sold")&&it.optBoolean("clickable")&&
             it.has("price")&&it.optInt("price")>=0&&it.optInt("gift")>0&&
             it.optInt("price").toLong()+purchaseReserve(strategy,it,keep)<=balance.toLong()&&
             spent.toLong()+it.optInt("price")<=strategy.spendLimit&&
-            (it.optInt("gift") in strategy.purchasePriority||it.optInt("gift") in strategy.preferredGifts||
+            (material(it)||it.optInt("gift") in strategy.purchasePriority||it.optInt("gift") in strategy.preferredGifts||
                 ((rabbit==null||it.opt("noCombine")==false&&it.opt("hardship")==false&&it.opt("constraint")==false&&
                     (!it.has("upgrade")||it.optInt("upgrade",-1)==0)&&it.optInt("gift") !in strategy.protectedGifts)&&
                     (tiers?.contains(it.optInt("tier"))?:strategy.guide?.wantsTier(it.optInt("tier"))?:strategy.accepts(it.optString("keyword")))))}
-        .sortedWith(compareByDescending<JSONObject>{item->rabbit!=null&&strategy.fusionGoals.any{it.gift==item.optInt("gift")}}
+        .sortedWith(compareByDescending<JSONObject>{item->(rabbit!=null||gathering)&&strategy.fusionGoals.any{it.gift==item.optInt("gift")}}
+        .thenByDescending{material(it)}
             .thenBy{strategy.purchasePriority.indexOf(it.optInt("gift")).takeIf{rank->rank>=0}?:Int.MAX_VALUE}
             .thenByDescending{it.optInt("gift") in strategy.preferredGifts}
             .thenBy{rabbit?.second?.indexOf(it.optInt("tier"))?:0}.thenByDescending{it.optInt("tier")}.thenBy{it.optInt("price")}).firstOrNull()
@@ -245,7 +267,7 @@ internal object CruiseShop {
                     val button=CruisePlanRunner.button(f,popup,"confirm")?:return wait(s,tx,now,"等待购买按钮")
                     CruisePurchaseReceipt.capture(tx,shop,f.generation)
                     tx.put("phase","sent").put("at",now);s.remove("planNavigation")
-                    return CruisePlanRunner.send(s,f,button,"购买体系饰品",now,"plan_shop_buy")
+                    return CruisePlanRunner.send(s,f,button,"购买饰品",now,"plan_shop_buy")
                 }
                 if(tx.optString("phase")=="sent"&&popups.isEmpty()&&shop.getInt("cost")==tx.getInt("before")-tx.getInt("price")&&
                     (product?.optBoolean("sold")==true||
@@ -310,7 +332,7 @@ internal object CruiseShop {
                 s.put("shopTransaction",JSONObject().put("kind","buy").put("phase","open").put("gift",candidate.getInt("gift"))
                     .put("price",candidate.getInt("price")).put("before",shop.getInt("cost")).put("at",now))
                 candidate.optInt("instance").takeIf{it>0}?.let{s.getJSONObject("shopTransaction").put("entry",it)}
-                return CruisePlanRunner.send(s,f,select,"查看体系饰品",now)
+                return CruisePlanRunner.send(s,f,select,"查看饰品",now)
             }
         }
         // Pending purchases/refreshes above must have their actual receipts before we

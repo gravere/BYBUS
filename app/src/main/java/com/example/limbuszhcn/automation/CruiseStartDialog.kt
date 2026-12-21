@@ -15,7 +15,7 @@ import org.json.JSONObject
 /** A review of the frozen next run. Resource consent stays visible and explicit. */
 @Composable internal fun CruiseStartDialog(plan: CruisePlanSettings, profile: AutomationProfile?,
     inventory: JSONObject?, dismiss: () -> Unit, start: () -> Unit,
-    openingWarning:String?=null, settlementLimit:Int=0) {
+    openingWarning:String?=null, settlementLimit:Int=0,onLimit:((Int)->Unit)?=null) {
     BybusDialog(onDismissRequest = dismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -49,6 +49,12 @@ import org.json.JSONObject
                             Text(step.cruiseSummary(), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = C.Ink)
                         }
                     }
+                }
+                if(onLimit!=null && CruiseSettlementConsent.available(plan)) {
+                    HorizontalDivider(color=C.Line)
+                    NumberOption("本次领奖最多扣除（星芒）",settlementLimit,0..CruiseSettlementConsent.MAX,true,onLimit)
+                    Text(if(settlementLimit==0)"仅接受已核实的开局和观测费用。"
+                        else "所有轮次合计，仅本次有效。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
                 }
                 val review = remember(plan,openingWarning,settlementLimit) {
                     cruiseResourceReview(plan,openingWarning,settlementLimit)

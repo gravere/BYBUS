@@ -37,7 +37,7 @@ internal object CruiseFrameLoss {
         val since = s.optLong(KEY).takeIf { it in floor..now } ?: (last.takeIf { it in floor..now } ?: now)
             .also { s.put(KEY,it) }
         val missingFor = now-since
-        if (missingFor >= maxOf(grace, CruiseWaitClock.RESPONSE_LIMIT)) {
+        if (missingFor >= maxOf(grace, CruiseWaitClock.RESPONSE_LIMIT) && !s.has(CruiseTouch.KEY)) {
             // Keep any original pending gesture/transaction. Receipt and resume
             // reconciliation still own their results; don't infer process death.
             s.remove("takeoverRequested")

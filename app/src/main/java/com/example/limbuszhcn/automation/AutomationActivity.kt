@@ -301,7 +301,7 @@ class AutomationActivity : ComponentActivity() {
                 CruiseSettlementConsent.freeze(plan,settlementLimit,readOnly)
             }.onSuccess {
                 plannedStart=policy to it
-                settlementLimit=0
+                if(!readOnly)settlementLimit=0
                 if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
                     permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                 else beginCruise()
@@ -727,7 +727,7 @@ class AutomationActivity : ComponentActivity() {
             }
             CruiseStartDialog(nextPlan,profiles.firstOrNull{it.id==selected},inventory,
                 dismiss={confirmPlan=false},start={confirmPlan=false;launchDraft(false)},
-                openingWarning=openingWarning,settlementLimit=settlementLimit)
+                openingWarning=openingWarning,settlementLimit=settlementLimit,onLimit={settlementLimit=it})
         }
         if(pendingEnd)BybusDialog(onDismissRequest={pendingEnd=false},title={Text("结束本次巡航？")},
             text={Text("游戏会保持当前页面，队伍和配置仍会保留。")},

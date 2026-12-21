@@ -13,7 +13,8 @@ internal data class MirrorPicks(
     val packBudget:Int=0,
     val restartLimit:Int=0,
     val line2Only:Boolean=false, // legacy single-pack permission
-    val packPerFloor:Int=0
+    val packPerFloor:Int=0,
+    val skipPackFloors:Set<Int> = emptySet()
 ) {
     init {
         require(shops.all{it.key in 1..15&&ShopAction.valid(it.value)})
@@ -22,10 +23,15 @@ internal data class MirrorPicks(
         require(common.size<=200&&common.distinct()==common&&common.all{it in 1..1_000_000})
         require(packBudget in 0..100000&&restartLimit in 0..10)
         require(packPerFloor in 0..100000)
+        require(skipPackFloors.all{it in 1..15})
         require(!line2Only||packBudget==20&&packPerFloor==0)
     }
     // The transaction accepts a cumulative ceiling. Constrain the live quote AND
     // the debit receipt to the remaining round budget and this floor's allowance.
+    fun allowsObservation(floor:Int?) = packBudget>0 && floor!=null && floor in 1..15 &&
+        floor !in skipPackFloors && (!line2Only || floor==5)
+    fun packLimitFor(spent:Int, floor:Int?) = if(allowsObservation(floor))packLimit(spent) else 0
+
     fun packLimit(spent:Int):Int {
         if(spent !in 0 until packBudget)return 0
         return if(packPerFloor>0)minOf(packBudget,spent+packPerFloor) else packBudget
@@ -82,6 +88,7 @@ internal data class MirrorPicks(
         if(common.isNotEmpty())put("common",JSONArray(common))
         if(packBudget>0)put("packBudget",packBudget)
         if(packPerFloor>0)put("packPerFloor",packPerFloor)
+        if(skipPackFloors.isNotEmpty())put("skipPackFloors",JSONArray(skipPackFloors.sorted()))
         if(restartLimit>0)put("restartLimit",restartLimit)
         if(line2Only)put("line2Only",true)
     }
@@ -109,7 +116,13 @@ internal data class MirrorPicks(
                 list("gifts",10){r,i->MirrorSystem.valueOf(r.getString(i))},
                 list("hardships",Hardship.entries.size){r,i->Hardship.valueOf(r.getString(i))},
                 list("common",200){r,i->r.getInt(i)},raw.optInt("packBudget"),raw.optInt("restartLimit"),raw.opt("line2Only")==true,
-                if(raw.has("packPerFloor"))raw.getInt("packPerFloor").also{require(it>0)} else 0)
+                if(raw.has("packPerFloor"))raw.getInt("packPerFloor").also{require(it>0)} else 0,
+                list("skipPackFloors",15){r,i->
+                    val number=r.get(i)
+                    require(number is Int || number is Long)
+                    (number as Number).toLong().also{require(it in 1L..15L)}.toInt()
+                }
+                    .also{require(it.distinct()==it)}.toSet())
         }
     }
 }

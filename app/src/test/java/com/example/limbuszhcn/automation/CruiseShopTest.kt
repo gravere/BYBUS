@@ -10,6 +10,25 @@ class CruiseShopTest {
         .put("price",price).put("sold",false).put("clickable",true).put("tier",2).put("keyword","Combustion").put("select",gift)
         .put("owned",true).put("allowed",true).put("empty",false).put("noCombine",false).put("constraint",false).put("hardship",false).put("upgrade",0)
     private val strategy=MirrorStrategy(system=MirrorSystem.Burn,buy=true,reserve=100,spendLimit=200)
+    @Test fun tierThreeGatheringNeedsCheckedInventoryAndStopsAtFour() {
+        val rule=strategy.copy(shop=CruiseShopOptions(buyFusionMaterials=true,sellSpare=true,sellTierLimit=3))
+        val third=item(33).put("keyword","Charge").put("tier",3)
+        val stock=JSONArray().put(item(7).put("slot",0))
+        fun pick(row:JSONObject=third,inventory:JSONArray?=stock,spent:Int=0)=
+            CruiseShop.purchase(listOf(row),rule,190,spent,inventory)
+        assertSame(third,CruiseShop.purchase(listOf(item(1),third),rule,190,0,stock))
+        assertNull(CruiseShop.purchase(listOf(third),strategy,190,0,stock))
+        assertNull(pick(inventory=null));assertNull(pick(inventory=JSONArray().put(JSONObject())))
+        assertNull(pick(spent=111));assertNull(pick(JSONObject(third.toString()).put("price",91)))
+        for(key in listOf("sold","hardship","constraint","noCombine"))
+            assertNull(pick(JSONObject(third.toString()).put(key,true)))
+        val shop=JSONObject().put("inventory",stock)
+        assertNull(CruiseShopServices.sale(listOf(third),rule,shop))
+        stock.put(item(4).put("tier",4).put("slot",1))
+        assertNull(pick())
+        assertSame(third,CruiseShopServices.sale(listOf(third),rule,shop))
+    }
+
     @Test fun pricesReserveLimitsAndSystemAreEnforced() {
         assertNotNull(CruiseShop.purchase(listOf(item()),strategy,190,0))
         assertNull(CruiseShop.purchase(listOf(item()),strategy,189,0))

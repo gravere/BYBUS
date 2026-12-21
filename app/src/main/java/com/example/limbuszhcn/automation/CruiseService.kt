@@ -214,12 +214,8 @@ class CruiseService : Service() {
         val lastTouch = raw?.optJSONObject("lastUserInput")
         val touchAt = lastTouch?.optLong("at", 0) ?: 0
         if (touchAt > userInputAt) {
-            if (!state.optBoolean("smartOnly") && CruiseResume.manualInput(state, touchAt, userInputAt) && status in setOf("running", "recovering")) {
-                lastFrame?.let { CruiseResume.rememberCheckpoint(state,it) }
-                CruiseTakeover.request(state,"正在重新定位任务入口")
-                invalidate(this)
-            }
-            userInputAt = touchAt
+            if (CruiseTouch.released(state,raw,userInputAt,now) && state.has("pending")) invalidate(this)
+            if (touchAt <= now) userInputAt = touchAt
         }
         if(active&&frame!=null&&executable(frame))CruisePopups.observeNetworkBlock(state,frame,now)
         if (frame != null) {
@@ -252,7 +248,9 @@ class CruiseService : Service() {
             }
             lastFrame = frame
         }
-        if(frame!=null && actionable && state.optBoolean("takeoverRequested") && !frame.raw.optBoolean("touchActive") &&
+        val touching = CruiseTouch.waiting(state,frame,now)
+        if (touching && active) CruiseWaitClock.observe(state,true,now)
+        if(!touching && frame!=null && actionable && state.optBoolean("takeoverRequested") && !frame.raw.optBoolean("touchActive") &&
             state.optString("status")!="paused" && CruiseResume.begin(state,frame,data.read("input-result.json"),now,automatic=true))
             state.remove("takeoverRequested")
         val quotePreview=CruiseSettlementConsent.previewStep(state)
@@ -263,11 +261,11 @@ class CruiseService : Service() {
             if(frameLoss==CruiseFrameLoss.Result.RECOVER||frameLoss==CruiseFrameLoss.Result.PAUSE)
                 invalidate(this)
         }
-        val teamChangeBlocked=quotePreview==null&&frame!=null&&state.optString("status") in setOf("waiting","running","recovering")&&CruiseTeamChanges.checkTask(state,frame)
+        val teamChangeBlocked=!touching&&quotePreview==null&&frame!=null&&state.optString("status") in setOf("waiting","running","recovering")&&CruiseTeamChanges.checkTask(state,frame)
         if(teamChangeBlocked&&state.optString("status")=="paused")invalidate(this)
         val shopAlarm=!state.optBoolean("smartOnly")&&quotePreview==null&&!teamChangeBlocked&&frame!=null&&executable(frame)&&
             CruiseShopWatchdog.observe(state,frame,CruiseShop.present(frame),
-                CruisePopups.networkErrorPresent(frame)||frame.raw.optBoolean("touchActive")||frame.raw.optBoolean("displayTransition"),now)
+                CruisePopups.networkErrorPresent(frame)||touching||frame.raw.optBoolean("displayTransition"),now)
         if(shopAlarm) {
             invalidate(this)
         } else if(quotePreview!=null) {
@@ -276,7 +274,9 @@ class CruiseService : Service() {
                 else CruisePlanRunner.waitOrPause(state,now,"等待当前结算报价")
             }
         } else when (if(teamChangeBlocked)"team_changed" else state.optString("status")) {
-            "waiting" -> if (frame != null && executable(frame) && CruiseTeamRestoration.ready(state,frame) &&
+            "waiting" -> if (touching) {
+                state.put("label","正在读取当前画面")
+            } else if (frame != null && executable(frame) && CruiseTeamRestoration.ready(state,frame) &&
                 (if(state.optBoolean("smartOnly")) SmartBattle.canStart(frame)
                     else CruisePopups.present(frame) || CruiseLogin.present(frame) || if(state.optBoolean("inventoryOnly")||state.optBoolean("syncOnly")||state.optBoolean("catalogOnly")||state.optBoolean("teamSyncOnly")||state.optBoolean("prepareTeams"))CruisePlanRunner.ready(frame)
                     else if(CruisePlanRunner.hasPlan(state))CruisePlanRunner.readyForPlan(state,frame)
@@ -362,6 +362,10 @@ class CruiseService : Service() {
                         if(state.optString("status")=="paused")invalidate(this)
                     } else if (!result.optBoolean("delivered")) {
                         if(CruiseShopOcclusion.hasRecovery(state,pending))state.put("label","正在核对商店面板")
+                        else if (touching && result.opt("attempted")==false && result.opt("delivered")==false &&
+                            result.optString("reason") in setOf("user_input","cancelled") &&
+                            pending.optString("purpose") in setOf(SmartBattle.PURPOSE,"select","start","plan_navigate"))
+                            state.put("label","正在读取当前画面")
                         else if(retryNavigation)state.put("label",if(checkBattle)"正在核对回合状态" else "等待页面就绪")
                         else CruiseTakeover.request(state,"界面已变化，正在重新定位")
                     } else {
@@ -375,7 +379,7 @@ class CruiseService : Service() {
                     invalidate(this)
                     CruiseTakeover.request(state,"正在核对上次操作并重新定位")
                 }
-            } else if (executable(frame) && !frame.raw.optBoolean("touchActive") && !frame.raw.optBoolean("displayTransition") && (now >= state.optLong("nextActionAt") ||
+            } else if (!touching && executable(frame) && !frame.raw.optBoolean("touchActive") && !frame.raw.optBoolean("displayTransition") && (now >= state.optLong("nextActionAt") ||
                     CruiseEventHandoffRetry.reobserve(state,frame,now)) && CruisePacing.fresh(state,frame)) {
                 val parked=CruiseParkedMirrorRecovery.inProgress(state)||CruiseInactiveMirrorMigration.inProgress(state)
                 if(!parked&&!CruiseConsentedMirrorTrial.owns(state)&&!CruiseResume.battleRecoveryPending(state))SmartBattle.applyChange(state)
@@ -899,6 +903,7 @@ class CruiseService : Service() {
             if (state.optString("status") in setOf("ended", "done", "paused")) return@synchronized
             val frame = CruiseFrame.read(storage(context).read("snapshot.json"), SystemClock.elapsedRealtime())
             if (frame != null) CruiseResume.rememberCheckpoint(state,frame)
+            state.remove(CruiseTouch.KEY)
             state.put("status", "paused").put("label", reason)
             state.remove("takeoverRequested")
             storage(context).write("cruise.json", state); invalidate(context)

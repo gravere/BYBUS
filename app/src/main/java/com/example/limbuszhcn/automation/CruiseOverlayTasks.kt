@@ -36,11 +36,11 @@ internal class CruiseOverlayTasks(
     private val status=label("正在读取快捷任务…",12f,muted)
     private enum class Page { List, Edit, Review }
     private val heading=label("任务设置",15f).apply{typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)}
-    private data class Review(val request:CruiseOverlayStart,val lines:List<CruiseReviewLine>)
+    private data class Review(val request:CruiseOverlayStart,val opening:String?,val missing:Int)
     private var review:Review?=null
     private var lastPage=Page.List
     private var returnToTop=false
-    private enum class Field { Team, Policy, Mirror, Difficulty, Floor, HardFrom, Runs, Rewards, Daily, Exp, Thread, Battle, Missions, Pass, Mail }
+    private enum class Field { Team, Policy, Mirror, Difficulty, Floor, HardFrom, Runs, Rewards, NetStars, Daily, Exp, Thread, Battle, Missions, Pass, Mail }
     private var expandedChoice:Field?=null
     private var numberPage:Int?=null
     private var mirrorOpen=false
@@ -205,10 +205,7 @@ internal class CruiseOverlayTasks(
                 CruiseStartBuffs.startupWarning(CruiseFrame.read(raw,android.os.SystemClock.elapsedRealtime()),plan.strategy)
             } else null
             val missing=CruiseInventory.missing(CruiseTeams.resolve(team),CruiseInventory.load(app)).size
-            Review(request,buildList {
-                addAll(cruiseResourceReview(plan,opening,0))
-                if(missing>0)add(CruiseReviewLine("有 "+missing+" 个人格未拥有，游戏内会使用初始人格。",warning=true))
-            })
+            Review(request,opening,missing)
         }){result->
             if(!active && isShown) {
                 review=result;page=Page.Review;message=null
@@ -225,9 +222,36 @@ internal class CruiseOverlayTasks(
             header.addView(label((index+1).toString()+"  "+line,13f).apply{setPadding(0,dp(6),0,0)})
         }
         action(header,"更换或调整任务",click=::showList)
-        if(value.lines.isNotEmpty()){
+        val limit=request.settlementLimit
+        if(CruiseSettlementConsent.available(request.settings)) {
+            val box=card()
+            choice(box,Field.NetStars,"本次领奖扣星芒上限",if(limit>0)"$limit 星芒" else "仅已核实费用"){ options ->
+                options.addView(label("所有轮次合计，仅本次有效。清零后只接受已核实的开局和观测费用。",12f,muted))
+                fun adjust(amount:Int) {
+                    if(active || review!==value || busy)return
+                    review=value.copy(request=request.withSettlementLimit(amount))
+                    render()
+                }
+                for(sign in listOf(1,-1)) {
+                    val row=LinearLayout(context).apply{orientation=HORIZONTAL}
+                    for(delta in listOf(1,10,100)) {
+                        val next=limit+sign*delta
+                        action(row,(if(sign>0)"+" else "−")+delta,next in 0..CruiseSettlementConsent.MAX){
+                            adjust(next)
+                        }.layoutParams=LayoutParams(0,-2,1f).apply{marginStart=dp(3);topMargin=dp(5)}
+                    }
+                    options.addView(row,LayoutParams(-1,-2))
+                }
+                action(options,"清零",limit>0){adjust(0)}
+            }
+        }
+        val lines=buildList {
+            addAll(cruiseResourceReview(request.settings,value.opening,limit))
+            if(value.missing>0)add(CruiseReviewLine("有 "+value.missing+" 个人格未拥有，游戏内会使用初始人格。",warning=true))
+        }
+        if(lines.isNotEmpty()){
             val details=card()
-            value.lines.forEach { line->
+            lines.forEach { line->
                 val color=if(line.warning)errorColor else ink
                 if(line.value==null)details.addView(label(line.label,12f,if(line.warning)errorColor else muted)
                     .apply{setPadding(0,dp(5),0,dp(4))})

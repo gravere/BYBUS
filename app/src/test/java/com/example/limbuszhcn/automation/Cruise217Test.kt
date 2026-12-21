@@ -57,7 +57,15 @@ class Cruise217Test {
         val restored17=AalcImport(JSONObject()).read(CruiseShareCode.encode(latest.text).toByteArray(),AalcImportKind.TeamCode)
         assertEquals(controlled,CruisePlanSettings.parse(restored17.data.getJSONObject("_bybus_plan")))
         assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(latest.text).put("version",16))}
-        assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(file.text).put("version",18))}
+        val advanced=controlled.copy(strategy=controlled.strategy.let{it.copy(
+            picks=it.picks.copy(skipPackFloors=setOf(1,2,15),packBudget=60),
+            shop=it.shop.copy(buyFusionMaterials=true),buy=true)})
+        val doc18=CruiseConfigExport.build(p,advanced,"winrate",false).text
+        assertEquals(18,JSONObject(doc18).getInt("version"))
+        val restored18=AalcImport(JSONObject()).read(CruiseShareCode.encode(doc18).toByteArray(),AalcImportKind.TeamCode)
+        assertEquals(advanced,CruisePlanSettings.parse(restored18.data.getJSONObject("_bybus_plan")))
+        assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(doc18).put("version",17))}
+        assertThrows(IllegalArgumentException::class.java){CruiseConfigExport.read(JSONObject(file.text).put("version",19))}
     }
 
     @Test fun duplicateGiftRulesAreNotAccepted() {

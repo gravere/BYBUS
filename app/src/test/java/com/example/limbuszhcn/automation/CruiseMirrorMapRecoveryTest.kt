@@ -173,6 +173,46 @@ class CruiseMirrorMapRecoveryTest {
         assertEquals("paused",s.getString("status"));assertFalse(s.has("pending"));assertFalse(s.has("battleRejoin"))
     }
 
+    @Test fun liveSpiderAndLaterFloorReturnsDoNotNeedAColdDirectoryReceipt() {
+        for (floor in listOf(0,3)) {
+            val s=task()
+            val owner=s.getJSONObject("battleRejoin").put("pid",pid).put("battleRound",3)
+            owner.remove("directoryRefresh")
+            owner.put("mirrorRun","$floor:"+(floor-1)+":1004:false:false")
+            fun live(g:Long,t:Long)=map(g,t).also { f ->
+                for (type in listOf("Cruise.MirrorSave","Dungeon.Mirror.MirrorDungeonUIManager"))
+                    f.models(type).single().put("floor",floor).put("clearedFloor",floor-1)
+            }
+            val first=live(441,3000)
+            assertNull(poll(s,first));assertNull(poll(s,first))
+            assertEquals("recovering",s.getString("status"))
+            assertNull(poll(s,live(445,3500)))
+            assertEquals("running",s.getString("status"))
+            assertFalse(s.has("battleRejoin"));assertFalse(s.has("pending"));assertFalse(s.has("smartHand"))
+            assertEquals(1,s.optInt("turns"));assertEquals(0,s.optInt("completedInStep"))
+            assertEquals(70,s.getInt("observationSpent"));assertEquals(0,s.getInt("modulesUsed"))
+            assertFalse(s.has(CruiseMirrorMapRecovery.SCOPE))
+        }
+    }
+
+    @Test fun aMapBehindAnUnresolvedPurchaseOrWithoutOwnershipNeverRestartsThePlanner() {
+        for (mode in listOf("foreign","unreachable","budget","save","covered","noBattle")) {
+            val s=task()
+            val owner=s.getJSONObject("battleRejoin").put("pid",pid)
+            owner.remove("directoryRefresh")
+            if(mode=="foreign")owner.put("pid",oldPid)
+            if(mode=="budget")s.put("shopTransaction",JSONObject().put("phase","sent"))
+            if(mode=="noBattle")s.remove("seenBattle")
+            for ((g,t) in listOf(441L to 3000L,445L to 3500L)) {
+                val f=map(g,t,mode!="unreachable")
+                if(mode=="save")f.models("Cruise.MirrorSave").single().put("theme",1234)
+                if(mode=="covered")f.raw.getJSONArray("models").put(JSONObject().put("type","MirrorDungeonExitPopup"))
+                assertNull(poll(s,f))
+            }
+            assertNotEquals(mode,"running",s.getString("status"));assertFalse(s.has("pending"))
+        }
+    }
+
     @Test fun existingProcessMapContinuesUnderSameBoundScope() {
         val s=inactiveRetained()
         assertTrue(CruiseResume.begin(s,map(141,2700,pid=oldPid),null,2800L))

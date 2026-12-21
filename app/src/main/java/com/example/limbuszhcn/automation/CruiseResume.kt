@@ -185,8 +185,14 @@ internal object CruiseResume {
         s.put("status", "recovering").put("label", "正在返回任务位置")
             .put("inputEpochStartedAt", now).put("nextActionAt", now)
         if(!continuing)s.put("resumeStartedAt",now).put("recoverySteps",0)
-            .put("resumeTouchAt",if(automatic&&rejoin!=null)rejoin.optLong("lastInputAt")
-                else f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L)
+            .put("resumeTouchAt",if(automatic && rejoin!=null) {
+                // Never absorb a touch at reconnect without a service readback.
+                val readback = s.optLong("resumeTouchAt").takeIf {
+                    s.optInt("touchPid")==f.pid && rejoin.optInt("pid")==f.pid &&
+                        f.raw.optJSONObject("lastUserInput")?.optLong("at")==it
+                } ?: 0L
+                maxOf(rejoin.optLong("lastInputAt"),readback)
+            } else f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L)
         // Recovering the same battle is a readback, not a fresh card/E.G.O retry budget.
         if(!automatic||rejoin==null) {
             s.put("phaseSince",now);s.remove("roundUnreadSince")
@@ -431,7 +437,15 @@ internal object CruiseResume {
         }
         if(manual>maxOf(anchor.optLong("lastInputAt"),s.optLong("resumeTouchAt"))) {
             anchor.remove("sample")
-            return stop(s,"检测到新的手动操作，未重放原战斗操作")
+            // UP may arrive inside the network interruption, before begin()
+            // establishes its new epoch. Never treat that as manual Pause.
+            if (f.pid != anchor.optInt("pid"))
+                return stop(s,"游戏进程已变化，未重放原战斗操作")
+            if (manual >= captured) return wait(s,"等待新的操作画面")
+            if (!s.has(CruiseTouch.KEY)) s.put(CruiseTouch.KEY,
+                JSONObject().put("pid",f.pid).put("at",manual))
+            CruiseTouch.waiting(s,f,now)
+            return wait(s,"正在读取当前画面")
         }
         fun stable(key:String):Boolean {
             val epoch=f.raw.optLong("displayEpoch",-1)
@@ -534,7 +548,8 @@ internal object CruiseResume {
         if(step(s)?.job!=AutomationJob.Mirror||anchor.optString("mirrorRun").isBlank()) {
             anchor.remove("sample");return wait(s,"等待原战斗恢复，未开始新战斗")
         }
-        if(step(s)?.options?.opt("saveRewards")==true && !s.has("existingMirrorTx")) {
+        if(!s.has("existingMirrorTx") && !s.has("mirrorRewardTx") &&
+            (step(s)?.options?.opt("saveRewards")==true || sameProcess && s.optBoolean("seenBattle"))) {
             CruiseMirrorSummary.clearedReturn(f,anchor)?.let { key ->
                 // Return to the normal result reader. No retry, claim or
                 // new exploration is issued by the rejoin path.
@@ -543,6 +558,22 @@ internal object CruiseResume {
         }
         val mirror=anchor.getString("mirrorRun")
         val map=f.models("Dungeon.Mirror.MirrorDungeonUIManager").singleOrNull()
+        if(sameProcess && s.optBoolean("seenBattle") && map!=null && CruiseNavigation.mirrorRun(map)==mirror) {
+            // A live post-combat return never opened a directory. Reacquire
+            // its owner without booking a victory, reward, turn or new entry.
+            CruiseMirrorMapRecovery.liveReturn(s,anchor,f,map)?.let { key ->
+                if (!stable(key)) return wait(s,"正在核对战后地图")
+                CruiseReopenedHand.forgetOldHand(s)
+                s.remove("defenseStarted")
+                s.remove("egoIntent")
+                s.remove("outroSent")
+                return ready(s,f)
+            }
+            if(!anchor.has("directoryRefresh") && !anchor.has("visited")) {
+                anchor.remove("sample")
+                return wait(s,"等候战后页面就绪")
+            }
+        }
         if(map!=null&&CruiseNavigation.mirrorRun(map)==mirror&&f.controls.any { it.path.contains("/MirrorDungeonNodeUI") }) {
             val proven=CruiseMirrorMapRecovery.key(s,anchor,f,map)
             if(proven!=null) {

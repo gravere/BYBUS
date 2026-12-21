@@ -138,7 +138,7 @@ public final class LimbusAutomationGuest {
     public static synchronized void paused(Activity activity) {
         resumedWindow.leave(activity);
         if (foreground.get() != activity) return;
-        gestures.endManual();
+        if (gestures.manualActive()) finishManual(activity, null);
         armBeforeLeaving(activity);
         LimbusCruiseDisplay.paused(activity);
         // onUserLeaveHint is absent for screen-off and some task switches. Keep the
@@ -942,8 +942,9 @@ public final class LimbusAutomationGuest {
                 MotionEvent event=LimbusGameResolution.physicalInput((MotionEvent)args[0]);
                 if(!injecting) {
                     if(event.getActionMasked()==MotionEvent.ACTION_DOWN)gestures.beginManual(SystemClock.elapsedRealtime());
-                    else if(event.getActionMasked()==MotionEvent.ACTION_UP) {gestures.endManual();recordTouch(activity,event);}
-                    else if(event.getActionMasked()==MotionEvent.ACTION_CANCEL)gestures.endManual();
+                    else if(event.getActionMasked()==MotionEvent.ACTION_UP)finishManual(activity,event);
+                    else if(event.getActionMasked()==MotionEvent.ACTION_CANCEL && gestures.manualActive())
+                        finishManual(activity,null);
                 }
             }
             try {return method.invoke(original,args);}catch(InvocationTargetException e){throw e.getCause();}
@@ -953,13 +954,17 @@ public final class LimbusAutomationGuest {
         touchCallbacks.put(activity, new WeakReference<>(wrapped));
     }
 
-    private static void recordTouch(Activity activity, MotionEvent event) {
+    // The release fence is mandatory even for CANCEL, a surface handoff or
+    // an unreadable route. Publish the fence before returning gesture ownership.
+    private static void finishManual(Activity activity, MotionEvent event) {
+        JSONObject input = new JSONObject();
         try {
+            input.put("at",SystemClock.elapsedRealtime()).put("path","");
+            if (event == null) return;
             String payload;
             synchronized(LimbusAutomationGuest.class){if(foreground.get()!=activity)return;payload=lastPayload;}
             JSONObject frame=payload==null?null:new JSONObject(payload);
             SurfaceView surface=surface(activity.getWindow().getDecorView());
-            JSONObject input=new JSONObject().put("at",SystemClock.elapsedRealtime()).put("path","");
             if(frame!=null && surface!=null && surface.getWidth()>0 && surface.getHeight()>0) {
                 int[] location=new int[2];surface.getLocationInWindow(location);
                 double x=(event.getX()-location[0])*frame.optInt("width")/surface.getWidth();
@@ -975,8 +980,16 @@ public final class LimbusAutomationGuest {
                 }
                 if(selected!=null)input.put("path",path(selected));
             }
-            synchronized(LimbusAutomationGuest.class){lastUserInput=input;}
-        }catch(Exception ignored){ }
+        } catch(Exception ignored) {
+            // An optional route hint must never swallow the release.
+        } finally {
+            synchronized(LimbusAutomationGuest.class) {
+                if(foreground.get()==activity) {
+                    lastUserInput=input;
+                    gestures.endManual();
+                }
+            }
+        }
     }
 
     private static void writeStatus(String status) {

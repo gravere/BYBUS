@@ -24,6 +24,10 @@ internal fun cruiseResourceReview(plan:CruisePlanSettings,openingWarning:String?
         if(picks.packBudget>0)row(if(picks.line2Only)"第五层补选 2 号线" else "卡包观测",
             if(picks.packPerFloor>0)"每层 ≤ ${picks.packPerFloor} · 每局 ≤ ${picks.packBudget} 星芒"
             else "最多 ${picks.packBudget} 星芒",true)
+        if(picks.packBudget>0 && picks.skipPackFloors.isNotEmpty())
+            row("跳过观测","第 "+picks.skipPackFloors.sorted().joinToString("、")+" 层")
+        if(plan.strategy.buy && plan.strategy.shop.buyFusionMaterials)
+            row("四阶前","优先购买可合成的三级饰品")
         if(picks.restartLimit>0) {
             row("重试仍失败","不领奖，最多重开 ${picks.restartLimit} 次",true)
             note("重开会放弃本局奖励。饰品和主题观测额度按新局重新计算。")

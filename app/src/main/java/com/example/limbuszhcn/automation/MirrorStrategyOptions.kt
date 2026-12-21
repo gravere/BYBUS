@@ -94,6 +94,10 @@ import com.example.limbuszhcn.DetailDisclosure
     DetailDisclosure("商店购买") {
         ToggleOption("购买体系饰品",value.buy,editable){onChange(value.copy(buy=it))}
         if(value.buy) {
+            ToggleOption("四阶前优先购买三级素材",value.shop.buyFusionMaterials,editable){
+                onChange(value.copy(shop=value.shop.copy(buyFusionMaterials=it)))
+            }
+            if(value.shop.buyFusionMaterials) Text("没有四阶饰品时，先买可合成的三级饰品，不限体系。仍遵守购买次数、花费上限和保留费用。",style=MaterialTheme.typography.bodyMedium)
             var purchasePicker by remember {mutableStateOf(false)}
             OutlinedButton({purchasePicker=true},Modifier.fillMaxWidth(),enabled=editable) {
                 Text("购买优先级",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)

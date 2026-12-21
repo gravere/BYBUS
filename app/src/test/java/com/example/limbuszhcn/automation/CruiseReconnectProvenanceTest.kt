@@ -34,6 +34,119 @@ class CruiseReconnectProvenanceTest {
         .put("battleController",44).put("battleRound",2).put("createdAt",1100).put("expires",3500)
         .put("generation",3).put("displayEpoch",1).put("control",52).put("path",start.path)
 
+    private fun releasedFrame(time:Long,at:Long=1700L,hold:Boolean=false,pid:Int=10) =
+        frame(7,time,start,b=battle(),pid=pid).also {
+            it.raw.put("pid",pid).put("lastUserInput",JSONObject().put("at",at)).put("touchActive",hold)
+        }
+
+    @Test fun ordinaryTouchReplansFromTwoFreshCapturesInsteadOfRejoiningTheOldBattle() {
+        for (helm in listOf(false,true)) {
+            val s=task().put("smartOnly",helm).put("smartInput",JSONObject()).put("defenseWaiting",3)
+            val old=s.getJSONObject("checkpoint").toString()
+            assertTrue(CruiseTouch.waiting(s,releasedFrame(1600,hold=true),1600))
+            assertTrue(CruiseTouch.released(s,releasedFrame(1700).raw,0,1700))
+            assertTrue(CruiseTouch.waiting(s,releasedFrame(1700),1700))
+            assertTrue(CruiseTouch.waiting(s,releasedFrame(1710),1710))
+            assertTrue(CruiseTouch.waiting(s,releasedFrame(1710),1790))
+            assertTrue(CruiseTouch.waiting(s,releasedFrame(1810,hold=true),1810))
+            assertTrue(CruiseTouch.released(s,releasedFrame(1830,1820).raw,1700,1830))
+            assertTrue(CruiseTouch.waiting(s,releasedFrame(1840,1820),1840))
+            assertFalse(CruiseTouch.waiting(s,releasedFrame(1920,1820),1920))
+            assertEquals("running",s.getString("status"))
+            assertEquals(old,s.getJSONObject("checkpoint").toString())
+            assertFalse(s.has("smartHand"));assertFalse(s.has("smartInput"));assertFalse(s.has("defenseWaiting"))
+            assertFalse(s.has("takeoverRequested"));assertFalse(s.has("battleRejoin"))
+            assertFalse(CruiseTouch.released(s,releasedFrame(1950,1820).raw,0,1950))
+        }
+    }
+
+    @Test fun aWaitingTaskCannotBeginWhileAUserGestureIsStillChangingThePage() {
+        val s=task().put("status","waiting")
+        assertTrue(CruiseTouch.waiting(s,releasedFrame(1650,hold=true),1650))
+        assertTrue(CruiseTouch.released(s,releasedFrame(1800).raw,0,1800))
+        assertTrue(CruiseTouch.waiting(s,releasedFrame(1800),1800))
+        assertFalse(CruiseTouch.waiting(s,releasedFrame(2000),2000))
+        assertEquals("waiting",s.optString("status"))
+        assertFalse(s.has("pending"));assertFalse(s.has("takeoverRequested"))
+    }
+
+    @Test fun interruptedStartRequiresTwoLiveUnreadyBarsInTheSameHand() {
+        val s=task().put(CruiseBattleReceipt.KEY,pending().put("createdAt",1200L))
+        fun bar(t:Long,ready:Boolean)=releasedFrame(t).let { f ->
+            f.raw.getJSONObject("battle").put("selectedAll",ready).put("endEnabled",ready)
+            f.copy(controls=listOf(control(77,"WinRate","battle_winrate")))
+        }
+        assertTrue(CruiseTouch.released(s,bar(1800,true).raw,0,1800))
+        assertTrue(CruiseTouch.waiting(s,bar(1800,true),1800))
+        assertTrue(CruiseTouch.waiting(s,bar(1900,false),1900))
+        assertTrue(s.has(CruiseBattleReceipt.KEY))
+        assertFalse(CruiseTouch.waiting(s,bar(2000,false),2000))
+        assertFalse(s.has(CruiseBattleReceipt.KEY));assertFalse(s.has("pending"))
+        assertEquals("ready",s.getString("battlePhase"));assertEquals(3,s.getInt("turns"))
+    }
+
+    @Test fun staleSurfaceCanWaitPastTheWatchdogAfterTouchWithoutManufacturingAnAction() {
+        val s=task()
+        assertTrue(CruiseTouch.released(s,releasedFrame(1800).raw,0,1800))
+        assertTrue(CruiseTouch.waiting(s,null,160000L))
+        assertEquals(CruiseFrameLoss.Result.RECOVER,CruiseFrameLoss.observe(s,false,160000L,1700L,4000L,true))
+        assertEquals("recovering",s.getString("status"))
+        assertTrue(CruiseTouch.waiting(s,releasedFrame(160100L),160100L))
+        assertFalse(CruiseTouch.waiting(s,releasedFrame(160300L),160300L))
+        assertFalse(s.has("pending"))
+        assertEquals("recovering",s.getString("status"))
+    }
+
+    @Test fun touchCannotResumeAnExplicitPauseOrAStoppedTaskOrSettleAnOutstandingPurchase() {
+        for (status in listOf("paused","done","ended")) {
+            val s=task()
+            assertTrue(CruiseTouch.released(s,releasedFrame(1800).raw,0,1800))
+            s.put("status",status)
+            assertFalse(CruiseTouch.released(s,releasedFrame(1900,1850).raw,1700,1900))
+            CruiseTouch.waiting(s,releasedFrame(2100),2100)
+            assertFalse(s.has(CruiseTouch.KEY));assertEquals(status,s.optString("status"))
+        }
+        val s=task().put("pending",JSONObject().put("id","x").put("purpose","plan_shop_buy"))
+            .put("shopTransaction",JSONObject().put("phase","sent").put("at",1222L))
+        assertTrue(CruiseTouch.released(s,releasedFrame(1800).raw,0,1800))
+        for(t in listOf(1800L,1900L,2900L))assertTrue(CruiseTouch.waiting(s,releasedFrame(t),t))
+        assertTrue(s.has("pending"));assertEquals(1222L,s.getJSONObject("shopTransaction").getLong("at"))
+        assertFalse(s.has("takeoverRequested"))
+    }
+
+    @Test fun noNewStartOrInputOwnershipFromFrozenDisplayAndChangedGuest() {
+        val s=task().put("battlePhase","await_transition").put(CruiseBattleWait.KEY,JSONObject().put("start",true))
+        fun bg(t:Long,n:Int)=releasedFrame(t).also {
+            it.raw.put("focused",false).put("privateDisplay",true)
+                .put("displayFrames",n).put("displayLastFrameElapsed",t-1)
+        }
+        assertTrue(CruiseTouch.released(s,bg(1800L,4).raw,0,1800L))
+        assertTrue(CruiseTouch.waiting(s,bg(1800L,4),1800L))
+        assertTrue(CruiseTouch.waiting(s,bg(1900L,4),1900L))
+        assertFalse(CruiseTouch.waiting(s,bg(2000L,5),2000L))
+        assertEquals("await_transition",s.optString("battlePhase"))
+        assertTrue(s.getJSONObject(CruiseBattleWait.KEY).getBoolean("start"))
+        assertTrue(CruiseTouch.released(s,releasedFrame(2500,2450).raw,1700,2500))
+        assertTrue(CruiseTouch.waiting(s,releasedFrame(2600,2450,pid=20),2600))
+        assertTrue(s.optBoolean("takeoverRequested"));assertEquals(10,s.getJSONObject("checkpoint").getInt("pid"))
+    }
+
+    @Test fun onlyAConfirmedReleaseInThisProcessCanRejoinAfterNetworkLoss() {
+        val s=task()
+        CruiseResume.networkInterrupted(s)
+        assertTrue(CruiseTouch.released(s,releasedFrame(1800).raw,0,1800))
+        assertTrue(CruiseTouch.waiting(s,releasedFrame(1800),1800))
+        assertFalse(CruiseTouch.waiting(s,releasedFrame(1900),1900))
+        assertTrue(CruiseResume.networkRecovered(s,releasedFrame(2000),2000))
+        assertEquals(1700L,s.getLong("resumeTouchAt"))
+        for ((g,t) in listOf(8L to 2400L,9L to 3000L)) {
+            val f=frame(g,t,start,b=battle()).also {it.raw.put("lastUserInput",JSONObject().put("at",1700))}
+            assertNull(tick(s,f))
+        }
+        assertEquals("running",s.optString("status"))
+        assertEquals(3,s.getInt("turns"))
+    }
+
     @Test fun networkRejoinRestoresOnlyTheOriginalBattleAndKeepsSameTurnHand() {
         val s=task();val hand=s.getJSONObject("smartHand")
         CruiseResume.networkInterrupted(s)
@@ -183,7 +296,7 @@ class CruiseReconnectProvenanceTest {
         assertEquals(5,s.getInt("modulesUsed"));assertEquals(1,s.getInt("completedInStep"))
     }
 
-    @Test fun automaticRecoveryCannotAbsorbAPostDisconnectManualTouch() {
+    @Test fun automaticRecoveryResamplesAPostDisconnectTouchWithoutReplayingTheOldAction() {
         val s=task()
         CruiseResume.networkInterrupted(s)
         fun manual(g:Long,t:Long)=frame(g,t,resume,b=battle()).also {
@@ -192,8 +305,11 @@ class CruiseReconnectProvenanceTest {
         assertTrue(CruiseResume.networkRecovered(s,manual(4,2000),2000))
         assertEquals(0L,s.getLong("resumeTouchAt"))
         assertNull(tick(s,manual(5,2400)))
-        assertEquals("paused",s.getString("status"));assertEquals(0,s.optInt("recoverySteps"))
-        assertTrue(CruiseResume.begin(s,manual(6,3000),null,3000))
+        assertEquals("recovering",s.getString("status"));assertEquals(0,s.optInt("recoverySteps"))
+        assertTrue(s.has(CruiseTouch.KEY))
+        assertNull(tick(s,manual(6,3000)))
+        assertEquals(1700L,s.optLong("resumeTouchAt"))
+        assertFalse(s.has("pending"))
         assertNull(tick(s,manual(7,3400)))
         assertEquals(resume,tick(s,manual(8,4000))?.control)
     }

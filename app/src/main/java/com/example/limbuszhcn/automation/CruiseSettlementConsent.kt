@@ -9,6 +9,9 @@ internal object CruiseSettlementConsent {
     const val PREVIEW="settlementPreviewOnly"
     const val SPENT="confirmedNetStarlightUsed"
 
+    fun available(plan:CruisePlanSettings) = plan.mirror &&
+        (!plan.saveRewards || plan.existingMirror==ExistingMirrorAction.Claim)
+
     fun freeze(plan:AutomationPlan,limit:Int,preview:Boolean):AutomationPlan {
         require(limit in 0..MAX)
         val mirror=plan.steps.singleOrNull{it.job==AutomationJob.Mirror}

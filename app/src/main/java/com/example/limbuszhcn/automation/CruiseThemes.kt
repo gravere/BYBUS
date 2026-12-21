@@ -125,7 +125,8 @@ internal object CruiseThemes {
         val selectingFloor=floor?.let{maxOf(it,(saved?.optInt("clearedFloor",-1)?:-1)+1)+1}
         if(s.has(CruisePackObservation.KEY)) {
             val key=selectingFloor?.let{"${f.pid}:${s.optInt("completedInStep")}:$it"}
-            val limit=strategy.picks.packLimit(s.optInt("packSpent"))
+            val authorizedFloor=selectingFloor?:s.optJSONObject(CruisePackObservation.KEY)?.optInt("floor")
+            val limit=strategy.picks.packLimitFor(s.optInt("packSpent"),authorizedFloor)
             return CruisePackObservation.next(s,f,panel,themes,key,limit,now)
         }
         if(hardFromFloor>0 && (selectingFloor==null || selectingFloor !in 1..5))
@@ -211,9 +212,9 @@ internal object CruiseThemes {
         if((missingPreferred||preferred.isEmpty())&&requested.isNotEmpty()) {
             val fallback=picks.common.firstNotNullOfOrNull{id->cards.firstOrNull{it.first.optInt("theme")==id}}
             if(fallback!=null)best=fallback
-            else if(picks.packBudget>0&&visit!=null) {
+            else if(picks.allowsObservation(selectingFloor)&&visit!=null) {
                 val spent=s.optInt("packSpent")
-                val limit=picks.packLimit(spent)
+                val limit=picks.packLimitFor(spent,selectingFloor)
                 // Old saved plans only authorize Line 2 on the last hard floor.
                 val order=if(!picks.line2Only)requested else if(strategy.guide==MirrorGuide.Rabbit&&
                     selectingFloor==5&&hard&&preferred.firstOrNull()==1109&&spent==0&&left==0)

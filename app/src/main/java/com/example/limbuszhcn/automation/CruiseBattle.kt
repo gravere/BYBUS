@@ -185,7 +185,10 @@ internal object CruiseBattle {
                 state.put("manualScene",scene).put("manualSince",now).put("manualGeneration",frame.generation)
             }
             if (frame.generation>state.optLong("manualGeneration") && now-state.optLong("manualSince")>=1500) {
-                state.put("status", "paused").put("label", manual)
+                // A battle-only job has no authority to choose a team or enter a stage.
+                // Keep listening for the next battle without requiring a second Continue.
+                if (state.optInt("touchPid")==frame.pid) state.put("label","等待进入战斗")
+                else state.put("status", "paused").put("label", manual)
             } else state.put("label", "正在读取当前页面")
         } else {
             state.remove("manualScene"); state.remove("manualSince"); state.remove("manualGeneration")

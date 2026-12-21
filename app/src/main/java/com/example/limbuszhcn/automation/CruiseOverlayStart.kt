@@ -24,6 +24,17 @@ internal class CruiseOverlayStart private constructor(
         }
     }
 
+    val settlementLimit:Int get()=plan.steps.singleOrNull{it.job==AutomationJob.Mirror}
+        ?.options?.optInt(CruiseSettlementConsent.LIMIT)?:0
+
+    fun withSettlementLimit(limit:Int):CruiseOverlayStart {
+        require(CruiseSettlementConsent.available(settings))
+        // Always use the original settings: clearing a previously positive
+        // amount must remove the permission, not wrap the old plan again.
+        val next=CruiseSettlementConsent.freeze(settings.plan(plan.profileId),limit,false)
+        return CruiseOverlayStart(teamName,policy,settings,next,previousId,roster)
+    }
+
     // Validate the same team and frozen plan under CruiseService's start lock.
     fun validate(next:CruisePresetSelection.Draft,team:AutomationProfile?,previous:JSONObject?) {
         require(previous==null || previous.optString("status") in setOf("ended","done")) { "请先继续或结束当前巡航" }

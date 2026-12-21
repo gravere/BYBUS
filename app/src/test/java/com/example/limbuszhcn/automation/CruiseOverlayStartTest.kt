@@ -12,6 +12,26 @@ class CruiseOverlayStartTest {
     private fun session(status:String)=JSONObject().put("id","last").put("status",status)
     private fun rejects(run:()->Unit){assertThrows(IllegalArgumentException::class.java){run()}}
 
+    @Test fun netStarsBelongOnlyToThisReviewAndDoNotReplaceThePlanOrTeamChecks() {
+        val review=CruiseOverlayStart.prepare(draft,team,null)
+        val approved=review.withSettlementLimit(118)
+        approved.validate(draft,team,null)
+        val step=AutomationPlan.parse(approved.plan.json()).steps.single()
+        assertTrue(CruiseSettlementConsent.permits(JSONObject(),step,118))
+        assertFalse(CruiseSettlementConsent.permits(JSONObject(),step,119))
+        assertFalse(CruiseSettlementConsent.permits(JSONObject().put(CruiseSettlementConsent.SPENT,100),step,19))
+        assertEquals(118,approved.settlementLimit)
+        assertEquals(0,review.settlementLimit)
+        assertFalse(approved.withSettlementLimit(0).plan.steps.single().options.has(CruiseSettlementConsent.LIMIT))
+        assertFalse(approved.settings.json().has(CruiseSettlementConsent.LIMIT))
+        assertEquals(0,CruiseOverlayStart.prepare(draft,team,null).settlementLimit)
+        rejects{approved.validate(draft.copy(policy="winrate"),team,null)}
+        rejects{approved.withSettlementLimit(-1)}
+        rejects{approved.withSettlementLimit(100001)}
+        val save=draft.copy(plan=draft.plan.copy(saveRewards=true,existingMirror=ExistingMirrorAction.Continue))
+        rejects{CruiseOverlayStart.prepare(save,team,null).withSettlementLimit(100)}
+    }
+
     @Test fun idleOrCompletedTasksAcceptOnlyTheReviewedPlan() {
         for(previous in listOf(null,session("done"),session("ended"))) {
             val review=CruiseOverlayStart.prepare(draft,team,previous)

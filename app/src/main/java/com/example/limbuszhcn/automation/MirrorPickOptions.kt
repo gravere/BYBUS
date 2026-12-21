@@ -48,7 +48,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     }
 }
 
-@Composable internal fun ThemeBudget(value:MirrorStrategy,change:(MirrorStrategy)->Unit) {
+@Composable internal fun ThemeBudget(value:MirrorStrategy,floor:Int?,change:(MirrorStrategy)->Unit) {
     val picks=value.picks
     if(picks.line2Only) {
         ToggleOption("第五层补选 2 号线",true,true){
@@ -61,8 +61,17 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         change(value.copy(picks=picks.copy(packBudget=if(it)100 else 0)))
     }
     if(picks.packBudget>0) {
+        if(floor!=null) {
+            ToggleOption("允许第 $floor 层观测",picks.allowsObservation(floor),true){ enabled ->
+                val skipped=if(enabled)picks.skipPackFloors-floor else picks.skipPackFloors+floor
+                change(value.copy(picks=picks.copy(skipPackFloors=skipped)))
+            }
+        }
+        if(picks.skipPackFloors.isNotEmpty()) Text(
+            "第 "+picks.skipPackFloors.sorted().joinToString("、")+" 层只刷新和选包，不花星芒观测。",
+            style=MaterialTheme.typography.bodyMedium,color=C.Muted)
         CountOption("每局主题观测上限",picks.packBudget,1..100000,true){change(value.copy(picks=picks.copy(packBudget=it)))}
         if(picks.packPerFloor>0)Text("每层最多 ${picks.packPerFloor} 星芒。",color=C.Accent)
-        Text("本层候选和通用备选都没出现时，观测最高顺位卡包。星芒或额度不足时，从当前卡包中随机选一个。此额度独立于饰品观测。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+        Text("仅在允许观测的楼层，候选和通用备选都没出现时才观测最高顺位卡包。星芒或额度不足时，从当前卡包中随机选一个。此额度独立于饰品观测。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
     }
 }
