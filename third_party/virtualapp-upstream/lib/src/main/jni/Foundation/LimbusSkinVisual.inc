@@ -43,6 +43,10 @@ struct Lease {
     std::string motionKey;
     bool expired;
     bool retired; // pending release from an older resource generation
+    bool bodyPose; // prepared whole body, not an imported signed transform
+    bool idlePose;
+    float plantedBottom;
+    struct Trail { Ref sources; int slot=-1; int64_t check=0; } trail;
 };
 struct Api {
     Method sprite=find(renderer,"get_sprite","",sprite_type),setSprite=find(renderer,"set_sprite",sprite_type,"System.Void");
@@ -216,7 +220,67 @@ struct Api {
                 ref_field(l.owner->get(),"sprenderer_charactermotion",renderer)==l.component->get())&&
             ref_field(l.owner->get(),"_currentSpineSkin","CharacterSpineSkin")==l.skin->get();
     }
+    // The duel-win timeline snapshots its own SpriteRenderer array. Hiding
+    // the Animator's renderer alone cannot change those delayed silhouettes.
+    Method putTrail=find("System.Array","SetValue","System.Object,System.Int32","System.Void");
+    bool replaceTrail(void *list,int slot,void *from,void *to) {
+        return list&&putTrail&&limbus_skin::swapTrailSource(length(list),slot,from,to,
+            [list](int i){return element(list,i);},
+            [&](int i,void *value){void *args[]={value,&i};return api.perform(putTrail,list,args);});
+    }
+    void releaseTrail(Lease &l) {
+        auto &trail=l.trail;
+        if(trail.sources&&l.display&&l.component)
+            replaceTrail(trail.sources->get(),trail.slot,l.display->get(),l.component->get());
+        trail={};
+    }
+    void syncTrail(Lease &l) {
+        if(!putTrail||!l.owner||l.layered||!l.bodyPose||!l.hiddenBody)return;
+        auto &trail=l.trail;
+        const auto now=millis();
+        if(now<trail.check)return;
+        auto owner=l.owner->get(),body=l.component->get(),display=l.display->get();
+        auto effect=ref_field(owner,"_appearanceTrail","CharacterAppearanceTrail");
+        void *list=nullptr;
+        if(effect&&ref_field(effect,"_appearance","SD.CharacterAppearance")==owner&&
+           ref_field(owner,"sprenderer_charactermotion",renderer)==body) {
+            list=ref_field(effect,"_sourceRenderers","UnityEngine.SpriteRenderer[]");
+            if(!list)list=ref_field(effect,"_sourceRenderers","UnityEngine.Renderer[]");
+        }
+        if(trail.sources&&list&&trail.sources->get()==list&&element(list,trail.slot)==display){
+            trail.check=now+250;return;
+        }
+        releaseTrail(l);
+        trail.check=now+250;
+        const int slot=list?limbus_skin::trailSlot(length(list),body,display,
+            [list](int i){return element(list,i);}):-1;
+        if(slot<0){
+            // Log each qualification failure at most once, without asset names.
+            static unsigned reasons=0;
+            const unsigned flag=!effect?1u:!list?2u:4u;
+            if(!(reasons&flag)){
+                reasons|=flag;
+                __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-trail skip=%u",flag);
+            }
+            return;
+        }
+        auto hold=keep(list);
+        if(!hold)return;
+        if(!replaceTrail(list,slot,body,display)){
+            // Do not leave a write in place if Unity rejected the readback.
+            replaceTrail(list,slot,display,body);
+            static bool failed=false;
+            if(!failed)__android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-trail skip=8");
+            failed=true;
+            return;
+        }
+        trail.sources=std::move(hold);
+        trail.slot=slot;
+        static unsigned reported=0;
+        if(reported++<3)__android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-trail source=display verified=1");
+    }
     void reveal(Lease &l) {
+        releaseTrail(l);
         if(l.hiddenBody)hide(l.component,false);
         if(l.hiddenMesh)hide(l.mesh,false);
         l.hiddenBody=l.hiddenMesh=false;
@@ -225,21 +289,55 @@ struct Api {
     Method localPosition=find("UnityEngine.Transform","get_localPosition","","UnityEngine.Vector3");
     Method setLocalPosition=find("UnityEngine.Transform","set_localPosition","UnityEngine.Vector3","System.Void");
     Method opacity=find("CharacterSpineSkin","get_TransparencyAlpha","","System.Single");
+    // Valid only within one render callback. Never retain a renderer from
+    // another owner, hidden actor, or selection generation.
+    struct Surface { Ref component,child,display; };
+    std::vector<Surface> handoffs;
+    uint32_t handovers=0,blanks=0,preloaded=0,consumed=0,slowest=0;
+    std::map<std::string,bool> warm;
+    void retireSurfaces(){
+        for(auto &s:handoffs){show(s.display->get(),false);dispose(s.child);}
+        handoffs.clear();
+    }
     bool follow(Lease &l) {
         struct Color {float r,g,b,a;};
         auto src=l.component->get(),dst=l.display->get();
         if(!src||!dst||!live(dst))return false;
         if(l.mesh&&!currentSkin(l))return false;
+        // The same idle Sprite can survive a switch between 2D and Spine.
+        // A changed owner/renderer must be rebound even if the motion key did not change.
+        if(!l.mesh && l.owner && !l.layered) {
+            if(!live(l.owner->get()) ||
+               ref_field(l.owner->get(),"sprenderer_charactermotion",renderer)!=src)return false;
+            auto current=ref_field(l.owner->get(),"_currentSpineSkin","CharacterSpineSkin");
+            if(current!=(l.skin?l.skin->get():nullptr))return false;
+            if(l.skin) {
+                auto mesh=meshOf(l.skin);
+                bool showing=false,off=true;
+                if(mesh&&live(mesh->get())&&api.value(enabled,mesh->get(),showing)&&showing&&
+                   api.value(forced,mesh->get(),off)&&!off)return false;
+            }
+        }
         auto orderSource=l.mesh?l.mesh->get():src;
         sync<int32_t>(sorting,setSorting,orderSource,dst);
         sync<int32_t>(order,setOrder,orderSource,dst);
         // A Spine idle pose leaves the source sprite intentionally transparent.
         // It is only a motion key, not a source of render state.
-        if(!l.mesh)sync<Color>(tint,setTint,src,dst);
+        if(!l.mesh && !(l.idlePose && l.owner && l.skin))sync<Color>(tint,setTint,src,dst);
         else {
             Color color{1,1,1,1};
             float fade=1;
-            if(opacity&&api.value(opacity,l.skin->get(),fade)&&fade>=0&&fade<=1)color.a=fade;
+            // Opacity of an inactive Spine skin is zero during the hand-off
+            // to its live sprite and must not erase the new sprite.
+            if(l.mesh&&opacity&&api.value(opacity,l.skin->get(),fade)&&fade>=0&&fade<=1) {
+                color.a=fade;
+                // A retiring skeleton may still be enabled at zero opacity.
+                // Preserve the current sprite's alpha through this hand-off.
+                bool enabledSprite=false;
+                Color incoming{};
+                if(fade==0 && !l.idlePose && api.value(enabled,src,enabledSprite) && enabledSprite &&
+                   api.value(tint,src,incoming) && incoming.a>0 && incoming.a<=1)color.a=incoming.a;
+            }
             void *args[]={&color};
             Color previous{};
             if(setTint&&(!tint||!api.value(tint,dst,previous)||std::memcmp(&previous,&color,sizeof(color))!=0))
@@ -260,20 +358,31 @@ struct Api {
                 l.flipped=flipped;
             }
         }
+        if(l.plantedBottom>0&&(!l.idlePose||!l.mesh)&&l.owner&&!l.importedGeometry)placeOnFloor(l);
         bool stock=false,skeletal=false;
         if(!api.value(enabled,src,stock)||(l.mesh&&!api.value(enabled,l.mesh->get(),skeletal)))return false;
         if(!stock&&!skeletal)return false;
-        // Unity computes camera visibility after a render. Do not hide the
-        // stock presentation while the new sprite is still being culled.
-        bool drawn=false;
+        // isVisible is the PREVIOUS camera pass. Waiting for it on each newly
+        // created renderer stacks the old body over every one-frame attack.
+        // Hand off in this frame only with a verified sprite on the same live
+        // hierarchy, visible source camera and a nonempty replacement.
+        bool drawn=false,active=false;
         Color actual{};
-        const bool ready=api.value(onScreen,dst,drawn)&&drawn&&api.value(tint,dst,actual)&&actual.a>0;
+        bool seen=api.value(onScreen,dst,drawn)&&drawn;
+        if(!seen && (l.bodyPose || l.importedGeometry ||
+                    (!l.hiddenBody&&api.value(onScreen,orderSource,drawn)&&drawn))) {
+            Bounds b{};
+            seen=api.call(sprite,dst)==l.replacement->get()&&bounds&&api.value(bounds,dst,b)&&
+                b.extent.x>0&&b.extent.y>0;
+        }
+        const bool ready=seen&&api.value(enabled,dst,active)&&active&&
+            api.value(tint,dst,actual)&&actual.a>0;
         static unsigned confirmed=0;
         if(ready&&!l.hiddenBody&&confirmed<32) {
             ++confirmed;
             __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-visible mesh=%d loop=%d",!!l.mesh,int(l.loop.size()));
         }
-        if(!ready){reveal(l);return true;}
+        if(!ready){if(!seen && stock)++blanks;reveal(l);return true;}
         // Animators can restore forceRenderingOff without changing sprite
         // or controller. The lease records ownership, not current visibility.
         if(l.mesh) {
@@ -282,6 +391,7 @@ struct Api {
         }
         if(!hide(l.component,true))return false;
         l.hiddenBody=true;
+        syncTrail(l);
         return true;
     }
     struct Vector {float x,y,z;};
@@ -291,6 +401,46 @@ struct Api {
     Method position=find("UnityEngine.Transform","get_position","","UnityEngine.Vector3");
     Method setPosition=find("UnityEngine.Transform","set_position","UnityEngine.Vector3","System.Void");
     std::map<std::string,limbus_skin::StandingScale> standing;
+    struct RestPose { float scale,localY; };
+    std::map<std::string,RestPose> rest;
+    struct Sole {int rendererId; Vector local;};
+    std::map<int,Sole> soles;
+    // A dodge sprite can be keyed well above the pavement. Its own AABB
+    // cannot define the ground. Record a foot point in this appearance's
+    // moving space from its standing mesh, never in camera or screen space.
+    void observeFloor(const Lease &l,const Bounds &base) {
+        if(!l.owner||!l.mesh||!l.idlePose||!l.plantedBottom||!(base.extent.y>0.001f))return;
+        static const Method inverse=find("UnityEngine.Transform","InverseTransformPoint","UnityEngine.Vector3","UnityEngine.Vector3");
+        if(!inverse||!get_transform||!position)return;
+        const int id=id_of(l.owner->get()),rendererId=id_of(l.component->get());
+        if(!id||!rendererId||(!soles.count(id)&&soles.size()>=48))return;
+        auto anchor=keep(api.call(get_transform,l.owner->get()));
+        Vector feet{},relative{};
+        if(!anchor||!api.value(position,anchor->get(),feet))return;
+        feet.y=base.center.y-base.extent.y;
+        void *args[]={&feet};
+        if(api.value(inverse,anchor->get(),relative,args)&&std::isfinite(relative.x)&&
+           std::isfinite(relative.y)&&std::isfinite(relative.z))soles[id]={rendererId,relative};
+    }
+    void placeOnFloor(const Lease &l) {
+        static const Method forward=find("UnityEngine.Transform","TransformPoint","UnityEngine.Vector3","UnityEngine.Vector3");
+        if(!forward||!get_transform||!bounds||!setPosition||!position||soles.empty())return;
+        const auto it=soles.find(id_of(l.owner->get()));
+        if(it==soles.end()||it->second.rendererId!=id_of(l.component->get()))return;
+        auto anchor=keep(api.call(get_transform,l.owner->get()));
+        Vector target{};
+        void *args[]={&it->second.local};
+        Bounds drawn{};
+        if(!anchor||!api.value(forward,anchor->get(),target,args)||
+           !api.value(bounds,l.display->get(),drawn))return;
+        const float shift=limbus_skin::plantedShift(target.y,drawn.center.y,drawn.extent.y,l.plantedBottom);
+        if(shift==0)return;
+        auto node=keep(api.call(get_transform,l.display->get()));
+        Vector at{};
+        if(!node||!api.value(position,node->get(),at))return;
+        at.y+=shift;
+        void *move[]={&at};api.perform(setPosition,node->get(),move);
+    }
     bool fit(const Lease &l,void *node,const std::string &unit,float foot) {
         auto scaleTo=[&](float k){
             Vector v{k*l.axisX,k*l.axisY,k};void *args[]={&v};
@@ -317,8 +467,19 @@ struct Api {
             if(!setLocalPosition||!api.perform(setLocalPosition,node,args))return false;
         }
         if(l.importedGeometry||(!l.mesh&&foot==0)||!bounds||!setScale)return true;
+        // The hidden 2D idle sprite is often just a placeholder. Keep the
+        // measured standing transform for that exact frame/PPU when the game
+        // disables Spine to animate a clash. Do not refit to the placeholder.
+        if(l.idlePose&&!l.mesh&&l.owner) {
+            const auto prior=rest.find(l.cacheKey);
+            if(prior!=rest.end()) {
+                Vector offset{l.localX,prior->second.localY,0};void *args[]={&offset};
+                return scaleTo(prior->second.scale)&&api.perform(setLocalPosition,node,args);
+            }
+        }
         auto reference=l.mesh?l.mesh->get():l.component->get();
         if(!api.value(bounds,reference,base)||!api.value(bounds,l.display->get(),drawn))return true;
+        observeFloor(l,base);
         const float k=l.mesh?limbus_skin::heightFit(base.extent.y,drawn.extent.y):1.f;
         if(k!=1.f||foot>0){
             if(k!=1.f&&!scaleTo(l.unitScale*k))return false;
@@ -333,7 +494,12 @@ struct Api {
             }
         }
         static unsigned samples=0;
-        if(samples<5&&base.extent.y>0&&drawn.extent.y>0){
+        if(l.mesh && l.idlePose && base.extent.y>.001f && drawn.extent.y>.001f && rest.size()<48){
+            Vector local{};
+            if(api.value(localPosition,node,local)&&std::isfinite(local.y))
+                rest[l.cacheKey]={l.unitScale*k,local.y};
+        }
+        if(samples<24&&base.extent.y>0&&drawn.extent.y>0){
             ++samples;
             __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-fit height=%.3f ref=%.3f scale=%.3f",
                                 drawn.extent.y,base.extent.y,k);
@@ -350,24 +516,41 @@ struct Api {
         auto owner=keep(api.call(get_game_object,l.mesh?l.mesh->get():src)),anchor=keep(api.call(get_transform,src));
         auto type=keep(api.type_object(api.class_type(api.klass(renderer))));
         if(!owner||!anchor||!type)return false;
-        auto go=keep(api.object_new(api.klass("UnityEngine.GameObject")));
-        auto label=keep(api.string_new("BYBUS visual"));
-        if(!go||!label)return false;
-        void *args[]={label->get()};
-        if(!api.perform(gameCtor?gameCtor:emptyCtor,go->get(),args))return false;
+        Ref go;
+        const auto prior=std::find_if(handoffs.begin(),handoffs.end(),[&](const Surface &s){
+            return s.component->get()==src&&s.display&&live(s.display->get());
+        });
+        if(prior!=handoffs.end()){
+            go=prior->child;l.display=prior->display;
+            handoffs.erase(prior);++handovers;
+        } else {
+            go=keep(api.object_new(api.klass("UnityEngine.GameObject")));
+            auto label=keep(api.string_new("BYBUS visual"));
+            if(!go||!label)return false;
+            void *args[]={label->get()};
+            if(!api.perform(gameCtor?gameCtor:emptyCtor,go->get(),args))return false;
+        }
         const auto configure=[&](){
             auto node=keep(api.call(transform,go->get()));
             bool world=false;void *anchorArgs[]={anchor->get(),&world};
             void *addArgs[]={type->get()};
-            if(!node||!api.perform(parent,node->get(),anchorArgs)||
-               !sync<int32_t>(layer,setLayer,owner->get(),go->get()))return false;
-            l.display=keep(api.call(add,go->get(),addArgs));
+            if(!node||!sync<int32_t>(layer,setLayer,owner->get(),go->get()))return false;
+            if(l.display) {
+                // Previous flips, translated pivots and signed scales belong
+                // to the old sprite. Reset all of them before fitting the new one.
+                Vector zero{0,0,0},one{1,1,1};void *z[]={&zero},*o[]={&one};
+                if(!transform_parent || api.call(transform_parent,node->get())!=anchor->get() ||
+                   !api.perform(setLocalPosition,node->get(),z)||!api.perform(setScale,node->get(),o))return false;
+            } else {
+                if(!api.perform(parent,node->get(),anchorArgs))return false;
+                l.display=keep(api.call(add,go->get(),addArgs));
+            }
             if(!l.display)return false;
             auto dst=l.display->get();
-            if(shared&&bind&&!l.mesh) {
-                auto mat=keep(api.call(shared,src));
-                if(mat){void *m[]={mat->get()};api.perform(bind,dst,m);}
-            }
+            // A stock motion material can mask the entire sprite outside its
+            // original atlas UVs. Standalone body artwork has its own RGBA atlas.
+            // All body sprites use the child renderer's own Sprite material.
+            // FX materials are managed separately by SkinFx.
             void *arg[]={l.replacement->get()};
             if(!api.perform(setSprite,dst,arg)||api.call(sprite,dst)!=l.replacement->get()||
                 !show(dst,true)||!onScreen||!tint||!fit(l,node->get(),unit,foot))return false;
@@ -431,6 +614,7 @@ struct Api {
         if(!assetAlive||!l.bytes||l.bytes>limbus_skin::idleBudget){discard(l);return;}
         while(!idle.empty()&&(idleBytes+l.bytes>limbus_skin::idleBudget||idle.size()>=12)){
             idleBytes-=idle.front().bytes;
+            warm.erase(idle.front().cacheKey);
             discard(idle.front());idle.erase(idle.begin());
         }
         idleBytes+=l.bytes;
@@ -438,10 +622,11 @@ struct Api {
         l.motionKey.clear();l.expired=false;
         idle.push_back(std::move(l));
     }
-    void release(std::vector<Lease> &leases,bool clear) {
+    void release(std::vector<Lease> &leases,bool clear,bool handoff=false) {
+        retireSurfaces();
         if(clear){
             for(auto &entry:idle)discard(entry);
-            idle.clear();standing.clear();idleBytes=0;hits=loads=0;
+            idle.clear();standing.clear();rest.clear();soles.clear();warm.clear();idleBytes=0;hits=loads=0;
         }
         for(auto it=leases.begin();it!=leases.end();) {
             if(clear)it->retired=true;
@@ -451,8 +636,13 @@ struct Api {
                 auto current=object?api.call(it->read,object):nullptr;
                 if(keep&&current==it->original->get()&&live(object)&&follow(*it)){++it;continue;}
                 reveal(*it);
-                show(it->display->get(),false);
-                dispose(it->child);
+                if(handoff&&!clear&&!it->retired&&current&&live(object)&&live(it->display->get())&&
+                   handoffs.size()<24&&(current!=it->original->get()||it->expired)) {
+                    handoffs.push_back({it->component,it->child,it->display});
+                } else {
+                    show(it->display->get(),false);
+                    dispose(it->child);
+                }
             }else if(object){
                 // A failed getter is not proof that Unity detached our asset.
                 // Keep the refs until readback or confirmed destruction.
@@ -498,7 +688,7 @@ struct Api {
             if(api.perform(l.write,obj,args)&&api.call(l.read,obj)==next->get())l.replacement=next;
         }
     }
-    bool frame(std::vector<Lease> &leases,const Ref &obj,const Ref &src,const std::string &wire,int64_t now,const std::string &unit) {
+    bool frame(std::vector<Lease> &leases,const Ref &obj,const Ref &src,const std::string &wire,int64_t now,const std::string &unit,bool prepare=false,Ref bodyOwner={}) {
         stage="geometry";
         auto spec=split(wire);
         if(!rect||!pivot||!ppu||(!full&&!extended&&!create&&!shorter)||!setSprite)return false;
@@ -513,12 +703,14 @@ struct Api {
             if(placement.size()!=4)return false;
             spec.pop_back();
         }
-        float foot=0;
-        if((spec.size()==6||spec.size()==8)&&spec[spec.size()-2].compare(0,1,"I")==0){
+        float foot=0,actionBottom=0;
+        if((spec.size()==6||spec.size()==8)&&
+           (spec[spec.size()-2].compare(0,1,"I")==0||spec[spec.size()-2].compare(0,1,"B")==0)){
             const auto marker=spec[spec.size()-2];
             const float value=strtof(marker.c_str()+1,nullptr);
             if(!(value>=.5f&&value<=1.f))return false;
-            foot=value;
+            if(marker[0]=='B')actionBottom=value;
+            else foot=value;
             spec.erase(spec.end()-2);
         }
         if(spec.size()==5||spec.size()==7){
@@ -531,19 +723,32 @@ struct Api {
         if(spec.size()!=4&&spec.size()!=6)return false;
         const bool animated=spec.size()==6;
         const int cycle=animated?atoi(spec[5].c_str()):0;
-        Lease l{obj,src,{},{},sprite,setSprite,{},now,cycle,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false,{},false,false};
+        Lease l{obj,src,{},{},sprite,setSprite,{},now,cycle,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false,{},false,false,false,false,0.f,{}};
         bool visibleBody=false;
         if(!api.value(enabled,obj->get(),visibleBody))return false;
         stage="await-renderer";
         // A Spine-backed motion can have an enabled but fully transparent
         // SpriteRenderer. Bind only its own current mesh, never an FX sibling.
-        if(foot>0 || !visibleBody || animated || limbus_skin::layeredBody(nameOf(src)))l.mesh=activeMesh(l);
+        const auto motion=nameOf(src);
+        l.idlePose=motion=="idle"||motion=="Default";
+        // Only whole-body grounded PNGs have this mark. Attack arcs, signed
+        // prefab geometry, and separate weapon/trail layers retain their pivots.
+        l.plantedBottom=foot;
+        // A signed renderer placement describes a desktop body too. It can
+        // alternate with the same Spine mesh as a canvas-authored pose.
+        l.bodyPose=foot>0||animated||!canvas.empty()||!placement.empty();
+        // A hit can start with an enabled sprite *and* a lingering Spine mesh.
+        // Bind only the exact CharacterAppearance established by directMotion.
+        if(!prepare && bodyOwner && l.bodyPose)l.owner=bodyOwner;
+        if(l.owner || l.idlePose || !visibleBody || animated || limbus_skin::layeredBody(motion))l.mesh=activeMesh(l);
         if(!visibleBody&&!l.mesh)return false;
+        if(prepare&&(placement.empty()||animated))return false;
         // Pool detached Unity assets, never scene objects. A new stock pivot or
         // density requires a new sprite even if the action filename is identical.
         const float geometry[]={r.w,r.h,v.x,v.y,units};
         l.cacheKey=wire;
-        l.cacheKey.append(reinterpret_cast<const char*>(geometry),sizeof(geometry));
+        if(actionBottom>0)l.cacheKey+=l.owner?"|body":"|layer";
+        if(placement.empty())l.cacheKey.append(reinterpret_cast<const char*>(geometry),sizeof(geometry));
         auto cached=std::find_if(idle.begin(),idle.end(),[&](const Lease &old){return old.cacheKey==l.cacheKey;});
         if(cached!=idle.end()&&!reusable(*cached)){
             idleBytes-=cached->bytes;
@@ -552,6 +757,8 @@ struct Api {
             cached=idle.end(); // reload in this same motion, without a retry gap
         }
         if(cached!=idle.end()){
+            if(prepare)return true;
+            if(warm.erase(l.cacheKey))++consumed;
             idleBytes-=cached->bytes;
             l.image=std::move(cached->image);
             l.loop=std::move(cached->loop);
@@ -585,6 +792,12 @@ struct Api {
                 if(diagnosticFrames<16)__android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-pivot wh=%.1fx%.1f xy=%.2f/%.2f normalized=%.3f/%.3f",r.w,r.h,v.x,v.y,shape.x,shape.y);
                 dispose(l.image);return false;
             }
+            if(actionBottom>0 && l.owner && !l.importedGeometry && !animated &&
+               limbus_skin::registerBody(shape,v.y,r.h,actionBottom,strtof(spec[3].c_str(),nullptr),canvasH)){
+                static unsigned registered=0;
+                if(registered++<10)__android_log_print(ANDROID_LOG_INFO,"BybusMods",
+                    "skin-registration stock=%.4f bottom=%.4f adjusted=%.4f",v.y/r.h,actionBottom,shape.y);
+            }
             stage="create";
             v={shape.x,shape.y};units=shape.ppu;
             l.localX=shape.localX;l.localY=shape.localY;
@@ -607,17 +820,24 @@ struct Api {
                 l.unitScale=actual/units;
                 if(l.importedGeometry && loads<12)__android_log_print(ANDROID_LOG_INFO,"BybusMods",
                     "skin-geometry w=%.3f h=%.3f x=%.3f y=%.3f",w*l.axisX/units,h*l.axisY/units,v.x,v.y);
+                slowest=std::max(slowest,uint32_t(millis()-started));
                 if(++loads<=5)__android_log_print(ANDROID_LOG_INFO,"BybusMods",
                     "skin-upload %dx%d ms=%lld ppuScale=%.3f",w,h,(long long)(millis()-started),l.unitScale);
             }
         }
         if(l.replacement&&(!animated||l.loop.size()==16)){
+            if(prepare){
+                if(l.bytes&&l.bytes<=limbus_skin::idleBudget&&assetAlive){
+                    warm[l.cacheKey]=true;++preloaded;recycle(l);return true;
+                }
+                discard(l);return false;
+            }
             stage="attach";
             const bool child=attach(l,unit,foot);
             if(child||(!l.mesh&&!l.importedGeometry&&visibleBody&&l.axisX==1.f&&l.axisY==1.f&&l.unitScale==1.f&&l.localX==0&&l.localY==0&&set(l,false))){leases.push_back(std::move(l));return true;}
         }
         discard(l);
-        if(animated)return frame(leases,obj,src,staticWire(spec,foot>0?"I"+std::to_string(foot)+"|"+canvas:canvas),now,unit);
+        if(animated)return frame(leases,obj,src,staticWire(spec,foot>0?"I"+std::to_string(foot)+"|"+canvas:canvas),now,unit,false,bodyOwner);
         return false;
     }
     bool effect(std::vector<Lease> &leases,const Ref &obj,const std::string &id,const std::string &overrideImage={},const std::string &slots={},const Ref &cachedImage={}) {
@@ -663,13 +883,14 @@ struct Api {
             int w=0,h=0;img=cachedImage?cachedImage:decode(asset,w,h);
             if(img){void *arg[]={img->get()};changed|=api.perform(setImage,clone->get(),arg);}
         }
-        Lease l{obj,base,clone,cachedImage?Ref{}:img,shared,bind,{},0,0,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false,{},false,false};
+        Lease l{obj,base,clone,cachedImage?Ref{}:img,shared,bind,{},0,0,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false,{},false,false,false,false,0.f,{}};
         l.materialImages=std::move(images);
         if(changed&&set(l,false)){leases.push_back(l);return true;}
         discard(l);return false;
     }
 };
 #include "LimbusSkinFx.inc"
+#include "LimbusSkinTimeline.inc"
 struct View {
     Api a;
     SkinFx fx;
@@ -682,6 +903,7 @@ struct View {
         Ref sprite;
         std::string id;
         Ref appearance,animator;
+        mutable MotionTimeline timeline;
         Actor(Ref component,std::string key,Ref bound={}):
             sprite(std::move(component)),id(std::move(key)),appearance(std::move(bound)){}
     };
@@ -693,30 +915,82 @@ struct View {
         const auto found=poses.find(actor.id);
         return found!=poses.end()&&std::find(found->second.begin(),found->second.end(),pose)!=found->second.end();
     }
-    std::string resolvePose(const Actor &actor,const std::string &pose) const {
+    struct Ahead {Ref actor;std::string query,key,id;};
+    Ahead nextFrame;
+    uint32_t resolves=0,unmatched=0,reloads=0,renewals=0,draws=0;
+    uint32_t missing=0,attachFailures=0,bodyCalls=0,bodyBound=0,reason=0;
+    // Numerical signatures of missing built-in animation names only. Never
+    // report an arbitrary GameObject name or path.
+    uint32_t timelines=0,directed=0,missTag=0,clockTag=0;
+    static uint32_t animationTag(const std::string &name) {
+        uint32_t tag=2166136261u;
+        for(unsigned char c:name)tag=(tag^c)*16777619u;
+        return tag;
+    }
+    int64_t lastTelemetry=0;
+    uint32_t lastTraceDraws=0,lastTraceMiss=0,lastTraceClips=0;
+    unsigned traceCount=0;
+    uint32_t lastUnresolved=0;
+    unsigned unresolvedTrace=0;
+    std::string resolvePose(const Actor &actor,const std::string &pose) {
         if(!actor.animator||!actor.animator->get()||!actor.appearance||!actor.appearance->get()||
            !live(actor.appearance->get())||
-           ref_field(actor.appearance->get(),"_anim","UnityEngine.Animator")!=actor.animator->get())return {};
+           ref_field(actor.appearance->get(),"_anim","UnityEngine.Animator")!=actor.animator->get()){reason|=1;return {};}
+        const auto match=[&](const std::string &name,double t,bool scene=false)->std::string {
+            const auto clock=name+"|"+std::to_string(t);
+            const auto key=ask(actor.id+"/"+(scene?"__timeline_body":pose)+"|"+clock,"skin-motion");
+            if(key.size()<8||key.size()>11||key.compare(0,7,"motion_")!=0||
+               key.find_first_not_of("0123456789",7)!=std::string::npos)return {};
+            ++resolves;
+            if(!nextFrame.actor)nextFrame={actor.sprite,actor.id+"/"+clock,key,actor.id};
+            return actor.id+"/"+key;
+        };
+        // A bound Timeline supplies the actual animation and clip-in. The
+        // Animator's state clock may keep ticking idle under that animation.
+        const bool authored=needsClip(actor,"__timeline_body");
+        auto playback=actor.timeline.lookup(actor.animator,timelines,authored,match);
+        if(!playback.empty()){++directed;return playback;}
         static const Method clips=find("UnityEngine.Animator","GetCurrentAnimatorClipInfo","System.Int32","UnityEngine.AnimatorClipInfo[]");
         static const Method clip=find("UnityEngine.AnimatorClipInfo","get_clip","","UnityEngine.AnimationClip");
         static const Method state=find("UnityEngine.Animator","GetCurrentAnimatorStateInfo","System.Int32","UnityEngine.AnimatorStateInfo");
         static const Method time=find("UnityEngine.AnimatorStateInfo","get_normalizedTime","","System.Single");
         static const Method loop=find("UnityEngine.AnimatorStateInfo","get_loop","","System.Boolean");
-        if(!clips||!clip||!state||!time)return {};
+        if(!clips||!clip||!state||!time){reason|=2;return {};}
         int32_t layer=0;void *args[]={&layer};
         auto list=keep(api.call(clips,actor.animator->get(),args));
-        if(!list||length(list->get())!=1)return {};
+        if(!list||length(list->get())!=1){reason|=4;return {};}
         auto item=keep(element(list->get(),0));
         auto name=item?nameOf(keep(api.call(clip,item->get()))):std::string{};
         if(name.empty()||name.find('|')!=std::string::npos)return {};
         auto info=keep(api.call(state,actor.animator->get(),args));
         float t=0;bool looping=false;
-        if(!info||!api.value(time,info->get(),t)||!std::isfinite(t)||t<0)return {};
+        if(!info||!api.value(time,info->get(),t)||!std::isfinite(t)||t<0){reason|=8;return {};}
         if(t>=1&&api.value(loop,info->get(),looping)&&looping)t-=std::floor(t);
-        const auto key=ask(actor.id+"/"+pose+"|"+name+"|"+std::to_string(t),"skin-motion");
-        if(key.size()<8||key.size()>11||key.compare(0,7,"motion_")!=0||
-           key.find_first_not_of("0123456789",7)!=std::string::npos)return {};
-        return actor.id+"/"+key;
+        auto result=match(name,t);
+        if(result.empty()){reason|=16;clockTag=animationTag(name);}
+        return result;
+    }
+    void prepareNext(int64_t now) {
+        // Look ahead only on a proven clip, never prefetch a whole pack.
+        // Renderer and transforms stay untouched. Signed geometry is complete
+        // in the wire, independent of the pose used for the initial read.
+        auto next=std::move(nextFrame);nextFrame={};
+        if(!next.actor||!next.actor->get()||millis()-now>=4||!live(next.actor->get()))return;
+        auto src=keep(api.call(a.sprite,next.actor->get()));if(!src)return;
+        for(const auto &key:split(ask(next.query,"skin-ahead"))){
+            if(key==next.key||key.size()<8||key.size()>11||key.compare(0,7,"motion_")!=0||
+               key.find_first_not_of("0123456789",7)!=std::string::npos)continue;
+            const auto name=next.id+"/"+key;
+            auto found=frames.find(name);
+            if(found==frames.end()){
+                if(frames.size()>=640)break;
+                auto wire=ask(name,"skin-frame");if(wire.empty())continue;
+                found=frames.emplace(name,std::move(wire)).first;
+            }
+            if(std::any_of(a.idle.begin(),a.idle.end(),[&](const Lease &l){return l.cacheKey==found->second;}))continue;
+            if(millis()-now<4)a.frame(leases,next.actor,src,found->second,now,next.id,true);
+            break;
+        }
     }
     void refreshMotionLeases() {
         if(poses.empty())return;
@@ -725,8 +999,12 @@ struct View {
             auto it=std::find_if(actors.begin(),actors.end(),[&](const Actor &actor){
                 return actor.sprite->get()==lease.component->get();
             });
-            lease.expired=it==actors.end()||!lease.original||
-                resolvePose(*it,nameOf(lease.original))!=lease.motionKey;
+            // When the Animator has already advanced its sprite, querying
+            // that new clock with the previous sprite can only be stale.
+            if(it==actors.end()||!lease.original||!lease.component->get()||
+               api.call(a.sprite,lease.component->get())!=lease.original->get()) {lease.expired=true;continue;}
+            const auto resolved=resolvePose(*it,nameOf(lease.original));
+            lease.expired=resolved!=lease.motionKey;
         }
     }
     std::map<std::string,std::string> frames;
@@ -773,7 +1051,7 @@ struct View {
             Ref animator;
             if(poses.count(id))animator=keep(ref_field(appearance->get(),"_anim","UnityEngine.Animator"));
             if(bound!=actors.end()){
-                if(bound->id==id&&poses.count(id)){
+                if(bound->id==id){
                     bound->appearance=appearance;
                     bound->animator=animator;
                 }
@@ -786,7 +1064,8 @@ struct View {
                     "skin-motion role=%d renderer=%d active=%d sprite=%d spine=%d",i,!!body,activeBody,!!src,
                     !!ref_field(appearance->get(),"_currentSpineSkin","CharacterSpineSkin"));
             }
-            if(!src)continue;
+            // An inactive body can become live for just one frame between two
+            // scene scans. Keep its exact owner, check visibility in tick().
             actors.emplace_back(body,id,appearance);
             actors.back().animator=animator;
         }
@@ -798,8 +1077,12 @@ struct View {
             const auto key=ask("","skin-generation");
             const auto token=ask("","portrait-receipt-token");
             if(token.substr(0,token.find(':'))!=(key.empty()?"off":key)){check=0;return;}
-            if(key!=generation||token!=fx.receiptToken) {
-                fx.reset(a);a.release(leases,true);actors.clear();last.clear();frames.clear();retry.clear();reported=false;diagnostic=0;
+            if(key==generation && token!=fx.receiptToken) {
+                // A new acknowledgement epoch for identical assets is not a
+                // content change. Keep live sprite bindings and decoded frames.
+                ++renewals;fx.reset(a);fx.load(ids,token);scan=0;
+            } else if(key!=generation) {
+                ++reloads;fx.reset(a);a.release(leases,true);actors.clear();last.clear();frames.clear();retry.clear();reported=false;diagnostic=0;
                 noBattleSince=0;
                 generation=key;ids=key.empty()?std::vector<std::string>{}:split(ask("","skin-units"));
                 poses.clear();
@@ -822,8 +1105,12 @@ struct View {
             return;
         }
         if(!active||!get_name||!get_transform||!transform_parent||!a.sprite||!a.texture)return;
+        nextFrame={};
         refreshMotionLeases();
-        a.release(leases,false);
+        // Always retire unclaimed surfaces before returning, including failed
+        // lookups and transitions to another scene. No old frame can linger.
+        struct Retire {Api &api; ~Retire(){api.retireSurfaces();}} retire{a};
+        a.release(leases,false,true);
         a.animate(leases,now);
         if(now>=scan){
             scan=now+920;
@@ -845,8 +1132,8 @@ struct View {
             last.swap(actors);actors.clear();
             auto cls=api.klass(renderer);
             auto list=cls?objects(cls):ObjectListPtr{};
-            if(!list){last.swap(actors);return;}
-            int n=length(list),sd=0,matched=0;
+            if(!list){last.swap(actors);}
+            int n=list?length(list):0,sd=0,matched=0;
             for(int i=0;i<n&&i<640&&actors.size()<48;++i) {
                 auto actor=keep(element(list,i));if(!actor||!live(actor->get()))continue;
                 auto src=keep(api.call(a.sprite,actor->get()));if(!src)continue;
@@ -869,6 +1156,24 @@ struct View {
                 if(body)actors.emplace_back(actor,id);
             }
             collectMotions();
+            // Scans can coincide with the one frame when the appearance list
+            // is being rebuilt. Reuse a clock only if the exact body is still
+            // owned by that same appearance and Animator. Never cross units.
+            for(auto &actor:actors) {
+                if(!poses.count(actor.id))continue;
+                auto prior=std::find_if(last.begin(),last.end(),[&](const Actor &prev){
+                    return prev.id==actor.id && prev.sprite->get()==actor.sprite->get();
+                });
+                if(prior==last.end() || !prior->appearance || !prior->animator ||
+                   !prior->appearance->get() || !prior->animator->get())continue;
+                auto owner=prior->appearance->get();
+                if((actor.appearance&&actor.appearance->get()!=owner) ||
+                   !live(owner) || ref_field(owner,"sprenderer_charactermotion",renderer)!=actor.sprite->get() ||
+                   ref_field(owner,"_anim","UnityEngine.Animator")!=prior->animator->get())continue;
+                actor.appearance=prior->appearance;
+                actor.animator=prior->animator;
+                actor.timeline=std::move(prior->timeline);
+            }
             if(diagnostic<6){
                 __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-scan renderers=%d body=%d matched=%d actors=%d leases=%d",
                     n,sd,matched,int(actors.size()),int(leases.size()));
@@ -877,10 +1182,15 @@ struct View {
         }
         fx.tick(a,now);
         for(auto &actor:actors){
-            if(!live(actor.sprite->get())||leases.size()>=24)continue;
-            if(std::any_of(leases.begin(),leases.end(),[&](const Lease &l){
+            if(!live(actor.sprite->get()))continue;
+            const auto bound=std::find_if(leases.begin(),leases.end(),[&](const Lease &l){
                 return l.read==a.sprite&&l.component->get()==actor.sprite->get();
-            }))continue;
+            });
+            if(bound!=leases.end()){
+                if(actor.appearance){++bodyCalls;if(!bound->retired&&(!bound->child||bound->hiddenBody))++bodyBound;}
+                continue;
+            }
+            if(leases.size()>=24)continue;
             auto src=keep(api.call(a.sprite,actor.sprite->get()));if(!src)continue;
             auto name=nameOf(src);if(name.empty())continue;
             auto tex=keep(api.call(a.texture,src->get()));
@@ -894,11 +1204,22 @@ struct View {
                 if(atlas.find("_SDAtlas-")==std::string::npos)continue;
                 if(scoped!=actor.id&&(!scoped.empty()||owner(path(actor.sprite->get()),atlas)!=actor.id))continue;
             }
+            if(actor.appearance)++bodyCalls;
             const bool timed=needsClip(actor,name);
             const auto key=timed?resolvePose(actor,name):actor.id+"/"+name;
             if(key.empty()){
                 // Keep transition misses separate from an absent sprite. A blend
                 // can have two clips, so it is unsafe to guess either one.
+                if(timed) {
+                    ++unmatched;
+                    const auto tag=animationTag(name);
+                    if(unresolvedTrace<16&&lastUnresolved!=tag) {
+                        ++unresolvedTrace;lastUnresolved=tag;
+                        __android_log_print(ANDROID_LOG_INFO,"BybusMods",
+                            "skin-interval source=%u clip=%u normalized=%d",tag,
+                            animationTag(actor.timeline.lastName),int(actor.timeline.lastTime*1000000));
+                    }
+                }
                 if(timed&&a.diagnosticFrames<12)a.pose(name,"unresolved-clip");
                 continue;
             }
@@ -911,6 +1232,7 @@ struct View {
                 const auto value=ask(key,"skin-frame");
                 if(frames.size()<4)__android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-lookup matched=%d idle=%d",!value.empty(),name=="idle");
                 if(value.empty()){
+                    if(actor.appearance){++missing;missTag=animationTag(name);}
                     a.pose(name,"missing");
                     // A transient bridge failure must not poison this pose
                     // for the rest of the generation.
@@ -920,7 +1242,9 @@ struct View {
                 frames.emplace(key,value);
             }
             auto it=frames.find(key);
-            if(it!=frames.end()&&!it->second.empty()&&a.frame(leases,actor.sprite,src,it->second,now,actor.id)){
+            if(it!=frames.end()&&!it->second.empty()&&a.frame(leases,actor.sprite,src,it->second,now,actor.id,false,actor.appearance)){
+                if(actor.appearance&&(!leases.back().child||leases.back().hiddenBody))++bodyBound;
+                ++draws;
                 if(timed)leases.back().motionKey=key;
                 a.pose(name,leases.back().mesh?"spine":leases.back().localY!=0||leases.back().localX!=0?"offset":leases.back().child?"child":"direct");
                 if(!reported){
@@ -938,9 +1262,29 @@ struct View {
                 // The active renderer can change in a single game frame.
                 // Rate-limit expensive file failures, never a renderer hand-off.
                 if(retry.size()<640) {
-                    if(std::string(a.stage)!="await-renderer")retry[key]=now+320;
-                    else if(name.compare(0,6,"idle_f")==0)retry[key]=now+120;
+                    const std::string failure(a.stage);
+                    if(failure=="attach"){++attachFailures;continue;}
+                    if(failure!="await-renderer")retry[key]=now+320;
+                    else if(!actor.appearance&&name.compare(0,6,"idle_f")==0)retry[key]=now+120;
                 }
+            }
+        }
+        prepareNext(now);
+        if(!actors.empty()&&now-lastTelemetry>=1800){
+            lastTelemetry=now;
+            const auto counters=std::to_string(reloads)+","+std::to_string(renewals)+","+std::to_string(draws)+","+
+                std::to_string(resolves)+","+std::to_string(unmatched)+","+std::to_string(a.handovers)+","+
+                std::to_string(a.blanks)+","+std::to_string(a.preloaded)+","+std::to_string(a.consumed)+","+
+                std::to_string(a.slowest)+","+std::to_string(missing)+","+std::to_string(attachFailures)+","+
+                std::to_string(bodyCalls)+","+std::to_string(bodyBound)+","+std::to_string(reason)+","+
+                std::to_string(timelines)+","+std::to_string(directed)+","+std::to_string(missTag)+","+
+                std::to_string(clockTag);
+            ask(counters,"skin-frame-stats");
+            // The host overlay may be stopped while the game runs. Keep a
+            // bounded transition trace at the producer, independent of the UI.
+            if(traceCount<20 && (draws!=lastTraceDraws||missing+unmatched!=lastTraceMiss||directed!=lastTraceClips)){
+                ++traceCount;lastTraceDraws=draws;lastTraceMiss=missing+unmatched;lastTraceClips=directed;
+                __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-motion counters=%s",counters.c_str());
             }
         }
     }

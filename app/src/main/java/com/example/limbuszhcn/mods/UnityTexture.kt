@@ -36,6 +36,7 @@ internal class UnityTypeTree(private val nodes: List<Node>, private val strings:
                 ?.takeIf { it.startsWith("PPtr<") && it.endsWith('>') }?.let{it.substring(5,it.length-1)}
         }
     }
+    fun hasRootField(field:String):Boolean = nodes.any { it.level==1 && name(it.name)==field }
     fun pointerFields(data:ByteArray,little:Boolean,visit:(String,Int,Long)->Unit):Map<String,IntRange> =
         fieldsAndPointers(data,little,null,visit)
     fun fields(data:ByteArray,little:Boolean,nested:((String,IntRange)->Unit)?=null):Map<String,IntRange> =

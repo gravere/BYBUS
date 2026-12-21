@@ -14,7 +14,8 @@ internal data class MirrorPicks(
     val restartLimit:Int=0,
     val line2Only:Boolean=false, // legacy single-pack permission
     val packPerFloor:Int=0,
-    val skipPackFloors:Set<Int> = emptySet()
+    val skipPackFloors:Set<Int> = emptySet(),
+    val highTierAtFloorEnd:Boolean=false
 ) {
     init {
         require(shops.all{it.key in 1..15&&ShopAction.valid(it.value)})
@@ -85,6 +86,7 @@ internal data class MirrorPicks(
         if(opening.isNotEmpty())put("opening",JSONArray(opening.map{it.name}))
         if(gifts.isNotEmpty())put("gifts",JSONArray(gifts.map{it.name}))
         if(hardships.isNotEmpty())put("hardships",JSONArray(hardships.map{it.name}))
+        if(highTierAtFloorEnd)put("highTierAtFloorEnd",true)
         if(common.isNotEmpty())put("common",JSONArray(common))
         if(packBudget>0)put("packBudget",packBudget)
         if(packPerFloor>0)put("packPerFloor",packPerFloor)
@@ -122,7 +124,8 @@ internal data class MirrorPicks(
                     require(number is Int || number is Long)
                     (number as Number).toLong().also{require(it in 1L..15L)}.toInt()
                 }
-                    .also{require(it.distinct()==it)}.toSet())
+                    .also{require(it.distinct()==it)}.toSet(),
+                highTierAtFloorEnd=raw.opt("highTierAtFloorEnd")==true)
         }
     }
 }

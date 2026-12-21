@@ -170,6 +170,55 @@ class CruiseReconnectProvenanceTest {
         }
     }
 
+    @Test fun bossLootCanFollowTheSameFloorClearWithoutAnEntryOrClaim() {
+        fun begin():JSONObject {
+            val s=task()
+            s.getJSONObject("checkpoint").put("mirrorDungeon",8)
+            assertTrue(CruiseResume.begin(s,frame(4,2000,resume,b=battle()),null,2000,true))
+            return s
+        }
+        fun loot(gen:Long,at:Long,kind:String,cleared:Int=2,theme:Int=1004,pid:Int=10,
+                 select:Int=55,gift:Int=1001):CruiseFrame {
+            val save=mirror("Cruise.MirrorSave").put("dungeon",8).put("clearedFloor",cleared).put("theme",theme)
+            val card=kind=="card"
+            val panel=if(card)JSONObject().put("type","MirrorDungeonBattleRewardPopup")
+                .put("maximum",1).put("selectedCount",0).put("rewardTypes",JSONArray().put("COST"))
+            else JSONObject().put("type","MainUI.SelectEgoGiftWithEnemyBuffPanel").put("countText","0/1")
+            val row=JSONObject().put("index",0).put("selected",false).put("select",select)
+            if(card)row.put("type","MirrorDungeonBattleRewardCardUI")
+            else row.put("type","MainUI.SelectEgoGiftWithEnemyBuffScrollViewItem")
+                .put("enemyBuff",992016).put("enemyLevels",2).put("gift",gift)
+            return frame(gen,at,control(55,"Rewards/Card"),pid=pid,
+                b=JSONObject().put("active",false).put("controllerId",0),models=listOf(save,panel,row))
+        }
+        for(kind in listOf("card","gift"))for(cleared in 1..2) {
+            val s=begin()
+            assertNull(tick(s,loot(5,2400,kind,cleared)))
+            assertNull(tick(s,loot(5,2900,kind,cleared)))
+            assertEquals("recovering",s.getString("status"))
+            assertNull(tick(s,loot(6,3100,kind,cleared)))
+            assertEquals("running",s.getString("status"))
+            assertFalse(CruiseResume.battleRecoveryPending(s))
+            assertFalse(s.has("pending"));assertFalse(s.has("mirrorRewardTx"))
+            assertEquals(5,s.getInt("modulesUsed"));assertEquals(1,s.getInt("completedInStep"))
+        }
+        for(kind in listOf("card","gift"))for(issue in listOf("otherTheme","otherProcess","missingButton","regressed")) {
+            val s=begin()
+            for(gen in 5L..6L) {
+                assertNull(tick(s,loot(gen,gen*500,kind,cleared=if(issue=="regressed")0 else 2,
+                    theme=if(issue=="otherTheme")1005 else 1004,pid=if(issue=="otherProcess")11 else 10,
+                    select=if(issue=="missingButton")60 else 55)))
+            }
+            assertNotEquals(issue,"running",s.getString("status"));assertFalse(s.has("pending"))
+        }
+        val s=begin()
+        assertNull(tick(s,loot(5,2400,"gift")))
+        assertNull(tick(s,loot(6,3000,"gift",gift=1002)))
+        assertEquals("recovering",s.getString("status"))
+        assertNull(tick(s,loot(7,3500,"gift",gift=1002)))
+        assertEquals("running",s.getString("status"))
+    }
+
     @Test fun duplicateAndFrozenFramesCannotAuthorizeBattleMenuRecovery() {
         val s=task();assertTrue(CruiseResume.begin(s,frame(4,2000,resume,b=battle()),null,2000,true))
         fun screen(gen:Long,at:Long,draws:Long,drawAt:Long)=frame(gen,at,resume,b=battle()).also {

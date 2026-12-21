@@ -211,6 +211,7 @@ class AutomationActivity : ComponentActivity() {
         var chooseTaskTeam by remember {mutableStateOf(false)}
         var importPrompt by remember {mutableStateOf(false)}
         var reuseTeam by remember {mutableStateOf(false)}
+        var importedTeam by remember {mutableStateOf<org.json.JSONObject?>(null)}
         var exportProfile by remember {mutableStateOf<AutomationProfile?>(null)}
         var preparedExport by remember {mutableStateOf<CruiseExport?>(null)}
         val exportDraft=remember {CruiseExportDraft(File(cacheDir,"cruise-export.json"))}
@@ -631,10 +632,11 @@ class AutomationActivity : ComponentActivity() {
                 val team = target ?: return@LoadTeamTaskDialog
                 importedTasks=null;busy=true
                 val replace=reuseTeam
+                val choices=importedTeam
                 scope.launch {
                     runCatching {
                         if(replace) {
-                            val updated=withContext(Dispatchers.IO){store.saveTask(team.id,incoming)}
+                            val updated=withContext(Dispatchers.IO){store.acceptSharedTask(team,incoming,choices)}
                             profiles=profiles.map{if(it.id==team.id)updated else it}
                         }
                         saveDraft(incoming);clearQuickDraft()
@@ -657,6 +659,17 @@ class AutomationActivity : ComponentActivity() {
         exportProfile?.let{profile->
             var copying by remember(profile.id) { mutableStateOf(false) }
             var online by remember(profile.id){mutableStateOf(false)}
+            var useCurrent by remember(profile.id){mutableStateOf(false)}
+            val hasChoice=remember(profile,selected,nextPlan,policy) {
+                profile.id==selected && profile.kind!=AalcImportKind.ThemeWeights && runCatching {
+                    CruiseTeams.attachedTask(profile,policy)?.let { it.plan!=nextPlan || it.policy!=policy }==true
+                }.getOrDefault(false)
+            }
+            fun export(aalc:Boolean):CruiseExport {
+                val source=CruiseTeams.share(profile,selected,nextPlan,policy,
+                    HelmDefaults.read(this@AutomationActivity),hasChoice && useCurrent)
+                return CruiseConfigExport.build(profile,source.plan,source.policy,aalc)
+            }
             var shortCode by remember(profile.id){mutableStateOf<String?>(null)}
             var shareError by remember(profile.id){mutableStateOf<String?>(null)}
             fun copyCode(kind:ShortShareKind,label:String,success:String,build:()->String) {
@@ -687,18 +700,19 @@ class AutomationActivity : ComponentActivity() {
             text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text(profile.displayName,style=MaterialTheme.typography.titleSmall)
                 ShareMethod(online,!copying){online=it;shareError=null}
+                if(hasChoice)ToggleOption(if(useCurrent)"导出当前任务" else "导出队伍已存任务",useCurrent,!copying){
+                    useCurrent=it;shareError=null
+                }
                 shareError?.let{Text(it,color=C.Error)}
                 if(copying)Text(if(online)"正在生成在线短码…" else "正在生成配置码…",style=MaterialTheme.typography.bodySmall)
                 if(profile.kind!=AalcImportKind.ThemeWeights)CruiseDialogChoice(if(online)"上传队伍与任务" else "复制完整配置码",CruiseIcon.Crew,!copying,primary=online){
                     copyCode(ShortShareKind.Team,"BYBUS 巡航配置","完整配置码已复制") {
-                        CruiseConfigExport.build(profile,CruiseTeams.exportPlan(profile,selected,nextPlan),
-                            if(profile.id==selected)policy else profile.configuration.optString("_bybus_policy",policy),false).text
+                        export(false).text
                     }
                 }
                 if(!online && profile.kind!=AalcImportKind.ThemeWeights)listOf(false,true).forEach{aalc->CruiseDialogChoice(if(aalc)"队伍文件（AALC）" else "完整配置文件（BYBUS）",if(aalc)CruiseIcon.Export else CruiseIcon.Plans,!copying){
                     error=null;notice=null
-                    runCatching{CruiseConfigExport.build(profile,CruiseTeams.exportPlan(profile,selected,nextPlan),
-                        if(profile.id==selected)policy else profile.configuration.optString("_bybus_policy",policy),aalc).also(exportDraft::save)}.onSuccess {
+                    runCatching{export(aalc).also(exportDraft::save)}.onSuccess {
                         preparedExport=it;exportProfile=null
                         if(it.warnings.isEmpty())exportPicker.launch(it.name)else exportWarnings=true
                     }.onFailure{error=it.message;exportProfile=null}
@@ -791,7 +805,7 @@ class AutomationActivity : ComponentActivity() {
                                 clearQuickDraft()
                                 error=null
                                 notice="已将策略应用到「${team.displayName}」"
-                                offer.onSuccess{if(it!=null){importPrompt=true;reuseTeam=true;importedTasks=it}}
+                                offer.onSuccess{if(it!=null){importPrompt=true;reuseTeam=true;importedTeam=null;importedTasks=it}}
                                     .onFailure{error="已保存策略，附带任务无法载入"}
                             }.onFailure {error=it.message?:"无法导入策略"}
                             preview=null
@@ -811,6 +825,7 @@ class AutomationActivity : ComponentActivity() {
                         offer.onSuccess { incoming->
                             if(incoming!=null) {
                                 importPrompt=true;reuseTeam=duplicate!=null&&!forceNew
+                                importedTeam=if(reuseTeam&&result.data.has("_bybus_plan"))result.data else null
                                 importedTasks=incoming
                             } else selectProfile(it)
                         }.onFailure { error="队伍已保存，附带任务无法载入" }

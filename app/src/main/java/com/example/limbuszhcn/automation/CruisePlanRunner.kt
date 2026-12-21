@@ -61,8 +61,20 @@ internal object CruisePlanRunner {
                 JSONObject().put("battle",prev.optInt("battle")).put("at",prev.optLong("capturedAt"))
                     .put("step",s.optInt("planStep")).put("round",prev.optInt("battleRound"))
             else prev.optJSONObject(OUTRO_ORIGIN)
-            if(origin!=null && origin.optLong("at")>0 && f.elapsed-origin.optLong("at") in 0..CruiseWaitClock.RESPONSE_LIMIT)
+            if(origin!=null && origin.optLong("at")>0 && f.elapsed-origin.optLong("at") in 0..CruiseWaitClock.RESPONSE_LIMIT) {
                 next.put(OUTRO_ORIGIN,origin)
+                // Keep the checkpoint inactive during camera cuts. Only a gap made
+                // entirely of empty frames may lead back to a playable controller.
+                if((prev.opt("battleActive")==true || prev.optBoolean("bridgeGap")) &&
+                    !s.has("pending") && !s.optBoolean("outroSent") &&
+                    f.elapsed-origin.optLong("at")<=15_000L &&
+                    next.optInt("battle").let{it==0 || it==origin.optInt("battle")} &&
+                    f.controls.none{it.role.startsWith("mirror_") || it.path.contains("MirrorDungeon") || it.path.contains("FormationUI")} &&
+                    data(f,"MainUI.MirrorDungeonEntranceScrollUIPanel").isEmpty() && !CruiseMirrorScenes.eventPresent(f) &&
+                    !CruiseMirrorScenes.rewardPresent(f) && !CruiseMirrorScenes.floorRewardPresent(f) && !CruiseShop.present(f) && !CruiseLogin.present(f) &&
+                    data(f,PossibilityGifts.PANEL).isEmpty() && !CruiseMirrorRewards.present(s,f))
+                    next.put("bridgeGap",true)
+            }
         }
         s.put("checkpoint",next)
     }
@@ -83,6 +95,20 @@ internal object CruisePlanRunner {
             data(f,"AskAfterDefeatBattlePopup").singleOrNull()?.optString("selection")=="None"
     }
 
+    private fun resumesAfterCut(s:JSONObject,f:CruiseFrame,previous:JSONObject,battle:JSONObject):Boolean {
+        if(!previous.optBoolean("bridgeGap") || s.optBoolean("outroSent") || s.has("pending") ||
+            battle.optString("stageType")!="MIRROR_DUNGEON" || battle.optInt("liveControllers")!=1 ||
+            !battle.optBoolean("turnKnown") || battle.optBoolean("outroPlaying") ||
+            data(f,"AskAfterDefeatBattlePopup").isNotEmpty() || data(f,"MainUI.BattleResultUIPanel").isNotEmpty())return false
+        val origin=previous.optJSONObject(OUTRO_ORIGIN)?:return false
+        return f.elapsed-origin.optLong("at") in 0L..15_000L && origin.optInt("step")==s.optInt("planStep") &&
+            origin.optInt("battle")==battle.optInt("controllerId") && battle.optInt("round")>=maxOf(1,origin.optInt("round")) &&
+            (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L)==previous.optLong("lastInputAt") &&
+            previous.optString("mirrorRun")==CruiseNavigation.mirrorRun(f) &&
+            previous.optInt("mirrorDungeon")==f.models("Cruise.MirrorSave").singleOrNull()?.optInt("dungeon") &&
+            currentStep(s)?.job==AutomationJob.Mirror
+    }
+
     /** The current frame cannot authorize itself by overwriting the old checkpoint. */
     internal fun ownsNavigationBattle(s:JSONObject,f:CruiseFrame):Boolean {
         val battle=f.raw.optJSONObject("battle")?:return false
@@ -92,7 +118,7 @@ internal object CruisePlanRunner {
         val previous=s.optJSONObject("checkpoint")?:return false
         return s.optBoolean("seenBattle") && previous.optInt("pid")==f.pid &&
             (previous.opt("battleActive")==true && previous.optInt("battle")==controller ||
-                sameDefeat(s,f,previous,battle))
+                sameDefeat(s,f,previous,battle) || resumesAfterCut(s,f,previous,battle))
     }
     internal fun navigationBattleReady(s:JSONObject,f:CruiseFrame):Boolean =
         !CruiseEntranceTargets.hasTypedTabs(f) || !CruiseEntranceSafety.activeBattle(f) ||

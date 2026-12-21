@@ -6,6 +6,34 @@ static bool near(float a,float b) { return std::abs(a-b)<0.0001f; }
 
 int main() {
     using namespace limbus_skin;
+    // Trail meshes snapshot a renderer separately from the camera. Rebind only
+    // the same body, preserve siblings, and never undo somebody else's update.
+    {
+        int body=0, fx=1, replacement=2, other=3;
+        void *slots[]={&fx,&body,&other};
+        auto read=[&](int i){return slots[i];};
+        auto write=[&](int i,void *v){slots[i]=v;return true;};
+        const int slot=trailSlot(3,&body,&replacement,read);
+        assert(slot==1 && swapTrailSource(3,slot,&body,&replacement,read,write));
+        assert(slots[0]==&fx && slots[1]==&replacement && slots[2]==&other);
+        assert(trailSlot(3,&body,&replacement,read)==-1);
+        assert(swapTrailSource(3,slot,&replacement,&body,read,write));
+        slots[1]=&other;
+        assert(!swapTrailSource(3,slot,&replacement,&body,read,write)&&slots[1]==&other);
+        assert(trailSlot(3,&body,&replacement,read)==-1);
+        slots[1]=slots[2]=&body;
+        assert(trailSlot(3,&body,&replacement,read)==-1);
+        assert(trailSlot(33,&body,&replacement,read)==-1);
+        assert(!swapTrailSource(3,3,&body,&replacement,read,write));
+        assert(!swapTrailSource(3,1,&body,&replacement,read,[](int,void *){return true;}));
+    }
+    // Grounding is based on visible pixels, including sprites with transparent padding.
+    assert(near(plantedShift(0.f,2.f,2.f,.75f),-1.f));
+    assert(near(plantedShift(4.f,5.f,2.f,.75f),0.f));
+    assert(near(plantedShift(3.f,4.f,2.f,1.f),1.f));
+    assert(!plantedShift(0.f,5.f,2.f,.75f));
+    assert(!plantedShift(0.f,2.f,2.f,.25f));
+    assert(!plantedShift(std::numeric_limits<float>::quiet_NaN(),1.f,2.f,1.f));
     assert(directMotion("10203","10203","",true));
     assert(directMotion("10203","10203","10203",true));
     assert(!directMotion("10203","10203","11111",true));
@@ -18,6 +46,24 @@ int main() {
     assert(!layeredBody("idle_f2_l2_b") && !layeredBody("skill1_f1_l2_b"));
     assert(near(heightFit(1.226f,.768f),1.226f/.768f));
     Metrics original{}, reduced{};
+    // Same pose at two canvas resolutions. The 21% clear gutter used to
+    // remain below the sole after copying a stock 0.5% pivot.
+    for (int size : {512,1536}) {
+        assert(metrics(378,484,163,2.30f,100,size,size,-8,0,2.4f,size,size,original));
+        const auto oldX=original.x;
+        assert(registerBody(original,2.30f,484,.79f,0,size));
+        assert(near(original.y,.21f)&&near(original.localY,0)&&original.x==oldX);
+        assert(registerBody(original,2.30f,484,.79f,-14,1536));
+        assert(near(original.y,.21f+14.f/1536));
+        const auto unchanged=original.y;
+        assert(!registerBody(original,-60,484,.79f,0,size));
+        assert(!registerBody(original,105,484,.79f,0,size));
+        assert(!registerBody(original,2,484,.4f,0,size));
+        assert(!registerBody(original,2,484,.79f,100,size));
+        assert(!registerBody(original,2,484,1.f,0,size));
+        assert(!registerBody(original,2,0,.79f,0,size));
+        assert(original.y==unchanged);
+    }
     float sx=0,sy=0;
     for(auto w : {647,323}) {
         int h=w==647?1007:504;

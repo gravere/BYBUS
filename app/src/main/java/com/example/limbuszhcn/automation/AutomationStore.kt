@@ -39,6 +39,15 @@ internal class AutomationStore(private val directory: File) {
         }
     }
 
+    fun acceptSharedTask(target:AutomationProfile,draft:CruisePresetSelection.Draft,imported:JSONObject?) = synchronized(lock) {
+        val saved=profiles()
+        val current=requireNotNull(saved.singleOrNull { it.id==target.id }){"队伍已被删除"}
+        require(current.configuration.toString()==target.configuration.toString()){"队伍已变动，请重新导入"}
+        CruiseTeams.acceptSharedTask(current,draft,imported).also { updated ->
+            saveProfiles(saved.map{if(it.id==updated.id)updated else it})
+        }
+    }
+
     fun applyTemplate(target:AutomationProfile,template:AalcTeamTemplate,draft:CruisePresetSelection.Draft)
         :AutomationProfile = synchronized(lock) {
         val saved=profiles()
@@ -217,7 +226,8 @@ internal class AutomationStore(private val directory: File) {
         } else { copy.keys().asSequence().toList().forEach(copy::remove);replacement.keys().forEach {copy.put(it,replacement.get(it))} }
         // Editor snapshots omit some local-only bookkeeping. Editing task options must
         // not discard a reserved game slot or turn an in-flight import into a new import.
-        current.configuration.keys().asSequence().filter{it.startsWith("_game")||it.startsWith("_import")}.forEach {
+        current.configuration.keys().asSequence().filter{it.startsWith("_game")||it.startsWith("_import")||
+            it=="_bybus_plan"||it=="_bybus_policy"}.forEach {
             copy.put(it,current.configuration.get(it))
         }
         copy.put("_bybus_team_plan",JSONObject().put("strategy",plan.strategy.json())

@@ -13,6 +13,21 @@ public final class LimbusBattleSlots {
     private static boolean number(JSONObject obj, String field) { return obj.opt(field) instanceof Number; }
 
     public static String layout(JSONObject battle) {
+        return layout(battle, false);
+    }
+
+    /** This proof is only for the game's initial auto-select, never for Start or a retry. */
+    public static boolean readyForAutoSelect(JSONObject battle) {
+        return battle != null && Boolean.FALSE.equals(battle.opt("selectedAll")) &&
+                !battle.optBoolean("guardDrawing") && layout(battle, true) != null;
+    }
+
+    public static boolean forcedAction(JSONObject row) {
+        return row != null && Boolean.FALSE.equals(row.opt("playable")) && !row.optBoolean("unableToAct") &&
+                (Boolean.TRUE.equals(row.opt("erodedThisTurn")) || Boolean.TRUE.equals(row.opt("controlLocked")));
+    }
+
+    private static String layout(JSONObject battle, boolean autoSelect) {
         if (battle==null || !battle.optBoolean("active") || !battle.optBoolean("turnKnown") ||
                 battle.optInt("controllerId")==0 || battle.optInt("round")<1 ||
                 !(battle.opt("focused") instanceof Boolean) || !battle.optBoolean("tactics") ||
@@ -33,7 +48,8 @@ public final class LimbusBattleSlots {
             boolean inactive=row.optBoolean("unableToAct");
             boolean playable=row.optBoolean("playable");
             if (inactive && (playable || row.optInt("picked")!=0 || row.optBoolean("selectedDefense"))) return null;
-            if (!inactive && !playable && row.optInt("picked")==0 && !row.optBoolean("selectedDefense")) return null;
+            if (!inactive && !playable && row.optInt("picked")==0 && !row.optBoolean("selectedDefense") &&
+                    !(autoSelect && forcedAction(row))) return null;
             // U still occupies a slot. Pointer/metadata uncertainty doesn't justify
             // treating it as gone or submitting an unlinked hand.
             key.append(row.optInt("action")).append('/').append(row.optInt("unit")).append('/')

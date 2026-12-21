@@ -413,8 +413,13 @@ template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,voi
     // Read only the inexpensive typed guard identity for the opt-in recipe.
     if((full&&detail)||(smart_observation.load()&kHelmSpiderVideo))
         tactics_guard(out,def,unit,full&&detail);
-    bool known=get_bool(unit,"IsErodedThisTurn",eroded)&&!eroded&&get_bool(unit,"IsUncontrollable",forced)&&portrait&&bool_field(portrait,"_isUncontrollable",locked);
+    const bool erosion_known=get_bool(unit,"IsErodedThisTurn",eroded);
+    const bool known=erosion_known&&!eroded&&get_bool(unit,"IsUncontrollable",forced)&&portrait&&bool_field(portrait,"_isUncontrollable",locked);
     out<<",\"playable\":"<<(known&&!forced&&!locked?"true":"false");
+    // The unit cannot be edited during corrosion, but the game still expects
+    // auto-selection to link its action. A missing getter is not a forced turn.
+    if(erosion_known&&eroded)out<<",\"erodedThisTurn\":true";
+    if(known&&forced&&locked)out<<",\"controlLocked\":true";
     // A pooled selected view can wrap the very same UnitSin as the hand.
     // Match by the live model instance only, never by skill id or card position.
     void *picked_sin=get_ref(selected,"get_UnitSin","UnitSinModel");

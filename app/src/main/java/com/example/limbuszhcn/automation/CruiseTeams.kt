@@ -63,11 +63,41 @@ internal object CruiseTeams {
         if(profile.id==selected)return effective(profile,current)
         return selectPlan(profile, current)
     }
-    fun exportPlan(profile:AutomationProfile,selected:String?,current:CruisePlanSettings):CruisePlanSettings {
-        if(profile.id==selected)return effective(profile,current)
-        val saved=profile.configuration.optJSONObject("_bybus_plan")?.let(CruisePlanSettings::parse)
-            ?:if(profile.kind==AalcImportKind.Configuration)CruisePlanSettings.fromAalc(profile)else current
-        return selectPlan(profile,saved)
+    fun exportPlan(profile:AutomationProfile,selected:String?,current:CruisePlanSettings):CruisePlanSettings =
+        attachedTask(profile,"winrate")?.plan ?: editorPlan(profile,selected,current)
+
+    /** The recipient has a different global helm. Snapshot the sender's effective
+     * rules without changing the sender's link or sending unrelated preferences. */
+    fun share(profile:AutomationProfile,selected:String?,current:CruisePlanSettings,policy:String,
+              global:SmartPolicy?,useCurrent:Boolean=false):CruisePresetSelection.Draft {
+        val saved=if(useCurrent && profile.id==selected)null else attachedTask(profile,policy)
+        val plan=saved?.plan?:editorPlan(profile,selected,current)
+        val battle=plan.battleOptions.inherit(global).copy(helmMode=HelmMode.Local,adjustedFrom=null)
+        return CruisePresetSelection.Draft(profile.id,saved?.policy?:policy,plan.copy(battleOptions=battle))
+    }
+
+    /** Only called after the user explicitly accepts replacing an existing task.
+     * The existing local formation and binding survive. Team-owned choices such as
+     * deployment and ignored shops travel outside the task JSON. */
+    fun acceptSharedTask(profile:AutomationProfile,draft:CruisePresetSelection.Draft,
+                         imported:JSONObject?):AutomationProfile {
+        require(profile.id==draft.profile)
+        val config=JSONObject(profile.configuration.toString())
+        if(imported!=null) {
+            val target=source(config,profile.kind)
+            for(key in CruiseConfigExport.allowedTeamKeys + CruiseBench.KEY) {
+                if(key in setOf("remark_name","team_number","use_team_code","team_code"))continue
+                target.remove(key)
+                if(imported.has(key))target.put(key,imported.get(key))
+            }
+            CruiseSinners.order(target)
+        }
+        // withTask normally merges the existing local override. In this direction
+        // that would silently put the previous helm back over the accepted one.
+        config.remove("_bybus_team_plan")
+        val saved=withTask(profile.copy(configuration=config),draft)
+        CruiseBench.validate(resolve(saved))
+        return saved
     }
     /** Do not rewrite an imported AALC combination when an unrelated field is edited. */
     fun writeOptions(source:JSONObject, plan:CruisePlanSettings):JSONObject {

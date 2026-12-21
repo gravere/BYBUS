@@ -20,6 +20,66 @@ class CruiseExportCompletenessTest {
             shop=CruiseShopOptions(true,9,1,true,12,3,4,SkillExchange.OneThenTwo,7,12,true),
             startBuffs=listOf(101,102,106),useAvailableSubstitutes=true,skipGiftObservation=false,
             observedGifts=listOf(2,8,51),observationBudget=377,convertRemainingPoints=true,purchasePriority=listOf(9157,9003,9053)))
+    @Test fun endingAStandaloneDeliveryDoesNotRetryThatDraftOnGameLaunch() {
+        val p=profile()
+        p.configuration.put("_gameCreatePending",true)
+        val state=JSONObject().put("teamSyncOnly",true).put("status","ended")
+            .put("teamTransfer",JSONObject().put("profile",p.id))
+        assertTrue(CruiseTeamTransfer.autoSyncAllowed(null,listOf(p)))
+        assertFalse(CruiseTeamTransfer.autoSyncAllowed(state,listOf(p)))
+        assertTrue(CruiseTeamTransfer.pending(listOf(p)).contains(p))
+        assertTrue(CruiseTeamTransfer.autoSyncAllowed(state,listOf(p.copy(id="next"))))
+    }
+
+    @Test fun selectedProfileAndOnlineShortCodeKeepSavedTaskLatestRulesAndBenchOnExplicitReuse() {
+        val p=profile()
+        val original=plan()
+        val spider=standardRules.single{it.family==SmartFamily.Spider}.copy(spiderVideo=true)
+        val base=SmartPolicy(enabled=true)
+        val global=base.copy(guardTurns=3,guardIdentity=10415,guardOpeningBattle=true,
+            floors=mapOf(4 to SmartPolicy(true,listOf(spider),guardTurns=1)))
+        val tuned=base.copy(rules=listOf(spider))
+        val options=original.battleOptions.copy(helmMode=HelmMode.Tune,adjustedFrom=base,
+            smart=tuned,accelerateEgo=true)
+        val strategy=original.strategy.copy(fusionStars=20,fusionTriplesOnly=true,preferShop=true,
+            eventChoices=listOf(CruisePackEventChoice(CruisePackEventChoices.SHARED,200010,"继续前进")),
+            picks=MirrorPicks(common=listOf(1101),packBudget=100,packPerFloor=20,skipPackFloors=setOf(2,5),highTierAtFloorEnd=true),
+            possibilityGifts=listOf(111,123),startBuffLevels=mapOf(101 to 2),spendStartStarlight=true)
+        val config=CruiseSinners.set(p.configuration,listOf(3,1,5)).put("ignore_shop",org.json.JSONArray(listOf(1,0,1)))
+            .put("_bybus_plan",original.json()).put("_bybus_policy","damage")
+            .put("_bybus_team_plan",JSONObject().put("strategy",strategy.json()).put("battleOptions",options.json()))
+        val sender=p.copy(configuration=CruiseBench.withPool(config,listOf(10916,10901)))
+        val current=CruisePlanSettings()
+        val draft=CruiseTeams.share(sender,p.id,current,"winrate",global)
+        val expected=original.copy(strategy=strategy,battleOptions=options.copy(
+            smart=global.copy(rules=listOf(spider)),helmMode=HelmMode.Local,adjustedFrom=null))
+        assertEquals(expected,draft.plan);assertEquals("damage",draft.policy)
+        assertEquals(draft,CruiseTeams.share(sender,"another",current,"winrate",global))
+        assertEquals("winrate",CruiseTeams.share(sender,p.id,current,"winrate",global,true).policy)
+        val file=CruiseConfigExport.build(sender,draft.plan,draft.policy,false)
+        val code=CruiseShareCode.encode(file.text)
+        var payload=JSONObject()
+        val api=CruiseOnlineShare {route,data,_ ->
+            if(route=="create")payload=JSONObject(data).put("id","23AB45CD67EF")
+            payload
+        }
+        val short=api.publish(ShortShareKind.Team,code)
+        val incoming=api.preview(AalcImport(JSONObject()),short,false)
+        assertEquals(code,api.resolve(short,ShortShareKind.Team))
+        val old=p.copy(configuration=JSONObject(p.configuration.toString())
+            .put("_gameFormationId",11).put("_bybus_team_plan",JSONObject().put("battleOptions",
+                CruiseBattleOptions(smart=base,helmMode=HelmMode.Local).json())))
+        val offer=requireNotNull(CruiseTeams.importOffer(old,incoming))
+        assertEquals(expected,offer.plan)
+        val accepted=CruiseTeams.acceptSharedTask(old,offer,incoming.data)
+        assertEquals(11,accepted.configuration.getInt("_gameFormationId"))
+        assertEquals(listOf(3,1,5),CruiseSinners.order(accepted.configuration))
+        assertEquals(listOf(10916,10901),CruiseBench.validate(accepted.configuration))
+        assertEquals("[1,0,1]",accepted.configuration.getJSONArray("ignore_shop").toString())
+        assertEquals(draft,CruiseTeams.share(accepted,p.id,current,"winrate",SmartPolicy()))
+        assertEquals(base,CruiseTeams.teamHelm(old)?.smart)
+    }
+
     @Test fun fullFileAndShareCodePreserveEverySettingThroughPersistentImport() {
         val p=profile();val expected=plan();val file=CruiseConfigExport.build(p,expected,"damage",false)
         for(text in listOf(file.text,CruiseShareCode.encode(file.text))) {

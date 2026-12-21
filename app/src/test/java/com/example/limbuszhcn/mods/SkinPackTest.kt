@@ -29,6 +29,49 @@ class SkinPackTest {
         }
         return buf.toByteArray()
     }
+    @Test fun oldRangeSpriteImportIsRepairedOnlyByAnExactSuperset() {
+        val store=ModStore(tmp.newFolder().toPath())
+        val png=ModPortraitImage.png(ByteArray(16*16*4){it.toByte()},0,16,16)
+        fun load(extra:List<String>,variant:String="original"): ModStore.Package {
+            val archive=ByteArrayOutputStream()
+            ZipOutputStream(archive).use { zip ->
+                fun add(file:String,data:ByteArray) {
+                    zip.putNextEntry(ZipEntry(file));zip.write(data);zip.closeEntry()
+                }
+                add("pack.json","""{"schema_version":2,"skins":["demo"]}""".toByteArray())
+                add("skins/demo/manifest.json","""{"schema_version":2,
+                    "target":{"kind":"personality","personality_id":10110},
+                    "visual":{"sd_frames_dir":"poses","frame_params":{"idle":{},
+                        "skill1_2~5":{},"skill2_10~11":{}}}}""".toByteArray())
+                add("skins/demo/poses/idle.png",if(variant=="original")png else
+                    ModPortraitImage.png(ByteArray(16*16*4){(it+1).toByte()},0,16,16))
+                for(key in extra)add("skins/demo/poses/$key.png",png)
+            }
+            return store.importLibrary(archive.toByteArray().inputStream(),"sample.zip").items.single().item
+        }
+        val needed=listOf("skill1_2~5","skill2_10~11")
+        val old=load(emptyList())
+        val partial=load(needed.take(1))
+        val changed=load(needed,"other")
+        val full=load(needed)
+        assertEquals(needed.map{"10110/$it.png"}.toSet(),store.missingRanges(old))
+        assertTrue(store.missingRanges(full).isEmpty())
+        assertFalse(store.completes(partial,old))
+        assertFalse(store.completes(changed,old))
+        assertTrue(store.completes(full,old))
+        store.select(old.id,true)
+        val previous=store.list()
+        assertThrows(IllegalArgumentException::class.java) {
+            store.changeSelection({store.select(full.id,true)}) { throw IllegalArgumentException("unavailable") }
+        }
+        assertEquals(previous,store.list())
+        store.select(full.id,true)
+        val items=store.list()
+        assertEquals(full.id,items.single { it.enabled }.id)
+        assertEquals(previous.indexOfFirst { it.id==old.id },items.indexOfFirst { it.id==full.id })
+        assertTrue(items.any { it.id==old.id && !it.enabled })
+    }
+
     @Test fun staticArtworkIsNotReportedAsAnAwakenedReplacement() {
         val store=ModStore(tmp.newFolder().toPath())
         val p=store.import(skin().inputStream(),"test.zip").item
@@ -295,6 +338,63 @@ class SkinPackTest {
         assertNull(PortableSkin.Axes(Float.NaN,1f).placement(100,200,100f,.1f,.5f))
     }
 
+    // Exercise the file picker separately from the lossless-only import API.
+    // A desktop-only component must stay visible as an import limitation even
+    // when all authored sprite poses and their motion intervals are available.
+    @Test fun pickerRetainsDesktopMotionFramesAndReportsIncompleteComponents() {
+        val archives=System.getenv("BYBUS_PICKER_MOTION_PACKS")?.split(File.pathSeparator).orEmpty()
+        Assume.assumeTrue(archives.isNotEmpty())
+        for (path in archives) {
+            val file=File(path)
+            val store=ModStore(tmp.newFolder().toPath())
+            assertThrows(PortableSkin.Incomplete::class.java) {
+                file.inputStream().use { store.import(it,file.name) }
+            }
+            assertTrue(store.list().isEmpty())
+            val item=file.inputStream().use { store.importLibrary(it,file.name) }.items.single().item
+            assertEquals(ModStore.ARTWORK,item.format)
+            assertFalse(item.artworkNote.isNullOrBlank())
+            val frames=item.assets.filter { it.kind==ModStore.Kind.FRAME }
+            val unit=frames.map { it.target.substringBefore('/') }.distinct().single()
+            val style=item.assets.single { it.kind==ModStore.Kind.STYLE }
+            val data=ModStore.readObject(store.assetPath(item,style))
+            val tracks=data.getJSONArray("motionTracks")
+            val poses=data.getJSONObject("frame")
+            if(ModStore.digest(file.toPath())=="40c9a43c9f87314c1f29f0dbad9c289a5545378a3881b01fa0a4a4d5ade47049") {
+                val projected=(0 until tracks.length()).map { tracks.getJSONArray(it) }
+                    .filter { it.getString(0)==SkinTimeline.BODY }
+                assertTrue(projected.any { it.getString(1).endsWith("_S8_Timeline_3") })
+                assertTrue(projected.any { it.getString(1).endsWith("_S5_Timeline_2") })
+                assertTrue(projected.any { it.getString(1).endsWith("_S9_Timeline_3") })
+                assertTrue(projected.map { it.getString(1) }.distinct().size>=40)
+                assertFalse(frames.any { it.sha256=="0be5f3525ef1c3b8a4574cb31b6e709e9ec097d0828811a3555f8031fae69688" })
+            }
+            assertEquals(frames.size,poses.length())
+            assertTrue(tracks.length()>0)
+            val preview=SkinPlacement.preview(store,item,unit)
+            store.select(item.id,true)
+            ModActivation(store).prepare(emptyMap(),"511")
+            val runtime=ModRuntime.open(store.root)!!.skins
+            for (frame in frames) {
+                val key=frame.target.removeSuffix(".png")
+                assertTrue(key,poses.has(key.substringAfter('/')))
+                val wire=checkNotNull(runtime.request("skin-frame",key))
+                val expected=preview.getValue(frame.target)
+                assertEquals(key,listOf(expected.width,expected.height,expected.x,expected.y),
+                    wire.substringAfter("|G").split(',').map { it.toDouble() })
+            }
+            for (i in 0 until tracks.length()) {
+                val row=tracks.getJSONArray(i)
+                val time=(row.getDouble(2)+row.getDouble(3))/2
+                val clock=String.format(java.util.Locale.ROOT,"%.6f",time)
+                val target=row.getString(4)
+                assertTrue(target,poses.has(target))
+                assertEquals(row.toString(),target,runtime.request("skin-motion",
+                    "$unit/"+row.getString(0)+"|"+row.getString(1)+"|"+clock))
+            }
+        }
+    }
+
     @Test fun redirectedAppearanceAndSharedEffects() {
         val archive=System.getenv("BYBUS_PORTABLE_PACK")?.let(::File)
         Assume.assumeTrue(archive?.isFile==true)
@@ -403,8 +503,16 @@ class SkinPackTest {
             assertTrue(frames.isNotEmpty())
             frames.forEach { asset ->
                 val wire=requireNotNull(rt.request("skin-frame",asset.target.removeSuffix(".png")))
-                if(asset.target.endsWith("/idle.png"))assertTrue(wire.contains("|I"))
-                else if(!asset.target.endsWith("/Default.png"))assertFalse(wire.contains("|I"))
+                val pose=asset.target.substringAfter('/')
+                if(pose=="idle.png")assertTrue(wire.contains("|I"))
+                val opening=pose.matches(Regex("skill[0-9]+_[01][.]png"))
+                if(!SkinBattleFrames.grounded(pose) && !opening)assertFalse(wire.contains("|I"))
+                if("Kanade" in archive.name && pose=="skill1_1.png")assertTrue(wire.contains("|I"))
+                if("Kanade" in archive.name && pose in setOf("skill1_2.png","skill2_4,6,14.png","move.png")) {
+                    val bottom=wire.substringAfter("|B").substringBefore("|").toDouble()
+                    assertTrue(bottom in 0.75..0.91)
+                    assertFalse(wire.contains("|I"))
+                }
             }
             println("skin replay poses="+frames.size+" voices="+voices.size)
         }
@@ -431,6 +539,8 @@ class SkinPackTest {
         for (f in frames) {
             val key=f.target.removeSuffix(".png")
             val wire=checkNotNull(r.request("skin-frame",key))
+            if(SkinBattleFrames.grounded(key.substringAfter('/')+".png"))
+                assertTrue("expected grounded frame $key",wire.contains("|I"))
             val file=File(wire.substringBefore('|'))
             val (sw,sh)=SkinPixels.size(file.toPath(),false)
             assertEquals("${sw}x$sh",wire.substringAfterLast('|'))

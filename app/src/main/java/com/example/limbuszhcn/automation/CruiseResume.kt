@@ -559,6 +559,43 @@ internal object CruiseResume {
             }
         }
         val mirror=anchor.getString("mirrorRun")
+        // A post-combat choice can own the screen before the map is constructed.
+        // Return it to the existing job only; never synthesize a claim or an entry.
+        val save=f.models("Cruise.MirrorSave").singleOrNull()
+        val run=CruiseNavigation.mirrorRun(save)
+        val rewardPage=CruiseMirrorScenes.floorRewardPresent(f) || CruiseMirrorScenes.rewardPresent(f)
+        // The boss can advance clearedFloor before the reward overlay is gone.
+        // Only the immediately preceding state of the very same floor qualifies.
+        val justCleared=if(rewardPage && save!=null && run!=null && save.optInt("clearedFloor")==save.optInt("floor")) {
+            val floor=save.getInt("floor")
+            mirror==listOf(floor,floor-1,save.getInt("theme"),save.getBoolean("hard"),save.getBoolean("infinity")).joinToString(":")
+        } else false
+        if(sameProcess && s.optBoolean("seenBattle") && save!=null && (mirror==run || justCleared) &&
+            anchor.optInt("mirrorDungeon")>0 && anchor.optInt("mirrorDungeon")==save.optInt("dungeon") &&
+            anchor.optInt("step",-1)==s.optInt("planStep") && anchor.optInt("completed",-1)==s.optInt("completedInStep") &&
+            !anchor.has("uncertain") && !anchor.has("startCheck") && !anchor.has("directoryRefresh") &&
+            !anchor.has("visited") && !s.has("expectedBattleEntry") && !s.has("planTransaction") &&
+            !s.has("existingMirrorTx") && !s.has("mirrorRewardTx") && !s.has("shopTransaction") &&
+            !s.has(CruiseBattleReceipt.KEY) && !s.has("unconfirmedInput") &&
+            b?.optInt("controllerId")==0 && !b.optBoolean("outroPlaying") && !b.optBoolean("outroTouch") &&
+            f.models("MainUI.MirrorDungeonEntranceScrollUIPanel").isEmpty() && !CruiseMirrorSummary.present(f) &&
+            !CruiseMirrorRewards.present(s,f) && !CruiseLogin.present(f)) {
+            val owner=when {
+                result?.opt("victory")==true && result.opt("defeat")==false &&
+                    CruisePlanRunner.button(f,result,"confirm")?.path?.startsWith("[Canvas]MirrorDungeonPanels/BattleResultPanel_renewal/")==true -> "victory"
+                result!=null -> null
+                rewardPage -> CruiseMirrorScenes.rewardChoiceKey(f)?.let{"reward:$it"}
+                CruiseMirrorScenes.giftNoticePresent(f) -> "notice"
+                f.models(PossibilityGifts.PANEL).singleOrNull()?.optInt("maximum")==1 &&
+                    f.models(PossibilityGifts.ITEM).singleOrNull()?.optInt("gift",0)?.let{it>0}==true -> "gift"
+                else -> null
+            }
+            if(owner!=null)return if(stable("post:$run:$owner:"+f.scene))done(true) else wait(s,"正在核对战后奖励页面")
+            if(rewardPage) {
+                anchor.remove("sample")
+                return wait(s,"等待战后奖励选项加载")
+            }
+        }
         val map=f.models("Dungeon.Mirror.MirrorDungeonUIManager").singleOrNull()
         if(sameProcess && s.optBoolean("seenBattle") && map!=null && CruiseNavigation.mirrorRun(map)==mirror) {
             // A live post-combat return never opened a directory. Reacquire

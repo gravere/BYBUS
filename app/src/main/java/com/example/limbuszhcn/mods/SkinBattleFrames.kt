@@ -13,7 +13,11 @@ import kotlin.math.sqrt
 /** Prepare only battle sprites, never rewrite a user's source image. The game
  * reads the same immutable, bottom-up RGBA file for each occurrence of a pose. */
 internal object SkinBattleFrames {
-    const val VERSION = 7
+    const val VERSION = 10
+    // Only planted, whole-body poses have a meaningful ground line. In particular,
+    // never align a weapon layer, jumping attack or trail to its lowest ink pixel.
+    fun grounded(name:String) = name in setOf("idle.png","Default.png","gud.png","miss.png",
+        "dmg.png","Guard.png","Evade.png","Damaged.png")
     private const val EDGE = 512
     private const val PIXELS = 24 * 1024 * 1024
     private val cachedFile = Regex("[.]visual-[0-9]{1,5}(-loop)?[.]rgba")
@@ -75,6 +79,28 @@ internal object SkinBattleFrames {
         } finally { bitmap.recycle() }
     }
 
+    // Some authors paint the same standing pose on a larger canvas for
+    // anticipation. Match its alpha silhouette to this unit's own idle art.
+    // Compare normalized ink, not canvas dimensions or raw filename alone.
+    // Keep whole-body action gutters separate from explicitly grounded
+    // poses. Only the live sprite can tell us if its pivot is at foot level.
+    private val wholeAction=Regex("""(?:move|Move|skill[0-9]+_[0-9]+(?:[,~][0-9]+)*)[.]png""")
+    private val opener=Regex("""skill[0-9]+_[01][.]png""")
+    private fun silhouette(p:Pixels,r:Box):BooleanArray=BooleanArray(48*48) { i ->
+        val x=((r.left+(i%48+.5f)*(r.right-r.left)/48)*p.w).toInt().coerceIn(0,p.w-1)
+        val y=((r.top+(i/48+.5f)*(r.bottom-r.top)/48)*p.h).toInt().coerceIn(0,p.h-1)
+        p.data[((p.h-1-y)*p.w+x)*4+3].toInt()<0
+    }
+    private fun sameStance(a:BooleanArray,b:BooleanArray):Boolean {
+        var common=0
+        var union=0
+        for(i in a.indices) {
+            if(a[i]||b[i])union++
+            if(a[i]&&b[i])common++
+        }
+        return union in 128..2100 && common*10>=7*union
+    }
+
     fun compile(dir:Path,rows:JSONArray) {
         val frames=(0 until rows.length()).map(rows::getJSONObject).filter { it.getString("kind")=="FRAME" }
         if (frames.isEmpty()) return
@@ -82,7 +108,9 @@ internal object SkinBattleFrames {
         if (limit<128) return // Very large collections can still use the original on-demand path.
         val styles=(0 until rows.length()).map(rows::getJSONObject).filter{it.getString("kind")=="STYLE"}
             .associate { row -> row.getString("target").substringBefore('/') to ModStore.readObject(dir.resolve(row.getString("file"))) }
-        for ((i,row) in frames.withIndex()) {
+        val stances=mutableMapOf<String,BooleanArray>()
+        fun idle(row:JSONObject)=row.getString("target").substringAfter('/') in setOf("idle.png","Default.png")
+        for ((i,row) in frames.withIndex().sortedByDescending { idle(it.value) }) {
             val file=dir.resolve(row.getString("file"))
             val (sw,sh)=SkinPixels.size(file,false)
             row.put("sourceW",sw).put("sourceH",sh)
@@ -96,7 +124,17 @@ internal object SkinBattleFrames {
             val p=decode(file,limit)
             save(dir,row,"render",".visual-$i.rgba",p)
             val name=row.getString("target").substringAfter('/')
-            if (name=="Default.png" || name.startsWith("idle")) box(p)?.let {
+            val unit=target.substringBefore('/')
+            val body=unit in stances && style?.optBoolean("portableVisuals")!=true
+            val compare=body && opener.matches(name)
+            val action=body && frame!=null && wholeAction.matches(name)
+            if (grounded(name) || name.startsWith("idle") || compare || action) box(p)?.let {
+                if(idle(row))stances[unit]=silhouette(p,it)
+                if(compare && sameStance(stances.getValue(unit),silhouette(p,it))) {
+                    row.put("standingOpener",true)
+                } else if(action) {
+                    row.put("actionGutter",true)
+                }
                 row.put("ink",JSONArray(listOf(it.left,it.top,it.right,it.bottom)))
             }
         }

@@ -176,14 +176,18 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
     }
     // The animation sheet is compiled into the same ink rectangle as the
     // reference pose. Send its foot line even when the static pose is used.
-    private val idleFeet = buildMap<String,Double> {
+    private val groundLines = buildMap<String,String> {
         for (i in 0 until rows.length()) {
             val row=rows.getJSONObject(i)
             val target=row.getString("target")
-            if(target.substringAfter('/') !in setOf("idle.png","Default.png")) continue
+            val marker=when {
+                SkinBattleFrames.grounded(target.substringAfter('/')) || row.optBoolean("standingOpener") -> "I"
+                row.optBoolean("actionGutter") -> "B"
+                else -> continue
+            }
             val rect=row.optJSONArray("ink") ?: continue
             val bottom=rect.optDouble(3)
-            if(bottom in 0.5..1.0 && bottom-rect.optDouble(1)>=0.25)put(target,bottom)
+            if(bottom in 0.5..1.0 && bottom-rect.optDouble(1)>=0.25)put(target,marker+bottom)
         }
     }
     private val frameSources = buildMap<String,Pair<Int,Int>> {
@@ -231,6 +235,13 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
             "skin-voice" -> voices[input]?.toString()
             "skin-units" -> styles.keys.joinToString("|")
             "skin-poses" -> motions[input]?.poses?.joinToString("|")
+            "skin-ahead" -> {
+                val id=input.substringBefore('/')
+                val fields=input.substringAfter('/').split('|',limit=2)
+                if(fields.size!=2)return null
+                motions[id]?.upcoming(fields[0],fields[1].toDoubleOrNull()?:return null)
+                    ?.filter { (Kind.FRAME to "$id/$it.png") in index }?.joinToString("|")
+            }
             "skin-motion" -> {
                 val id=input.substringBefore('/')
                 val fields=input.substringAfter('/').split('|',limit=3)
@@ -259,7 +270,7 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
                     if(p!=null)return "$frame|G${p.width},${p.height},${p.x},${p.y}"
                 }
                 val wire=loops[target]?.let { "$frame|$it" }?:frame
-                val foot=idleFeet[target]?.let{"|I$it"}.orEmpty()
+                val foot=groundLines[target]?.let{"|$it"}.orEmpty()
                 if (size==null) wire else "$wire$foot|${size.first}x${size.second}"
             }
             "skin-spine" -> {

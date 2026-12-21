@@ -98,7 +98,10 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
     // still need a live answer until the last slot is linked again.
     const int32_t observation=smart_observation.load();
     if(turn_known&&observation&&(full||(observation&(24|kHelmSpiderVideo))))tactics_stage(out,stage,full,observation);
-    else if(turn_known&&round>=1&&full&&checkEgoTargets) {
+    // Mirror continuation verifies the venue and identities even if Helm is off
+    // or the chain has not been selected yet. No enemy/hand enumeration here.
+    else if(turn_known)tactics_stage(out,stage,false,0);
+    if(turn_known&&!observation&&round>=1&&full&&checkEgoTargets) {
         // A load-then-fire rule needs a body count before its first cast.
         // Keep this read gated on the completed hand and active E.G.O rules.
         bool include=true;void *args[]={&include};int32_t enemies=0;
@@ -167,6 +170,7 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
             <<",\"targetAction\":"<<target_id;
         if((observation&kHelmSpiderVideo)&&defense)add_get_int(out,skill,"GetID","selectedDefenseSkill");
         if(tactics)tactics_hand(out,slot,get_ref(action,"get_UnitModel","BattleUnitModel"),selected,portrait,def,full,detail,effects,emit);
+        else add_get_int(out,get_ref(action,"get_UnitModel","BattleUnitModel"),"GetUnitID","identity");
         out<<'}';
         // Pointer handlers are resolved as capability checks only. All actions use normal input.
         if(portrait&&api.method(api.object_class(portrait),"OnPointerUp","UnityEngine.EventSystems.PointerEventData","System.Void",false,true))

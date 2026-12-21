@@ -342,11 +342,41 @@ internal object CruiseMirrorScenes {
         return f.controls.filter{it.role==role&&it.path.startsWith("$root/")}.singleOrNull()
     }
 
+    private fun floorCount(panel:JSONObject)=
+        Regex("(\\d{1,2})\\s*/\\s*(\\d{1,2})").matchEntire(panel.optString("countText").replace(Regex("<[^>]+>"),"").trim())
+
+    // Combat cards and the gift + enemy buff page have different owners.
+    // A stable signature includes the choices because Unity can rebind the
+    // same visible buttons while the result is being populated.
+    fun rewardChoiceKey(f:CruiseFrame):String? {
+        val floor=floorRewardPresent(f)
+        if(floor==rewardPresent(f))return null
+        val panel=f.models(if(floor)"MainUI.SelectEgoGiftWithEnemyBuffPanel" else "MirrorDungeonBattleRewardPopup")
+            .singleOrNull()?:return null
+        val items=f.models(if(floor)"MainUI.SelectEgoGiftWithEnemyBuffScrollViewItem" else "MirrorDungeonBattleRewardCardUI")
+        val count=if(floor)floorCount(panel)?:return null else null
+        val selected=count?.groupValues?.get(1)?.toInt()?:panel.optInt("selectedCount",-1)
+        val maximum=count?.groupValues?.get(2)?.toInt()?:panel.optInt("maximum",-1)
+        if(maximum !in 1..12 || selected !in 0..maximum || items.size !in maximum..16 ||
+            items.any{it.opt("selected") !is Boolean || it.optInt("index",-1)<0} ||
+            items.map{it.optInt("index")}.distinct().size!=items.size ||
+            items.count{it.optBoolean("selected")}!=selected)return null
+        if(floor && items.any{it.optInt("gift")<=0 || it.optInt("enemyLevels",-1) !in 0..100 || !it.has("enemyBuff")})return null
+        if(selected==maximum) {
+            if(CruisePlanRunner.button(f,panel,"confirm")==null)return null
+        } else if(items.none{!it.optBoolean("selected") && CruisePlanRunner.button(f,it,"select")!=null})return null
+        val choices=items.sortedBy{it.optInt("index")}.joinToString(";") {
+            listOf(it.optInt("index"),it.optInt("select"),it.optBoolean("selected"),it.optInt("gift"),
+                it.optInt("enemyBuff"),it.optInt("enemyLevels")).joinToString(",")
+        }
+        return "$floor/$selected/$maximum/$choices/"+panel.optJSONArray("rewardTypes")
+    }
+
     fun floorRewardPresent(f:CruiseFrame)=CruisePlanRunner.data(f,"MainUI.SelectEgoGiftWithEnemyBuffPanel").isNotEmpty()
     fun floorReward(s:JSONObject,f:CruiseFrame,now:Long,strategy:MirrorStrategy=MirrorStrategy()):CruiseBattle.Action? {
         val panel=CruisePlanRunner.data(f,"MainUI.SelectEgoGiftWithEnemyBuffPanel").singleOrNull()
             ?:return CruisePlanRunner.stop(s,"层间奖励页面尚未稳定")
-        val count=Regex("(\\d{1,2})\\s*/\\s*(\\d{1,2})").matchEntire(panel.optString("countText").replace(Regex("<[^>]+>"),"").trim())
+        val count=floorCount(panel)
             ?:return CruisePlanRunner.stop(s,"无法核对层间奖励数量")
         val selected=count.groupValues[1].toInt();val maximum=count.groupValues[2].toInt()
         val items=CruisePlanRunner.data(f,"MainUI.SelectEgoGiftWithEnemyBuffScrollViewItem")

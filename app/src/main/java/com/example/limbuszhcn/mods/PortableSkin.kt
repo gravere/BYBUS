@@ -1170,12 +1170,18 @@ internal object PortableSkin {
             it.classId==CLIP && (owned.isEmpty() || it.pathId in owned)
         }
         if(redirected.isEmpty() && clips.size>1024)throw Incomplete("战斗动画数量超出完整转换上限")
+        val animationNames=if(redirected.isNotEmpty())emptyMap() else clips.associate { it.pathId to base.name(it) }
+        val scenes=if(owned.isEmpty() || mod.table.platform==13 || !SkinTimeline.hasVariants(animationNames.values))
+            emptyList() else SkinTimeline.scenes(base,mod,owned)
+        val aliases=SkinTimeline.redirects(scenes,animationNames)
+        val retimed=(aliases.keys+aliases.values).mapTo(hashSetOf()) { animationNames.getValue(it) }
         if(redirected.isEmpty()) for (old in clips) {
-            val updated=mod.objects[old.pathId] ?: continue
-            if (updated.classId!=CLIP || base.name(old)!=mod.name(updated)) continue
+            val replacementId=aliases[old.pathId] ?: old.pathId
+            val updated=mod.objects[replacementId] ?: continue
+            if (updated.classId!=CLIP || animationNames[replacementId]!=mod.name(updated)) continue
             val before=runCatching { base.references(old) }.getOrNull() ?: continue
             val after=runCatching { mod.references(updated) }.getOrNull() ?: continue
-            if(before==after)continue
+            if(before==after && replacementId==old.pathId)continue
             val paired=runCatching {
                 SpriteMotion.pair(base.name(old),base.tracks(old,before),mod.tracks(updated,after))
             }.getOrNull()
@@ -1195,9 +1201,43 @@ internal object PortableSkin {
                     mapped.getOrPut(a){linkedSetOf()}.add(b)
             }
         }
+        val projected=if(aliases.isEmpty())emptyList() else {
+            val owner=base.bindings().values.distinct().single { it.id==id }
+            val renderer=base.boundRenderer(owner.root,mapped.keys)
+            val path=base.rendererPath(renderer) ?: throw Incomplete("时间轴无法确定角色主体")
+            require(mod.rendererPath(mod.boundRenderer(owner.root,emptySet(),renderer))==path)
+            val cache=mutableMapOf<Long,SkinTimeline.Curve?>()
+            val valid=scenes.filter { (before,_) -> before.parts.any { it.clip in aliases } }
+            require(valid.distinctBy { it.first.name }.size==valid.size)
+            valid.flatMap { (_,scene) ->
+                SkinTimeline.project(scene) { ref ->
+                    if(ref !in cache) {
+                        require(cache.size<512)
+                        cache[ref]=mod.bodyCurve(ref,path)
+                    }
+                    cache[ref]
+                }
+            }.also { require(it.size<=4096) }
+        }
         val atlases=mutableMapOf<Long,Map<List<Long>,Region>>()
         val byPose=linkedMapOf<String,MutableList<Frame>>()
         if(mapped.size>768)throw Incomplete("战斗帧数量超出完整转换上限")
+        fun frame(old:Sprite,newId:Long):Frame {
+            val replacement=required("替换战斗精灵 $newId 缺失或无法解析") { mod.sprite(newId) }
+            val region=if (replacement.atlas==0L) {
+                if(mod.objects[replacement.texture]?.classId!=TEXTURE)
+                    throw Incomplete("替换战斗纹理 $newId 缺失")
+                // A loose texture can be a sprite sheet.
+                require(replacement.left >= 0 && replacement.bottom >= 0)
+                Region(replacement.texture,replacement.left,replacement.bottom,replacement.w,replacement.h,0,0,0,false)
+            } else {
+                val page=atlases.getOrPut(replacement.atlas) {
+                    required("替换战斗图集 ${replacement.atlas} 无法完整解析") { mod.regions(replacement.atlas) }
+                }
+                page[replacement.key] ?: throw Incomplete("替换战斗图集缺少精灵 $newId 的矩形")
+            }
+            return Frame(old,replacement,region)
+        }
         for ((oldId,choices) in mapped) {
             val old=required("原始战斗精灵 $oldId 缺失或无法解析") { base.sprite(oldId) }
             if(!frameName.matches(old.name))throw Incomplete("原始战斗精灵 $oldId 的名称无法安全映射")
@@ -1212,44 +1252,72 @@ internal object PortableSkin {
             } else if((redirected.isEmpty() && owned.isEmpty()) || base.objects[old.texture]?.classId!=TEXTURE)
                 throw Incomplete("战斗精灵 $oldId 的纹理归属不明确")
             for(newId in choices) {
-                val replacement=required("替换战斗精灵 $newId 缺失或无法解析") { mod.sprite(newId) }
-                val region=if (replacement.atlas==0L) {
-                    if(mod.objects[replacement.texture]?.classId!=TEXTURE)
-                        throw Incomplete("替换战斗纹理 ${replacement.texture} 缺失")
-                    // A loose texture can be a sprite sheet. A local m_RD
-                    // texture and integer rect give an exact crop without an atlas.
-                    require(replacement.left >= 0 && replacement.bottom >= 0)
-                    Region(replacement.texture,replacement.left,replacement.bottom,replacement.w,replacement.h,0,0,0,false)
-                } else {
-                    val page=atlases.getOrPut(replacement.atlas) {
-                        required("替换战斗图集 ${replacement.atlas} 无法完整解析") { mod.regions(replacement.atlas) }
-                    }
-                    page[replacement.key] ?: throw Incomplete("替换战斗图集缺少精灵 $newId 的矩形")
-                }
                 originalPoses+=old.ref
-                byPose.getOrPut(old.name){mutableListOf()}.add(Frame(old,replacement,region))
+                byPose.getOrPut(old.name){mutableListOf()}.add(frame(old,newId))
             }
         }
         // The renderer exposes a name, not a Unity path id. The same name can
         // belong to independent sprites on different forms of one character.
         val result=linkedMapOf<String,Frame>()
+        val timed=mutableMapOf<Long,String>()
         for ((pose,frames) in byPose) {
             val alternatives=frames.groupBy { it.sprite.ref }
-            if(alternatives.size==1) {
+            val needsClock=projected.isNotEmpty() && frames.any { frame ->
+                spans[frame.old.ref].orEmpty().any { it.clip in retimed }
+            }
+            if(alternatives.size==1 && !needsClock) {
                 result[pose]=frames.first()
                 continue
             }
             for((target,variants) in alternatives) {
                 val uses=variants.flatMap { spans[it.old.ref].orEmpty() }.filter { it.target==target }.distinct()
                 if(uses.isEmpty())throw Incomplete("战斗帧 $pose 的多形态缺少唯一时间轴绑定")
-                require(result.size<768)
-                val key="motion_"+result.size
-                require(key !in byPose)
-                result[key]=variants.first()
+                val key=if(projected.isNotEmpty() && target in timed)timed.getValue(target) else {
+                    require(result.size<768)
+                    val next="motion_"+result.size
+                    require(next !in byPose)
+                    result[next]=variants.first()
+                    timed[target]=next
+                    next
+                }
                 for(use in uses)tracks.put(JSONArray().put(pose).put(use.clip)
                     .put(use.from.toDouble()).put(use.until.toDouble()).put(key))
             }
         }
+        if(projected.isNotEmpty()) {
+            // Distinct author clips sometimes borrow an entire action from
+            // another controller. Keep only its sprite data, on the proven
+            // body renderer with explicit placement, never the controller.
+            val reference=result.values.first().old
+            for(rule in projected) {
+                val key=timed.getOrPut(rule.sprite) {
+                    require(result.size<640)
+                    val next="motion_"+result.size
+                    require(next !in byPose && next !in result)
+                    result[next]=frame(reference,rule.sprite)
+                    next
+                }
+                tracks.put(JSONArray().put(SkinTimeline.BODY).put(rule.timeline)
+                    .put(rule.from.toDouble()).put(rule.until.toDouble()).put(key))
+            }
+        }
         return result
+    }
+
+    private fun Source.bodyCurve(id:Long,path:Int):SkinTimeline.Curve? {
+        val clip=objects.getValue(id)
+        val refs=references(clip)
+        if(refs.isEmpty())return null
+        val keys=tracks(clip,refs)[path]?:return null
+        var lo=0f
+        var hi=0f
+        val raw=bytes(clip)
+        val data=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        fields(clip,raw) { name,range ->
+            if(name=="m_StartTime")lo=data.getFloat(range.first)
+            if(name=="m_StopTime")hi=data.getFloat(range.first)
+        }
+        require(hi>lo && hi-lo<=3600)
+        return SkinTimeline.Curve((hi-lo).toDouble(),keys)
     }
 }

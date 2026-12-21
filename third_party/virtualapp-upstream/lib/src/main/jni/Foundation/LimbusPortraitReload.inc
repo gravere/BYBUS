@@ -94,7 +94,13 @@ void syncIllustration(Item &item,bool release) {
     auto owner=item.owner->get();
     if(ref_field(owner,"img_illust",image_type)!=item.image->get())return;
     auto cg=ref_field(owner,"_cgSpineObj","UnityEngine.GameObject");
-    if(!cg||cg==api.call(get_game_object,item.image->get())||(overlay&&cg!=overlay->get()))return;
+    if(!cg||cg==api.call(get_game_object,item.image->get()))return;
+    // The result illustration can acquire a different Spine instance after
+    // the first fade frame. Never reactivate an instance no longer owned.
+    if(overlay&&cg!=overlay->get()){
+        if(release)return;
+        overlay={};
+    }
     auto self=find("UnityEngine.GameObject","get_activeSelf","","System.Boolean");
     auto toggle=find("UnityEngine.GameObject","SetActive","System.Boolean","System.Void");
     bool showing=false;
@@ -138,13 +144,24 @@ void releaseReusedCards(int64_t now) {
         item.retired=true;
     }
 }
-void draw(int64_t now) {
-    if(now<next||!limbus_mods::active())return;
-    next=now+1100;
+// The result panel is populated while its CanvasGroup still has zero
+// alpha. Observe just that field before uGUI rebuilds; do not run the
+// inventory-wide portrait scan on each canvas callback.
+struct ResultWatch {
+    Ref operation,panel,root;
+    int children=-1;
+    int64_t until=0,probe=0,retry=0,transition=0;
+} resultWatch;
+
+void draw(int64_t now, const Ref &focus={}) {
+    if((!focus&&now<next)||!limbus_mods::active())return;
+    if(!focus)next=now+1100;
     portrait_receipt_token=ask("","portrait-receipt-token");
     auto wanted=ask("","portrait-generation");
+    if(focus&&(wanted.empty()||generation!=wanted))return;
+    if(wanted.empty())resultWatch={};
     std::string detail;
-    {
+    if(!focus) {
         limbus_mods::StockCacheReadScope stock_source;
         detail=ask("","detail-portrait");
     }
@@ -153,9 +170,15 @@ void draw(int64_t now) {
     // Detailed scene overrides and full-size backgrounds remain out of battle.
     auto battle=api.klass("BattleUI.Operation.NewOperationController");
     if(!battle||!active)return;
-    const auto active_battles=objects(battle);
-    if(!active_battles||!active_battles->array){ask("busy","portrait-report");return;}
-    const bool inBattle=length(active_battles)>0;
+    const auto active_battles=focus?ObjectListPtr{}:objects(battle);
+    if(!focus&&(!active_battles||!active_battles->array)){ask("busy","portrait-report");return;}
+    const bool inBattle=focus||length(active_battles)>0;
+    if(!focus&&inBattle&&!wanted.empty()){
+        resultWatch.until=now+30000;
+        auto controller=element(active_battles,0);
+        if(controller&&(!resultWatch.operation||resultWatch.operation->get()!=controller))
+            resultWatch.operation=limbus_managed::retain(api.gc,controller);
+    }
     if(!inBattle)scene_detail::draw(detail);
     if(wanted.empty()&&owned.empty())return;
     auto source=find(image_type,"get_sprite","",sprite_type);
@@ -205,13 +228,15 @@ void draw(int64_t now) {
     auto dispose=[&](const Ref &object){if(object&&object->get()){void *a[]={object->get()};api.call(destroy,nullptr,a);}};
     for(auto it=owned.begin();it!=owned.end();) {
         auto object=it->image->get();
+        if(focus&&object!=focus->get()){++it;continue;}
         if(it->rawImage&&(!raw_get||!raw_set)){++it;continue;}
         const auto getter=it->rawImage?raw_get:it->directSprite?source:over;
         const auto setter=it->rawImage?raw_set:it->directSprite?source_set:set;
         if(!getter||!setter){++it;continue;}
         auto replacement=it->rawImage?it->texture->get():it->sprite->get();
         bool replaced=object&&api.call(getter,object)==replacement;
-        if(generation==wanted&&replaced&&(it->rawImage||it->directSprite||api.call(source,object)==it->original->get())&&visible(object)) {
+        if(generation==wanted&&replaced&&(it->rawImage||it->directSprite||api.call(source,object)==it->original->get())&&
+           (it->owner&&resultWatch.panel&&it->owner->get()==resultWatch.panel->get()?live(object):visible(object))) {
             if(it->owner)syncIllustration(*it,false);
             ++it;continue;
         }
@@ -233,7 +258,7 @@ void draw(int64_t now) {
     for(const auto &item:owned)resident+=item.pixels;
     if(wanted.empty()||owned.size()>=maxItems||resident>=maxPixels)return;
     bool diagnosed=false;
-    auto images=objects(api.klass(image_type));
+    auto images=focus?ObjectListPtr{}:objects(api.klass(image_type));
     int candidates=0, matched=0, hidden=0, geometry=0, occupied=0;
     std::string seen, lookups, stage, inline_trace;
     const auto targets=ask("","portrait-targets");
@@ -242,13 +267,13 @@ void draw(int64_t now) {
         auto encoded=managed_json(api.call(get_name,object),48);
         return encoded.substr(1,encoded.size()-2);
     };
-    auto rawImages=raw_get&&raw_set?objects(api.klass(raw_type)):ObjectListPtr{};
+    auto rawImages=!focus&&raw_get&&raw_set?objects(api.klass(raw_type)):ObjectListPtr{};
     auto texture_class=api.klass(texture_type);
     auto image_class=api.klass(image_type);
     auto raw_class=api.klass(raw_type);
-    for(int i=0,n=length(images),limit=n+length(rawImages);i<limit&&owned.size()<maxItems;++i) {
+    for(int i=0,n=focus?1:length(images),limit=n+length(rawImages);i<limit&&owned.size()<maxItems;++i) {
         const bool rawImage=i>=n;
-        auto image=limbus_managed::retain(api.gc,element(rawImage?rawImages:images,rawImage?i-n:i));
+        auto image=focus?focus:limbus_managed::retain(api.gc,element(rawImage?rawImages:images,rawImage?i-n:i));
         if(!image)continue;
         const auto klass=api.object_class(image->get());
         const auto target_class=rawImage?raw_class:image_class;
@@ -281,15 +306,19 @@ void draw(int64_t now) {
         bool targeted=targets.find(name+":")!=std::string::npos;
         if(targeted)put_stage(name);
         if(seen.size()<1200&&seen.find(name)==std::string::npos)seen+=" "+name;
+        const bool boundResult=focus&&resultWatch.panel&&
+            ref_field(resultWatch.panel->get(),"img_illust",image_type)==image->get();
+        if(focus&&(!boundResult||!targeted||(name.size()!=14&&name.size()!=12)))continue;
         bool rendering=true;
-        if((enabled&&(!api.value(enabled,image->get(),rendering)||!rendering))||!visible(image->get())){++hidden;if(targeted)put_stage("hidden");continue;}
+        if((enabled&&(!api.value(enabled,image->get(),rendering)||!rendering))||
+           !(boundResult?live(image->get()):visible(image->get()))){++hidden;if(targeted)put_stage("hidden");continue;}
         if(!rawImage&&api.call(over,image->get())!=original->get()){++occupied;if(targeted)put_stage("occupied");continue;}
         const bool profile=name.find("_profile")!=std::string::npos;
         // The result panel is outside live combat but its path contains
         // "Battle". Authorize only its bound character illustration.
-        const bool result=!rawImage&&targeted&&(name.size()==14||name.size()==12)&&
+        const bool result=boundResult||(!rawImage&&targeted&&(name.size()==14||name.size()==12)&&
             hierarchy.find("Battle")!=std::string::npos&&
-            visualOwner(image->get(),"MainUI.BattleResultUIPanel","img_illust",image_type);
+            visualOwner(image->get(),"MainUI.BattleResultUIPanel","img_illust",image_type));
         if(hierarchy.empty()||(!result&&(inBattle||hierarchy.find("Battle")!=std::string::npos)&&(!profile||!targeted))){
             if(lookups.size()<1000)lookups+=" "+name+":scene";
             if(targeted)put_stage("scene");
@@ -382,9 +411,12 @@ void draw(int64_t now) {
         }
         owned.push_back({image,original,replacement,texture,false,source_mode,{},{},false,pixels});
         resident+=pixels;
+        if(boundResult)owned.back().owner=resultWatch.panel;
         if((result||!inBattle)&&(name.size()==14||name.size()==12))syncIllustration(owned.back(),false);
+        if(result)__android_log_print(ANDROID_LOG_INFO,"BybusMods","result-art early=%d visible=%d",int(boundResult),int(visible(image->get())));
         __android_log_print(ANDROID_LOG_INFO,"BybusMods","portrait reloaded name=%s mode=%s",name.c_str(),source_mode?"source":"override");
     }
+    if(focus&&!matched)return;
     if(owned.empty()) {
         auto trace="images="+std::to_string(length(images))+" raw="+std::to_string(length(rawImages))+" named="+std::to_string(candidates)+
             " match="+std::to_string(matched)+" hidden="+std::to_string(hidden)+
@@ -397,5 +429,70 @@ void draw(int64_t now) {
     if(!owned.empty())ask("applied","portrait-report");
     else if(!stage.empty())ask("diag:"+stage+(diagnosed?" decode":"")+" / "+targets.substr(0,45),"portrait-report");
     else if(!diagnosed)ask("diag:no UI match / "+targets.substr(0,45),"portrait-report");
+}
+// Hold at most one exact, typed result owner. The panel may already be
+// pooled (inactive) or be instantiated on scene change. A changed child
+// count and destruction of a battle controller are inexpensive wakeups.
+void beforeCanvas(int64_t now) {
+    auto &w=resultWatch;
+    if(!w.until)return;
+    if(now>=w.until||generation.empty()||!limbus_mods::active()){
+        w={};return;
+    }
+    if(!cardSource||!cardOverride||!get_game_object||!active)return;
+    static const auto count=find("UnityEngine.Transform","get_childCount","","System.Int32");
+    static const auto locate=find("UnityEngine.GameObject","Find","System.String","UnityEngine.GameObject",true);
+    static const auto transform=find("UnityEngine.GameObject","get_transform","","UnityEngine.Transform");
+    if(w.operation&&(!w.operation->get()||!api.call(get_game_object,w.operation->get()))){
+        w.operation={};w.probe=0;w.transition=now+4000;
+    }
+    if(w.panel&&(!w.panel->get()||!api.call(get_game_object,w.panel->get()))){
+        w.panel={};w.probe=0;
+    }
+    if(!w.panel){
+        int n=0;
+        if(w.root&&(!w.root->get()||!api.value(count,w.root->get(),n))){
+            w.root={};w.probe=0;w.children=-1;
+        }
+        if(w.root&&w.children!=n){w.children=n;w.probe=0;}
+        if(now<w.probe)return;
+        w.probe=now+(now<w.transition?64:550);
+        if(!w.root&&count&&locate&&transform&&api.string_new){
+            auto pathName=limbus_managed::retain(api.gc,api.string_new("[Canvas]RatioMainUI/[Rect]PanelRoot"));
+            if(pathName){
+                void *args[]={pathName->get()};
+                auto go=limbus_managed::retain(api.gc,api.call(locate,nullptr,args));
+                if(go)w.root=limbus_managed::retain(api.gc,api.call(transform,go->get()));
+            }
+        }
+        auto cls=api.klass("MainUI.BattleResultUIPanel");
+        if(!cls)return;
+        auto panels=objects(cls,true);
+        const auto size=length(panels);
+        if(size<1||size>8)return;
+        for(int i=0;i<size;i++){
+            auto p=element(panels,i);
+            if(!p||(size!=1&&!live(p)))continue;
+            if(w.panel){w.panel={};return;}
+            w.panel=limbus_managed::retain(api.gc,p);
+        }
+        w.retry=0;
+    }
+    if(!w.panel||!w.panel->get()||!live(w.panel->get()))return;
+    auto image=ref_field(w.panel->get(),"img_illust",image_type);
+    if(!image||!live(image))return;
+    auto original=api.call(cardSource,image);
+    if(!original)return;
+    for(auto &item:owned)if(!item.retired&&!item.rawImage&&item.image->get()==image &&
+        api.call(cardOverride,image)==item.sprite->get()&&
+        (item.directSprite||item.original->get()==original)){
+        // Spine may be enabled by the asynchronous CG load after assignment.
+        if(item.owner&&item.owner->get()==w.panel->get())syncIllustration(item,false);
+        return;
+    }
+    if(now<w.retry)return;
+    w.retry=now+100;
+    auto focus=limbus_managed::retain(api.gc,image);
+    if(focus)draw(now,focus);
 }
 }

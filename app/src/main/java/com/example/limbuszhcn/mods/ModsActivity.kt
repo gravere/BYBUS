@@ -418,6 +418,10 @@ class ModsActivity : ComponentActivity() {
         val saved = if (duplicate) "已在库中" else "已导入"
         if (p.font != null) return if (p.enabled) "「${p.name}」的字体设置已保存，下次启动游戏时生效。"
             else "$saved「${p.name}」，可分别选择标题和正文。"
+        val missing=store.missingRanges(p).size
+        if(missing>0)return "$saved「${p.name}」，缺少 $missing 张连续动作图。请重新导入完整原包。"
+        if(!p.enabled && store.list().any { store.completes(p,it) })
+            return "已找回缺失的战斗动作。启用「${p.name}」完整版本后，旧版会保留在库中。"
         // The saved switch can outlive the game build and resource roots. Check
         // the candidate again rather than treating the switch as an activation receipt.
         val result = try {
@@ -446,6 +450,9 @@ class ModsActivity : ComponentActivity() {
     }
 
     private fun reorder(id:String,delta:Int) = work("正在调整优先级") {store.changeSelection({store.move(id,delta)},::apply);"优先级已保存，整包在重新启动游戏后核对"}
+    // Package IDs include every asset digest. Cache only the library warning
+    // across card expansion, sorting, toggling and returning from a picker.
+    private val missingRangeCounts=java.util.concurrent.ConcurrentHashMap<String,Int>()
     private var refreshId=0
     private fun refresh() {
         val id=++refreshId
@@ -453,7 +460,10 @@ class ModsActivity : ComponentActivity() {
         lifecycleScope.launch {
             val state=withContext(Dispatchers.IO) {
                 val activation=ModActivation(store)
-                val items=store.list()
+                val items=store.list().map { p ->
+                    val n=missingRangeCounts.getOrPut(p.id) { store.missingRanges(p).size }
+                    if(n>0)p.copy(missingRanges=n) else p
+                }
                 Triple(items,activation.conflicts(items),activation.launchSkipped() to activation.launchOmitted())
             }
             if(id==refreshId){

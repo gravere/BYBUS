@@ -220,6 +220,14 @@ internal class ModLiveGuest(private val root: Path, private val pid: Int) {
     fun detailPortrait(): String? = current?.detailPortrait()
     fun portraitReceiptToken(): String = loader.selection.portraitReceiptToken
     fun reportPortrait(wire: String) = portraitReceipt.record(wire, portraitReceiptToken())
+    // Fixed numeric counters travel with the existing generation receipt. Never
+    // access external storage or enqueue an I/O job from the render callback.
+    @Volatile private var frameStats: Pair<String,String>? = null
+    fun reportFrames(value:String) {
+        val token=portraitReceiptToken()
+        if(value==frameStats?.second && token==frameStats?.first)return
+        if(validStats(value))frameStats=token to value
+    }
     @Volatile private var effects: Pair<String,String>? = null
     fun reportEffects(wire: String) {
         val token=portraitReceiptToken()
@@ -242,6 +250,7 @@ internal class ModLiveGuest(private val root: Path, private val pid: Int) {
             ModStore.writeJson(root.resolve(RECEIPT), JSONObject().put("schema", 2)
                 .put("pid", pid).put("key", state.key).put("revision", state.revision)
                 .put("accepted", state.accepted).put("portrait",report)
+                .put("frames",frameStats?.takeIf { it.first==state.portraitReceiptToken }?.second)
                 .put("effects",effects?.takeIf { it.first == state.portraitReceiptToken }?.second)
                 .apply { if (LocalModQaFlags.voice) {
                     put("voiceQaSelected", state.runtime?.voiceSampleQa() != null)
@@ -282,11 +291,38 @@ internal class ModLiveGuest(private val root: Path, private val pid: Int) {
     companion object { const val RECEIPT = "live-receipt.json" }
 }
 
+private val framePattern = Regex("[0-9]{1,10}(,[0-9]{1,10}){18}")
+internal fun validStats(raw:String):Boolean = raw.length in 37..208 && framePattern.matches(raw)
+
+// Capture only the numeric counters from the last acknowledged generation.
+// A host restart can leave an older receipt. Label the PID and receipt time;
+// never present it as proof the current game or selection is running.
+internal fun lastSkinFrameReport(root: Path): String? = runCatching {
+    val file=root.resolve(ModLiveGuest.RECEIPT)
+    if(!Files.isRegularFile(file,NOFOLLOW_LINKS)||Files.size(file) !in 1L..65536L)return null
+    val receipt=ModStore.readObject(file)
+    if(receipt.optInt("schema")!=2||!receipt.optBoolean("accepted"))return null
+    val pid=receipt.optInt("pid")
+    val elapsed=receipt.optLong("elapsed",-1)
+    val wire=receipt.optString("frames")
+    if(pid<=0||elapsed<0||!validStats(wire))return null
+    val counts=wire.split(',').map{ it.toLong().also { n->require(n in 0..0xffffffffL) } }
+    val fields=listOf("generations","sameGenerationRefreshes","draws","matches","unresolved",
+        "surfaceReuses","invisible","preloaded","consumed","maxUploadMs","missing",
+        "attachFailures","bodySamples","bodyBound","reasonFlags","timelineFlags","directed")
+    buildString {
+        appendLine("source=last-accepted-receipt pid=$pid receiptUptimeMs=$elapsed")
+        // The remaining two values are asset tags and are not exported.
+        fields.forEachIndexed { i,label -> appendLine("$label=${counts[i]}") }
+    }
+}.getOrNull()
+
 internal data class ModLiveState(val syncing: Boolean, val message: String)
 
 /** The launcher and overlay publish through the same transactional compiler. */
 internal class ModLiveControls(context: Context) {
     private var lastEffects=""
+    private var lastFrames=""
     private val app = context.applicationContext
     private val store = ModStore(app.filesDir.toPath().resolve("mods"))
     private val runtime by lazy { AndroidContainerRuntimeFactory.create(app,app.filesDir.toPath().resolve("container-workspace")) }
@@ -316,6 +352,13 @@ internal class ModLiveControls(context: Context) {
         val now = SystemClock.elapsedRealtime()
         modReceiptPendingState(receipt, pointer, now, pid)?.let { return it }
         val acknowledged = requireNotNull(receipt)
+        // Read only a fresh receipt of this exact process, when the user opens
+        // the Mod overlay. No filenames, identifiers or in-game text.
+        val frames=acknowledged.optString("frames")
+        if(validStats(frames) && lastFrames!=frames) {
+            android.util.Log.i("BybusMods","render pid=$pid counters=$frames")
+            lastFrames=frames
+        }
         if (LocalModQaFlags.voice && acknowledged.optBoolean("voiceQaSelected")) {
             val voiceQa = acknowledged.optString("voiceQa").ifEmpty { "no-native-poll" }
             return ModLiveState(false, "游戏已同步；语音只读诊断：$voiceQa")

@@ -28,6 +28,22 @@ class MirrorPicksTest {
         assertFalse(rules.restrict(plan.copy(buy=false),0,false).buy)
         assertFalse(rules.restrict(plan,-1,false).buy)
     }
+    @Test fun floorRankIsOptionalAndOnlyBreaksKnownTierDifferences() {
+        val manual=MirrorPicks(hardships=listOf(Hardship.Power,Hardship.Hp))
+        val hi=manual.copy(highTierAtFloorEnd=true)
+        assertFalse(MirrorPicks.parse(manual.json()).highTierAtFloorEnd)
+        assertEquals(hi,MirrorPicks.parse(hi.json()))
+        fun best(p:MirrorPicks,vararg rows:JSONObject)=rows.minWith(CruiseEnemyBuffRisk.rewardOrder(MirrorStrategy(picks=p)))
+        val high=JSONObject().put("enemyBuff",992016).put("tier",4)
+        val low=JSONObject().put("enemyBuff",992036).put("tier",2)
+        val unknown=JSONObject().put("enemyBuff",992036)
+        assertSame(low,best(manual,high,low))
+        assertSame(high,best(hi,unknown,low,high))
+        assertSame(high,best(hi,unknown.put("tier",99),high))
+        assertSame(low,best(hi,high,low.put("tier",4)))
+        high.remove("tier")
+        assertSame(unknown,best(hi,high,unknown))
+    }
     @Test fun orderedGiftsAndCompoundHardships(){
         val p=MirrorPicks(opening=listOf(MirrorSystem.Rupture,MirrorSystem.Poise),gifts=listOf(MirrorSystem.Poise,MirrorSystem.Tremor),hardships=listOf(Hardship.Power,Hardship.Hp))
         val a=JSONObject().put("enemyBuff",992016).put("keyword","Poise")

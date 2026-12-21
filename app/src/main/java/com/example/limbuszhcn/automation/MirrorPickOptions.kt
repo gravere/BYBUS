@@ -37,7 +37,12 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         RankedChips("途中饰品",systems,picks.gifts,editable,{it.title}){update(picks.copy(gifts=it))}
         HorizontalDivider()
         RankedChips("优先接受的敌方强化",Hardship.entries,picks.hardships,editable,{it.title}){update(picks.copy(hardships=it))}
-        Text("关底先按苦难顺序，再看指定饰品和体系，同档选风险较低的组合。复合苦难也会匹配。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+        HorizontalDivider()
+        ToggleOption("关底优先高阶饰品",picks.highTierAtFloorEnd,editable){
+            update(picks.copy(highTierAtFloorEnd=it))
+        }
+        Text(if(picks.highTierAtFloorEnd)"每层关底先选已知阶数最高的饰品。同阶或阶数都未知时，沿用原有规则。"
+            else "关底按苦难、指定饰品和体系选择。同档优先低风险组合。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
     }
     DetailDisclosure("重试仍失败时") {
         ToggleOption("放弃奖励重新开局",picks.restartLimit>0,editable){update(picks.copy(restartLimit=if(it)1 else 0))}

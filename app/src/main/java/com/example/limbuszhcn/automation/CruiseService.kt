@@ -887,9 +887,9 @@ class CruiseService : Service() {
         }
         internal fun prepareTeamsOnLaunch(context:Context)=synchronized(lock) {
             if(!BuildConfig.CRUISE_AVAILABLE||!CruiseSettings(context).enabled)return@synchronized
-            if(CruiseTeamTransfer.pending(AutomationStore(File(context.filesDir,"automation")).profiles()).isEmpty())return@synchronized
             val old=snapshot(context)
             if(CruiseRecovery.unfinished(old))return@synchronized
+            if(!CruiseTeamTransfer.autoSyncAllowed(old,storage(context).profiles()))return@synchronized
             launchTeamSync(context)
         }
         private fun launchTeamSync(context:Context,restore:AutomationProfile?=null):String {

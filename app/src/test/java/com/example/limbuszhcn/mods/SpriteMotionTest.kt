@@ -77,6 +77,47 @@ class SpriteMotionTest {
         }
     }
 
+    @Test fun onlyUnreachableVariantsWithAnActiveSiblingRedirect() {
+        fun seq(vararg ids:Long)=SkinTimeline.Sequence("test",ids.map {
+            SkinTimeline.Part(it,0.0,1.0,0.0,1.0,false)
+        })
+        val names=mapOf(1L to "Actor_S5",2L to "Actor_Phase2_S5",
+            3L to "Actor_Phase3_S5",4L to "Other_S5",5L to "Actor_S6")
+        val stock=seq(1,2,3,4,5)
+        assertEquals(mapOf(1L to 2L),SkinTimeline.redirects(listOf(stock to seq(2,4,5)),names))
+        assertTrue(SkinTimeline.redirects(listOf(stock to seq(1,2,3)),names).isEmpty())
+        assertTrue(SkinTimeline.redirects(listOf(stock to seq(2),stock to seq(3)),names).isEmpty())
+        assertTrue(SkinTimeline.redirects(listOf(stock to seq(4,5)),names).isEmpty())
+        // A clip absent in one scene can still be live in another. Exercise
+        // that invariant without also introducing an unused third variant.
+        val two=seq(1,2)
+        assertTrue(SkinTimeline.redirects(listOf(two to seq(2),two to seq(1)),names).isEmpty())
+        // Both live clips stay untouched. The orphan Phase3 has a unique
+        // matching parent (1), never the unrelated sibling Phase2 (2).
+        assertEquals(mapOf(3L to 1L),SkinTimeline.redirects(listOf(stock to seq(2),stock to seq(1)),names))
+    }
+
+    @Test fun projectOnlyReachableBodyClipsAtAuthoredTimes() {
+        val first=SkinTimeline.Part(1,0.0,.25,.25,2.0,true)
+        val next=SkinTimeline.Part(2,.75,.25,0.0,1.0,false)
+        fun project(vararg parts:SkinTimeline.Part)=SkinTimeline.project(SkinTimeline.Sequence("a",parts.toList())) {
+            when(it) {
+                1L->SkinTimeline.Curve(1.0,listOf(SpriteMotion.Key(0f,18),SpriteMotion.Key(.5f,19)))
+                2L->SkinTimeline.Curve(1.0,listOf(SpriteMotion.Key(0f,21)))
+                else->null
+            }
+        }
+        val rules=project(next,first,first,next,first.copy(clip=3))
+        assertEquals(listOf(18L,19L,21L),rules.map { it.sprite })
+        assertEquals(listOf(.125f,.75f,1f),rules.map { it.until })
+        assertEquals(.25f,project(first.copy(hold=false),next)[1].until)
+        assertTrue(project(first,next.copy(start=.125)).isEmpty())
+        val rows=JSONArray().put(JSONArray(listOf(SkinTimeline.BODY,"a",.25,.5,"motion_1")))
+        val resolver=SpriteMotion.Resolver(JSONObject().put("motionTracks",rows))
+        assertNull(resolver.resolve(SkinTimeline.BODY,"a",.501))
+        assertEquals("motion_1",resolver.resolve(SkinTimeline.BODY,"a",.3))
+    }
+
     @Test fun matchesRendererAndTimeNotSharedReferencePoolOrder() {
         val before=mapOf(9 to listOf(SpriteMotion.Key(0f,1),SpriteMotion.Key(.5f,2)))
         val after=mapOf(87 to listOf(SpriteMotion.Key(0f,13)),
@@ -100,6 +141,23 @@ class SpriteMotionTest {
         assertTrue(runCatching{decode()}.isFailure)
     }
 
+    @Test fun adjacentClockOnlyBridgesTheObservedClipAndNeverPicksAnAmbiguousFrame() {
+        val rows=JSONArray()
+        fun add(pose:String,start:Double,end:Double,key:String){
+            rows.put(JSONArray().put(pose).put("attack").put(start).put(end).put(key))
+        }
+        add("skill2_2",.30,.40,"motion_3")
+        add("skill2_1",.10,.20,"motion_1")
+        add("skill2_1",.22,.26,"motion_2")
+        val r=SpriteMotion.Resolver(JSONObject().put("motionTracks",rows))
+        assertEquals(listOf("motion_1","motion_2","motion_3"),r.upcoming("attack",.01))
+        assertEquals(listOf("motion_3"),r.upcoming("attack",.25))
+        assertEquals("motion_3",r.resolve("skill2_2","attack",.2999))
+        assertNull(r.resolve("skill2_2","attack",.15))
+        assertNull(r.resolve("skill2_1","attack",.21))
+        assertNull(r.resolve("skill2_2","different",.301))
+        assertTrue(r.upcoming("attack",Double.NaN).isEmpty())
+    }
     @Test fun selectionDoesNotLeakBetweenActionsOrUsers() {
         val rows=JSONArray()
         fun add(clip:String,from:Double,to:Double,key:String){

@@ -190,7 +190,7 @@ internal object CruiseEnemyBuffRisk {
     fun rewardOrder(strategy:MirrorStrategy):Comparator<JSONObject> {
         val picks=strategy.picks
         val gift=if(picks.gifts.isEmpty())Comparator<JSONObject>{_,_->0} else giftOrder(strategy)
-        return compareBy<JSONObject>{item->
+        val defaultOrder=compareBy<JSONObject>{item->
             picks.hardships.indexOfFirst{it.matches(item.optInt("enemyBuff"))}.takeIf{it>=0}?:Int.MAX_VALUE
         }.let { manual->
             // The guide needs to one-shot enemies. Prefer a core piece, then
@@ -207,6 +207,8 @@ internal object CruiseEnemyBuffRisk {
                 }.thenBy{it.optInt("enemyLevels",100)}
                 .thenByDescending{it.optInt("tier")==3}.then(gift).then(comparator)
         }
+        if(!picks.highTierAtFloorEnd)return defaultOrder
+        return compareByDescending<JSONObject>{it.optInt("tier").takeIf{n->n in 1..5}?:0}.then(defaultOrder)
     }
     val comparator=Comparator<JSONObject> {a,b ->
         val left=risk(a);val right=risk(b)

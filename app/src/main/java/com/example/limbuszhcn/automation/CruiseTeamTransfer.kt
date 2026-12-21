@@ -10,6 +10,15 @@ internal object CruiseTeamTransfer {
     private const val DECK="MainUI.FormationUIDeckPanel"
     private fun rows(f:CruiseFrame)=(f.raw.optJSONArray("formations")?:JSONArray()).let{a->(0 until a.length()).mapNotNull(a::optJSONObject).filterNot{it.optString("rosterCheck")=="conflict"}}
     fun pending(profiles:List<AutomationProfile>)=profiles.filter(CruiseTeamBinding::pending)
+    /** Explicit Stop cancels automatic delivery, not the imported draft.
+     * An actual task started by the user can still sync it through next(). */
+    fun autoSyncAllowed(last:JSONObject?,profiles:List<AutomationProfile>):Boolean {
+        val queue=pending(profiles)
+        if(queue.isEmpty())return false
+        if(last==null||last.optString("status")!="ended"||!last.optBoolean("teamSyncOnly"))return true
+        val stopped=last.optJSONObject("teamTransfer")?.optString("profile").orEmpty()
+        return queue.none{it.id==stopped}
+    }
     fun next(s:JSONObject,f:CruiseFrame,now:Long,profiles:List<AutomationProfile>,reserve:(String,Int,String)->Unit,bind:(String,JSONObject)->AutomationProfile,selectedProfileId:String?=null):CruiseBattle.Action? {
         // Scope the work, not the reservations: all other teams still own their slots.
         val list=pending(profiles).filter{selectedProfileId==null||it.id==selectedProfileId}
@@ -128,7 +137,7 @@ internal object CruiseTeamTransfer {
             val portable=profile.configuration.optBoolean("_gameCreatePending") &&
                 profile.configuration.optJSONArray("_bybus_name_parts")?.let{FormationNameCatalog.parts(it)}==want
             fun localLabel():CruiseBattle.Action? {
-                if(!portable || tx.optBoolean("nameConfirmed"))
+                if(!portable || (namePopup!=null && tx.optBoolean("nameConfirmed")))
                     return CruisePlanRunner.stop(s,"编队已核对，游戏名称词条无法匹配，请重新选择名称")
                 if(namePopup!=null) {
                     if(tx.has("cancelName"))return wait(s,tx,now,"等待名称窗口关闭")
@@ -170,7 +179,14 @@ internal object CruiseTeamTransfer {
                 return CruisePlanRunner.send(s,f,control,"选择名称词条 ${have.size+1}/${want.size}",now)
             }
             if(FormationNameCatalog.parts(row.optJSONArray("nameParts"))!=FormationNameCatalog.parts(desired)) {
-                if(tx.optBoolean("nameConfirmed"))return wait(s,tx,now,"等待游戏确认名称")
+                if(tx.optBoolean("nameConfirmed")){
+                    // The roster has been read back in the selected slot and the
+                    // name dialog has closed. Some clients retain the old name.
+                    // Keep an imported label locally without sending a second edit.
+                    if(portable && !f.raw.optBoolean("truncated") &&
+                        CruiseWaitClock.elapsed(s,tx.optLong("at",now),now)>=5000)return localLabel()
+                    return wait(s,tx,now,"等待游戏确认名称")
+                }
                 val deck=CruisePlanRunner.data(f,DECK).singleOrNull()
                 val rename=deck?.let{CruisePlanRunner.button(f,it,"rename")}
                 if(rename==null) {

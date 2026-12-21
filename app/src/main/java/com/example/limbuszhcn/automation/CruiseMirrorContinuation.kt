@@ -66,19 +66,22 @@ internal object CruiseMirrorContinuation {
         val battle=CruiseEntranceSafety.activeBattle(f)
         if(!battle && s.optBoolean(DEFER) && !f.raw.optBoolean("battleRosterDeferred"))clear(s)
         if(s.optBoolean(VERIFY)) {
-            if(s.optString("status")!="waiting" || now-s.optLong("startedElapsed") !in 0..60_000) {
+            if(s.optString("status")!="waiting" || now-s.optLong("startedElapsed") !in 0..CruiseWaitClock.RESPONSE_LIMIT) {
                 clear(s)
             } else {
-                val key=if(battle && f.pid>0 && f.generation>0 && f.elapsed>=s.optLong("startedElapsed") &&
-                    now-f.elapsed in 0..2500 && !f.raw.optBoolean("touchActive"))
+                val captured=f.raw.optLong("capturedElapsed",f.elapsed)
+                val key=if(battle && f.pid>0 && f.generation>0 && captured>=s.optLong("startedElapsed") &&
+                    now-captured in 0..2500 && now-f.elapsed in 0..2500 && !f.raw.optBoolean("touchActive") &&
+                    !f.raw.optBoolean("displayTransition") && !f.raw.optBoolean("truncated"))
                     runCatching{proof(s,f)}.getOrNull() else null
                 val sample=s.optJSONObject(SAMPLE)
                 if(key==null)s.remove(SAMPLE)
-                else if(sample==null || sample.optString("key")!=key || f.elapsed-sample.optLong("at") !in 0..2500) {
-                    s.put(SAMPLE,JSONObject().put("key",key).put("at",f.elapsed).put("seq",f.generation))
-                } else if(f.generation>sample.optLong("seq") && f.elapsed>sample.optLong("at")) {
+                else if(sample==null || sample.optString("key")!=key || captured-sample.optLong("at") !in 0..2500) {
+                    s.put(SAMPLE,JSONObject().put("key",key).put("at",captured).put("seq",f.generation))
+                } else if(captured>sample.optLong("at") && f.generation>sample.optLong("seq")) {
                     clear(s)
                     s.put("seenBattle",true).put("checkpoint",f.checkpoint())
+                    if(android.os.Build.VERSION.SDK_INT>0)android.util.Log.i("BybusCruise","mirror-owner verified from two live hands")
                 }
             }
         }

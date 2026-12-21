@@ -107,6 +107,9 @@ internal class DebugLogExporter(private val context: Context) {
                     }.getOrElse { "Legacy host record unavailable: ${it.javaClass.simpleName}" }
                     zip.writeText("legacy-host/${file.name}", text.redactedAndBounded(32 * 1024))
                 }
+            com.example.limbuszhcn.mods.lastSkinFrameReport(context.filesDir.toPath().resolve("mods"))?.let {
+                zip.writeText("native/skin-frames.txt", it)
+            }
             // Fixed, bounded runtime metadata only; never include the index or game text.
             for (name in listOf("font-state.log", "font-hooks.log", "ego-passive-heading.log", "startup-timing.log", "integrity-state.log", "billing-state.log", "google-auth-state.log", "network-state.log")) {
                 val file = File(context.filesDir, "translation-cache/translation-index/$name")

@@ -433,4 +433,56 @@ class BattleSlotLifecycleTest {
         assertFalse(run.s.has("smartInput"))
     }
 
+    @Test fun forcedCorrosionCanAskGameToLinkButCannotStartUnlinked() {
+        val run=Run(policy(10212))
+        run.s.put("battlePhase","ready")
+        val slot=slot(1,10212).put("sanity",-45).put("playable",false).put("erodedThisTurn",true).put("picked",0)
+        val before=board(1,slot,all=false)
+        assertNull(com.lody.virtual.client.automation.LimbusBattleSlots.layout(before))
+        assertEquals("select",run.nextAction(before).purpose)
+        run.s.put("battlePhase","selecting").put("phaseSince",run.at)
+        assertNull(run.tick(before))
+        assertNull(run.tick(board(1,slot)))
+        slot.put("picked",912)
+        assertEquals("start",run.nextAction(board(1,slot)).purpose)
+        assertFalse(run.s.has("defenseInput"))
+    }
+
+    @Test fun lockedSlotNeedsGameEvidenceEvenAtMinimumSanity() {
+        val run=Run()
+        run.s.put("battlePhase","ready")
+        val locked=slot(1,10212).put("sanity",-45).put("playable",false).put("picked",0)
+        val b=board(1,locked,all=false)
+        assertNull(run.tick(b))
+        locked.put("erodedThisTurn","true")
+        assertNull(run.tick(b))
+        locked.put("controlLocked",true)
+        assertEquals("select",run.nextAction(b).purpose)
+    }
+
+    @Test fun provenCorrosionCannotExcuseMissingOrDuplicateActions() {
+        val run=Run()
+        run.s.put("battlePhase","ready")
+        val locked=slot(1,10212).put("playable",false).put("picked",0).put("erodedThisTurn",true)
+        assertNull(run.tick(board(1,locked,reported=2,all=false)))
+        assertNull(run.tick(board(1,locked,slot(1,captain),all=false)))
+        assertNull(run.tick(board(1,locked,slot(2,captain).put("picked",0).put("playable",false),all=false)))
+        assertNull(run.tick(board(1,locked,all=false).put("guardDrawing",true)))
+        assertNull(run.tick(board(1,locked,all=false).put("defenseComplete",false)))
+        assertEquals("select",run.nextAction(board(1,locked,slot(2,captain).put("picked",0),all=false)).purpose)
+    }
+
+    @Test fun corrosionWithStaleCaptureOrAnOutstandingPlanIsNotAFreeRetry() {
+        val run=Run()
+        run.s.put("battlePhase","ready")
+        val locked=slot(1,10212).put("playable",false).put("picked",0).put("erodedThisTurn",true)
+        val b=board(1,locked,all=false)
+        assertNull(run.tick(b.put("guardDrawing",true)))
+        b.remove("guardDrawing")
+        assertNull(run.tick(b,ms=1801L,fresh=false))
+        run.s.put("smartHand",JSONObject())
+        assertNull(run.tick(b))
+        run.s.remove("smartHand")
+        assertEquals("select",run.nextAction(b).purpose)
+    }
 }

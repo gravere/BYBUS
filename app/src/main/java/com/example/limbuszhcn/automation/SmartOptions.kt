@@ -321,8 +321,10 @@ internal fun ruleSummary(r:SmartRule)=buildList {
                     CountOption("拼点胜率门槛 %",r.threshold,0..100,true){update(r.copy(threshold=it))}
                 }
                 SmartFamily.Spider->{
-                    ToggleOption("小指良 · 视频速刷",r.spiderVideo,true){update(r.copy(spiderVideo=it))}
-                    if(r.spiderVideo)Text("普通镜牢按场上队友和行动槽切换。地狱鸡二层按手牌调招，关底只集火鸡爸。建议使用胜率选招并关闭固定守备和 E.G.O 规则。",color=C.Muted)
+                    if(r.move==SmartMove.Adaptive) {
+                        ToggleOption("普通镜牢自动变招",r.spiderVideo,true){update(r.copy(spiderVideo=it))}
+                        if(r.spiderVideo)Text("根据存活队友和行动槽切换守备与攻击。第二层遇到地狱鸡时按手牌选招，关底集火鸡爸。",color=C.Muted)
+                    }
                     Text("断缘设为 0 层时，开局即可使用。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                     CountOption("断缘下限",r.threshold,0..maxOf(4,r.threshold),true){update(r.copy(threshold=it))}
                     CountOption("每回合残像步",r.limit.coerceAtMost(2),1..2,true){update(r.copy(limit=it))}

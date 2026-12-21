@@ -12,6 +12,35 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 class ModLiveReceiptSourceTest {
+    @Test fun timingCountersRejectOtherPayloads() {
+        val wire=List(19){"0"}.joinToString(",")
+        assertTrue(validStats(wire))
+        assertTrue(validStats(List(19){"4294967295"}.joinToString(",")))
+        assertFalse(validStats(wire+",0"))
+        assertFalse(validStats(wire.dropLast(2)))
+        assertFalse(validStats(wire.replaceFirst("0","/tmp")))
+    }
+
+    @Test fun frameDiagnosticsOmitPathsTagsAndInvalidReceipts() {
+        val root=tmp.newFolder().toPath()
+        val file=root.resolve(ModLiveGuest.RECEIPT)
+        val input=JSONObject().put("pid",511).put("elapsed",900L).put("schema",2).put("accepted",true)
+            .put("key","PRIVATE").put("frames",((1..17).toList()+listOf(324567,889910)).joinToString(","))
+        fun report():String? {
+            ModStore.writeJson(file,input)
+            return lastSkinFrameReport(root)
+        }
+        val actual=requireNotNull(report())
+        assertTrue(actual.contains("bodyBound=14") && actual.contains("directed=17"))
+        assertFalse(actual.contains("PRIVATE")||actual.contains("324567")||actual.contains("889910"))
+        input.put("accepted",false)
+        assertNull(report())
+        input.put("accepted",true).put("frames","broken")
+        assertNull(report())
+        input.put("frames",List(19){"4294967296"}.joinToString(","))
+        assertNull(report())
+    }
+
     @get:Rule val tmp = TemporaryFolder()
     private val pointer = ModLivePointer("a".repeat(64), revision = "c".repeat(32))
     private val main = 700

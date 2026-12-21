@@ -154,6 +154,7 @@ internal object SpriteMotion {
     class Resolver(style:JSONObject) {
         private data class Rule(val from:Double,val until:Double,val key:String)
         private val rules=mutableMapOf<Pair<String,String>,MutableList<Rule>>()
+        private val byClip=mutableMapOf<String,MutableList<Rule>>()
         val poses get()=rules.keys.map{it.first}.distinct()
         init {
             val tracks=style.optJSONArray("motionTracks") ?: JSONArray()
@@ -168,16 +169,37 @@ internal object SpriteMotion {
                 val key=row.getString(4)
                 require(clipName.matches(name) && clipName.matches(clip) && keyPattern.matches(key) &&
                     from in 0.0..1.0 && until in 0.0..1.0 && until>from)
-                rules.getOrPut(name to clip){mutableListOf()}.add(Rule(from,until,key))
+                val rule=Rule(from,until,key)
+                rules.getOrPut(name to clip){mutableListOf()}.add(rule)
+                byClip.getOrPut(clip){mutableListOf()}.add(rule)
             }
+            byClip.values.forEach { it.sortBy(Rule::from) }
+        }
+        // Prefetch hints only. A hint never authorizes a sprite substitution.
+        fun upcoming(clip:String,time:Double):List<String> {
+            if(!time.isFinite()||time !in 0.0..1.0)return emptyList()
+            return byClip[clip].orEmpty().asSequence().filter { it.from>time }
+                .map { it.key }.distinct().take(4).toList()
         }
         fun resolve(pose:String,clip:String,time:Double):String? {
             if(!time.isFinite() || time<0.0)return null
             val t=time.coerceAtMost(1.0)
             var found:String?=null
-            for(row in rules[pose to clip]?:return null) {
+            val track=rules[pose to clip]?:return null
+            for(row in track) {
                 if(t<row.from || (t>=row.until && !(t==1.0 && row.until==1.0)))continue
                 if(found!=null && found!=row.key)return null
+                found=row.key
+            }
+            if(found!=null || pose==SkinTimeline.BODY)return found
+            // Animator and SpriteRenderer evaluate on opposite sides of a
+            // sample boundary. Only use the adjacent edge of the *observed*
+            // sprite in this clip. A gap between two different frames stays
+            // unresolved. Never carry a pose between clips or units.
+            for(row in track) {
+                val gap=if(t<row.from)row.from-t else t-row.until
+                if(gap !in 0.0..minOf(1.0/60.0,(row.until-row.from)*0.5))continue
+                if(found!=null&&found!=row.key)return null
                 found=row.key
             }
             return found

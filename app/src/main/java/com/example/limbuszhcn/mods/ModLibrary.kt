@@ -266,6 +266,7 @@ private val modThumbnails = object : android.util.LruCache<String, ImageBitmap>(
                         }
                         libraryOnly -> "桌面插件 · 仅收藏"
                         plugin -> "含桌面插件 · 无法完整启用"
+                        p.missingRanges>0 -> "缺少 ${p.missingRanges} 张动作图 · 请重导原包"
                         else -> "${p.format}  ·  ${p.assets.size} 项资源"
                     },style=MaterialTheme.typography.bodyMedium,color=C.Muted,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }

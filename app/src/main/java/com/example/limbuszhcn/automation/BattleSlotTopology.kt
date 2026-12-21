@@ -54,7 +54,9 @@ internal object BattleSlotTopology {
     /** Do not turn a UI-read timeout into permission to submit an unknown board. */
     fun incompleteBeforeEdit(s:JSONObject,f:CruiseFrame,b:JSONObject,now:Long):Boolean {
         if(!modern(f,b)||!f.controls.any{it.role in setOf("battle_winrate","battle_damage","battle_start")}||
-            LimbusBattleSlots.layout(b)!=null&&capture(f,now)!=null) {
+            capture(f,now)!=null && (LimbusBattleSlots.layout(b)!=null ||
+                s.optString("battlePhase","ready")=="ready" && !held(s,b) && !s.has("smartHand") &&
+                    !s.has(RECOVERY) && !s.has("egoIntent") && LimbusBattleSlots.readyForAutoSelect(b))) {
             s.remove(UNREAD)
             return false
         }

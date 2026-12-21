@@ -24,9 +24,54 @@ inline float standingShift(float stockY,float stockHalf,float drawY,float drawHa
     const float delta=stockY-stockHalf-(drawY+drawHalf*(1.f-2.f*inkBottom));
     return std::isfinite(delta)&&std::abs(delta)<2*stockHalf ? delta:0.f;
 }
+// Distance from the actual opaque sole to the previously measured floor of
+// this actor. Bounds come from the current frame, including any animated scale.
+inline float plantedShift(float groundY,float drawY,float half,float bottom) {
+    if(!(bottom>=.5f&&bottom<=1.f&&half>.001f&&std::isfinite(half)))return 0;
+    const float delta=groundY-(drawY+half*(1.f-2.f*bottom));
+    return std::isfinite(delta)&&std::abs(delta)>.0001f&&std::abs(delta)<half*2.f?delta:0;
+}
+// A trail keeps a private set of sprite sources. Only redirect the one
+// main-body reference; another layer or an ambiguous pair is never a match.
+template<class Read>
+inline int trailSlot(int count,void *body,void *display,Read read) {
+    if(!body||!display||body==display||count<1||count>32)return -1;
+    int slot=-1;
+    for(int i=0;i<count;i++){
+        auto item=read(i);
+        if(item==display)return -1;
+        if(item!=body)continue;
+        if(slot!=-1)return -1;
+        slot=i;
+    }
+    return slot;
+}
+template<class Read,class Write>
+inline bool swapTrailSource(int count,int slot,void *expected,void *target,Read read,Write write) {
+    return slot>=0&&slot<count&&count<=32&&expected&&target&&expected!=target&&
+           read(slot)==expected&&write(slot,target)&&read(slot)==target;
+}
 struct Metrics {
     float x, y, ppu, localX, localY;
 };
+// The old pivot is expressed in the stock crop. For a foot-registered
+// body sprite, applying it directly to an expanded transparent PNG raises
+// the entire actor. Register the visible bottom in the sprite's own space;
+// leave the animated transform (including a jump), rotation and x offset alone.
+inline bool registerBody(Metrics &shape,float stockPivot,float stockHeight,
+                         float inkBottom,float offsetY,float canvasHeight) {
+    if(!(stockHeight>0.f&&canvasHeight>0.f&&inkBottom>=.5f&&inkBottom<=1.f&&
+         std::abs(stockPivot)<=.035f*stockHeight&&std::abs(offsetY)<=.05f*canvasHeight))return false;
+    const float padding=1.f-inkBottom;
+    if(padding<=.005f)return false;
+    // Preserve small authored adjustments in source-pixel units. Do not
+    // correct a large intentional displacement or an already cropped pose.
+    const float y=padding-offsetY/canvasHeight;
+    if(!(y>=0.f&&y<=1.f))return false;
+    shape.y=y;
+    shape.localY=0.f;
+    return true;
+}
 // Offsets from image packs are in the source canvas, not in the resampled
 // texture or the game's trimmed sprite. Bundle redirects use the stock frame.
 inline bool metrics(float stockW, float stockH, float pivotX, float pivotY, float originalPpu,

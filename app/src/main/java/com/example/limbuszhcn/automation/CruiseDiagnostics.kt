@@ -114,9 +114,17 @@ internal object CruiseDiagnostics {
             val summary=select(battle,"slotCount controllerId controllerCount liveControllers barRead round outro guardFloorIndex enemyCoreHp enemyCoreMax listedSlots unusableSlots inactiveSlots staggeredSlots",
                 "supported active selectedAll endEnabled turnKnown tactics defenseComplete guardDrawing focused outroPlaying outroTouch")
             if(battle.optString("stageType")=="MIRROR_DUNGEON")summary.put("mirror",true)
+            summary.put("venueKnown",battle.optString("stageType").isNotBlank())
+            val hand=battle.optJSONArray("defenseSlots")
+            summary.put("identifiedSlots",(0 until minOf(64,hand?.length()?:0)).count {
+                (hand?.optJSONObject(it)?.optInt("identity")?:0)>0
+            })
             if(battle.optBoolean("tactics")) {
                 val slots=SmartPlanner.rows(battle.optJSONArray("defenseSlots"))
                 summary.put("readSlots",slots.size)
+                    .put("forcedSlots",slots.count{com.lody.virtual.client.automation.LimbusBattleSlots.forcedAction(it)})
+                    .put("unpickedSlots",slots.count{it.optInt("picked")==0})
+                    .put("linkedLayout",com.lody.virtual.client.automation.LimbusBattleSlots.layout(battle)!=null)
                     .put("uniqueSlots",slots.map{it.optInt("action")}.filter{it!=0}.distinct().size)
                     .put("equipped",slots.count{it.optBoolean("equipped")})
                     .put("guarded",slots.count{it.optBoolean("selectedDefense")})
@@ -287,6 +295,14 @@ internal object CruiseDiagnostics {
         out.put("recovery",recovery)
         val models=frame?.optJSONArray("models")
         val rows=(0 until minOf(models?.length()?:0,512)).mapNotNull{models?.optJSONObject(it)}
+        if(recovery.optBoolean("battleRejoin")) {
+            // Keep typed counts only. Do not export paths, text or item identities.
+            val kinds=rows.groupingBy{it.optString("type")}.eachCount()
+            recovery.put("rewardPanels",kinds["MirrorDungeonBattleRewardPopup"]?:0)
+                .put("rewardCards",kinds["MirrorDungeonBattleRewardCardUI"]?:0)
+                .put("floorPanels",kinds["MainUI.SelectEgoGiftWithEnemyBuffPanel"]?:0)
+                .put("floorCards",kinds["MainUI.SelectEgoGiftWithEnemyBuffScrollViewItem"]?:0)
+        }
         CruiseMailDiagnostics.capture(task,rows,controls)?.let{out.put("mailbox",it)}
         out.put("dungeonStarlight",select(rows.singleOrNull{it.optString("type")=="Cruise.MirrorSave"},
             "totalStarlight ownedStarlight reservedStarlight observationConsumed","running"))

@@ -22,7 +22,7 @@ internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> 
     data class Asset(val kind: Kind, val target: String, val file: String, val sha256: String, val bytes: Long)
     data class Package(val id: String, val name: String, val assets: List<Asset>, val enabled: Boolean = false,
         val dependencies: List<String> = emptyList(), val note: String = "", val format: String = "", val shared: Boolean = false,
-        val fontRoles: Int = 0) {
+        val fontRoles: Int = 0, val missingRanges: Int = 0) {
         val font get() = assets.singleOrNull()?.takeIf { it.kind == Kind.FONT }
         val kinds = assets.mapTo(linkedSetOf()) { it.kind }
         val cover = assets.firstOrNull { it.kind == Kind.PORTRAIT && it.target.endsWith("_profile") }
@@ -36,6 +36,7 @@ internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> 
             val names=assets.filter { it.kind==Kind.PORTRAIT }.map { it.target }
             when {
                 Kind.APPEARANCE in kinds -> "保留原包的战斗模型、移动与特效。需匹配游戏资源，重启游戏后生效。"
+                missingRanges>0 -> "缺少 $missingRanges 张连续动作图。请重新导入原包并启用完整版本。"
                 format == ARTWORK -> artworkNote
                 ExactSceneProfile.identified(id,format)!=null -> "已保留作者的骨骼与战斗动作。启用或停用后，请重启游戏再查看效果。"
                 format == "Unity · 战斗动作" -> "已转换战斗动作，兼容的粒子参数会随对应特效生效。"
@@ -82,10 +83,62 @@ internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> 
         }
     }
 
+    // Releases that did not accept '~' silently skipped range sprites but
+    // retained their style entries. The image data cannot be recreated from
+    // a placement. Inspect on the library's I/O worker only, never per frame.
+    fun missingRanges(item:Package): Set<String> {
+        if(item.format!="Mod Spec 2" || Kind.FRAME !in item.kinds)return emptySet()
+        val frames=item.assets.filter { it.kind==Kind.FRAME }.mapTo(hashSetOf()) { it.target }
+        val missing=linkedSetOf<String>()
+        for(asset in item.assets) {
+            if(asset.kind!=Kind.STYLE)continue
+            val params=try {
+                readObject(assetPath(item,asset)).optJSONObject("frame")
+            } catch(e: CancellationException) { throw e }
+              catch(_: Exception) { null } ?: continue
+            val prefix=asset.target.substringBefore('/')+"/"
+            for(name in params.keys()) {
+                if('~' !in name || !rangePose.matches(name))continue
+                val target=prefix+name+".png"
+                if(target !in frames)missing.add(target)
+            }
+        }
+        return missing
+    }
+
+    /** Never infer a replacement from the pack name or identity alone. */
+    fun completes(new:Package,old:Package):Boolean {
+        if(new.id==old.id || new.format!="Mod Spec 2" || old.format!=new.format ||
+            old.dependencies!=new.dependencies || old.assets.size>=new.assets.size ||
+            new.assets.none { it.kind==Kind.FRAME && '~' in it.target })return false
+        val extra=new.assets.associateBy { it.kind to it.target }.toMutableMap()
+        if(extra.size!=new.assets.size)return false
+        for(asset in old.assets) {
+            val corresponding=extra.remove(asset.kind to asset.target) ?: return false
+            if(corresponding.sha256!=asset.sha256 || corresponding.bytes!=asset.bytes)return false
+        }
+        if(extra.values.any { it.kind!=Kind.FRAME || '~' !in it.target })return false
+        return missingRanges(old)==extra.values.mapTo(hashSetOf()) { it.target }
+    }
+
     fun select(id: String, enabled: Boolean) = synchronized(lock) {
         val items = list(); require(items.any { it.id == id })
         if(items.first { it.id==id }.font!=null) assignFont(items,id,if(enabled)GameFonts.BOTH else 0)
-        else saveSelection(items.map { if (it.id == id) it.copy(enabled = enabled) else it })
+        else {
+            val chosen=items.single { it.id==id }
+            val previous=if(enabled) items.filter { it.enabled && completes(chosen,it) }.singleOrNull() else null
+            if(previous==null)saveSelection(items.map { if(it.id==id)it.copy(enabled=enabled) else it })
+            else {
+                // The user explicitly enabled the complete import. Retain the
+                // older copy, its load order and shared-text opt-in for rollback.
+                val replacement=chosen.copy(enabled=true,shared=previous.shared)
+                saveSelection(items.map { when(it.id) {
+                    previous.id -> replacement
+                    id -> previous.copy(enabled=false)
+                    else -> it
+                } })
+            }
+        }
     }
     fun setFontRoles(id:String,roles:Int) = synchronized(lock) { assignFont(list(),id,roles) }
     private fun assignFont(items:List<Package>,id:String,roles:Int) {
@@ -458,6 +511,7 @@ internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> 
     }
 
     companion object {
+        private val rangePose=Regex("skill[0-9]+_[0-9]{1,3}(?:[,~][0-9]{1,3})+[a-zA-Z0-9_]*")
         const val ARTWORK = "Unity · 画面兼容"
         internal val lock = Any()
         const val MAX_FILE = 256L * 1024 * 1024

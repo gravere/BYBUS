@@ -1469,6 +1469,7 @@ void update_mixer(CruiseMixer<T>& mixer, Method get, Method set, bool mute, T si
 #endif
 
 void render(Method method) {
+    if(hot_portrait::resultWatch.until)hot_portrait::beforeCanvas(millis());
     original_render(method);
     // FMOD belongs to this game's process; Android media volume is untouched.
     const bool mute=background_muted.load();

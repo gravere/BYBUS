@@ -47,6 +47,38 @@ class CruiseMirrorContinuationTest {
         assertEquals("paused",s.getString("status"))
     }
 
+    @Test fun timestampOnlyChangesCannotClaimAnOpeningHand() {
+        val s=state()
+        fun captured(n:Long,seq:Long)=frame(n).also{it.raw.put("capturedElapsed",it.elapsed)}.copy(generation=seq)
+        sample(s,captured(1,1))
+        sample(s,captured(2,1))
+        assertFalse(s.has("checkpoint"))
+        sample(s,captured(3,2))
+        assertTrue(s.optBoolean("seenBattle"))
+    }
+
+    @Test fun onlyALiveMatchingControllerCanResumeAcrossAnEmptyCameraCut() {
+        val s=state()
+        sample(s,frame())
+        sample(s,frame(2))
+        fun gap(n:Long)=frame(n).also{it.raw.remove("battle")}
+        CruisePlanRunner.observeCheckpoint(s,gap(3))
+        CruisePlanRunner.observeCheckpoint(s,gap(4))
+        assertFalse(s.getJSONObject("checkpoint").getBoolean("battleActive"))
+        fun accepts(f:CruiseFrame)=CruisePlanRunner.ownsNavigationBattle(s,f)
+        assertTrue(accepts(frame(5)))
+        assertFalse(accepts(frame(5).also{it.raw.getJSONObject("battle").put("controllerId",43)}))
+        assertFalse(accepts(frame(5).also{it.raw.getJSONObject("battle").put("liveControllers",2)}))
+        assertFalse(accepts(frame(5).also{it.raw.put("lastUserInput",JSONObject().put("at",1420))}))
+        assertFalse(accepts(frame(5).also{it.raw.getJSONArray("models").put(JSONObject().put("type","AskAfterDefeatBattlePopup"))}))
+        assertFalse(accepts(frame(153)))
+        assertFalse(accepts(frame(5).copy(pid=44)))
+        CruisePlanRunner.observeCheckpoint(s,gap(5).also{it.raw.getJSONArray("models")
+            .put(JSONObject().put("type","Dungeon.Mirror.MirrorDungeonUIManager"))})
+        CruisePlanRunner.observeCheckpoint(s,gap(6))
+        assertFalse(accepts(frame(7)))
+    }
+
     @Test fun completedRunCannotSeedTheNextRoundsRejoin() {
         val s=state()
         sample(s,frame())
