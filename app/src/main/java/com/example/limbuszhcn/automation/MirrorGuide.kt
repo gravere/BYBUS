@@ -153,7 +153,9 @@ internal enum class MirrorGuide(val title:String) {
                 s.remove("guideStep");s.remove("mirrorGuide")
             }
             if(raw?.has("guide")!=true)return
-            val strategy=MirrorStrategy.parse(raw)
+            val loaded=MirrorStrategy.parse(raw)
+            val strategy=if(s.optBoolean("guideFollowGlobal"))
+                CruiseTeams.guideSource(loaded,true,SmartBattle.explicit(s).smart) else loaded
             val guide=strategy.guide?:return
             val team=s.optJSONObject("teamSnapshot")?:JSONObject()
             val local=JSONObject(team.toString()).put("opening_items",false)

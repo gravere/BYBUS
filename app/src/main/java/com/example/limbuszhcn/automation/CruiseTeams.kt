@@ -7,11 +7,37 @@ internal object CruiseTeams {
     /** Display the requested import; never substitute another identity of the same sinner. */
     fun displayCode(team:JSONObject):String = team.optString("_requestedCode").takeIf{it.isNotBlank()}
         ?:team.optString("team_code").takeIf{it.isNotBlank()}?:team.optString("_gameCode")
+    // Only the imported policy is retained, never the sender's live global link.
+    // Keep it separate from edited team options and from replacement task presets.
+    const val IMPORT_HELM="_importHelm"
+    private fun sourceHelm(config:JSONObject):SmartPolicy? {
+        val raw=config.optJSONObject("_bybus_plan")?.optJSONObject("battleOptions")?:return null
+        if(!raw.has("smart")&&!raw.has("helmMode") &&
+            config.optJSONObject("_bybus_plan")?.optJSONObject("strategy")?.has("guide")!=true)return null
+        return CruiseBattleOptions.parse(raw).smart
+    }
+    fun importedHelm(profile:AutomationProfile):SmartPolicy? {
+        val config=profile.configuration
+        config.optJSONObject(IMPORT_HELM)?.let{return SmartPolicy.parse(it)}
+        // A previously imported profile, before the backup field existed.
+        return if(config.has("_importFingerprint") && config.has("_importTitle"))sourceHelm(config) else null
+    }
+    fun rememberImport(config:JSONObject) {
+        config.remove(IMPORT_HELM)
+        sourceHelm(config)?.let{config.put(IMPORT_HELM,it.json())}
+    }
+    fun useImported(options:CruiseBattleOptions,policy:SmartPolicy)=
+        options.copy(smart=policy,helmMode=HelmMode.Local,adjustedFrom=null)
     // Presets can predate a change in the team's helm. Resolve only explicitly saved
     // team tactics here. Never bring over another itinerary, reward or spending option.
     fun teamHelm(profile:AutomationProfile?):CruiseBattleOptions? {
-        val raw=profile?.configuration?.optJSONObject("_bybus_team_plan")?.optJSONObject("battleOptions")?:return null
-        return CruiseBattleOptions.parse(raw).takeIf{it.smart.enabled || it.helmMode!=HelmMode.Legacy || it.smart!=SmartPolicy()}
+        val config=profile?.configuration?:return null
+        config.optJSONObject("_bybus_team_plan")?.optJSONObject("battleOptions")?.let{raw->
+            val saved=CruiseBattleOptions.parse(raw)
+            if(saved.helmMode!=HelmMode.Legacy || saved.smart!=SmartPolicy())return saved
+        }
+        val policy=importedHelm(profile)?:return null
+        return useImported(CruiseBattleOptions.parse(config.optJSONObject("_bybus_plan")?.optJSONObject("battleOptions")),policy)
     }
     fun effective(profile:AutomationProfile?,plan:CruisePlanSettings):CruisePlanSettings {
         val options=teamHelm(profile)?:return plan
@@ -24,7 +50,7 @@ internal object CruiseTeams {
         val team = resolve(profile)
         return current.copy(
             strategy = saved?.optJSONObject("strategy")?.let(MirrorStrategy::parse) ?: MirrorStrategy.fromAalc(team),
-            battleOptions = saved?.optJSONObject("battleOptions")?.let(CruiseBattleOptions::parse) ?: CruiseBattleOptions.fromAalc(team))
+            battleOptions = teamHelm(profile) ?: saved?.optJSONObject("battleOptions")?.let(CruiseBattleOptions::parse) ?: CruiseBattleOptions.fromAalc(team))
     }
 
     fun hasTask(profile:AutomationProfile)=profile.kind==AalcImportKind.Configuration||
@@ -42,7 +68,9 @@ internal object CruiseTeams {
      * the incoming plan, without replacing that team's existing attachment. */
     fun importOffer(saved:AutomationProfile,result:AalcImportResult):CruisePresetSelection.Draft? {
         if(result.kind==AalcImportKind.ThemeWeights)return null
-        return attachedTask(saved.copy(kind=result.kind,configuration=result.data),"winrate")
+        val incoming=JSONObject(result.data.toString())
+        rememberImport(incoming)
+        return attachedTask(saved.copy(kind=result.kind,configuration=incoming),"winrate")
     }
 
     /** Copy the itinerary, never another team's formation, position rules or E.G.O assignments. */
@@ -53,6 +81,7 @@ internal object CruiseTeams {
         plan.plan(profile.id)
         val config=JSONObject(profile.configuration.toString())
             .put("_bybus_plan",plan.json()).put("_bybus_policy",draft.policy)
+        importedHelm(profile)?.let { config.put(IMPORT_HELM,it.json()) }
         config.remove("_importFingerprint")
         if(profile.id==draft.profile)config.put("_bybus_team_plan",JSONObject()
             .put("strategy",plan.strategy.json()).put("battleOptions",plan.battleOptions.json()))
@@ -73,7 +102,16 @@ internal object CruiseTeams {
         val saved=if(useCurrent && profile.id==selected)null else attachedTask(profile,policy)
         val plan=saved?.plan?:editorPlan(profile,selected,current)
         val battle=plan.battleOptions.inherit(global).copy(helmMode=HelmMode.Local,adjustedFrom=null)
-        return CruisePresetSelection.Draft(profile.id,saved?.policy?:policy,plan.copy(battleOptions=battle))
+        val strategy=guideSource(plan.strategy,teamHelm(profile)?.helmMode==HelmMode.Follow,battle.smart)
+        return CruisePresetSelection.Draft(profile.id,saved?.policy?:policy,plan.copy(battleOptions=battle,strategy=strategy))
+    }
+
+    /** A guide has its own casting rules. Only a deliberate team-level Follow changes its Helm. */
+    fun guideSource(strategy:MirrorStrategy,follow:Boolean,policy:SmartPolicy):MirrorStrategy {
+        val guide=strategy.guide?:return strategy
+        if(!follow)return strategy
+        val local=strategy.guideBattle?:guide.battle()
+        return strategy.copy(guideBattle=local.copy(smart=policy,helmMode=HelmMode.Local,adjustedFrom=null))
     }
 
     /** Only called after the user explicitly accepts replacing an existing task.
@@ -95,7 +133,15 @@ internal object CruiseTeams {
         // withTask normally merges the existing local override. In this direction
         // that would silently put the previous helm back over the accepted one.
         config.remove("_bybus_team_plan")
-        val saved=withTask(profile.copy(configuration=config),draft)
+        val incoming=imported?.let(::sourceHelm)
+        if(imported!=null) {
+            config.remove("_importFingerprint")
+            config.remove(IMPORT_HELM)
+        }
+        val accepted=if(incoming==null)draft else draft.copy(plan=draft.plan.copy(
+            battleOptions=useImported(draft.plan.battleOptions,incoming)))
+        val saved=withTask(profile.copy(configuration=config),accepted)
+        incoming?.let { saved.configuration.put(IMPORT_HELM,it.json()) }
         CruiseBench.validate(resolve(saved))
         return saved
     }
@@ -175,6 +221,7 @@ internal object CruiseTeams {
             // Only the profile root owns the remark. A nested imported team must
             // not resurrect an older value after the user clears it.
             remove(CruiseTeamLabels.KEY)
+            remove(IMPORT_HELM)
             listOf("_gameFormationId","_gameCreatePending","_gameNameParts","_pendingGameNameParts","_gameCode",CruiseTeamLabels.KEY).forEach {key->if(root.has(key))put(key,root.get(key))}
         }.put("team_code",if(useCode)code else "").put("use_team_code",useCode)
             .put("profileId", profile.id).put("profileName", profile.displayName)

@@ -54,11 +54,34 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     Text("带点的楼层单独选招。固定防御与指定 E.G.O 仍按本队设置执行，守备时跳过 E.G.O。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
 }
 
-@Composable internal fun TeamHelmEditor(options:CruiseBattleOptions,members:List<FormationMember>,save:(CruiseBattleOptions)->Unit) {
+@Composable internal fun TeamHelmEditor(options:CruiseBattleOptions,members:List<FormationMember>,imported:SmartPolicy?,save:(CruiseBattleOptions)->Unit) {
     val context=LocalContext.current
     val global=remember{ HelmDefaults.read(context)?:SmartPolicy() }
     val mode=options.scope
     val current=remember(options,global){options.inherit(global)}
+    if(imported!=null) {
+        val follow=mode==HelmMode.Follow
+        val edited=options.smart!=imported
+        Text("本队领航来源",style=MaterialTheme.typography.titleSmall)
+        CruiseSegments(listOf(if(edited) "本队自定" else "导入规则", "跟随全局"),if(follow)1 else 0) { index ->
+            if((index==1)!=follow)save(HelmDefaults.chooseSource(options,index==1))
+        }
+        Text(when {
+            follow -> "使用「战斗策略」里的全局规则。切回左侧可恢复这支队伍的打法。"
+            mode==HelmMode.Tune -> "本队原有的微调仍在生效。恢复导入规则后，将不再跟随全局变化。"
+            edited -> "仅使用本队改过的规则，不影响其他队伍。"
+            else -> "使用编队码自带的规则，全局调整不会改变这支队伍。"
+        },color=C.Muted,style=MaterialTheme.typography.bodyMedium)
+        if(edited || mode==HelmMode.Tune)TextButton({save(CruiseTeams.useImported(options,imported))}) {
+            Text("恢复导入规则")
+        }
+        SmartOptions(current,members,teamEditor=true) { next ->
+            save(if(next.smart==current.smart) next.copy(smart=options.smart,helmMode=options.helmMode,adjustedFrom=options.adjustedFrom)
+                else next.copy(helmMode=HelmMode.Local,adjustedFrom=null))
+        }
+        Text("在这里编辑会另存为本队规则。固定守备与指定 E.G.O 始终按本队执行。",color=C.Muted,style=MaterialTheme.typography.bodySmall)
+        return
+    }
     val choices=listOf(HelmMode.Follow,HelmMode.Tune,HelmMode.Local)
     CruiseSegments(choices.map{it.label},choices.indexOf(mode)) { i->
         val choice=choices[i]
@@ -92,7 +115,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         if(team==null && (mode==HelmMode.Follow || value.helmMode==HelmMode.Legacy))
             change(value.copy(smart=it.smart,helmMode=HelmMode.Follow,adjustedFrom=null))
     }
-    Text("全局设置在点「完成」后保存，下次启动时生效。每支队可单独调整，指定 E.G.O 和固定防御不跨队同步。",
+    Text("单独开启领航时使用全局规则。导入的队伍默认使用随队规则，可在「编辑队伍」中切换。",
         color=C.Muted,style=MaterialTheme.typography.bodySmall)
     val actual=current.inherit(saved).smart
     Row(verticalAlignment=Alignment.CenterVertically) {

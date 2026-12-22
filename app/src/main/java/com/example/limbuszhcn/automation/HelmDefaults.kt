@@ -51,7 +51,17 @@ internal object HelmDefaults {
     }
 
     fun resolve(context:Context,profile:AutomationProfile?,task:CruiseBattleOptions):CruiseBattleOptions {
-        val candidate=CruiseTeams.teamHelm(profile)?:task
-        return candidate.inherit(read(context)).freeze()
+        return forTask(profile,task,read(context))
     }
+
+    // Keep the team's own policy even while Follow resolves to the live global one.
+    fun chooseSource(options:CruiseBattleOptions,follow:Boolean)=
+        options.copy(helmMode=if(follow)HelmMode.Follow else HelmMode.Local,adjustedFrom=null)
+
+    fun forTask(profile:AutomationProfile?,task:CruiseBattleOptions,global:SmartPolicy?)=
+        (CruiseTeams.teamHelm(profile)?:task).inherit(global).freeze()
+
+    // Explicitly starting the floating Helm enables it for this session only.
+    // Fixed defense, E.G.O and floor settings from the last team do not travel with it.
+    fun standalone(global:SmartPolicy?)=CruiseBattleOptions(smart=(global?:SmartPolicy()).copy(enabled=true))
 }

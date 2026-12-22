@@ -93,6 +93,7 @@ internal class AutomationStore(private val directory: File) {
             value.keys().asSequence().toList().filter{it.startsWith("_game")||it.startsWith("_pending")}.forEach(value::remove)
         }
         unbind(config)
+        CruiseTeams.rememberImport(config)
         config.optJSONObject("teams")?.let {teams->teams.keys().forEach {key->teams.optJSONObject(key)?.let(::unbind)}}
         // Portable requested names are distinct from another device's slot binding.
         // The live game catalog is checked again before the normal rename UI is used.

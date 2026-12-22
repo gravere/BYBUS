@@ -9,6 +9,7 @@ internal data class CruiseBattleOptions(val firstRoundDefense:Boolean=false,val 
     val scope get()=if(helmMode!=HelmMode.Legacy)helmMode
         else if(smart==SmartPolicy()) HelmMode.Follow else HelmMode.Local
     fun inherit(global:SmartPolicy?)=when {
+        global==null && helmMode==HelmMode.Follow -> copy(smart=SmartPolicy())
         global==null || scope==HelmMode.Local -> this
         scope==HelmMode.Tune && adjustedFrom!=null -> copy(smart=HelmDefaults.merge(adjustedFrom,smart,global),adjustedFrom=global)
         else -> copy(smart=global,helmMode=HelmMode.Follow,adjustedFrom=null)

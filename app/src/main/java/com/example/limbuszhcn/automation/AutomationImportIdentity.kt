@@ -6,7 +6,7 @@ import java.security.MessageDigest
 
 /** Import identity ignores local slot bindings and display names, but retains every strategy setting. */
 internal object AutomationImportIdentity {
-    private val local = setOf("remark_name", "profileId", "profileName", "team_number", "_importTitle",
+    private val local = setOf(CruiseTeams.IMPORT_HELM, "remark_name", "profileId", "profileName", "team_number", "_importTitle",
         "_importTemplateCode", "_importFingerprint", "_requestedCode", CruiseTeamLabels.KEY)
 
     fun fingerprint(kind: AalcImportKind, value: JSONObject): String {

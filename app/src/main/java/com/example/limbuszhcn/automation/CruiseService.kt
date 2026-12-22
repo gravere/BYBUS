@@ -811,9 +811,7 @@ class CruiseService : Service() {
             if(!CruiseRecovery.unfinished(state)) {
                 require(expected==null && enable){"本轮任务已结束"}
                 val draft=CruisePresetSelection.load(context)
-                val options=HelmDefaults.resolve(context,storage(context).profiles().firstOrNull{it.id==draft.profile},draft.plan.battleOptions)
-
-                begin(context,draft.policy,soloBattle=options.copy(smart=options.smart.copy(enabled=true)))
+                begin(context,draft.policy,soloBattle=HelmDefaults.standalone(HelmDefaults.read(context)))
             } else {
                 require(state!=null && expected==state.optString("id") && state.has("battleOptions") &&
                     CruiseSettlementConsent.previewStep(state)==null &&
@@ -872,7 +870,11 @@ class CruiseService : Service() {
                 }==true)state.put(CruiseMirrorContinuation.VERIFY,true)
             if(soloBattle!=null)state.put("smartOnly",true).put("label","进入战斗后自动选招")
             state.put("battleOptions",battle.json())
-            if(plan!=null)MirrorGuide.update(state,state.getLong("startedElapsed"))
+            if(plan!=null) {
+                if(!quotePreview && CruiseTeams.teamHelm(profile)?.helmMode==HelmMode.Follow)
+                    state.put("guideFollowGlobal",true)
+                MirrorGuide.update(state,state.getLong("startedElapsed"))
+            }
             storage(context).write("cruise.json", state); invalidate(context)
             context.startForegroundService(Intent(context, CruiseService::class.java))
         }

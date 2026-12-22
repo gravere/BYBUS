@@ -299,6 +299,10 @@ internal object CruiseResume {
             if(CruiseColdSavedTitle.needed(s,f)&&!CruiseColdSavedTitle.observe(s,f,now))return null
             return CruiseLogin.next(s,f,now)
         }
+        if(CruiseMirrorLink.ownsRetry(s,f)) {
+            CruiseMirrorLink.adoptRetry(s,f)
+            return ready(s,f)
+        }
         s.optJSONObject(BATTLE_REJOIN)?.let{return rejoinBattle(s,it,f,now)}
         if(CruiseParkedMirrorRecovery.inProgress(s))return CruiseParkedMirrorRecovery.next(s,f,now)
         // A familiar lobby or map in a new process is not an inactive run rebind.
@@ -504,7 +508,7 @@ internal object CruiseResume {
             if(controller==0){anchor.remove("sample");return wait(s,"正在识别原战斗")}
             if(!sameProcess||controller!=anchor.optInt("battle")) {
                 if(!CruiseReopenedHand.armed(s,anchor,f))return stop(s,"当前不是原战斗，未操作")
-                val order=CruiseReopenedHand.freshRoster(s,b)
+                val order=CruiseReopenedHand.freshRoster(s,b?:return wait(s,"正在识别原战斗"))
                 if(order==null) {
                     anchor.remove("sample")
                     if(now-s.optLong("resumeStartedAt")>8_000)return stop(s,"未确认原出战队伍和空手牌，已保留进度")

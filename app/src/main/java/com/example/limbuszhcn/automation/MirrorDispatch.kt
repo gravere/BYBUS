@@ -31,6 +31,7 @@ internal object MirrorDispatch {
         val tx=s.getJSONObject(key)
         val mark=tx.getJSONObject("dispatch")
         tx.remove("dispatch")
+        if(key=="battleRetry")CruiseMirrorLink.receipt(tx,mark.optString("previous"),result)
         if(key=="themeRefreshTx" && result.opt("delivered")==false && result.opt("attempted")==true &&
             result.optString("reason") in setOf("touch_cancelled","game_frames_stalled") &&
             result.optLong("at")>=pending.optLong("createdAt") && result.optLong("at")>0) {

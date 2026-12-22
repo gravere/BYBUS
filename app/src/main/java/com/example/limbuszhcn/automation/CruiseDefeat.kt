@@ -54,6 +54,7 @@ internal object CruiseDefeat {
             return CruisePlanRunner.send(s,f,button("retry"),"准备重试本场战斗",now,"plan_retry_select")
         val confirm=button("confirm")?:return CruisePlanRunner.waitOrPause(s,now,"等待重试确认")
         return CruisePlanRunner.send(s,f,confirm,"重新挑战本场战斗",now,"plan_retry_confirm")?.also {
+            CruiseMirrorLink.mark(s,f,retry)
             MirrorDispatch.mark(retry,f,it,"retry")
             retry.put("sent",true).put("at",now)
             s.put("battleRetries",s.optInt("battleRetries")+1)

@@ -254,6 +254,18 @@ internal object CruiseDiagnostics {
             "selectedCount wantedCount maximum cost remaining quotedBalance inventoryBalance availableBalance tableCost",
             "fresh canObserve starlightReadable costReadable remainingReadable"))
         out.put("observationTransaction",select(task?.optJSONObject("observationTx"),"pid at cost before ledgerBefore","acquired","phase"))
+        val checkpoint=task?.optJSONObject("checkpoint")
+        val origin=checkpoint?.optJSONObject("defeatOrigin")
+        val retryOrigin=task?.optJSONObject("battleRetry")?.optJSONObject("retryOrigin")
+        if(task?.optBoolean("seenBattle")==true)out.put("battleLink",
+            select(checkpoint,"pid battle battleRound capturedAt mirrorDungeon","battleActive bridgeGap")
+                .put("outroSent",task.optBoolean("outroSent"))
+                .put("prior",select(origin,"battle round at step iteration dungeon"))
+                .put("retry",select(retryOrigin,"controller generation confirmedAt step completed dungeon"))
+                .put("attempts",task.optInt("battleRetries"))
+                .put("waitSince",task.optJSONObject("planWait")?.optLong("since"))
+                .put("userInputChanged",checkpoint!=null && frame!=null &&
+                    (frame.optJSONObject("lastUserInput")?.optLong("at")?:0L)!=checkpoint.optLong("lastInputAt")))
         out.put("entryCheck",select(task?.optJSONObject("expectedBattleEntry"),
             "at retryAt retries freeStage generation seenGeneration seenAt","delivered recheck",""))
         task?.optJSONObject("smartHand")?.let { hand ->
