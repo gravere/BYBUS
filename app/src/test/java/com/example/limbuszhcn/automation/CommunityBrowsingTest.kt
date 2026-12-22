@@ -45,8 +45,11 @@ class CommunityBrowsingTest {
         val (next,reused)=store.importDiscovered(value)
         assertFalse(reused)
         assertNotEquals(original.id,next.id)
-        assertEquals(changed,CruiseTeams.attachedTask(next,"winrate")!!.plan)
-        assertEquals(plan,CruiseTeams.attachedTask(store.profiles().first{it.id==original.id},"winrate")!!.plan)
+        // A discovered team's embedded helm stays local. Verify all the other
+        // fields too, including the original and the edited number of runs.
+        fun imported(value:CruisePlanSettings)=value.copy(battleOptions=value.battleOptions.copy(helmMode=HelmMode.Local))
+        assertEquals(imported(changed),CruiseTeams.attachedTask(next,"winrate")!!.plan)
+        assertEquals(imported(plan),CruiseTeams.attachedTask(store.profiles().first{it.id==original.id},"winrate")!!.plan)
         assertEquals(2,store.profiles().size)
     }
     @Test fun shortPostUsesOnlyVerifiedTeamLookupAndRejectsNonTeam() {

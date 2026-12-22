@@ -8,6 +8,8 @@ import android.content.pm.SigningInfo;
 import android.os.Build;
 
 import com.lody.virtual.client.core.InvocationStubManager;
+import com.lody.virtual.client.core.VirtualCore;
+import com.lody.virtual.helper.compat.PrivateGameSource;
 import com.lody.virtual.client.hook.base.MethodInvocationStub;
 import com.lody.virtual.client.hook.proxies.pm.PackageManagerStub;
 import com.lody.virtual.helper.utils.VLog;
@@ -28,10 +30,10 @@ final class InstalledPackageMetadata {
     private InstalledPackageMetadata() { }
 
     static void apply(VPackage pkg, PackageInfo result, int flags) {
-        if (!(pkg.mExtras instanceof PackageSetting)
-                || ((PackageSetting) pkg.mExtras).appMode != InstalledAppInfo.MODE_APP_USE_OUTSIDE_APK) {
-            return;
-        }
+        if (!(pkg.mExtras instanceof PackageSetting)) return;
+        int mode = ((PackageSetting) pkg.mExtras).appMode;
+        boolean independent = mode == InstalledAppInfo.MODE_APP_COPY_APK && PrivateGameSource.GAME.equals(pkg.packageName);
+        if (!independent && mode != InstalledAppInfo.MODE_APP_USE_OUTSIDE_APK) return;
         int sourceFlags = PackageManager.GET_SIGNATURES;
         if (Build.VERSION.SDK_INT >= 28) sourceFlags |= PackageManager.GET_SIGNING_CERTIFICATES;
         ReadGuard previous = READING.get();
@@ -42,7 +44,16 @@ final class InstalledPackageMetadata {
         ReadGuard guard = new ReadGuard();
         READING.set(guard);
         try {
-            PackageInfo installed = readInstalled(pkg.packageName, sourceFlags);
+            PackageInfo installed;
+            if (independent) {
+                // A different build may still be installed on the desktop.
+                android.content.Context host = VirtualCore.get().getContext();
+                PrivateGameSource source = PrivateGameSource.read(host);
+                if (source == null || result.applicationInfo == null) return;
+                installed = source.packageMetadata(host, result.applicationInfo.nativeLibraryDir);
+            } else {
+                installed = readInstalled(pkg.packageName, sourceFlags);
+            }
             if (!guard.reentered) copyVerified(result, installed, pkg.mSignatures, flags);
         } catch (ReflectiveOperationException | RuntimeException error) {
             // A concurrent uninstall/update must not invent metadata from another installation.

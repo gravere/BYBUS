@@ -79,6 +79,34 @@ public final class PrivateGameSource {
         info.splitPublicSourceDirs = paths.length == 0 ? null : paths.clone();
     }
 
+    // One immutable generation per import. Do not parse the base and splits for
+    // every package query. The caller clones fields into its own response.
+    private static PackageInfo archive;
+    private static String archiveKey;
+
+    public PackageInfo packageMetadata(Context host, String nativeDir) {
+        StringBuilder key = new StringBuilder(base).append(':').append(version).append(':').append(updated)
+                .append(':').append(new File(base).lastModified());
+        for (int i = 0; i < paths.length; i++)
+            key.append('|').append(names[i]).append(':').append(paths[i]).append(':').append(new File(paths[i]).lastModified());
+        String id = key.toString();
+        synchronized (PrivateGameSource.class) {
+            if (archive != null && id.equals(archiveKey)) return archive;
+            PackageInfo source = inspect(host, nativeDir);
+            int[] revisions = new int[paths.length];
+            try {
+                for (int i = 0; i < paths.length; i++)
+                    revisions[i] = GameSplitManifest.revision(paths[i], GAME, version, names[i]);
+            } catch (IOException e) {
+                throw new IllegalStateException("独立游戏分包与当前安装记录不一致", e);
+            }
+            source.splitRevisionCodes = revisions.length == 0 ? null : revisions;
+            archive = source;
+            archiveKey = id;
+            return source;
+        }
+    }
+
     public PackageInfo inspect(Context host, String nativeDir) {
         PackageInfo info = host.getPackageManager().getPackageArchiveInfo(base, LimbusNativeProfile.SIGNATURE_FLAGS);
         if (info == null || !GAME.equals(info.packageName) || info.applicationInfo == null

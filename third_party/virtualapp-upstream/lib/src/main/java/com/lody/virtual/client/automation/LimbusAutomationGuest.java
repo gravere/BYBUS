@@ -93,6 +93,37 @@ public final class LimbusAutomationGuest {
     private static boolean injecting;
     private static final LimbusGestureOwnership gestures = new LimbusGestureOwnership();
     private static volatile boolean teamCodeEditor;
+    private static final String TEAM_POPUP="LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup";
+    private static final LimbusTeamEditorSample privateEditor=new LimbusTeamEditorSample();
+
+    /** Called under the observer lock. The foreground heartbeat is deliberately
+     * stopped on pause, but a private-display roster can open a Unity keyboard.
+     * Inspect only an actual deck-code popup, on the UI thread. */
+    private static boolean observeEditor(Activity owner,long generation,JSONObject frame) {
+        if(!LimbusCruiseDisplay.owns(owner)) {
+            privateEditor.clear();
+            return teamCodeEditor;
+        }
+        JSONArray models=frame.optJSONArray("models");
+        int popup=0;
+        if(models!=null)for(int i=0;i<models.length();i++) {
+            JSONObject m=models.optJSONObject(i);
+            if(m==null||!TEAM_POPUP.equals(m.optString("type")))continue;
+            if(popup!=0){privateEditor.clear();return false;}
+            popup=m.optInt("instance");
+        }
+        final long epoch=LimbusCruiseDisplay.epoch(),now=SystemClock.elapsedRealtime();
+        final long ticket=privateEditor.request(generation,epoch,popup,now);
+        if(ticket!=0)main.post(()->{
+            boolean visible=LimbusTeamCodeInput.editor(owner)!=null;
+            synchronized(LimbusAutomationGuest.class) {
+                if(activityGeneration==generation&&foreground.get()==owner&&LimbusCruiseDisplay.owns(owner)&&
+                   LimbusCruiseDisplay.epoch()==epoch)privateEditor.report(ticket,SystemClock.elapsedRealtime(),visible);
+            }
+        });
+        return privateEditor.open(now);
+    }
+
     private static final LimbusAutomationActivity.ResumeState<Activity> resumedWindow =
             new LimbusAutomationActivity.ResumeState<>();
     private static final java.util.WeakHashMap<Activity, WeakReference<Window.Callback>> touchCallbacks = new java.util.WeakHashMap<>();
@@ -316,7 +347,8 @@ public final class LimbusAutomationGuest {
                     try { saveMirrorGiftRegistry(dir,json); } catch(Exception ignored) { /* QA cache, not input state */ }
                 }
                 json.put("focused", foreground.get().hasWindowFocus());
-                json.put("teamCodeEditor",teamCodeEditor);
+                boolean editor=observeEditor(foreground.get(),id,json);
+                json.put("teamCodeEditor",editor);
                 json.put("privateDisplay",LimbusCruiseDisplay.owns(foreground.get()));
                 json.put("displayTransition",LimbusCruiseDisplay.inputTransitioning());
                 json.put("displayState",LimbusCruiseDisplay.status());
@@ -326,7 +358,7 @@ public final class LimbusAutomationGuest {
                 json.put("displayLastFrameElapsed",LimbusCruiseDisplay.lastFrameElapsed());
                 json.put("touchActive",gestures.manualActive());
                 if (lastUserInput != null) json.put("lastUserInput", lastUserInput);
-                String windowState=json.optBoolean("focused")+":"+teamCodeEditor+":"+json.optBoolean("privateDisplay")+":"+
+                String windowState=json.optBoolean("focused")+":"+editor+":"+json.optBoolean("privateDisplay")+":"+
                     json.optBoolean("displayTransition")+":"+json.optString("displayState")+":"+json.optLong("displayEpoch")+":"+
                     gestures.manualActive()+":"+(lastUserInput==null?0:lastUserInput.optLong("at"));
                 if(changed||!windowState.equals(lastWindowState)) {
@@ -659,6 +691,32 @@ public final class LimbusAutomationGuest {
                       purpose.equals("battle_ego_select")&&target.optString("role").equals("battle_ego_choice")||
                       egoSpeed&&target.optString("role").equals("battle_ego_hold"))))return;
                 if(egoSpeed&&(holdMillis<200||NativeEngine.nativeLimbusAutomationInputFrame(-2)!=target.optInt("id")))return;
+                if (purpose.equals("plan_team_confirm")) {
+                    rejection="team_code_target_mismatch";
+                    if(LimbusTeamCodeInput.editor(activity)!=null)return;
+                    JSONObject team=task.optJSONObject("transferTeamSnapshot");
+                    if(team==null)team=task.optJSONObject("teamSnapshot");
+                    String wanted=team==null?"":team.optString("team_code","");
+                    JSONArray models=frame.optJSONArray("models");int matches=0;
+                    if(models!=null&&!wanted.isEmpty())for(int i=0;i<models.length();i++) {
+                        JSONObject model=models.optJSONObject(i);
+                        if(model!=null&&TEAM_POPUP.equals(model.optString("type"))&&
+                            model.optInt("confirm")==target.optInt("id")&&wanted.equals(model.opt("code")))matches++;
+                    }
+                    if(matches!=1)return;
+                }
+                if (purpose.equals("plan_team_focus")) {
+                    rejection="team_code_target_mismatch";
+                    if(!LimbusCruiseDisplay.owns(activity)||LimbusTeamCodeInput.editor(activity)!=null||
+                       !"formation_code_input".equals(target.optString("role")))return;
+                    JSONArray models=frame.optJSONArray("models");int matches=0;
+                    if(models!=null)for(int i=0;i<models.length();i++) {
+                        JSONObject model=models.optJSONObject(i);
+                        if(model!=null&&model.optString("type").equals("LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup")&&
+                           model.optBoolean("pasting")&&"".equals(model.opt("code"))&&model.optInt("input")==target.optInt("id"))matches++;
+                    }
+                    if(matches!=1)return;
+                }
                 if (purpose.equals("plan_team_paste")) {
                     rejection="team_code_target_mismatch";
                     JSONObject team=task.optJSONObject("transferTeamSnapshot");

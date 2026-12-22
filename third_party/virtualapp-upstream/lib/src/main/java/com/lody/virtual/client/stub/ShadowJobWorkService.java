@@ -51,9 +51,6 @@ public class ShadowJobWorkService extends Service {
             } else if ("action.stopJob".equals(action)) {
                 JobParameters jobParams = intent.getParcelableExtra("jobParams");
                 stopJob(jobParams);
-            } else if ("action.cancelJob".equals(action)) {
-                JobParameters jobParams = intent.getParcelableExtra("jobParams");
-                cancelJob(jobParams);
             }
         }
         return START_NOT_STICKY;
@@ -61,14 +58,6 @@ public class ShadowJobWorkService extends Service {
 
     public static void startJob(Context context, JobParameters jobParams) {
         Intent intent = new Intent("action.startJob");
-        intent.setClass(context, ShadowJobWorkService.class);
-        intent.setPackage(context.getPackageName());
-        intent.putExtra("jobParams", jobParams);
-        context.startService(intent);
-    }
-
-    public static void cancelJob(Context context, JobParameters jobParams) {
-        Intent intent = new Intent("action.cancelJob");
         intent.setClass(context, ShadowJobWorkService.class);
         intent.setPackage(context.getPackageName());
         intent.putExtra("jobParams", jobParams);
@@ -114,18 +103,6 @@ public class ShadowJobWorkService extends Service {
             mJobSessions.clear();
         }
         super.onDestroy();
-    }
-
-    public void cancelJob(JobParameters jobParams) {
-        int jobId = jobParams.getJobId();
-        IBinder binder = mirror.android.app.job.JobParameters.callback.get(jobParams);
-        IJobCallback callback = IJobCallback.Stub.asInterface(binder);
-        synchronized (mJobSessions) {
-            mJobSessions.remove(jobId);
-        }
-        emptyCallback(callback, jobId);
-        mScheduler.cancel(jobId);
-        get().cancel(-1, jobId);
     }
 
     public void startJob(JobParameters jobParams) {
@@ -206,8 +183,7 @@ public class ShadowJobWorkService extends Service {
                         mJobSessions.remove(jobId);
                     }
                     emptyCallback(callback, jobId);
-                    mScheduler.cancel(jobId);
-                    get().cancel(-1, jobId);
+                    get().cancelVirtual(jobId);
                 }
             }
         }

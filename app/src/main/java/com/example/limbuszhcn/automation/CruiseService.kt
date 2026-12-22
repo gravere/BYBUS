@@ -45,6 +45,8 @@ class CruiseService : Service() {
     private var returning=false
     private var completedId=""
     private var tickInterval=650L
+    private val readWindow=CruiseReadWindow()
+    private var stage="task"
     private val observationsReady=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private var filesObserver: FileObserver? = null
     @Volatile private var awaitingFrame=false
@@ -125,7 +127,8 @@ class CruiseService : Service() {
         // A direct start inside the game reuses the idle service and has no Activity transition.
         if (loop != null && state.optString("status")=="waiting") observationsReady.trySend(Unit)
         if (loop == null) loop = scope.launch { while (isActive) {
-            runCatching { tick() }.onFailure {
+            runCatching { stage="task";tick() }.onFailure {
+                CruiseDiagnostics.recordFault(stage,it,false)
                 android.util.Log.w("BybusCruise","Cruise tick failed: "+it.javaClass.simpleName+" "+
                     it.stackTrace.take(8).joinToString(" <- "){f->"${f.className}.${f.methodName}:${f.lineNumber}"})
                 pause(this@CruiseService, "运行状态读取中断，进度已保留", serviceError=true)
@@ -169,14 +172,28 @@ class CruiseService : Service() {
             return@synchronized
         }
         returning=false
-        val raw = observations.read()
-        lastWindow=data.read("window.json")
-        // The guest publishes both files independently. Take one time after
-        // both atomic reads so a just-published window is not "from the future".
-        now = SystemClock.elapsedRealtime()
+        stage="frame"
+        val raw:JSONObject?
+        val parsed:CruiseFrame?
+        val id=state.optString("id")
+        try {
+            raw=observations.read()
+            lastWindow=data.read("window.json")
+            now=SystemClock.elapsedRealtime()
+            parsed=if(raw!=null&&lastFrame?.raw===raw)lastFrame?.takeIf{CruiseFrame.current(raw,now)}
+                else CruiseFrame.read(raw,now)
+            if(readWindow.waiting(id,now,raw)) {
+                tickInterval=160
+                return@synchronized
+            }
+        } catch(error:Exception) {
+            if(!readWindow.retry(id,SystemClock.elapsedRealtime(),error))throw error
+            CruiseDiagnostics.recordFault(stage,error,true)
+            tickInterval=160
+            return@synchronized
+        }
+        stage="decision"
         val previousUsableAt=lastFrame?.takeIf(::recoveryFrame)?.elapsed?:0L
-        val parsed = if(raw!=null&&lastFrame?.raw===raw)lastFrame?.takeIf{CruiseFrame.current(raw,now)}
-            else CruiseFrame.read(raw, now)
         val frame=parsed?.takeIf{CruiseFrameLoss.rendering(it.raw,now)}
         val actionable=frame!=null&&recoveryFrame(frame)
         val boundedWasRunning=CruiseParkedMirrorRecovery.inProgress(state)||CruiseInactiveMirrorMigration.inProgress(state)||
@@ -465,6 +482,7 @@ class CruiseService : Service() {
                 }
             }
         }
+        stage="persist"
         runCatching{CruiseDiagnostics.noteTransition(state,raw,now)}
         val alert=CruiseAlertPolicy.observe(status,state,frame?.let(CruisePopups::networkErrorPresent),now)
         if (previousState != state.toString()) {
@@ -593,6 +611,7 @@ class CruiseService : Service() {
     }
 
     private fun send(state: JSONObject, frame: CruiseFrame, control: CruiseControl, purpose: String, dragY:Double=0.0,dragX:Double=0.0,holdMs:Int=0,battleStartReplan:Boolean=false, isolatedEntrance:Boolean=false) {
+        stage="input"
         if(CruiseSettlementConsent.previewStep(state)!=null)return
         if(isolatedEntrance)require(BuildConfig.LOCAL_ENTRANCE_ONLY_QA && purpose=="plan_navigate")
         // Local navigation acceptance can exercise the production planner but
@@ -910,7 +929,9 @@ class CruiseService : Service() {
             }
             val state = snapshot(context) ?: return@synchronized
             if (state.optString("status") in setOf("ended", "done", "paused")) return@synchronized
-            val frame = CruiseFrame.read(storage(context).read("snapshot.json"), SystemClock.elapsedRealtime())
+            // A bad observation must not make the error handler rethrow it and
+            // kill the entire service loop. Keep the last good checkpoint.
+            val frame=runCatching { CruiseFrame.read(storage(context).read("snapshot.json"), SystemClock.elapsedRealtime()) }.getOrNull()
             if (frame != null) CruiseResume.rememberCheckpoint(state,frame)
             state.remove(CruiseTouch.KEY)
             state.put("status", "paused").put("label", reason)

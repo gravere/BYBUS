@@ -13,30 +13,43 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayDeque;
 
-/** Ordinary text input, restricted to Unity's currently focused soft-keyboard dialog. */
+/** Only a foreground owned window or the current presentation player's own Unity dialog. */
 final class LimbusTeamCodeInput {
     static EditText editor(Activity activity) {
         if(activity==null||activity.isDestroyed()||activity.isFinishing())return null;
         try {
-            EditText inspected=windowEditor(activity);
-            if(inspected!=null)return inspected;
-            Object player=LimbusCruiseDisplay.findPlayer(activity);
+            boolean background=LimbusCruiseDisplay.owns(activity);
+            if(LimbusCruiseDisplay.inputTransitioning())return null;
+            if(!background) {
+                EditText inspected=windowEditor(activity);
+                if(inspected!=null)return inspected;
+            }
+            // The Android window may not get global focus in the background.
+            // Never search unfocused process windows; require the bound player's
+            // actual Dialog reference, local field focus and live display owner.
+            Object player=background?LimbusCruiseDisplay.inputPlayer(activity):LimbusCruiseDisplay.findPlayer(activity);
+            if(player==null)return null;
             EditText result=null;
             for(Class<?> type=player.getClass();type!=null&&type.getName().startsWith("com.unity3d.player.");type=type.getSuperclass()) {
                 for(Field field:type.getDeclaredFields()) {
                     if(Modifier.isStatic(field.getModifiers())||!Dialog.class.isAssignableFrom(field.getType()))continue;
                     field.setAccessible(true);Dialog dialog=(Dialog)field.get(player);
                     if(dialog==null||!dialog.getClass().getName().startsWith("com.unity3d.player.")||
-                        !dialog.isShowing()||dialog.getWindow()==null||!dialog.getWindow().getDecorView().hasWindowFocus())continue;
-                    ArrayDeque<View> queue=new ArrayDeque<>();queue.add(dialog.getWindow().getDecorView());int seen=0;
+                        !dialog.isShowing()||dialog.getWindow()==null)continue;
+                    View root=dialog.getWindow().getDecorView();
+                    if(!root.isAttachedToWindow()||root.getWindowToken()==null||
+                        (!root.hasWindowFocus()&&!background))continue;
+                    if(background) {
+                        if(dialog.getOwnerActivity()!=null&&dialog.getOwnerActivity()!=activity)continue;
+                        View owner=activity.getWindow().getDecorView(),surface=LimbusCruiseDisplay.inputRoot(activity);
+                        if(surface==null||root.getDisplay()==null||(!sameDisplay(owner,root)&&!sameDisplay(surface,root)))continue;
+                    }
+                    ArrayDeque<View> queue=new ArrayDeque<>();queue.add(root);int seen=0;
                     while(!queue.isEmpty()&&++seen<=96) {
                         View view=queue.removeFirst();
                         if(view instanceof EditText&&view.isShown()&&view.isFocused()&&view.isEnabled()) {
                             EditText candidate=(EditText)view;
-                            int variation=candidate.getInputType()&InputType.TYPE_MASK_VARIATION;
-                            if(candidate.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod||
-                                variation==InputType.TYPE_TEXT_VARIATION_PASSWORD||variation==InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD||
-                                variation==InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)return null;
+                            if(!safeField(candidate))return null;
                             if(result!=null&&result!=candidate)return null;result=candidate;
                         }
                         if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++)queue.add(group.getChildAt(i));}
@@ -46,6 +59,16 @@ final class LimbusTeamCodeInput {
             }
             return result;
         }catch(Exception ignored){return null;}
+    }
+    private static boolean sameDisplay(View owner, View root) {
+        return owner.getDisplay()!=null&&root.getDisplay().getDisplayId()==owner.getDisplay().getDisplayId();
+    }
+    private static boolean safeField(EditText candidate) {
+        int type=candidate.getInputType(),variation=type&InputType.TYPE_MASK_VARIATION;
+        return !(candidate.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod)&&
+            (type&InputType.TYPE_MASK_CLASS)==InputType.TYPE_CLASS_TEXT&&
+            variation!=InputType.TYPE_TEXT_VARIATION_PASSWORD&&variation!=InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD&&
+            variation!=InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
     }
     private static EditText windowEditor(Activity activity)throws Exception {
         // WindowInspector is a public, process-local API. Unity's keyboard is a separate
@@ -82,10 +105,7 @@ final class LimbusTeamCodeInput {
                 View view=queue.removeFirst();
                 if(view instanceof EditText&&view.isShown()&&view.isFocused()&&view.isEnabled()) {
                     EditText candidate=(EditText)view;
-                    int variation=candidate.getInputType()&InputType.TYPE_MASK_VARIATION;
-                    if(candidate.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod||
-                        variation==InputType.TYPE_TEXT_VARIATION_PASSWORD||variation==InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD||
-                        variation==InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)return null;
+                    if(!safeField(candidate))return null;
                     if(result!=null&&result!=candidate)return null;result=candidate;
                 }
                 if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++)queue.add(group.getChildAt(i));}
@@ -97,7 +117,7 @@ final class LimbusTeamCodeInput {
     static String fill(Activity activity,EditText field,String code) {
         return LimbusTeamCodeWriter.commit(new LimbusTeamCodeWriter.Editor() {
             @Override public boolean current() {
-                return field!=null && field==editor(activity) && field.hasWindowFocus();
+                return field!=null && field==editor(activity) && (field.hasWindowFocus()||LimbusCruiseDisplay.inputPlayer(activity)!=null);
             }
             @Override public CharSequence read() { return field.getText(); }
             @Override public void replace(String value) {

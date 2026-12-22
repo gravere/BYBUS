@@ -35,6 +35,9 @@ internal object GameInstallationDiagnostics {
                 appendLine("$label.signers=${signers.orEmpty().take(4).joinToString(",") {
                     MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).toLowerHex()
                 }}")
+                val files = info.applicationInfo?.splitSourceDirs.orEmpty().size
+                appendLine("$label.splitFiles=$files")
+                appendLine("$label.splitMetadataComplete=${info.splitNames.orEmpty().size == files && (info.splitRevisionCodes?.size ?: 0) == files}")
                 appendLine("$label.splits=${info.splitNames.orEmpty().take(32).joinToString(",")}")
                 info.applicationInfo?.let { app ->
                     appendLine("$label.targetSdk=${app.targetSdkVersion}")

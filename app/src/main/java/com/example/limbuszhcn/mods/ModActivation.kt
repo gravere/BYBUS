@@ -40,7 +40,8 @@ internal class ModActivation(
     data class Result(val packages: Int, val files: Int, val conflicts: List<Conflict>, val generation: String?)
     private fun bindingKey(asset: ModStore.Asset): String =
         AudioModImport.runtimeEvent(asset.kind, asset.target)?.let { "WAVE:" + it.lowercase(java.util.Locale.ROOT) }
-            ?: (asset.kind.name + ":" + asset.target)
+            ?: (asset.kind.name + ":" + if(asset.kind==ModStore.Kind.BUNDLE)
+                UnityBundleTarget.normalize(asset.target) ?: asset.target else asset.target)
 
     fun conflicts(items: List<ModStore.Package> = store.list()): List<Conflict> = items.filter { it.enabled && it.font==null }.flatMap { p ->
         p.assets.filter { it.kind!=ModStore.Kind.SHARED || p.shared }.map { bindingKey(it) to p.name }
@@ -370,8 +371,15 @@ internal class ModActivation(
                         sourceFiles[a.target]=original
                         appearanceDeps[a.target]=deps
                     }
-                    ModStore.Kind.BUNDLE -> sourceFiles[a.target] = ExactSceneProfile.reserved(a)?.let(exactSources::getValue)
-                        ?: target(a.target, COMPLETE_CACHE_NAME.takeIf { isCompleteTestAsset(a, gameVersion) })
+                    ModStore.Kind.BUNDLE -> {
+                        // Older imports stored the complete CDN stem. Resolve it at activation
+                        // as well, without changing the saved package ID or user selection.
+                        val key=UnityBundleTarget.normalize(a.target) ?: throw Blocked(Category.UNVERIFIED_TARGET,
+                            "资源包缺少目标版本号。请保留原文件名末尾的 32 位编号，或按缓存目录结构打包。")
+                        val cache=key.substringBeforeLast('/',"").ifEmpty { null }
+                        sourceFiles[a.target]=ExactSceneProfile.reserved(a)?.let(exactSources::getValue)
+                            ?: target(key.substringAfterLast('/'),cache ?: COMPLETE_CACHE_NAME.takeIf { isCompleteTestAsset(a,gameVersion) })
+                    }
                     ModStore.Kind.BANK -> {
                         val found = inventory.filter { it.fileName.toString() == a.target }
                         if (found.size != 1) throw Blocked(Category.MISSING_GAME_RESOURCE, "未找到唯一的音频资源 ${a.target}")

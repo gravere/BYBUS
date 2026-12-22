@@ -161,19 +161,28 @@ std::string capture_formations() {
     return cached;
 }
 
+// Unity defaults ScrollRect.viewRect to its own RectTransform if no viewport was assigned.
+void *formation_viewport(void *scroll) {
+    if(!scroll)return nullptr;
+    void *view=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");
+    return view?view:api.call(get_transform,scroll);
+}
+bool formation_scroll_usable(void *scroll,void *panel) {
+    bool vertical=false;
+    return scroll&&visible(scroll)&&owned_by(scroll,panel)&&
+        get_bool(scroll,"get_vertical",vertical)&&vertical&&formation_viewport(scroll);
+}
 void *formation_team_scroll(void *panel) {
     void *cached=ref_field(panel,"_reorderScrollRect","UnityEngine.UI.ScrollRect");
-    if(cached&&owned_by(cached,panel))return cached;
+    if(formation_scroll_usable(cached,panel))return cached;
     // The game initializes its reorder cache only after a drag begins. The actual
     // scrolling component already exists; require one visible owned vertical view.
     auto all=objects(api.klass("UnityEngine.UI.ScrollRect"));Root hold(all);
     if(!hold.valid()||length(all)>128)return nullptr;
     void *match=nullptr;
     for(int i=0;i<length(all);++i) {
-        void *candidate=element(all,i);bool vertical=false;
-        if(!visible(candidate)||!owned_by(candidate,panel)||
-            !get_bool(candidate,"get_vertical",vertical)||!vertical||
-            !get_ref(candidate,"get_viewport","UnityEngine.RectTransform"))continue;
+        void *candidate=element(all,i);
+        if(!formation_scroll_usable(candidate,panel))continue;
         if(match)return nullptr;
         match=candidate;
     }
@@ -187,10 +196,13 @@ bool formation_scroll_point(void *scroll,void *viewport,Vector2 &point) {
     Vector2 low{},high{};bool a=false,b=false;
     if(!scroll||!position(viewport,low,a,0,0)||!position(viewport,high,b,1,1)||!a||!b||
        high.x<=low.x||high.y<=low.y)return false;
-    const float inset=std::min(8.f,(high.x-low.x)*.02f);
-    if(inset<3.f)return false;
-    for(float x:{low.x+inset,high.x-inset}) {
-        Vector2 candidate{x,(low.y+high.y)*.5f};std::string hit;
+    // Render scale varies with the private display. Probe inside the actual
+    // gutters, including row gaps, without a fixed minimum viewport width.
+    const float width=high.x-low.x,height=high.y-low.y;
+    if(width<5.f||height<20.f)return false;
+    const float inset=std::min(8.f,std::max(1.5f,width*.02f));
+    for(float row:{.5f,.4f,.6f})for(float x:{low.x+inset,high.x-inset}) {
+        Vector2 candidate{x,low.y+height*row};std::string hit;
         if(hit_test(scroll,candidate,hit,false,nullptr,false,true)) {point=candidate;return true;}
     }
     return false;
@@ -200,7 +212,7 @@ void capture_formation_edit_models(std::ostringstream &out) {
     visible_models(out,"MainUI.FormationUIDeckPanel",[](std::ostringstream &s,void *o){
         add_button(s,o,"btn_changeName","rename");add_text(s,o,"tmp_currentText","name");
         void *scroll=formation_team_scroll(o);s<<",\"scroll\":"<<id_of(scroll);
-        void *view=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");
+        void *view=formation_viewport(scroll);
         Vector2 low{},high{};bool a=false,b=false;int32_t height=0;
         if(view&&position(view,low,a,0,0)&&position(view,high,b,1,1)&&a&&b&&
            api.value(screen_height,nullptr,height)&&height>0&&high.x>low.x&&high.y>low.y)

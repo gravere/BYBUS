@@ -107,7 +107,12 @@ internal object CruiseBench {
                 ?:return waitFor("正在核对替补人格的休息加成")
             m.copy(identity=pick)
         }
-        val next=FormationCode.write(base.copy(members=members))
+        // The game records its last (possibly stage-limited) deployment in the
+        // code. Preserve that ordering for an already compatible deck. A change
+        // of deployment alone must not open the keyboard at the start of a run.
+        val source=if(variant(team,base,before))before else base
+        val target=source.members.zip(members).map { (old,picked)->old.copy(identity=picked.identity) }
+        val next=if(target==before.members)current else FormationCode.write(source.copy(members=target))
         s.put(ROUND,JSONObject().put("slot",slot).put("before",current).put("base",code).put("code",next))
         team.put("team_code",next)
         s.remove("appliedTeamCode");s.remove("teamApplyWait");s.remove("teamCodeInput")

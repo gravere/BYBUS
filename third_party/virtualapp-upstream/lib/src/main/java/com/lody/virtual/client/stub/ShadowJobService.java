@@ -1,17 +1,14 @@
 package com.lody.virtual.client.stub;
 
 import android.annotation.TargetApi;
-import android.app.Service;
-import android.app.job.IJobService;
 import android.app.job.JobParameters;
 import android.app.job.JobService;
-import android.content.Intent;
 import android.os.Build;
-import android.os.Debug;
-import android.os.IBinder;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.SparseArray;
 
-import com.lody.virtual.client.ipc.VActivityManager;
-import com.lody.virtual.helper.utils.VLog;
+import com.lody.virtual.server.job.VJobSchedulerService;
 import com.xdja.zs.BoxProvider;
 
 /**
@@ -21,22 +18,52 @@ import com.xdja.zs.BoxProvider;
  */
 @TargetApi(Build.VERSION_CODES.LOLLIPOP)
 public class ShadowJobService extends JobService {
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final SparseArray<JobParameters> retry = new SparseArray<>();
+
     @Override
-    public boolean onStartJob(JobParameters jobParams) {
-        if (BoxProvider.isCurrentSpace()) {
-            VLog.d("kk-test", "startJob:"+jobParams.getJobId());
-            ShadowJobWorkService.startJob(ShadowJobService.this, jobParams);
-        } else {
-            VLog.d("kk-test", "cancelJob:"+jobParams.getJobId());
-            ShadowJobWorkService.cancelJob(ShadowJobService.this, jobParams);
+    public boolean onStartJob(JobParameters params) {
+        final int id = params.getJobId();
+        retry.remove(id);
+        if (!BoxProvider.isCurrentSpace()) {
+            // This callback already runs in the scheduler process. Starting a
+            // second background service just to cancel can kill that process.
+            VJobSchedulerService.get().cancelVirtual(id);
+            return false;
+        }
+        try {
+            ShadowJobWorkService.startJob(this, params);
+        } catch (IllegalStateException restricted) {
+            // Let JobScheduler apply platform backoff, never launch a foreground
+            // service or immediately retry. onStopJob may arrive before this post.
+            retry.put(id, params);
+            main.post(() -> {
+                if (retry.get(id) == params) {
+                    retry.remove(id);
+                    jobFinished(params, true);
+                }
+            });
         }
         return true;
     }
 
     @Override
-    public boolean onStopJob(JobParameters jobParams) {
-        VLog.d("kk-test", "onStopJob:"+jobParams.getJobId());
-        ShadowJobWorkService.stopJob(ShadowJobService.this, jobParams);
+    public boolean onStopJob(JobParameters params) {
+        if (retry.get(params.getJobId()) != null) {
+            retry.remove(params.getJobId());
+            return true;
+        }
+        try {
+            ShadowJobWorkService.stopJob(this, params);
+        } catch (IllegalStateException restricted) {
+            // The platform has already stopped this job.
+        }
         return true;
+    }
+
+    @Override
+    public void onDestroy() {
+        retry.clear();
+        super.onDestroy();
     }
 }

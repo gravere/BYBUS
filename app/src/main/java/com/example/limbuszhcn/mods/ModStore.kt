@@ -290,7 +290,12 @@ internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> 
                 require(size in 1..MAX_FILE && expanded <= MAX_PACKAGE) { "Mod 解压体积超过上限" }
                 if (kind == Kind.BANK) AudioBankQualifier.normalizeStagedBank(destination)
                 validate(kind, target, destination)
-                assets += Asset(kind, if(kind==Kind.TEXT) textTarget(target) else safePath(target), file, digest(destination), size)
+                val key=when(kind) {
+                    Kind.TEXT -> textTarget(target)
+                    Kind.BUNDLE -> UnityBundleTarget.normalize(target) ?: safePath(target)
+                    else -> safePath(target)
+                }
+                assets += Asset(kind,key,file,digest(destination),size)
             }
             var artwork = manifest?.optBoolean("artworkOnly", false) == true
             val skin = if(manifest==null && converted.isEmpty()) SkinPack.read(raw,entries) else null
@@ -387,7 +392,9 @@ internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> 
                     (displayName.endsWith(".carra", true) || path in legacyPaths) && hashes.size == 2 &&
                         name.matches(Regex("-?\\d+")) -> add(Kind.OBJECT, "${hashes.joinToString("/")}/$name".lowercase(java.util.Locale.ROOT), raw.resolve(path), true)
                     objectMatch != null && hashes.isNotEmpty() -> add(Kind.OBJECT, "${hashes.last()}/$name", raw.resolve(path), true)
-                    name == "__data" && hashes.isNotEmpty() -> add(Kind.BUNDLE, hashes.last(), raw.resolve(path))
+                    name.equals("__data",true) -> add(Kind.BUNDLE, requireNotNull(UnityBundleTarget.cache(path)) {
+                        "单独的 __data 没有目标编号。请保留上一层版本目录和缓存目录一起压缩后导入。"
+                    },raw.resolve(path))
                     lower.endsWith(".bank") -> add(Kind.BANK, name, raw.resolve(path))
                     AudioModImport.isAudioFile(name) -> {
                         val target = AudioModImport.eventTarget(path)
@@ -400,6 +407,9 @@ internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> 
                     name.startsWith("Voice_") && lower.endsWith(".json") ->
                         SkinPack.voiceTable(name, raw.resolve(path))?.let { add(it.kind,it.target,it.source) }
                     lower.endsWith(".bundle") || lower.endsWith(".unity3d") -> add(Kind.BUNDLE, name.substringBeforeLast('.'), raw.resolve(path))
+                    UnityBundleTarget.normalize(name)!=null &&
+                        prefix(raw.resolve(path),8).contentEquals("UnityFS\u0000".toByteArray()) ->
+                        add(Kind.BUNDLE,name,raw.resolve(path))
                     lower.endsWith(".dll") && parts.none { it.equals("python",true) } ->
                         add(Kind.PLUGIN, name, raw.resolve(path))
                 }

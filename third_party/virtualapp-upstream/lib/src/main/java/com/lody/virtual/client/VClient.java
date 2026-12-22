@@ -661,7 +661,7 @@ public final class VClient extends IVClient.Stub {
         if ("com.ProjectMoon.LimbusCompany".equals(packageName)) {
             applyLimbusVisibleApplicationInfo(data.appInfo, loadedApkInfo);
             applyLimbusVisibleLoadedApkDirs(data.info, packageName);
-            applyLimbusThreadContextClassLoader(data.info, "bindApplication");
+            applyLimbusThreadContextClassLoader(data.info);
         }
         boolean limbusAppSealing = shouldBypassLimbusAppSealingApplication(data.appInfo, loadedApkInfo);
         mHideHostPackageForLimbus = limbusAppSealing;
@@ -787,14 +787,6 @@ public final class VClient extends IVClient.Stub {
         Log.i("LimbusVA", "VClient.bindApplication providers=" + (providers == null ? null : providers.size()));
         if (providers != null && !providers.isEmpty()) {
             Log.i("LimbusVA", "VClient.bindApplication before installContentProviders");
-            // makeApplication may replace the thread loader. Resolve provider dependencies
-            // against the final guest loader, including on the first launch of a new split set.
-            if (LIMBUS_PACKAGE_NAME.equals(packageName) && LIMBUS_PACKAGE_NAME.equals(processName)) {
-                ClassLoader loader = mInitialApplication.getClassLoader();
-                if (loader != null && Thread.currentThread().getContextClassLoader() != loader) {
-                    Thread.currentThread().setContextClassLoader(loader);
-                }
-            }
             installContentProviders(mInitialApplication, providers);
             Log.i("LimbusVA", "VClient.bindApplication after installContentProviders");
         }
@@ -2148,6 +2140,14 @@ public final class VClient extends IVClient.Stub {
         try {
             for (ProviderInfo cpi : providers) {
                 try {
+                    // An earlier provider can change the main thread context loader.
+                    // Always start this game's providers with the final app loader.
+                    if (LIMBUS_PACKAGE_NAME.equals(cpi.packageName)
+                            && LIMBUS_PACKAGE_NAME.equals(mBoundApplication.processName)) {
+                        ClassLoader loader=app.getClassLoader();
+                        if (loader!=null && loader!=Thread.currentThread().getContextClassLoader())
+                            Thread.currentThread().setContextClassLoader(loader);
+                    }
                     ActivityThread.installProvider(mainThread, app, cpi, null);
                 } catch (Throwable e) {
                     if (LIMBUS_PACKAGE_NAME.equals(cpi.packageName)
@@ -2482,7 +2482,7 @@ public final class VClient extends IVClient.Stub {
         return LoadedApk.getClassLoader.call(mBoundApplication.info);
     }
 
-    private void applyLimbusThreadContextClassLoader(Object loadedApk, String reason) {
+    private void applyLimbusThreadContextClassLoader(Object loadedApk) {
         if (loadedApk == null) {
             return;
         }
@@ -2496,25 +2496,11 @@ public final class VClient extends IVClient.Stub {
             if (oldLoader != classLoader) {
                 thread.setContextClassLoader(classLoader);
             }
-            Log.i("LimbusVA", "Set Limbus thread context classloader reason=" + reason
-                    + " thread=" + thread.getName()
-                    + " old=" + oldLoader
-                    + " new=" + classLoader
-                    + " firebaseApp=" + canLoadClass(classLoader, "com.google.firebase.FirebaseApp"));
+            // Do not resolve Firebase classes from a log statement. The guest
+            // application and its final split-aware loader are not ready yet.
+            Log.i("LimbusVA", "Guest thread classloader updated=" + (oldLoader != classLoader));
         } catch (Throwable error) {
-            Log.w("LimbusVA", "Failed to set Limbus thread context classloader reason=" + reason, error);
-        }
-    }
-
-    private static boolean canLoadClass(ClassLoader classLoader, String className) {
-        if (classLoader == null) {
-            return false;
-        }
-        try {
-            classLoader.loadClass(className);
-            return true;
-        } catch (Throwable ignored) {
-            return false;
+            Log.w("LimbusVA", "Failed to set game thread context classloader", error);
         }
     }
 

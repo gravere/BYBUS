@@ -136,6 +136,16 @@ class CruiseTeamResumeTest {
             assertTrue(end>200&&end<600)
         }
     }
+    @Test fun onlyTheScrollRectOfTheVisibleDeckIsUsedAtReducedScale() {
+        val base=scrolling()
+        val panel=CruisePlanRunner.data(base,"MainUI.FormationUIDeckPanel").single()
+        panel.put("scroll",90)
+        val narrow=base.copy(controls=base.controls.dropLast(1)+listOf(
+            base.controls.last().copy(x=101.5),base.controls.last().copy(id=92)))
+        assertEquals(90,CruiseTeamSelection.reveal(state(),narrow,6,5000)?.control?.id)
+        panel.put("scroll",97)
+        assertNull(CruiseTeamSelection.reveal(state(),narrow,6,5000))
+    }
     @Test fun missingGeometryDoesNotMistakeAnIdentityIndexForReorderedPosition() {
         val s=state();val f=scrolling()
         CruisePlanRunner.data(f,"MainUI.FormationUIDeckToggle").single{CruiseTeamSelection.id(it)==6}.remove("centerY")

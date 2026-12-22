@@ -43,7 +43,7 @@ class ModStreamingActivationTest {
             assertFalse(paths.anyMatch { it.fileName.toString().startsWith("pending-") })
         }
     }
-    @Test fun smallBundleStillUsesLegacyOutput() {
+    private fun small():Pair<UnityArchive.Bundle,UnityArchive.Bundle> {
         val meta=ByteArrayOutputStream();val word=ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
         fun n(v:Long,w:Int=4){ if(w==8)word.putLong(0,v) else word.putInt(0,v.toInt());meta.write(word.array(),0,w) }
         val engine="6000.0.37f1"
@@ -59,6 +59,10 @@ class ModStreamingActivationTest {
         val changed=UnityArchive.Serialized(cab).patch(listOf(UnityArchive.Patch(1,0,data("changed!"))))
         val incoming=baseline.copy(entries=listOf(baseline.entries.single().copy(bytes=changed)))
         Files.write(original,UnityArchive.write(baseline))
+        return baseline to incoming
+    }
+    @Test fun smallBundleStillUsesLegacyOutput() {
+        val (baseline,incoming)=small()
         val input=Files.write(local.resolve("small.bundle"),UnityArchive.write(incoming))
         val store=ModStore(local.resolve("mods"));val package_=archive(store,input)
         store.select(package_.id,true)
@@ -66,6 +70,38 @@ class ModStreamingActivationTest {
         assertArrayEquals(UnityArchive.write(UnityArchive.adapt(baseline,incoming)),Files.readAllBytes(rendered(store)))
         assertArrayEquals(UnityArchive.write(baseline),Files.readAllBytes(original));assertNoPending(store)
     }
+    @Test fun catalogueFilenameAndCacheDirectoriesResolveTheCorrectGameFile() {
+        val (baseline,incoming)=small()
+        val payload=UnityArchive.write(incoming)
+        val expected=UnityArchive.write(UnityArchive.adapt(baseline,incoming))
+        for(name in listOf("p10101_sd_assets_all_$target.bundle","${target.uppercase()}.unity3d",target)) {
+            val store=ModStore(tmp.newFolder().toPath())
+            val item=store.importLibrary(payload.inputStream(),name).items.single().item
+            assertEquals(target,item.assets.single().target)
+            store.select(item.id,true)
+            ModActivation(store).prepare(roots,"511")
+            assertArrayEquals(expected,Files.readAllBytes(rendered(store)))
+        }
+        val other=Files.createDirectories(root.resolve("d".repeat(32)).resolve(target)).resolve("__data")
+        Files.copy(original,other)
+        val store=ModStore(tmp.newFolder().toPath())
+        val zip=ByteArrayOutputStream().also{out->ZipOutputStream(out).use { stream->
+            stream.putNextEntry(ZipEntry("Shared/$cache/$target/__data"));stream.write(payload);stream.closeEntry()
+        }}.toByteArray()
+        val item=store.importLibrary(zip.inputStream(),"cache.zip").items.single().item
+        assertEquals("$cache/$target",item.assets.single().target)
+        store.select(item.id,true)
+        ModActivation(store).prepare(roots,"511")
+        assertArrayEquals(expected,Files.readAllBytes(rendered(store)))
+        assertNull(ModRuntime.open(store.root)!!.resolveCacheRead(other.toString().replace('\\','/')))
+        for(path in listOf(original,other))assertArrayEquals(UnityArchive.write(baseline),Files.readAllBytes(path))
+        val unscoped=ModStore(tmp.newFolder().toPath())
+        val anonymous=unscoped.import(payload.inputStream(),"p10101_assets_all_$target.bundle").item
+        unscoped.select(anonymous.id,true)
+        assertThrows(ModActivation.Blocked::class.java){ModActivation(unscoped).prepare(roots,"511")}
+        assertThrows(IllegalArgumentException::class.java){store.import(payload.inputStream(),"__data")}
+    }
+
     @Test fun actualLargeAndroidInputImportsQualifiesAndCommitsOneVerifiedGeneration() {
         val fixture=System.getProperty("bybus.large.compatible.fixture")
         assumeTrue("local accepted Android fixture not supplied",fixture!=null)

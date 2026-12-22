@@ -140,6 +140,10 @@ final class LimbusCruiseDisplay {
         String name=type.getName();
         return name.equals("com.unity3d.player.UnityPlayer")||name.equals("com.unity3d.player.UnityPlayerForActivityOrService");
     }
+    // During a presentation the player is no longer under the Activity decor.
+    static Object inputPlayer(Activity a) {
+        return owns(a)&&armed(a)&&!inputTransitioning()&&inputRoot(a)!=null ? player : null;
+    }
     static Object findPlayer(Activity activity)throws Exception {
         for(Class<?> c=activity.getClass();c!=null;c=c.getSuperclass()) {
             try {

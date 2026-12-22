@@ -182,7 +182,10 @@ class Cruise191Test {
         .put("hard",true).put("cleared",true).put("selectedBonus",bonus).put("rewardBonus",bonus)
         .put("remainingBonus",3).put("moduleCost",cost).put("starlightCost",0).put("confirmable",true).put("confirm",1)
     private fun resource(modules:Int=40)=JSONObject().put("type","Cruise.UserResources").put("modules",modules)
-    private fun frame(vararg models:JSONObject)=CruiseFrame(7,3,3000,1200,800,(1..5).map{CruiseControl(it,"UI/Button$it",emptyList(),100.0+it,100.0)},
+    private fun frame(vararg models:JSONObject)=CruiseFrame(7,3,3000,1200,800,(1..5).map{ id ->
+        val input=models.any{it.optString("type")=="LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup"&&it.optInt("input")==id}
+        CruiseControl(id,"UI/Button$id",emptyList(),100.0+id,100.0,if(input)"formation_code_input" else "")
+    },
         "rewards",JSONObject().put("models",JSONArray(models.toList())))
     @Test fun fifteenFloorRulesSurviveRoundTripWithoutMakingNormalFifteen() {
         val rules=(1..15).associate{CruiseFloorThemes.key(true,it) to listOf(100+it)}+

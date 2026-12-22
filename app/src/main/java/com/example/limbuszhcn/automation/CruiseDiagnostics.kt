@@ -652,6 +652,31 @@ internal object CruiseDiagnostics {
             .toString(2)
     }
 
+    // Never persist a throwable message: JSON errors can include the entire input.
+    internal fun fault(stage:String,failure:Throwable,retrying:Boolean):JSONObject {
+        val where=failure.stackTrace.firstOrNull {
+            it.className.startsWith("com.example.limbuszhcn.automation.")||
+                it.className.startsWith("com.lody.virtual.client.automation.")
+        }
+        val cause=when(failure) {
+            is org.json.JSONException->"json"
+            is java.io.IOException->"io"
+            is IllegalArgumentException->"argument"
+            is IllegalStateException->"state"
+            is NullPointerException->"null"
+            is IndexOutOfBoundsException->"index"
+            is LinkageError->"api"
+            else->"other"
+        }
+        return JSONObject().put("stage",stage.takeIf{it in setOf("task","frame","decision","input","persist")} ?: "unknown")
+            .put("kind",cause).put("retrying",retrying).put("line",where?.lineNumber?:-1)
+            .put("source",where?.className?.substringAfterLast('.')?.takeIf(identifier::matches))
+            .put("method",where?.methodName?.takeIf(identifier::matches))
+    }
+    fun recordFault(stage:String,failure:Throwable,retrying:Boolean) {
+        runCatching { PersistentDiagnosticLog.info("BybusCruiseFault",fault(stage,failure,retrying).toString()) }
+    }
+
     @Synchronized fun record(task:JSONObject,frame:JSONObject?,window:JSONObject?,now:Long,binding:JSONObject?=null) {
         val event=listOf(task.optString("status"),task.optInt("planStep"),task.optInt("mirrorFloor"),
             frame?.optInt("pid"),frame?.optString("status"),frame?.optBoolean("truncated"),

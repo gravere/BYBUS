@@ -271,6 +271,18 @@ public class VJobSchedulerService extends IJobService.Stub {
 
     }
 
+    /** A JobService callback carries the host scheduler ID, never a client's ID. */
+    public void cancelVirtual(int virtualJobId) {
+        synchronized (mJobStore) {
+            Map.Entry<JobId, JobConfig> entry = findJobByVirtualJobId(virtualJobId);
+            mScheduler.cancel(virtualJobId);
+            if (entry != null) {
+                mJobStore.remove(entry.getKey());
+                saveJobs();
+            }
+        }
+    }
+
     @Override
     public void cancel(int uid, int jobId) {
         synchronized (mJobStore) {

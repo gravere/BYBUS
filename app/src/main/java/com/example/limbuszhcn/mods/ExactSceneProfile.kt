@@ -64,7 +64,12 @@ internal enum class ExactSceneProfile(
                 ExactSceneProfile.entries.singleOrNull { it.pairedPayload(raw, entries, pair) }?.original()
             }
         }
-        fun reserved(asset:ModStore.Asset)=entries.singleOrNull{it.reserves(asset)}
+        fun reserved(asset:ModStore.Asset):ExactSceneProfile? {
+            if(asset.kind!=ModStore.Kind.BUNDLE)return null
+            val version=UnityBundleTarget.normalize(asset.target)?.substringAfterLast('/')?:asset.target
+            val canonical=if(asset.target==version)asset else asset.copy(target=version)
+            return entries.singleOrNull{it.reserves(canonical)}
+        }
         fun forOutput(digest:String)=entries.singleOrNull{it.outputSha==digest}
         fun identified(packageId:String,format:String)=
             if(LeiHengLowHeapTransport.ownsIdentity(packageId,format)) LEI_HENG

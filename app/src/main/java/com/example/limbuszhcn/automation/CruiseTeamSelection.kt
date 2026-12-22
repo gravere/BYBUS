@@ -29,9 +29,12 @@ internal object CruiseTeamSelection {
     }
 
     fun reveal(s: JSONObject, f: CruiseFrame, target: Int, now: Long): CruiseBattle.Action? {
-        val scroll = f.controls.singleOrNull { it.role == "formation_team_scroll" }
-            ?: return CruisePlanRunner.waitOrPause(s, now, "等待编队列表展开")
-        val view = viewport(f)
+        val view = viewport(f) ?: return CruisePlanRunner.waitOrPause(s, now, "等待编队列表展开")
+        val scroll = f.controls.singleOrNull {
+            it.role == "formation_team_scroll" && (!view.has("scroll") || it.id == view.optInt("scroll")) &&
+                it.x > view.getDouble("scrollLeft") && it.x < view.getDouble("scrollRight") &&
+                it.y > view.getDouble("scrollTop") && it.y < view.getDouble("scrollBottom")
+        } ?: return CruisePlanRunner.waitOrPause(s, now, "核对编队列表滑动位置")
         val slots = CruisePlanRunner.data(f, TOGGLE)
         val slot = slots.singleOrNull { id(it) == target }
         val visible = slots.mapNotNull { row -> CruisePlanRunner.button(f, row, "select")
@@ -41,8 +44,8 @@ internal object CruiseTeamSelection {
         // The target can be present in Unity's active object list but clipped by ScrollRect.
         // Prefer its actual geometry. Reordered slots must not be sorted by formation ID.
         val direction = when {
-            view != null && y.isFinite() && y <= view.getDouble("scrollTop") + 2 -> 1
-            view != null && y.isFinite() && y >= view.getDouble("scrollBottom") - 2 -> -1
+            y.isFinite() && y <= view.getDouble("scrollTop") + 2 -> 1
+            y.isFinite() && y >= view.getDouble("scrollBottom") - 2 -> -1
             else -> 0
         }
         if (direction == 0) return CruisePlanRunner.waitOrPause(s, now, "等待所选队伍显示")
@@ -56,12 +59,10 @@ internal object CruiseTeamSelection {
         // Bound progress by the actual list size; stalled gestures still stop early.
         if (tx.optInt("attempts") >= slots.size.coerceIn(16, 40) || stalled >= 3)
             return CruisePlanRunner.stop(s, "编队列表未移动，进度已保留")
-        val distance = if (view == null) .25 else {
-            val room = min(scroll.y - view.getDouble("scrollTop"), view.getDouble("scrollBottom") - scroll.y) - 6
-            if (room <= 0) return CruisePlanRunner.waitOrPause(s, now, "等待编队列表展开")
-            val desired = if (y.isFinite()) abs(y - scroll.y) else room
-            min(.3, min(room, desired) / f.height)
-        }
+        val room = (if (direction > 0) min(f.height.toDouble(),view.getDouble("scrollBottom")) - scroll.y
+            else scroll.y - maxOf(0.0,view.getDouble("scrollTop"))) - 4
+        if (room <= 0) return CruisePlanRunner.waitOrPause(s, now, "等待编队列表展开")
+        val distance = min(.3, min(room, abs(y - scroll.y)) / f.height)
         tx.put("attempts", tx.optInt("attempts") + 1).put("at", now).put("capture", f.elapsed)
             .put("visible", signature).put("stalled", stalled)
         s.remove("planNavigation")

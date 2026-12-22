@@ -1199,15 +1199,16 @@ void capture() {
             if(scroll&&viewport&&get_bool(scroll,"get_vertical",vertical)&&vertical&&owned_by(scroll,panel))emit(scroll,true,"formation_name_scroll",viewport);
         }
         auto panels=objects(api.klass("MainUI.FormationUIDeckPanel"));Root hold_panels(panels);
-        if(hold_panels.valid()&&length(panels)<=2)for(int i=0;i<length(panels);++i){void *panel=element(panels,i);
+        if(hold_panels.valid()&&length(panels)<=16)for(int i=0;i<length(panels);++i) {
+            void *panel=element(panels,i);if(!panel||!visible(panel))continue;
             void *scroll=formation_team_scroll(panel);
-            void *viewport=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");bool vertical=false;
+            void *viewport=formation_viewport(scroll);
             Vector2 anchor{};
-            if(scroll&&viewport&&visible(panel)&&get_bool(scroll,"get_vertical",vertical)&&vertical&&owned_by(scroll,panel)&&
-               formation_scroll_point(scroll,viewport,anchor))emit(scroll,true,"formation_team_scroll",viewport,nullptr,&anchor);
+            if(formation_scroll_point(scroll,viewport,anchor))
+                emit(scroll,true,"formation_team_scroll",viewport,nullptr,&anchor);
         }
         auto codes=objects(api.klass("LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup"));Root hold_codes(codes);
-        if(hold_codes.valid()&&length(codes)<=2)for(int i=0;i<length(codes);++i) {
+        if(hold_codes.valid()&&length(codes)<=16)for(int i=0;i<length(codes);++i) {
             void *popup=element(codes,i);if(!visible(popup))continue;
             void *input=ref_field(popup,"_inputField","TMPro.TMP_InputField");bool enabled=false;
             if(input&&owned_by(input,popup)&&api.value(selectable_enabled,input,enabled))emit(input,enabled,"formation_code_input");

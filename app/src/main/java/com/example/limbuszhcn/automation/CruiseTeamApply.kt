@@ -75,6 +75,10 @@ internal object CruiseTeamApply {
             return slots.count{it.optBoolean("selected")}==1&&
                 slots.any{slotId(it)==wanted.optInt("team_number")-1&&it.optBoolean("selected")}
         }
+        if(s.has(CruiseBench.ROUND)&&!lockedMirror(f)) {
+            val row=CruiseTeamChanges.row(f.raw.optJSONArray("formations"),wanted.optInt("_gameFormationId",-1))
+            if(row==null||!CruiseTeamBinding.sameCode(code,row.optString("code")))return false
+        }
         val formation=expected(s)?:return false
         val actual=CruisePlanRunner.data(f,"MainUI.FormationPersonalityUI").filter{it.optBoolean("hasData")}
         // A new task may be resuming an already locked expedition. Only explicitly
@@ -94,6 +98,7 @@ internal object CruiseTeamApply {
         val wanted=transfer?:team(s)?:return CruisePlanRunner.stop(s,"请结束任务并选择队伍后再开始")
         if(lockedMirror(f))return CruisePlanRunner.stop(s,"镜像迷宫已锁定队伍，当前人格或 E.G.O 与所选配置不符")
         val code=wanted.optString("team_code")
+        val rotating=transfer==null && s.has(CruiseBench.ROUND)
         val key="${f.pid}:${m.optInt("instance")}:${wanted.optString("profileId")}:$code"
         val waiting=s.optJSONObject("teamApplyWait")
         if(waiting!=null && waiting.optString("key")==key) {
@@ -151,8 +156,24 @@ internal object CruiseTeamApply {
                 }
                 if(popup.optBoolean("pasting")) {
                     if(input.optBoolean("sent")){s.put("label","核对编队码");return null}
-                    if(!f.raw.optBoolean("teamCodeEditor")){s.put("label","等待编队输入框");return null}
-                    val action=CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,popup,"input"),"填入所选编队码",now,"plan_team_input")
+                    val field=CruisePlanRunner.button(f,popup,"input")?.takeIf { it.role=="formation_code_input" }
+                    if(!f.raw.optBoolean("teamCodeEditor")){
+                        // A display handoff can close the Android dialog after Unity
+                        // has entered paste mode. Re-focus the same empty field once.
+                        if(f.raw.optBoolean("privateDisplay")&&!f.raw.optBoolean("displayTransition")&&
+                            popup.opt("code")=="" && field!=null && !input.has("refocused") &&
+                            f.elapsed>input.optLong("at") && now-input.optLong("at")>=1200) {
+                            val action=CruisePlanRunner.send(s,f,field,"重新打开游戏编队输入框",now,"plan_team_focus")
+                            if(action!=null)input.put("refocused",f.elapsed)
+                            return action
+                        }
+                        s.put("label",if(rotating)"正在切换星光替补" else "等待编队输入框");return null
+                    }
+                    if(input.has("refocused")){
+                        if(f.elapsed<=input.optLong("refocused"))return null
+                        if(s.optJSONObject("planNavigation")?.optInt("id")==field?.id)s.remove("planNavigation")
+                    }
+                    val action=CruisePlanRunner.send(s,f,field,if(rotating)"正在切换星光替补" else "填入所选编队码",now,"plan_team_input")
                     if(action!=null)input.put("sent",true)
                     return action
                 }
@@ -170,6 +191,7 @@ internal object CruiseTeamApply {
         val rows=f.raw.optJSONArray("formations")
         val bound=(0 until (rows?.length()?:0)).mapNotNull{rows!!.optJSONObject(it)}
             .singleOrNull{it.optInt("id",-1)==wanted.optInt("_gameFormationId",-2)}
+        if(rotating&&bound==null)return CruisePlanRunner.waitOrPause(s,now,"正在核对星光替补所在的编队")
         if(bound!=null&&CruiseTeamBinding.sameCode(code,bound.optString("code")))
             return CruisePlanRunner.waitOrPause(s,now,"编队已应用，等待角色信息加载")
         if(s.optString("appliedTeamCode")==code)return CruisePlanRunner.stop(s,"未核对到所选人格与 E.G.O，请检查持有情况后继续")
@@ -181,6 +203,6 @@ internal object CruiseTeamApply {
             return CruisePlanRunner.stop(s,"当前页面无法确认编队可编辑，未覆盖队伍")
         }
         if(wanted.has("_gameFormationId"))s.put("verifiedGameSlot","${f.pid}:${wanted.optInt("_gameFormationId")}")
-        return CruisePlanRunner.send(s,f,import,"打开编队导入",now)
+        return CruisePlanRunner.send(s,f,import,if(rotating)"更新游戏编队中的星光替补" else "打开编队导入",now)
     }
 }

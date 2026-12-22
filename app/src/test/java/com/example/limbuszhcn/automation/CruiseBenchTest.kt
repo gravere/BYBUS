@@ -52,6 +52,48 @@ class CruiseBenchTest {
         assertEquals("paused",s.getString("status"))
         assertFalse(s.has(CruiseBench.ROUND))
     }
+    @Test fun privateDisplayRefocusesOnlyTheSameEmptyCodeBoxOnceAndWaitsForUnity() {
+        val state=JSONObject().put("teamSnapshot",team())
+        val f=frame(inventory())
+        assertTrue(CruiseBench.prepare(state,f,1100))
+        val panel=JSONObject().put("type","MainUI.FormationUIPanel").put("formationId",0).put("deckCode",9)
+        val popup=JSONObject().put("type","LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup")
+            .put("instance",91).put("pasting",true).put("input",13).put("code","").put("confirm",14)
+        val models=JSONArray().put(panel)
+        f.raw.put("privateDisplay",true).put("focused",false).put("models",models)
+        fun step(at:Long)=CruiseTeamApply.next(state,f.copy(elapsed=at,controls=listOf(9,13,14).map {
+            CruiseControl(it,"Formation/$it",emptyList(),120.0,250.0,if(it==13)"formation_code_input" else "")
+        }),panel,at)
+        assertEquals(9,step(1500)?.control?.id)
+        models.put(popup)
+        assertNull(step(2200))
+        popup.put("code","occupied")
+        assertNull(step(3900))
+        popup.put("code","")
+        assertEquals("plan_team_focus",step(4000)?.purpose)
+        assertNull(step(5000))
+        f.raw.put("teamCodeEditor",true)
+        assertEquals("plan_team_input",step(5100)?.purpose)
+        assertNull(step(6000))
+        f.raw.put("teamCodeEditor",false)
+        assertNull(step(6200))
+        popup.put("code",state.getJSONObject("teamSnapshot").getString("team_code"))
+        assertEquals("plan_team_confirm",step(6600)?.purpose)
+    }
+    @Test fun sameSupportAndShorterDeploymentDoNotOpenImportOnPartialPortraits() {
+        val original=CruiseTeamChanges.known(CruiseTestTeams.code())!!
+        val reduced=FormationCode.write(original.copy(members=original.members.map {
+            if(it.order>1)it.copy(order=0) else it
+        }))
+        val state=JSONObject().put("teamSnapshot",team().put(CruiseBench.KEY,JSONArray(listOf(10701))))
+        val f=frame(inventory(),reduced)
+        val panel=JSONObject().put("type","MainUI.FormationUIPanel").put("formationId",0).put("deckCode",9)
+        f.raw.put("models",JSONArray().put(panel))
+        assertTrue(CruiseBench.prepare(state,f,1100))
+        assertEquals(reduced,state.getJSONObject("teamSnapshot").getString("team_code"))
+        assertNull(CruiseTeamApply.next(state,f.copy(controls=listOf(CruiseControl(9,"Deck",emptyList(),150.0,200.0))),panel,1200))
+        assertFalse(state.has("verifiedGameSlot"))
+    }
     @Test fun actualManualChangesStayProtected() {
         val base=CruiseTeamChanges.known(CruiseTestTeams.code())!!
         fun changed(sinner:Int,next:Int)=FormationCode.write(base.copy(members=base.members.map {
