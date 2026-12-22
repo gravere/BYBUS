@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse, hashlib, json, re, shutil, subprocess
 from apk_reuse import describe
+from release_manifest import verify_release_manifest
 from release_notes import render_release_notes, update_summary
 from runtime_boundary import verify_guest_runtime
 
@@ -14,6 +15,8 @@ root = Path(__file__).resolve().parent.parent
 badging = subprocess.check_output([args.aapt, 'dump', 'badging', str(args.apk.resolve())], text=True, encoding='utf-8')
 identity = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging)
 assert identity and identity[1] == 'io.github.gravere.bybus', 'Not an independent BYBUS APK'
+manifest_tree = subprocess.check_output([args.aapt, 'dump', 'xmltree', str(args.apk.resolve()), 'AndroidManifest.xml'], text=True, encoding='utf-8')
+verify_release_manifest(manifest_tree)
 version, code = identity[3], int(identity[2])
 min_sdk = int(re.search(r"sdkVersion:'(\d+)'", badging)[1])
 assert re.fullmatch(r'v\d+(?:\.\d+){1,2}', version)
@@ -26,7 +29,6 @@ required_features = set(re.findall(r"^\s*uses-feature: name='([^']+)'", badging,
 assert not required_features.intersection('android.hardware.' + name for name in
     ('camera', 'bluetooth', 'location', 'microphone', 'telephony', 'wifi')), 'Optional hardware was marked required'
 # The static FileProvider URI helper reads manifest metadata, not a subclass constructor.
-manifest_tree = subprocess.check_output([args.aapt, 'dump', 'xmltree', str(args.apk.resolve()), 'AndroidManifest.xml'], text=True, encoding='utf-8')
 nodes = manifest_tree.splitlines()
 providers = []
 for i, line in enumerate(nodes):

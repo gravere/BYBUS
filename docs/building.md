@@ -85,6 +85,8 @@ c++ -std=c++17 -I/path/to/temp scripts/native-legacy-font-tests.cpp -o /path/to/
 
 在本地 `signing/keystore.properties` 配置 `storeFile`、`storePassword`、`keyAlias` 和 `keyPassword`，然后运行 `:app:assembleRelease`。覆盖升级必须沿用 BYBUS 的原签名。
 
+正式构建不要传入 `android.injected.build.abi` 等设备调试参数。它们可能让签名后的 APK 带上 `android:testOnly`，导致系统安装器报错 -15。请用系统安装器或 `adb install -r BYBUS-Android.apk` 验收最终文件，勿加允许安装测试包的 `-t`。发布脚本会检查 APK 内的清单，拦截仅供测试或允许调试的构建。
+
 只有发布新 APK 时才需要在 `app/build.gradle.kts` 设置版本；普通源码提交和文档维护不升版。`docs/release-notes.md` 只填写本次更新内容，版本标题、下载地址和附件列表由脚本生成：
 
 ```powershell
