@@ -23,6 +23,16 @@ internal object CruiseNotices {
         val button=CruisePlanRunner.button(f,model,"confirm")
             ?:return CruisePlanRunner.waitOrPause(s,now,"等待升级提示就绪")
         s.put("levelNotice",key).put("levelNoticeAt",now).put("levelNoticeAttempts",s.optInt("levelNoticeAttempts")+1).put("label","确认等级提升")
+        if(model.optString("type")==types.first() && !s.has("levelModuleRequest")) {
+            // A late level popup may arrive after the last summary advanced the plan.
+            val steps=runCatching { AutomationPlan.parse(s.getJSONObject("plan")).steps }.getOrNull()
+            val current=s.optInt("planStep")
+            val index=if(steps?.getOrNull(current)?.job==AutomationJob.Mirror)current else current-1
+            val step=steps?.getOrNull(index)
+            if(step?.job==AutomationJob.Mirror && !step.options.optBoolean("saveRewards") &&
+                step.options.optJSONObject("supply")?.opt("levelModules")==true)
+                s.put("levelModuleRequest",JSONObject().put("pid",f.pid).put("step",index).put("at",now))
+        }
         return CruiseBattle.Action(button,"plan_level_notice")
     }
     fun cleared(s:JSONObject,now:Long) {

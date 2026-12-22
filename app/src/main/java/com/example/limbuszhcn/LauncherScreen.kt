@@ -178,6 +178,7 @@ internal fun LauncherScreen(
                                 verticalAlignment = Alignment.CenterVertically) {
                                 InstallationCard(state, Modifier.weight(1f).fillMaxHeight()) { open("status") }
                                 LaunchActions(state, onLaunch, onRefresh, visible,
+                                onUpdates = { open("updates"); onCheckGameUpdate() },
                                     onDetails = { if (state.busy || state.ai.hasPendingTask) openTask() else open(if (state.failed) "error" else "status") },
                                     modifier = Modifier.width(layout.actionWidth.dp))
                                 HomeProjectCard(state, projectState, homeProjectSourceId, onHomeProjectSource,
@@ -194,6 +195,7 @@ internal fun LauncherScreen(
                             horizontalAlignment = Alignment.CenterHorizontally) {
                             InstallationCard(state) { open("status") }
                             LaunchActions(state, onLaunch, onRefresh, visible,
+                                onUpdates = { open("updates"); onCheckGameUpdate() },
                                 onDetails = { if (state.busy || state.ai.hasPendingTask) openTask() else open(if (state.failed) "error" else "status") },
                                 modifier = Modifier.widthIn(max = layout.actionWidth.dp).fillMaxWidth())
                             HomeProjectCard(state, projectState, homeProjectSourceId, onHomeProjectSource,
@@ -337,9 +339,9 @@ internal fun LauncherScreen(
 
 @Composable
 private fun LaunchActions(state: LauncherUiState, onLaunch: () -> Unit,
-    onRefresh: () -> Unit, animated: Boolean, onDetails: () -> Unit, modifier: Modifier = Modifier) {
+    onRefresh: () -> Unit, animated: Boolean, onDetails: () -> Unit, onUpdates: () -> Unit, modifier: Modifier = Modifier) {
     Box(modifier, contentAlignment = Alignment.Center) {
-        PrimaryAction(state, onLaunch, onRefresh, onDetails, animated)
+        PrimaryAction(state, onLaunch, onRefresh, onDetails, animated, onUpdates)
     }
 }
 
@@ -383,7 +385,7 @@ private fun InstallationRow(icon: Glyph, title: String, value: String, status: S
 }
 
 @Composable
-internal fun PrimaryAction(state: LauncherUiState, onLaunch: () -> Unit, onRefresh: () -> Unit, onDetails: () -> Unit, animated: Boolean) {
+internal fun PrimaryAction(state: LauncherUiState, onLaunch: () -> Unit, onRefresh: () -> Unit, onDetails: () -> Unit, animated: Boolean, onUpdates: () -> Unit = onDetails) {
     val seconds = operationSeconds(state)
     val aiOperation = state.ai.running || state.taskPage == "ai-translation"
     val aiElapsed = aiElapsedMillis(state.ai.progress, state.ai.running)
@@ -418,6 +420,10 @@ internal fun PrimaryAction(state: LauncherUiState, onLaunch: () -> Unit, onRefre
                 "${state.workProgress.done}/${state.workProgress.total} · ${((state.workProgress.fraction ?: 0f) * 100).toInt()}%"
                 else if (state.launchStep in 0..2) "第 ${state.launchStep + 1}/3 步" else "处理中") + " · ${seconds}秒",
             onClick = { when { state.busy -> onDetails(); state.canResumeGame -> onLaunch(); needsDetection -> onRefresh(); canLaunch -> onLaunch(); else -> onDetails() } })
+        if (state.runtimeStatus.earlyGameExit && !state.busy && !state.canResumeGame &&
+            !state.gameInstallPending && state.gameInstallReview == null) {
+            OriginalGameRecovery(state, onUpdates)
+        }
         if (!state.busy && state.ai.hasPendingTask) TextButton(onClick = onDetails) {
             Text("翻译已暂停 · 查看任务", style = MaterialTheme.typography.bodySmall)
         }

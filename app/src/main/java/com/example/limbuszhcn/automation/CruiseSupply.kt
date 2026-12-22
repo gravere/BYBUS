@@ -9,6 +9,34 @@ internal object CruiseSupply {
     private const val LUNACY="MainUI.ChargeEnkephalinByLunacyPanel"
     private const val REWARD="MainUI.MirrorDungeonRewardPopup_Season4"
     fun pending(s:JSONObject)=s.has("supplyState")
+    /** Drain the reward receipt before opening stamina. This one-shot job owns
+     * no refill authority, even if the next mirror run allows boxes or lunacy. */
+    fun levelReady(s:JSONObject,f:CruiseFrame,plan:AutomationPlan,now:Long):Boolean {
+        if(s.optJSONObject("supplyState")?.optString("mode")=="level")return true
+        val request=s.optJSONObject("levelModuleRequest")?:return false
+        val index=request.optInt("step",-1)
+        val step=plan.steps.getOrNull(index)
+        if(f.pid!=request.optInt("pid") || step?.job!=AutomationJob.Mirror ||
+            step.options.optJSONObject("supply")?.opt("levelModules")!=true ||
+            s.optInt("planStep") !in index..index+1 || now-request.optLong("at") !in 0..120000L) {
+            s.remove("levelModuleRequest")
+            return false
+        }
+        if(pending(s)||s.has("supplyTransaction")||s.has("pending")||s.has("planTransaction")||
+            s.has("levelNotice")||s.has("mirrorRewardTx")||s.has("mirrorEarlyExit")||
+            f.elapsed<=request.optLong("at")||f.raw.optBoolean("truncated")||
+            CruiseEntranceSafety.activeBattle(f)||CruiseEntranceSafety.protectedSurface(f)||
+            CruiseNotices.present(f)||models(f,REWARD).isNotEmpty()||
+            models(f,"Dungeon.Mirror.MirrorDungeonUIManager").isNotEmpty()||
+            models(f,"MainUI.BattleResultUIPanel").isNotEmpty()||
+            models(f,"Cruise.UserResources").size!=1||f.controls.count {
+                it.path.contains("LowerControlUIPanelLeftMenuView") && it.path.endsWith("/[Button]Stamina")
+            }!=1)return false
+        s.remove("levelModuleRequest")
+        s.put("supplyState",JSONObject().put("mode","level").put("phase","module").put("at",now))
+        s.remove("planNavigation");s.remove("planWait")
+        return true
+    }
     fun begin(s:JSONObject,cost:Int,options:JSONObject,now:Long):Boolean {
         require(cost>0)
         val plan=AutomationPlan.parse(s.getJSONObject("plan"))
@@ -69,7 +97,11 @@ internal object CruiseSupply {
                 "module" -> s.put("modulesMade",s.optInt("modulesMade")+tx.getInt("quantity"))
             }
             s.remove("supplyTransaction")
-            phase(s,state,if(state.optString("mode")=="boxes")"box" else "module")
+            phase(s,state,when(state.optString("mode")) {
+                "boxes" -> "box"
+                "level" -> "done"
+                else -> "module"
+            })
             return null // Quotes on the receipt frame may still describe the old balance.
         }
         for(type in listOf("MainUI.ChargeEnkephalinSuccessPanel","MainUI.ChargeEnkephalinBoxSuccessPanel")) {
@@ -115,7 +147,7 @@ internal object CruiseSupply {
                 .put("balanceField","modules").put("before",owned).put("energy",energy).put("quantity",maximum).put("cost",maximum*unit))
             return action
         }
-        if(owned>=state.getInt("target")){phase(s,state,"done");return null}
+        if(state.optString("mode")=="level"||owned>=state.getInt("target")){phase(s,state,"done");return null}
         val p=CruiseSupplySettings.parse(state.optJSONObject("policy"))
         val order=if(p.boxesFirst)listOf("box","lunacy")else listOf("lunacy","box")
         val available=order.firstOrNull {kind->!state.optBoolean("unavailable_$kind")&&

@@ -18,7 +18,7 @@ private const val PORTRAIT_COMPILER = 9
 private const val RAW_PORTRAIT_BUDGET = 128L * 1024 * 1024
 private const val MAX_APPEARANCE_BASE_CANDIDATES = 4
 private const val APPEARANCE_COMPILER = 3
-private const val BANK_COMPILER = 1
+private const val BANK_COMPILER = 2
 
 private fun sameAppearanceCache(source:Path,dependency:Path):Boolean {
     val shared=source.parent?.parent?.parent ?: return false
@@ -400,13 +400,27 @@ internal class ModActivation(
         // A same-named bank is not an adaptation. Verify the exact stock
         // file just bound for this generation before publishing anything,
         // including a companion translation from the same package.
+        val namedVoices = mutableMapOf<Path, Set<String>>()
         val bankFailures = linkedMapOf<String, String>()
         for ((owner, asset, path) in banks) {
             val source = bindings.getValue(asset.target)
             val issue = when (AudioBankQualifier.qualify(source.path, path)) {
                 AudioBankQualifier.Status.UNCHANGED,
                 AudioBankQualifier.Status.STRUCTURAL_MATCH_ONLY -> continue
-                AudioBankQualifier.Status.STOCK_MISMATCH -> "音频包与当前安卓版结构不一致：${asset.target}。样本数量、顺序或编码不匹配，不会只启用同包的其他内容。"
+                AudioBankQualifier.Status.STOCK_MISMATCH -> {
+                    val units = entries.mapNotNull { (pkg, part, _) ->
+                        if (pkg.id == owner.id && part.kind == ModStore.Kind.LOCALE &&
+                            "/personalityVoiceDlg/Voice_" in part.target)
+                            part.target.substringBefore('/').takeIf { it.matches(Regex("[0-9]{5}")) }
+                        else null
+                    }.toSet()
+                    if (units.isNotEmpty() && asset.target.startsWith("Voice_") &&
+                        asset.target.endsWith(".assets.bank") && NamedVoiceBank.supports(source.path, path, units)) {
+                        namedVoices[path] = units
+                        continue
+                    }
+                    "音频包与当前安卓版结构不一致：${asset.target}。样本数量、顺序或编码不匹配，不会只启用同包的其他内容。"
+                }
                 else -> "无法核对音频包与当前安卓版的对应关系：${asset.target}。已保留整包，不会部分启用。"
             }
             bankFailures.putIfAbsent(owner.id, issue)
@@ -598,8 +612,10 @@ internal class ModActivation(
                         }
                     }
                     else if (bankSource != null) {
-                        Files.copy(bankSource.first, destination)
-                        require(ModStore.digest(destination)==bankSource.second) {
+                        val matched = namedVoices[bankSource.first]
+                        if (matched == null) Files.copy(bankSource.first, destination)
+                        else NamedVoiceBank.write(original, bankSource.first, destination, matched)
+                        require(ModStore.digest(if (matched == null) destination else bankSource.first)==bankSource.second) {
                             "验证期间音频包发生变化，未启用此 Mod"
                         }
                         false

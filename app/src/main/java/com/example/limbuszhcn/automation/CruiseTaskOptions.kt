@@ -84,8 +84,14 @@ internal fun LazyStaggeredGridScope.cruiseTaskOptions(value:CruisePlanSettings, 
                 ToggleOption("使用每周加成",value.weeklyBonus>0,editable){onChange(value.copy(weeklyBonus=if(it)1 else 0))}
                 if(value.weeklyBonus>0&&value.hard)CountOption("每轮使用次数",value.weeklyBonus,1..3,editable){onChange(value.copy(weeklyBonus=it))}
                 HorizontalDivider(color=C.Line.copy(alpha=.35f))
-                Text("领奖模块不足时",style=MaterialTheme.typography.titleSmall)
                 val supply=value.mirrorSupply
+                ToggleOption("玩家升级后制作模块",supply.levelModules,editable){
+                    onChange(value.copy(mirrorSupply=supply.copy(levelModules=it)))
+                }
+                if(supply.levelModules)Text("结算后把现有脑啡肽尽量制成模块。不会开盒或兑换狂气。",
+                    style=MaterialTheme.typography.bodySmall,color=C.Muted)
+                HorizontalDivider(color=C.Line.copy(alpha=.35f))
+                Text("领奖模块不足时",style=MaterialTheme.typography.titleSmall)
                 ToggleOption("使用脑啡肽盒子",supply.boxes,editable){onChange(value.copy(mirrorSupply=supply.copy(boxes=it)))}
                 if(supply.boxes)NumberOption("盒子上限 · 0 不限",supply.boxLimit,0..10000,editable){onChange(value.copy(mirrorSupply=supply.copy(boxLimit=it)))}
                 ToggleOption("使用狂气补充",supply.lunacy,editable){onChange(value.copy(mirrorSupply=supply.copy(lunacy=it)))}

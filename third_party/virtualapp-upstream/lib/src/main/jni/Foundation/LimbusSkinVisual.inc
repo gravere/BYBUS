@@ -903,6 +903,7 @@ struct View {
         Ref sprite;
         std::string id;
         Ref appearance,animator;
+        Ref effectParent; // the exact character SpriteRenderer, never an atlas-name guess
         mutable MotionTimeline timeline;
         Actor(Ref component,std::string key,Ref bound={}):
             sprite(std::move(component)),id(std::move(key)),appearance(std::move(bound)){}
@@ -917,7 +918,7 @@ struct View {
     }
     struct Ahead {Ref actor;std::string query,key,id;};
     Ahead nextFrame;
-    uint32_t resolves=0,unmatched=0,reloads=0,renewals=0,draws=0;
+    uint32_t resolves=0,unmatched=0,reloads=0,renewals=0,draws=0,layerDraws=0;
     uint32_t missing=0,attachFailures=0,bodyCalls=0,bodyBound=0,reason=0;
     // Numerical signatures of missing built-in animation names only. Never
     // report an arbitrary GameObject name or path.
@@ -932,7 +933,53 @@ struct View {
     unsigned traceCount=0;
     uint32_t lastUnresolved=0;
     unsigned unresolvedTrace=0;
+    // Timed trails use their own SpriteRenderer, often null until the hit
+    // frame. The motion clock belongs to the parent CharacterAppearance.
+    // Recheck both transform edges after pooling, on bind and lease refresh.
+    bool effectOwner(const Ref &body,const Ref &layer) const {
+        if(!body||!body->get()||!layer||!layer->get()||!get_transform||!transform_parent)return false;
+        auto leaf=keep(api.call(get_transform,layer->get()));
+        auto group=leaf?keep(api.call(transform_parent,leaf->get())):Ref{};
+        if(!group)return false;
+        auto label=nameOf(group);
+        if(label!="[Effect]"&&label!="[SpEffect]")return false;
+        auto anchor=keep(api.call(get_transform,body->get()));
+        return anchor&&api.call(transform_parent,group->get())==anchor->get();
+    }
+    bool sameEffectOwner(const Actor &actor) const {
+        return actor.effectParent&&actor.appearance&&actor.appearance->get()&&
+            ref_field(actor.appearance->get(),"sprenderer_charactermotion",renderer)==actor.effectParent->get()&&
+            effectOwner(actor.effectParent,actor.sprite);
+    }
+    void collectLayers(const Ref &body,const Ref &appearance,const Ref &animator,const std::string &id) {
+        if(!get_children||!animator||!body||!body->get())return;
+        auto klass=api.klass(renderer);
+        auto type=klass?keep(api.type_object(api.class_type(klass))):Ref{};
+        if(!type)return;
+        bool inactive=true;
+        void *args[]={type->get(),&inactive};
+        auto list=keep(api.call(get_children,body->get(),args));
+        if(!list)return;
+        int n=length(list->get());
+        if(n<=1||n>64)return;
+        for(int i=0;i<n&&actors.size()<47;++i){
+            auto layer=keep(element(list->get(),i));
+            if(!layer||layer->get()==body->get()||!effectOwner(body,layer))continue;
+            auto slot=std::find_if(actors.begin(),actors.end(),[&](const Actor &o){
+                return o.sprite->get()==layer->get();
+            });
+            if(slot==actors.end()){
+                actors.emplace_back(layer,id);
+                slot=actors.end()-1;
+            }
+            if(slot->id!=id||(slot->appearance&&slot->appearance->get()!=appearance->get()))continue;
+            slot->effectParent=body;
+            slot->appearance=appearance;
+            slot->animator=animator;
+        }
+    }
     std::string resolvePose(const Actor &actor,const std::string &pose) {
+        if(actor.effectParent&&!sameEffectOwner(actor))return {};
         if(!actor.animator||!actor.animator->get()||!actor.appearance||!actor.appearance->get()||
            !live(actor.appearance->get())||
            ref_field(actor.appearance->get(),"_anim","UnityEngine.Animator")!=actor.animator->get()){reason|=1;return {};}
@@ -947,7 +994,7 @@ struct View {
         };
         // A bound Timeline supplies the actual animation and clip-in. The
         // Animator's state clock may keep ticking idle under that animation.
-        const bool authored=needsClip(actor,"__timeline_body");
+        const bool authored=!actor.effectParent&&needsClip(actor,"__timeline_body");
         auto playback=actor.timeline.lookup(actor.animator,timelines,authored,match);
         if(!playback.empty()){++directed;return playback;}
         static const Method clips=find("UnityEngine.Animator","GetCurrentAnimatorClipInfo","System.Int32","UnityEngine.AnimatorClipInfo[]");
@@ -1045,11 +1092,12 @@ struct View {
             if(id.empty())continue;
             fx.attach(a,id,appearance,body);
             if(!body)continue;
+            Ref animator;
+            if(poses.count(id))animator=keep(ref_field(appearance->get(),"_anim","UnityEngine.Animator"));
+            collectLayers(body,appearance,animator,id);
             auto bound=std::find_if(actors.begin(),actors.end(),[&](const Actor &actor){
                 return actor.sprite->get()==body->get();
             });
-            Ref animator;
-            if(poses.count(id))animator=keep(ref_field(appearance->get(),"_anim","UnityEngine.Animator"));
             if(bound!=actors.end()){
                 if(bound->id==id){
                     bound->appearance=appearance;
@@ -1082,7 +1130,7 @@ struct View {
                 // content change. Keep live sprite bindings and decoded frames.
                 ++renewals;fx.reset(a);fx.load(ids,token);scan=0;
             } else if(key!=generation) {
-                ++reloads;fx.reset(a);a.release(leases,true);actors.clear();last.clear();frames.clear();retry.clear();reported=false;diagnostic=0;
+                ++reloads;layerDraws=0;fx.reset(a);a.release(leases,true);actors.clear();last.clear();frames.clear();retry.clear();reported=false;diagnostic=0;
                 noBattleSince=0;
                 generation=key;ids=key.empty()?std::vector<std::string>{}:split(ask("","skin-units"));
                 poses.clear();
@@ -1196,7 +1244,11 @@ struct View {
             auto tex=keep(api.call(a.texture,src->get()));
             const auto atlas=nameOf(tex);
             const auto scoped=owner("",atlas);
-            if(actor.appearance){
+            if(actor.effectParent) {
+                // Never send the body fallback, a generic idle or a foreign
+                // atlas into an effect layer. Require its own explicit curve.
+                if((!scoped.empty()&&scoped!=actor.id)||!needsClip(actor,name))continue;
+            }else if(actor.appearance){
                 if(!actor.appearance->get()||!live(actor.appearance->get())||
                    !limbus_skin::directMotion(actor.id,appearanceId(actor.appearance),scoped,
                         ref_field(actor.appearance->get(),"sprenderer_charactermotion",renderer)==actor.sprite->get()))continue;
@@ -1242,7 +1294,9 @@ struct View {
                 frames.emplace(key,value);
             }
             auto it=frames.find(key);
-            if(it!=frames.end()&&!it->second.empty()&&a.frame(leases,actor.sprite,src,it->second,now,actor.id,false,actor.appearance)){
+            if(it!=frames.end()&&!it->second.empty()&&a.frame(leases,actor.sprite,src,it->second,now,actor.id,false,actor.effectParent?Ref{}:actor.appearance)){
+                if(actor.effectParent&&layerDraws++==0)
+                    __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-timed-layer-bound");
                 if(actor.appearance&&(!leases.back().child||leases.back().hiddenBody))++bodyBound;
                 ++draws;
                 if(timed)leases.back().motionKey=key;

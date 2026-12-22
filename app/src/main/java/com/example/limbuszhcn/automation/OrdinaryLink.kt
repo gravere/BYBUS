@@ -147,6 +147,50 @@ internal object OrdinaryLink {
     }
 
     /** A view id is an address. Only a uniquely located same-skill card may replace it. */
+    // The win-rate filler can disappear below the other attack in a two-card slot.
+    // A failed hit is not evidence that the covering card was actually played.
+    fun rejectedFiller(hand:JSONObject, link:JSONObject, receipt:JSONObject, retry:Int) {
+        val hit=receipt.optJSONObject("occlusionEvidence")
+        val proof=hand.optJSONObject(KEY)
+        val gen=hit?.optLong("generation")?:0L
+        if(proof==null || proof.has("deliveredAt") || hand.optBoolean("focused",true) ||
+            link.optBoolean("ordered") || link.optBoolean("guard") || link.optBoolean("switched") ||
+            receipt.optString("reason")!="occluded" || hit==null || hit.optString("kind")!="battle_smart" ||
+            hit.opt("hittable")!=false || hit.opt("slotMatches")!=true || hit.optInt("hitSamples")<2 ||
+            hit.optString("targetRole")!="battle_smart_skill" || hit.optString("centreOwner")!="same_slot_other_card" ||
+            hit.optString("lastReportedOwner")!="same_slot_other_card" ||
+            gen<proof.optLong("generation") || hit.optLong("displayEpoch",-1)!=proof.optLong("epoch",-2) ||
+            listOf("unit","identity","action","control","skill").any{link.optInt(it)==0||link.optInt(it)!=proof.optInt(it)}) {
+            link.remove("coveredAt");link.remove("coverConfirmed")
+            return
+        }
+        if(retry==1 && link.optLong("coveredAt") in 1L until gen)link.put("coverConfirmed",true)
+        link.put("coveredAt",gen)
+    }
+
+    fun coveredFiller(s:JSONObject,hand:JSONObject,f:CruiseFrame,b:JSONObject,row:JSONObject,link:JSONObject):JSONObject? {
+        if(!link.optBoolean("coverConfirmed") || link.optBoolean("switched") || link.optBoolean("ordered") ||
+            link.optBoolean("guard") || s.has("egoIntent") || b.optJSONObject("ego")?.optBoolean("open")==true ||
+            !currentPlan(hand,f,b) || f.generation<=link.optLong("coveredAt") || row.opt("equipped")!=false ||
+            !LimbusSmartInput.firstGap(b,row.optInt("action")) ||
+            SmartPlanner.rows(hand.optJSONArray("moves")).any{it.optInt("action")==row.optInt("action")})return null
+        val pinned=hand.optJSONObject(PINNED)?.optJSONObject(row.getInt("action").toString())?:return null
+        if(listOf("unit","identity","action","control","skill").any{itKey->
+                pinned.optInt(itKey)==0 || pinned.optInt(itKey)!=link.optInt(itKey)})return null
+        val cards=SmartPlanner.rows(row.optJSONArray("hand"))
+        if(cards.size!=2 || cards.any{it.optInt("skill")/100!=row.optInt("identity") || it.optInt("tier") !in 1..3} ||
+            cards.none{it.optInt("id")==link.optInt("control")&&it.optInt("skill")==link.optInt("skill")})return null
+        val other=cards.singleOrNull{it.optInt("id")!=link.optInt("control")}?:return null
+        return JSONObject(link.toString()).put("control",other.getInt("id")).put("skill",other.getInt("skill"))
+    }
+
+    fun commitFiller(hand:JSONObject,link:JSONObject,other:JSONObject) {
+        hand.getJSONObject(PINNED).remove(link.getInt("action").toString())
+        link.put("control",other.getInt("control")).put("skill",other.getInt("skill")).put("switched",true)
+        link.remove("coverConfirmed")
+        hand.put("usedAlternate",true)
+    }
+
     fun attack(f:CruiseFrame,b:JSONObject,row:JSONObject,link:JSONObject,rebind:Boolean):CruiseControl? {
         val cards=SmartPlanner.rows(row.optJSONArray("hand"))
         val skill=link.optInt("skill")

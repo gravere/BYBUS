@@ -22,6 +22,33 @@ class CruiseSupplyTest {
         return JSONObject().put("status","running").put("planStep",0).put("plan",plan.json()).also{
             assertTrue(CruiseSupply.begin(it,target,plan.steps.single().options,1000))}
     }
+    @Test fun onlyPlayerUpgradeWithExplicitConsentConvertsOnceAfterSettlement() {
+        for(enabled in listOf(true,false))for(player in listOf(true,false)) {
+            val s=state(CruiseSupplySettings(boxes=true,lunacy=true,levelModules=enabled))
+            s.remove("supplyState")
+            val plan=AutomationPlan.parse(s.getJSONObject("plan"))
+            val notice=model(if(player)"MainUI.BattleResult.PlayerLevelUpUIPopup" else "MainUI.BattlePassLevelExpPopup")
+                .put("instance",3).put("confirm",1)
+            assertEquals("plan_level_notice",CruiseNotices.next(s,frame(notice),1000)?.purpose)
+            val home=frame(resources(90)).let { f -> f.copy(controls=f.controls+
+                CruiseControl(10,"LowerControlUIPanelLeftMenuView/[Button]Stamina",emptyList(),20.0,30.0)) }
+            assertFalse(CruiseSupply.levelReady(s,home,plan,2000))
+            CruiseNotices.cleared(s,2100)
+            s.put("mirrorRewardTx",JSONObject())
+            assertFalse(CruiseSupply.levelReady(s,home,plan,2200))
+            s.remove("mirrorRewardTx")
+            assertEquals(enabled&&player,CruiseSupply.levelReady(s,home,plan,3000))
+            if(!enabled||!player)continue
+            assertEquals("plan_supply_module",CruiseSupply.next(s,frame(resources(90),module(90,4)),3100)?.purpose)
+            assertNull(CruiseSupply.next(s,frame(resources(90),module(90,4)),3200))
+            CruiseSupply.next(s,frame(resources(10,4),module(10)),3300)
+            CruiseSupply.next(s,frame(resources(10,4)),3400)
+            assertFalse(CruiseSupply.pending(s))
+            assertFalse(CruiseSupply.levelReady(s,home,plan,3500))
+            assertEquals(4,s.getInt("modulesMade"))
+            assertFalse(s.has("supplyBoxesUsed") || s.has("supplyLunacyUsed"))
+        }
+    }
     @Test fun currentEnergyIsConvertedAtMaximumEvenWithBothSuppliesOff() {
         val s=state(target=2)
         assertEquals(1,CruiseSupply.next(s,frame(resources(90),module(90,1)),1100)?.control?.id)

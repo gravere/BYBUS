@@ -1235,6 +1235,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
         if (saved > 0) PersistentDiagnosticLog.info(TAG, "Deduplicated committed APK snapshots savedBytes=$saved")
         publish { it.copy(translation = active, resourcePreparation = if (active != null) null else preparation ?: it.resourcePreparation,
             compatibility = compatibility, runtimeStatus = runtimeStatus,
+            canResumeGame = it.canResumeGame && !runtimeStatus.earlyGameExit,
             nativeCompatibilityIssue = nativeIssue.takeIf(String::isNotEmpty)) }
         container.message
     }
@@ -1425,8 +1426,9 @@ internal class LaunchCoordinator private constructor(application: Application) {
     // Activity.onResume acknowledges delivery only. A rapidly exiting process can
     // report that callback and leave the launcher in the foreground before we return.
     private fun publishGameHandoff() {
-        val canResume = runtime.hasRunningGame()
-        val status = currentLaunchStatus()
+        val (canResume, status) = com.example.limbuszhcn.container.confirmGameHandoff(
+            ::currentLaunchStatus, runtime::hasRunningGame, { Thread.sleep(350) }
+        )
         publish { it.copy(canResumeGame = canResume, runtimeStatus = status) }
         if (!canResume && status.launchInterrupted) {
             throw IllegalStateException(status.issue ?: status.result)

@@ -10,6 +10,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CancellationException
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -795,6 +796,48 @@ internal object PortableSkin {
 
     // Follow typed, local PPtrs only. Derive scopes from the original
     // hierarchy. No paths from the patch may choose a different prefab.
+    /** Same component, GameObject and complete owner-relative path on both
+     * sides. An added particle system is never a template for a different node. */
+    internal fun particleColors(base: Source, mod: Source, id: String): JSONArray {
+        if (mod.table.platform !in setOf(5,19) || base.cabName != mod.cabName ||
+            base.table.engine != mod.table.engine) return JSONArray()
+        val matches = mod.table.objects.filter {
+            it.classId == 198 && base.objects[it.pathId]?.classId == 198
+        }
+        if (matches.size > 2048 || matches.sumOf {
+                it.size.toLong() + base.objects.getValue(it.pathId).size
+            } > 96L * 1024 * 1024) return JSONArray()
+        val rows = linkedMapOf<String, JSONObject?>()
+        for (o in matches) {
+            if (Thread.currentThread().isInterrupted) throw CancellationException()
+            val old = base.objects.getValue(o.pathId)
+            if (old.size !in 1..262144 || o.size !in 1..262144) continue
+            val before = base.bytes(old)
+            val after = mod.bytes(o)
+            if (before.contentEquals(after)) continue
+            val tree = base.table.trees[old.type] ?: continue
+            val next = mod.table.trees[o.type] ?: continue
+            try {
+                val patch = PortableParticleColors.project(before,tree,after,next) ?: continue
+                val path = mod.nodePath(o)
+                if (!path.startsWith("${id}_") || !path.substringBefore('/').endsWith("Appearance") ||
+                    path != base.nodePath(old)) continue
+                val relative = path.substringAfter('/', "")
+                if (relative.length !in 1..440 || '/' !in relative) continue
+                rows[relative] = if (rows.containsKey(relative)) null else patch.put("path_suffix",relative)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: IllegalArgumentException) {
+                // An unsupported type tree cannot authorize an override.
+            } catch (_: NoSuchElementException) {
+                // A missing transform is not evidence of an equivalent owner.
+            }
+        }
+        val unique = rows.values.filterNotNull()
+        if (unique.size > 512 || unique.sumOf { it.getString("path_suffix").length + 8 } > 120000) return JSONArray()
+        return JSONArray(unique)
+    }
+
     private fun Source.nodePath(info: ObjectInfo): String {
         val names=ArrayDeque<String>()
         val (component,fields)=fields(info)
@@ -1143,6 +1186,10 @@ internal object PortableSkin {
                 ModStore.writeJson(style,JSONObject().put("frame",styling).put("portableVisuals",true)
                     .apply {
                         if(tracks.length()>0)put("motionTracks",tracks)
+                        if (frames.isNotEmpty()) {
+                            val colors = particleColors(base,mod,id)
+                            if (colors.length() > 0) put("portableParticleColors",colors)
+                        }
                         if(redirected!=null && redirected.unmatched.isNotEmpty())
                             put("unmatchedActions",JSONArray(redirected.unmatched.sorted()))
                     })

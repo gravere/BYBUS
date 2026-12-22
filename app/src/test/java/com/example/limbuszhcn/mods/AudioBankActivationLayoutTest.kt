@@ -103,7 +103,7 @@ class AudioBankActivationLayoutTest {
         store.select(p.id,true)
         val result=a.prepare(mapOf("game" to game),"511")
         val manifest=store.root.resolve("generations").resolve(requireNotNull(result.generation)).resolve("generation.json")
-        assertEquals(1,ModStore.readObject(manifest).getInt("bankCompiler"))
+        assertEquals(2,ModStore.readObject(manifest).getInt("bankCompiler"))
         val runtime=requireNotNull(ModRuntime.open(store.root))
         val resolved=requireNotNull(runtime.resolve(source.toString().replace(java.io.File.separatorChar,'/'),"bank"))
         assertArrayEquals(donor,Files.readAllBytes(Path.of(resolved)))

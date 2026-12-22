@@ -208,6 +208,10 @@ internal object CruiseDiagnostics {
         val battleOcclusion=com.lody.virtual.client.automation.LimbusSmartOcclusionEvidence.sanitized(receipt?.optJSONObject("occlusionEvidence"))
             ?:com.lody.virtual.client.automation.LimbusSmartOcclusionEvidence.sanitized(task?.optJSONObject("battleCardOcclusion"))
         battleOcclusion?.let{out.put("battleCardOcclusion",it)}
+        task?.optJSONObject("lastEgoFailure")?.let {
+            out.put("lastEgoFailure",select(it,"round action identity ego sentAt chainSent linkRetries",
+                "open confirmDelivered selectedAll endEnabled targetSent","reason phase"))
+        }
         task?.optJSONObject("failedMirror")?.let {
             out.put("restart",select(it,"pid floor step at").put("used",task.optInt("failedRestarts")))
         }

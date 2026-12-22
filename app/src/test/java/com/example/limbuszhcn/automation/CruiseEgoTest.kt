@@ -1443,6 +1443,26 @@ class CruiseEgoTest {
         assertNull(CruiseBattle.next(s,frame(11),11000))
         assertEquals("paused",s.getString("status"))
     }
+    @Test fun closedPickerFallsBackOnlyAfterTwoUnequippedUnchangedOrdinaryHands() {
+        for(equipped in listOf(false,true)) {
+            val s=state()
+            val f=frame()
+            val ego=f.raw.getJSONObject("battle").getJSONObject("ego").put("focused",false)
+                .put("chain",JSONArray().put(handRow(0)))
+            val slot=ego.getJSONArray("slots").getJSONObject(0).put("selectedSkill",1040000)
+            assertEquals("battle_ego_open",CruiseBattle.next(s,f,1000)?.purpose)
+            slot.getJSONArray("candidates").getJSONObject(0)
+                .put("equippedKnown",true).put("equipped",equipped)
+            s.getJSONObject("egoIntent").put("phase","confirming").put("confirmDelivered",true)
+            val fresh=f.copy(generation=4,elapsed=4000)
+            assertNull(CruiseBattle.next(s,fresh,4000))
+            assertTrue(s.has("egoIntent"))
+            assertNull(CruiseBattle.next(s,fresh.copy(generation=5,elapsed=4400),4400))
+            assertEquals(equipped,s.has("egoIntent"))
+            assertEquals("running",s.getString("status"))
+        }
+    }
+
     @Test fun focusedTimeoutRecordsOnlyPendingSkillAndTargetEvidence() {
         val s=state(rule.copy(ignoreSanityThreshold=true,minSanityAfter=45))
         CruiseBattle.next(s,frame(),1000)

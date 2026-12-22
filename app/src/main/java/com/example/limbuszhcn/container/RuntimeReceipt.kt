@@ -15,7 +15,9 @@ internal data class RuntimeLaunchStatus(
     val translation: String = "尚未加载",
     val font: String = "尚未加载",
     val issue: String? = null,
-    val launchInterrupted: Boolean = false
+    val launchInterrupted: Boolean = false,
+    val awaitingGame: Boolean = false,
+    val earlyGameExit: Boolean = false
 )
 
 internal data class GameProcessExit(
@@ -290,6 +292,13 @@ internal class RuntimeReceipt(private val indexRoot: Path) {
         } else ""
         if (checkedExitCodes) alert = sameAttemptAlert()
         if (checkedExit && (pid == null || !matchesRuntime(request, pid))) return refreshProgress()
+        // Only the matching process, build and launch may offer a desktop start.
+        // Android's exit reason alone cannot identify who sent a signal.
+        val waiting = state == "index_loaded" && receipt?.getProperty("fontState") == "pending"
+        val earlyExit = waiting && alert == null && codes.isEmpty() && exit != null &&
+            time != null && exit.timestamp - time in 0L..30_000L && exit.gameCheckpoint &&
+            launchCode != null && launchCode == exit.versionCode &&
+            exit.reason == android.app.ApplicationExitInfo.REASON_SIGNALED && exit.status == 9
         val issue = alert?.let(::safetyMessage)
             ?: codes.takeIf { it.isNotEmpty() }?.let { "游戏报告了退出错误码 ${it.replace(",", "、")}。" }
             ?: exit?.detail
@@ -305,7 +314,8 @@ internal class RuntimeReceipt(private val indexRoot: Path) {
             codes.isNotEmpty() || exit != null -> "游戏在启动后不久退出"
             issue != null -> "启动时出现问题"
             else -> basicResult
-        }, translation, font, issue, launchInterrupted = alert != null || exit != null || codes.isNotEmpty())
+        }, translation, font, issue, launchInterrupted = alert != null || exit != null || codes.isNotEmpty(),
+            awaitingGame = waiting && issue == null, earlyGameExit = earlyExit)
     }
 
     private fun safetyMessage(alert: Properties): String {

@@ -90,6 +90,17 @@ internal class SkinEffects(private val style: JSONObject, private val unit: Stri
         }
         collect(style,false)
         style.rows("shared_bundle_patches",16).forEach { collect(it,true) }
+        if (style.optBoolean("portableVisuals")) {
+            val overrides = style.rows("portableParticleColors")
+            val keys = setOf("path_suffix", "start_color", "color_module")
+            val unique = overrides.groupBy { it.optString("path_suffix") }
+            for ((suffix, candidates) in unique) {
+                val row = candidates.singleOrNull() ?: continue
+                if (nodes.size >= 768 || !path(suffix) || '/' !in suffix ||
+                    row.keys().asSequence().any { it !in keys }) continue
+                nodes += Node('P',suffix,row)
+            }
+        }
     }
     fun paths(): String? = nodes.mapIndexed { i,n -> "${if(n.scope=='S' && n.data.has("particle_exact_v1")) 'E' else n.scope}|$i|${n.path}" }
         .joinToString("\n").takeIf { it.isNotEmpty() && it.length <= 131072 }

@@ -74,6 +74,34 @@ class OrdinaryLinkTest {
         }
     }
 
+    @Test fun twiceCoveredOrdinaryFillerUsesTheOtherCardOnlyAtTheSameUnorderedGap() {
+        val c=Case()
+        c.tail.put("picked",61);c.b.put("selectedAll",true)
+        OrdinaryLink.seed(c.hand,frame(c.b,1050,100),c.b,100)
+        c.tail.put("picked",0);c.b.put("selectedAll",false)
+        assertNull(c.tick(1057,750).action)
+        assertEquals(61,c.tick(1058,1000).action?.control?.id)
+        fun reject(gen:Long,time:Long) {
+            val p=c.request(gen,time)
+            val evidence=JSONObject().put("generation",gen+1).put("kind","battle_smart")
+                .put("displayEpoch",1).put("hittable",false).put("slotMatches",true)
+                .put("hitSamples",10).put("targetRole","battle_smart_skill")
+                .put("centreOwner","same_slot_other_card").put("lastReportedOwner","same_slot_other_card")
+            assertTrue(SmartBattle.rejected(c.s,p,JSONObject().put("id",p.getString("id"))
+                .put("attempted",false).put("delivered",false).put("reason","occluded")
+                .put("occlusionEvidence",evidence)))
+        }
+        reject(1058,1001)
+        assertEquals(61,c.tick(1060,1700).action?.control?.id)
+        reject(1060,1701)
+        assertNull(c.tick(1062,2400).action)
+        assertEquals(62,c.tick(1063,2700).action?.control?.id)
+        assertFalse(SmartBattle.canSubmit(c.s,c.b))
+        c.tail.put("picked",62)
+        c.b.put("selectedAll",true)
+        assertTrue(SmartBattle.canSubmit(c.s,c.b))
+    }
+
     @Test fun sixSlotMixedChainReconcilesOnlyTheSameAttackAfterConfirmedDelivery() {
         val c=Case();c.send();c.deliver()
         assertFalse(SmartBattle.canSubmit(c.s,c.b))

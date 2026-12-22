@@ -171,6 +171,7 @@ internal object SmartBattle {
             link.optInt("skill",-1)==input.optInt("skill",-2)) {
             // Keep a single retry budget per slot, including a change of card.
             val retries=hand.optInt("linkRetries")
+            OrdinaryLink.rejectedFiller(hand,link,r,retries)
             if(retries<2) {
                 hand.put("retryLink",true).put("linkRetries",retries+1)
             } else hand.put("skip",true)
@@ -1277,7 +1278,9 @@ internal object SmartBattle {
                     last!=index&&!previousConfirmed)break
                 val cutoff=OrdinaryLink.manualCutoff(hand)
                 if(!row.has("picked") || f.raw.optJSONObject("lastUserInput")?.optLong("at")?.let{it>=cutoff}==true)break
-                val saved=link.optInt("control")
+                val alternate=if(retry && currentPlan && !correction && last==index)
+                    OrdinaryLink.coveredFiller(s,hand,f,b,row,link) else null
+                val saved=(alternate?:link).optInt("control")
                 val control=if(link.optBoolean("guard")) {
                     // A gap earlier in the chain makes *later* attack cards unreachable.
                     // Reconnect an already equipped defense, never re-toggle its portrait.
@@ -1291,7 +1294,7 @@ internal object SmartBattle {
                     f.controls.single{it.id==defense&&it.role=="battle_defense_skill"}
                 } else {
                     if(link.optBoolean("ordered")&&link.optInt("sends")>=2)break
-                    OrdinaryLink.attack(f,b,row,link,currentPlan||correction)?:break
+                    OrdinaryLink.attack(f,b,row,alternate?:link,currentPlan||correction)?:break
                 }
                 val id=control.id
                 if(correction&&correctionProof?.optInt("control")!=id)break
@@ -1303,7 +1306,15 @@ internal object SmartBattle {
                     }
                     OrdinaryLink.relocation(s,f,b,hand,link,control,now)?:return wait("核对原技能槽的新位置")
                 } else null
-                val gap=if(currentPlan&&!correction&&!retry&&!needsRelocation) {
+                val gap=if(alternate!=null) {
+                    val stable=OrdinaryLink.stableGap(s,hand,f,b,row,control,now)
+                    if(stable==null){
+                        if(s.optString("status")!="paused")hand.put("retryLink",true)
+                        return CruiseDefense.Decision(true)
+                    }
+                    OrdinaryLink.commitFiller(hand,link,alternate)
+                    stable
+                } else if(currentPlan&&!correction&&!retry&&!needsRelocation) {
                     OrdinaryLink.stableGap(s,hand,f,b,row,control,now)?:return CruiseDefense.Decision(true)
                 } else null
                 OrdinaryLink.clearRelocationWait(link)

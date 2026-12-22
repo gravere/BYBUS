@@ -41,3 +41,21 @@ internal fun launchWithProviderRecovery(stopIncomplete: () -> Unit, attempt: () 
     stopIncomplete()
     throw ContainerRuntimeUnavailableException("游戏启动组件未能初始化，请重新启动游戏。已保留原数据")
 }
+
+/**
+ * The activity callback can beat binder death and Android exit history. Sample once
+ * more on the launch worker only while the game is still starting. Never stop a
+ * process or start another one from an exit observation.
+ */
+internal fun confirmGameHandoff(
+    readStatus: () -> RuntimeLaunchStatus,
+    running: () -> Boolean,
+    waitForExitHistory: () -> Unit
+): Pair<Boolean, RuntimeLaunchStatus> {
+    val initial = readStatus()
+    val status = if (initial.awaitingGame && !initial.launchInterrupted) {
+        waitForExitHistory()
+        readStatus()
+    } else initial
+    return (!status.earlyGameExit && running()) to status
+}

@@ -72,9 +72,17 @@ internal object CruiseDailySkip {
             return CruisePlanRunner.send(s,f,confirm,"跳过${step.job.title} · ${review.getInt("count")} 次",now,"plan_daily_skip")
         }
         // The desired stage is selected from the game's own numbered cards, including skip-only thread cards.
-        val candidates=CruisePlanRunner.data(f,if(exp)"MainUI.ExpDungeonItem" else "MainUI.ThreadDungeonSelectStageButton")
-            .filter{exp||it.optBoolean("skip")}
-        val source=candidates.singleOrNull{CruiseDaily.number(it,exp)==step.options.optInt("stageNumber",1)}
+        val number=step.options.optInt("stageNumber",1)
+        val source=if(exp) {
+            val candidates=CruisePlanRunner.data(f,"MainUI.ExpDungeonItem")
+            val selected=candidates.singleOrNull{CruiseDaily.number(it,true)==number}
+            if(selected==null&&candidates.isNotEmpty())return CruiseDaily.reveal(s,f,number,now)
+            selected
+        } else {
+            val pick=CruiseThreadPicker.locate(s,f,number,true,now)
+            if(pick!=null&&pick.stage==null)return pick.action
+            pick?.stage
+        }
         if(source!=null) {
             if(!source.optBoolean("unlocked"))return CruisePlanRunner.stop(s,"所选采光关卡尚未解锁")
             val stage=pricedStage(source,exp)
@@ -94,7 +102,6 @@ internal object CruiseDailySkip {
                 .put("capturedAt",f.elapsed).put("quote",quote).put("count",batch).put("cost",cost))
             return CruisePlanRunner.send(s,f,button,"选择${step.job.title}跳过",now)
         }
-        if(exp&&candidates.isNotEmpty())return CruiseDaily.reveal(s,f,step.options.optInt("stageNumber",1),now)
         if(!exp)CruisePlanRunner.data(f,"MainUI.ThreadDungeonItem")
             .mapNotNull{CruisePlanRunner.button(f,it,"skipButton")}.singleOrNull()?.let {
             return CruisePlanRunner.send(s,f,it,"打开纺锤采光跳过",now)

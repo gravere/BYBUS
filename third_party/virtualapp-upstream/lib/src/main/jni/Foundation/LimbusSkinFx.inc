@@ -732,6 +732,11 @@ struct SkinFx {
         std::vector<Exact::Pending> exact;
     };
     std::vector<Target> targets;
+    // A portable appearance can contain hundreds of stock particle systems.
+    // Keep these strictly local to that actor, out of the shared FX budget.
+    struct PendingColor { Ref node,root; Spec *spec; };
+    std::vector<PendingColor> pendingColors;
+    std::vector<Target> colorTargets;
     std::vector<Emitter> emitters;
     std::map<std::string,Ref> roots;
     int64_t nextLookup=0,nextShared=0,nextDraw=0;
@@ -760,6 +765,7 @@ struct SkinFx {
     }
     void load(const std::vector<std::string> &ids,const std::string &token){
         receiptToken=token;
+        pendingColors.clear();
         tables.clear();lastReport=-1;exactExpected.clear();exactObserved.clear();exactRejected.clear();lastEffectsReport.clear();
         for(const auto &id:ids){
             const auto wire=ask(id,"skin-fx-index");
@@ -896,13 +902,17 @@ struct SkinFx {
             auto node=keep(element(transforms->get(),i));if(!node)continue;
             auto it=table->second.find(normalized(nameOf(node)));if(it==table->second.end())continue;
             const auto path=hierarchy(node,root);
-            for(auto &spec:it->second)if(spec.kind!='S'&&spec.kind!='E'&&suffix(path,spec.path)){
+            for(auto &spec:it->second)if(spec.kind!='S'&&spec.kind!='E'&&
+                    (spec.kind=='P'?path==spec.path:suffix(path,spec.path))){
                 if(!unique.emplace(&spec,node).second)unique[&spec]={};
             }
         }
         for(const auto &pair:unique)if(pair.second){
             ++matched;
-            if(bind(a,pair.second,root,body,id,*pair.first))++touched;
+            if(pair.first->kind=='P'){
+                if(colorTargets.size()+pendingColors.size()<1024)
+                    pendingColors.push_back({pair.second,root,pair.first});
+            }else if(bind(a,pair.second,root,body,id,*pair.first))++touched;
         }
     }
     // Shared prefabs have to be explicitly named by the pack AND used by
@@ -963,6 +973,9 @@ struct SkinFx {
         retryExactRestores(a);
         for(auto &e:emitters)for(auto &p:e.pool)if(a.aliveAsset(p.go))a.dispose(p.go);
         emitters.clear();
+        pendingColors.clear();
+        for(auto &t:colorTargets)release(a,t);
+        colorTargets.clear();
         for(auto &t:targets)release(a,t);
         targets.clear();roots.clear();exactObserved.clear();exactRejected.clear();
         for(auto &pair:sheets)revealSheet(a,pair.second,true);
@@ -973,6 +986,27 @@ struct SkinFx {
         nextShared=nextDraw=nextLookup=0;
         reportEffects();
     }
+    void applyPendingColors(Api &a){
+        if(pendingColors.empty())return;
+        const auto began=millis();
+        for(int left=8;left>0&&!pendingColors.empty()&&millis()-began<2;--left){
+            auto item=std::move(pendingColors.back());
+            pendingColors.pop_back();
+            if(!a.aliveAsset(item.node)||!a.aliveAsset(item.root)||
+                    hierarchy(item.node,item.root)!=item.spec->path)continue;
+            auto ps=component(item.node,"UnityEngine.ParticleSystem");
+            if(!ps)continue;
+            Target target{item.node,item.root,item.spec->key,{},{},{}};
+            const auto &r=item.spec->read();
+            if(colors(target.restore,ps,r))++gradients;
+            const auto &v=r.get("start");
+            if(v.size()==4)change(target.restore,ps,start,setStart,Rgba{v[0],v[1],v[2],v[3]});
+            if(!target.restore.empty()){
+                colorTargets.emplace_back(std::move(target));
+                ++touched;
+            }
+        }
+    }
     void tick(Api &a,int64_t now){
         retryExactRestores(a);
         if(tables.empty()||roots.empty())return;
@@ -980,6 +1014,7 @@ struct SkinFx {
             nextLookup=now+850;
             for(auto &pair:roots)if(!a.aliveAsset(pair.second)){reset(a);return;}
         }
+        applyPendingColors(a);
         if(now>=nextShared){
             nextShared=now+280;
             for(auto it=targets.begin();it!=targets.end();){

@@ -254,6 +254,7 @@ internal object CruisePlanRunner {
                 return CruiseMirrorRewardNotices.acknowledge(s,f,it,now)
             }
         }
+        if(CruiseSupply.levelReady(s,f,plan,now))return CruiseSupply.next(s,f,now)
         if(step==null) {s.put("status","done").put("label",s.optString("stopReason","本次任务已全部完成"));return null}
         if(step.job==AutomationJob.Mirror&&step.options.optBoolean(CruiseSettlementConsent.PREVIEW))
             return CruiseMirrorRewards.preview(s,f,step,now)
@@ -466,10 +467,16 @@ internal object CruisePlanRunner {
             s.put("planTransaction",JSONObject().put("kind","daily_entry").put("cost",cost).put("at",now))
             return request
         }
-        val choices=CruiseDaily.stages(f,exp)
-        val stage=CruiseDaily.selected(f,exp,step.options.optInt("stageNumber",1))
-        if(choices.isNotEmpty() && stage==null)return if(exp)CruiseDaily.reveal(s,f,step.options.optInt("stageNumber",1),now)
-            else pause(s,"游戏中没有所选纺锤关卡，请调整后重新开始")
+        val number=step.options.optInt("stageNumber",1)
+        val stage=if(exp) {
+            val selected=CruiseDaily.selected(f,true,number)
+            if(selected==null&&CruiseDaily.stages(f,true).isNotEmpty())return CruiseDaily.reveal(s,f,number,now)
+            selected
+        } else {
+            val pick=CruiseThreadPicker.locate(s,f,number,false,now)
+            if(pick!=null&&pick.stage==null)return pick.action
+            pick?.stage
+        }
         if(stage!=null) {
             if(!stage.optBoolean("unlocked"))return pause(s,"所选采光关卡尚未解锁")
             if(control(f,stage,"enter")==null && exp)return CruiseDaily.reveal(s,f,step.options.optInt("stageNumber",1),now)

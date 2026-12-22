@@ -685,6 +685,7 @@ public final class LimbusAutomationGuest {
                           target.optString("role").equals("shop_upgrade_scroll")) ||
                       purpose.equals("plan_scroll_observation")&&target.optString("role").equals("observation_scroll") ||
                       purpose.equals("plan_scroll_theme")&&target.optString("role").equals("theme_observe_scroll") ||
+                      purpose.equals("plan_scroll_thread")&&target.optString("role").equals("thread_scroll") ||
                       purpose.equals("plan_scroll_opening_category")&&target.optString("role").equals("opening_category_scroll") ||
                       purpose.equals("plan_scroll_name")&&target.optString("role").equals("formation_name_scroll"))))return;
                 if(!Double.isFinite(dragX)||Math.abs(dragX)>.35 || (dragX!=0 &&
@@ -708,9 +709,10 @@ public final class LimbusAutomationGuest {
                 if(!Float.isFinite(endX)||!Float.isFinite(endY))return;
                 if(endY<location[1]||endY>=location[1]+surface.getHeight())return;
                 if(purpose.equals("plan_scroll_fusion")||purpose.equals("plan_scroll_observation")||purpose.equals("plan_scroll_shop")||
-                    purpose.equals("plan_scroll_theme")||purpose.equals("plan_scroll_opening_category")||purpose.equals("plan_scroll_formation")) {
+                    purpose.equals("plan_scroll_theme")||purpose.equals("plan_scroll_opening_category")||purpose.equals("plan_scroll_thread")||purpose.equals("plan_scroll_formation")) {
                     String panelType=purpose.equals("plan_scroll_shop")?
                         (target.optString("role").equals("shop_upgrade_scroll")?"EGOGift.EgoGiftUpgradePanelUI":"Dungeon.Shop.MirrorDungeonShopUIController"):
+                        purpose.equals("plan_scroll_thread")?"MainUI.ThreadDungeonCheckPopup":
                         purpose.equals("plan_scroll_formation")?"MainUI.FormationUIDeckPanel":
                         purpose.equals("plan_scroll_observation")?"MainUI.ObservationEgoGiftUI":
                         purpose.equals("plan_scroll_theme")?"MainUI.MirrorDungeonThemeListUIPopup":
@@ -732,7 +734,7 @@ public final class LimbusAutomationGuest {
                     double left=panel.optDouble("scrollLeft"), right=panel.optDouble("scrollRight");
                     if(!Double.isFinite(top)||!Double.isFinite(bottom)||destination<=top||destination>=bottom||
                         target.optDouble("x")<=left||target.optDouble("x")>=right)return;
-                    if(purpose.equals("plan_scroll_opening_category")&&
+                    if((purpose.equals("plan_scroll_opening_category")||purpose.equals("plan_scroll_thread"))&&
                         (!Double.isFinite(left)||!Double.isFinite(right)||left<0||right>width||top<0||bottom>height||
                          target.optDouble("y")<=top||target.optDouble("y")>=bottom))return;
                 }

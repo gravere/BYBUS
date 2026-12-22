@@ -11,6 +11,24 @@ class SkinEffectsTest {
         if(it=="my.png") "/library/skin-5.png" else null
     }
 
+    @Test fun portableColorChangesAreLocalUniqueAndCannotReplaceMaterials() {
+        val layers = """{"portableVisuals":true,"portableParticleColors":[
+            {"path_suffix":"Arm/Glimmer","start_color":[1,0.5,0,1]},
+            {"path_suffix":"Arm/Flash","color_module":{"color_keys":[[0,1,0,0],[1,0,1,0]],"alpha_keys":[[0,1],[1,0]]}},
+            {"path_suffix":"Arm/A","start_color":[1,0,0,1]},
+            {"path_suffix":"Arm/A","start_color":[0,1,0,1]},
+            {"path_suffix":"Arm/B","start_color":[1,0,0,1],"local_scale":[3,3,3]},
+            {"path_suffix":"Arm/C","uv_sprite":{"file":"my.png"}},
+            {"path_suffix":"Leaf","start_color":[1,0,0,1]}
+        ]}"""
+        val index=compile(layers)
+        assertEquals("P|0|Arm/Glimmer\nP|1|Arm/Flash",index.paths())
+        assertEquals("start,1.0,0.5,0.0,1.0",index.spec(0))
+        assertTrue(index.spec(1)!!.startsWith("rgb,0.0,1.0,0.0,0.0,1.0,0.0,1.0,0.0|alpha,"))
+        assertNull(index.spec(2))
+        assertNull(compile(layers.replace("true","false")).paths())
+    }
+
     @Test fun exactNodeAndScopedPrefabOnly() {
         val index=compile("""{
             "node_overrides":[{"path_suffix":"A/Hammer (1)","start_color":[1,0.5,0,1],"uv_sprite":{"file":"my.png"}}],

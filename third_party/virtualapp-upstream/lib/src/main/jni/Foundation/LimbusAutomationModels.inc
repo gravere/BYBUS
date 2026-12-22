@@ -726,7 +726,55 @@ bool least_stock_offer(void *model,int32_t &kinds,int32_t &gain) {
     return true;
 }
 
-std::string capture_models(const std::string &paths) {
+// A Thread card can be enabled and on screen but clipped by the picker mask.
+// Follow a live, listed row up to its own ScrollRect. The page behind the
+// popup has another scroll view and must never receive this gesture.
+struct ThreadPickerView { int32_t owner; void *scroll,*view; };
+ThreadPickerView thread_picker_view() {
+    auto pickers=objects(api.klass("MainUI.ThreadDungeonCheckPopup"));Root keep(pickers);
+    if(!keep.valid()||length(pickers)>8||!get_component)return {};
+    void *picker=nullptr;
+    for(int i=0;i<length(pickers);++i) {
+        void *candidate=element(pickers,i);
+        if(!candidate||!visible(candidate))continue;
+        if(picker)return {};
+        picker=candidate;
+    }
+    if(!picker)return {};
+    void *panel=ref_field(picker,"_panel","MainUI.ThreadDungeonCheckPanel");
+    void *rows=list_field(panel,"_buttonList","MainUI.ThreadDungeonSelectStageButton");
+    int32_t count=0;
+    if(!get_int(rows,"get_Count",count)||count<1||count>50)return {};
+    void *klass=api.klass("UnityEngine.UI.ScrollRect");
+    if(!klass)return {};
+    void *type=api.type_object(api.class_type(klass)),*args[]={type};
+    if(!type)return {};
+    void *scroll=nullptr,*content=nullptr;
+    for(int i=0;i<count;++i) {
+        void *row=formation_item(rows,i,"MainUI.ThreadDungeonSelectStageButton");
+        if(!row||!visible(row))continue;
+        if(!scroll) {
+            void *node=api.call(get_transform,row);
+            for(int depth=0;node&&depth<10;++depth,node=api.call(transform_parent,node)) {
+                scroll=api.call(get_component,node,args);
+                if(scroll)break;
+            }
+            bool vertical=false;
+            if(!scroll||!visible(scroll)||!owned_by(scroll,picker)||
+               !get_bool(scroll,"get_vertical",vertical)||!vertical)return {};
+            content=get_ref(scroll,"get_content","UnityEngine.RectTransform");
+            if(!content||!owned_by(content,scroll))return {};
+        }
+        if(!owned_by(row,content))return {};
+    }
+    if(!scroll)return {};
+    // Unity uses the ScrollRect's own rectangle when viewport is unassigned.
+    void *view=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");
+    if(view&&(!owned_by(view,scroll)||!owned_by(content,view)))return {};
+    return {id_of(picker),scroll,view?view:scroll};
+}
+
+std::string capture_models(const std::string &paths,const ThreadPickerView &thread) {
     std::ostringstream out;
     capture_interruptions(out);
     capture_localization_state(out);
@@ -887,7 +935,8 @@ std::string capture_models(const std::string &paths) {
             add_get_int(s,data,"get_ProgressCountMin","minCount");add_get_int(s,data,"get_ProgressCountMax","maxCount");
             void *counter=ref_field(o,"_contMineIndicator","MainUI.ContMineCounterUI");s<<",\"counter\":"<<id_of(counter);
         });
-        visible_models(out,"MainUI.ThreadDungeonCheckPopup",[](std::ostringstream &s,void *o){
+        visible_models(out,"MainUI.ThreadDungeonCheckPopup",[&](std::ostringstream &s,void *o){
+            if(thread.scroll&&thread.owner==id_of(o))add_scroll_viewport(s,thread.scroll,thread.view);
             void *counter=ref_field(o,"_contMineIndicator","MainUI.ContMineCounterUI");s<<",\"counter\":"<<id_of(counter);
             void *panel=ref_field(o,"_panel","MainUI.ThreadDungeonCheckPanel");
             void *buttons=list_field(panel,"_buttonList","MainUI.ThreadDungeonSelectStageButton");int32_t n=0;
@@ -896,7 +945,11 @@ std::string capture_models(const std::string &paths) {
                 if(i)s<<',';s<<id_of(formation_item(buttons,i,"MainUI.ThreadDungeonSelectStageButton"));}
             s<<']';
         });
-        visible_models(out,"MainUI.ThreadDungeonSelectStageButton",[](std::ostringstream &s,void *o){
+        visible_models(out,"MainUI.ThreadDungeonSelectStageButton",[&](std::ostringstream &s,void *o){
+            if(!thread.scroll) {
+                void *button=model_field(o,"btn_main","UnityEngine.UI.Button");
+                s<<",\"enterReachable\":"<<(control_reachable(button)?"true":"false");
+            }
             void *data=ref_field(o,"_dungeonData","ThreadDungeonSelectStageStaticData");
             add_button(s,o,"btn_main","enter");add_get_int(s,data,"get_StageId","stage");
             add_int(s,o,"_index","index");

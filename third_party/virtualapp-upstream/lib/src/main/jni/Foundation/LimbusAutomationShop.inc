@@ -58,8 +58,8 @@ void *shop_upgrade_scroll(void *panel) {
     }
     return found;
 }
-void add_scroll_viewport(std::ostringstream &s,void *scroll) {
-    void *view=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");
+void add_scroll_viewport(std::ostringstream &s,void *scroll,void *view=nullptr) {
+    if(!view)view=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");
     Vector2 low{},high{};bool a=false,b=false;int32_t height=0;float pos=0;
     if(!view||!position(view,low,a,0,0)||!position(view,high,b,1,1)||!a||!b||
         !api.value(screen_height,nullptr,height)||height<=0||high.x<=low.x||high.y<=low.y)return;

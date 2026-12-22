@@ -10,7 +10,7 @@ internal object CruiseResume {
     private const val NETWORK_BATTLE = "battleNetworkInterrupted"
     private val battleInputs = setOf("select", "start", "battle_defense", SmartBattle.PURPOSE, "battle_description", "battle_outro")
     private val battleJobs = setOf(AutomationJob.Mirror, AutomationJob.Experience, AutomationJob.Thread, AutomationJob.Battle)
-    private val navigationPurposes = setOf("recover", LimbusMirrorDirectoryEvidence.PURPOSE, LimbusMirrorDirectoryEvidence.REFRESH, "plan_navigate", "plan_team_select", "plan_scroll_formation", "plan_notice", "plan_login", "plan_counter", "plan_level_notice", "plan_scroll_fusion", "plan_scroll_observation", "plan_scroll_shop", "plan_scroll_theme", "plan_scroll_opening_category", "plan_scroll_daily", CruisePopups.ACK, CruisePopups.RECONNECT)
+    private val navigationPurposes = setOf("recover", LimbusMirrorDirectoryEvidence.PURPOSE, LimbusMirrorDirectoryEvidence.REFRESH, "plan_navigate", "plan_team_select", "plan_scroll_formation", "plan_notice", "plan_login", "plan_counter", "plan_level_notice", "plan_scroll_fusion", "plan_scroll_observation", "plan_scroll_shop", "plan_scroll_theme", "plan_scroll_opening_category", "plan_scroll_daily", "plan_scroll_thread", CruisePopups.ACK, CruisePopups.RECONNECT)
     private val transient = listOf("planNavigation", "navigationRetry", "recoveryFrom", "resumeNavigation",
         "resumeScene", "jobScene", "jobSceneSince", "jobGeneration", "jobFrameAt", "eventState", "eventSince",
         "eventGeneration", "dailyCounterState", "dailyScrollState", "teamReveal", "teamCodeInput",

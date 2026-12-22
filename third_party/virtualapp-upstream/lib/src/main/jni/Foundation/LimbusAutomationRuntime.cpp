@@ -1365,6 +1365,11 @@ void capture() {
                 emit(scroll,true,"daily_scroll",viewport);
         }
     }
+    ThreadPickerView thread{};
+    if(visible_paths.find("ThreadDungeon")!=std::string::npos&&visible_paths.find("CheckPopup")!=std::string::npos) {
+        thread=thread_picker_view();
+        if(thread.scroll)emit(thread.scroll,true,"thread_scroll",thread.view);
+    }
     const auto controls_done=millis();
     static BattleRosterCadence roster;
     // Do not serialize the whole roster every input in a foreground Helm
@@ -1375,7 +1380,7 @@ void capture() {
         visible_paths.find("Reward")!=std::string::npos || visible_paths.find("Formation")!=std::string::npos,started);
     const auto inventory_json=deferred?"null":capture_inventory();const auto inventory_done=millis();
     const auto formations_json=deferred?"null":capture_formations();const auto formations_done=millis();
-    const auto models_json=capture_models(visible_paths);const auto models_done=millis();
+    const auto models_json=capture_models(visible_paths,thread);const auto models_done=millis();
     json<<"],\"inventory\":"<<inventory_json<<",\"formations\":"<<formations_json<<",\"formationsAt\":"<<(deferred?0:formations_sampled_at)<<",\"formationNames\":"<<(deferred?"null":formation_names)<<",\"models\":"<<models_json<<",\"totalControls\":"<<count<<",\"visited\":"<<visited
         <<",\"battle\":{\"supported\":"<<(battle_capable?"true":"false")
         <<",\"active\":"<<(battle_found?"true":"false")<<",\"selectedAll\":"<<(selected_all?"true":"false")

@@ -89,6 +89,7 @@ internal object CruiseEgo {
             .put("aimReceipt",intent.has("targetAt")).put("lastPurpose",purpose)
             .put("lastDelivered",if(purpose!=null)flag(input,"delivered") else null)
         s.put("egoTimeout",evidence)
+        s.put("lastEgoFailure",evidence)
         runCatching{PersistentDiagnosticLog.info("BybusCruise","EgoTimeout $evidence")}
     }
     fun acceleration(s:JSONObject,f:CruiseFrame):CruiseBattle.Action? {
@@ -555,6 +556,35 @@ internal object CruiseEgo {
                     if(retryAim)intent.put("aimRetried",true)
                     intent.put("targetSent",true).put("aimAction",aim).put("aimControl",control.id)
                     return act(control,"battle_ego_target")
+                }
+            }
+            // A closed picker and a successful tap do not mean an E.G.O was cast.
+            // Require two independent post-animation reads of the exact pre-cast
+            // chain AND an explicitly unequipped card. Never auto-submit a gap.
+            val intact=age>=1800 && phase in setOf("selecting","confirming","chaining") &&
+                !intent.optBoolean("targetSent") && !intent.has("interruptedAt") &&
+                intent.optInt("chainSent")==0 && !s.has("pending") &&
+                battle.opt("selectedAll")==true && battle.opt("endEnabled")==true &&
+                ego.opt("open")==false && f.raw.opt("displayTransition")!=true &&
+                f.raw.optJSONObject("lastUserInput")?.optLong("at",0)?.let{it>=intent.optLong("sentAt")}!=true &&
+                rows(slot?.optJSONArray("candidates")).singleOrNull { it.optInt("id")==rule.ego }?.let {
+                    it.opt("equippedKnown")==true && it.opt("equipped")==false
+                }==true && LimbusEgoInput.originalHand(intent,ego,rule.json())
+            if(!intact)intent.remove("unchangedAt")
+            else {
+                val at=intent.optLong("unchangedAt")
+                if(at==0L || intent.optLong("unchangedEpoch")!=f.raw.optLong("displayEpoch")) {
+                    intent.put("unchangedAt",f.elapsed).put("unchangedEpoch",f.raw.optLong("displayEpoch"))
+                    return wait("复核原技能链")
+                }
+                if(f.elapsed-at>=160) {
+                    done.put(i.toString(),"skipped")
+                    if(i>=rules.size-s.optInt("smartGenerated"))ledger.put("skipComboRound",round)
+                    if(rule.shortage==CruiseEgoShortage.Retry)deferred.put(i.toString(),true)
+                    s.remove("egoIntent")
+                    s.put("egoSkipReason","E.G.O 未装备，已两次核对并保留原技能链")
+                    runCatching { PersistentDiagnosticLog.info("BybusCruise","EgoChain round=$round outcome=intact phase=$phase") }
+                    return wait("已保留原技能链")
                 }
             }
             if(age>8000)return examinedPause("choiceUnconfirmed","E.G.O 选择结果未确认，已暂停")
