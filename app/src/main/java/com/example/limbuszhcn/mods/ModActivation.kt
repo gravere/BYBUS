@@ -18,7 +18,7 @@ private const val PORTRAIT_COMPILER = 9
 private const val RAW_PORTRAIT_BUDGET = 128L * 1024 * 1024
 private const val MAX_APPEARANCE_BASE_CANDIDATES = 4
 private const val APPEARANCE_COMPILER = 3
-private const val BANK_COMPILER = 2
+private const val BANK_COMPILER = 3
 
 private fun sameAppearanceCache(source:Path,dependency:Path):Boolean {
     val shared=source.parent?.parent?.parent ?: return false
@@ -414,7 +414,7 @@ internal class ModActivation(
                             part.target.substringBefore('/').takeIf { it.matches(Regex("[0-9]{5}")) }
                         else null
                     }.toSet()
-                    if (units.isNotEmpty() && asset.target.startsWith("Voice_") &&
+                    if (asset.target.startsWith("Voice_") &&
                         asset.target.endsWith(".assets.bank") && NamedVoiceBank.supports(source.path, path, units)) {
                         namedVoices[path] = units
                         continue

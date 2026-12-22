@@ -5,15 +5,23 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder.LITTLE_ENDIAN
 import kotlin.math.abs
 
-/** Narrow codec bridge for supported stereo FSB5 Vorbis voices.
- * Setup comes from the standard libvorbis 48 kHz stereo q8 encoder. */
+/** FMOD Vorbis packets omit the setup header. Only use an exact, checked libvorbis q8 codebook. */
 internal object VoiceCodec {
     const val SETUP = 0x69ef6302
-    private val setup by lazy {
-        val bytes = checkNotNull(javaClass.getResourceAsStream("/voice/69ef6302.vorbis")).use { it.readBytes() }
-        check(java.util.zip.CRC32().apply { update(bytes) }.value.toInt() == SETUP)
-        bytes
+    const val SETUP_MONO = 0x56e8ad09
+    private fun readSetup(id: Int): ByteArray {
+        val bytes = checkNotNull(javaClass.getResourceAsStream("/voice/${id.toString(16)}.vorbis")).use { it.readBytes() }
+        check(java.util.zip.CRC32().apply { update(bytes) }.value.toInt() == id)
+        return bytes
     }
+    private val stereoSetup by lazy { readSetup(SETUP) }
+    private val monoSetup by lazy { readSetup(SETUP_MONO) }
+    internal fun supports(rate: Int, channels: Int, setup: Int?): Boolean =
+        rate in setOf(32000, 44100, 48000) && when (channels) {
+            1 -> setup == SETUP_MONO
+            2 -> setup == SETUP
+            else -> false
+        }
     private val crcTable = IntArray(256) { value ->
         var x = value shl 24
         repeat(8) { x = (x shl 1) xor if (x < 0) 0x04c11db7 else 0 }
@@ -25,7 +33,8 @@ internal object VoiceCodec {
         return crc
     }
 
-    fun ogg(payload: ByteArray, frames: Int, file: File) {
+    fun ogg(payload: ByteArray, frames: Int, file: File, rate: Int = 48000, channels: Int = 2, setup: Int = SETUP) {
+        require(supports(rate, channels, setup))
         val source = ByteBuffer.wrap(payload).order(LITTLE_ENDIAN)
         file.outputStream().buffered().use { output ->
             var seq = 0
@@ -51,11 +60,11 @@ internal object VoiceCodec {
                 require(segments <= 255)
             }
             add(ByteBuffer.allocate(30).order(LITTLE_ENDIAN).put("\u0001vorbis".toByteArray())
-                .putInt(0).put(2).putInt(48000).putInt(0).putInt(0).putInt(0).put(184.toByte()).put(1).array())
+                .putInt(0).put(channels.toByte()).putInt(rate).putInt(0).putInt(0).putInt(0).put(184.toByte()).put(1).array())
             flush(2, 0)
             add(ByteBuffer.allocate(16).order(LITTLE_ENDIAN).put("\u0003vorbis".toByteArray())
                 .putInt(0).putInt(0).put(1).array())
-            add(setup)
+            add(if (channels == 1) monoSetup else stereoSetup)
             flush(0, 0)
             var granule = 0
             var previous = 0
@@ -78,17 +87,32 @@ internal object VoiceCodec {
         }
     }
 
-    fun mono(file: File, frames: Int): ShortArray {
-        require(file.length() in 48..44L + (frames + 4096) * 4L)
+    /** Average over each output interval with integer phase. No cumulative drift at 44.1 kHz. */
+    fun mono(file: File, frames: Int, rate: Int = 48000, channels: Int = 2): ShortArray {
+        require(rate in 24000..48000 && channels in 1..2 && frames in 1..rate * 90)
+        val stride = channels * 2
+        require(file.length() in 44L + stride..44L + (frames + 4096) * stride)
         val buf = ByteBuffer.wrap(file.readBytes()).order(LITTLE_ENDIAN)
-        require(buf.getShort(20).toInt() == 1 && buf.getShort(22).toInt() == 2 &&
-            buf.getInt(24) == 48000 && buf.getShort(34).toInt() == 16 && buf.getInt(40) == buf.limit() - 44)
-        val decoded = (buf.limit() - 44) / 4
-        require(abs(decoded - frames) <= 2048)
-        buf.position(44)
-        return ShortArray((frames + 1) / 2) { i ->
-            if (2 * i + 1 >= decoded) 0 else
-                ((buf.short.toInt() + buf.short + buf.short + buf.short) / 4).toShort()
+        require(buf.getShort(20).toInt() == 1 && buf.getShort(22).toInt() == channels &&
+            buf.getInt(24) == rate && buf.getShort(34).toInt() == 16 && buf.getInt(40) == buf.limit() - 44)
+        val decoded = (buf.limit() - 44) / stride
+        require(decoded * stride == buf.limit() - 44 && abs(decoded - frames) <= 2048)
+        val outRate = 24000
+        return ShortArray(((frames.toLong() * outRate + rate - 1) / rate).toInt()) { i ->
+            val start = i.toLong() * rate
+            val end = start + rate
+            var frame = (start / outRate).toInt()
+            var phase = (start % outRate).toInt()
+            var weight = 0L
+            while (frame < minOf(decoded, frames) && frame.toLong() * outRate < end) {
+                val j = 44 + frame * stride
+                val mixed = buf.getShort(j).toInt() + if (channels == 2) buf.getShort(j + 2).toInt() else 0
+                val interval = minOf(outRate.toLong(), end - frame.toLong() * outRate) - phase
+                weight += mixed * interval
+                phase = 0
+                frame++
+            }
+            (weight / (rate * channels)).toInt().toShort()
         }
     }
 

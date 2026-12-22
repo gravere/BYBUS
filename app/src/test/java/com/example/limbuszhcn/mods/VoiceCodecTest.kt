@@ -14,6 +14,30 @@ class VoiceCodecTest {
             assertTrue(raw.all { it.toInt() == 0 })
         }
     }
+    @Test fun resamplingKeepsDurationAndChannelBalance() {
+        val file = File.createTempFile("voice-resample", ".wav")
+        try {
+            for (rate in listOf(32000, 44100, 48000)) for (channels in 1..2) {
+                val frames = rate / 100
+                val size = frames * channels * 2
+                val data = ByteBuffer.allocate(44 + size).order(LITTLE_ENDIAN)
+                    .put(PcmWaveHeader.encode(rate, channels, size.toLong()))
+                repeat(frames) {
+                    data.putShort(600)
+                    if (channels == 2) data.putShort(-200)
+                }
+                file.writeBytes(data.array())
+                assertArrayEquals(ShortArray(240) { if (channels == 1) 600 else 200 },
+                    VoiceCodec.mono(file, frames, rate, channels))
+            }
+            assertFalse(VoiceCodec.supports(44100, 1, VoiceCodec.SETUP))
+            assertFalse(VoiceCodec.supports(48000, 2, VoiceCodec.SETUP_MONO))
+            assertTrue(VoiceCodec.supports(32000, 1, VoiceCodec.SETUP_MONO))
+            VoiceCodec.ogg(byteArrayOf(1, 0, 12, 0, 0), 256, file, 32000, 1, VoiceCodec.SETUP_MONO)
+            assertEquals("OggS", file.inputStream().use { String(it.readBytes(), 0, 4) })
+        } finally { file.delete() }
+    }
+
     @Test fun signedSamplesAndChannelMix() {
         val file=File.createTempFile("voice-test",".wav")
         try {
