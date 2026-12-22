@@ -397,8 +397,8 @@ class CruiseService : Service() {
                     }
                 } else if(CruiseMirrorMapRecovery.blockRewardSurface(state,frame,now)) {
                     // A possible terminal payout blocks every dispatch, including popup helpers.
-                } else if(state.optBoolean("smartOnly")&&!SmartBattle.isBattle(frame)&&!CruiseResume.battleRecoveryPending(state)) {
-                    SmartBattle.standby(state,frame,now)
+                } else if(StandaloneHelm.hold(state, frame, now)) {
+                    // A standalone session crosses battles without accepting a route or result.
                 } else {
                     val popup=CruisePopups.next(state,frame,now)
                     CruisePopups.holdNavigationClock(state,popup.handled,now)

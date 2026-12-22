@@ -188,7 +188,7 @@ private fun AutomationGuide() {
         Column(Modifier.padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             GuideFeature(Glyph.Cruise, "巡航", "从选关、编队到战后奖励，按任务连续执行。想刷采光或跑镜牢，从这里开始。")
             HorizontalDivider(color = C.Line)
-            GuideFeature(Glyph.Gamepad, "领航", "负责战斗选招。可以在游戏内单独开启，也可以让巡航使用同一套打法。")
+            GuideFeature(Glyph.Gamepad, "领航", "负责战斗选招。单独开启时会在战后待命，手动进入下一场就能接着用。随巡航开启时只接管任务内的战斗。")
         }
     }
     GuideSteps("第一次巡航 · 以采光为例",

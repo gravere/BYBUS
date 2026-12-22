@@ -288,6 +288,7 @@ internal object CruiseResume {
 
     fun next(s: JSONObject, f: CruiseFrame, now: Long, routes: JSONArray = JSONArray()): CruiseBattle.Action? {
         if(CruiseInactiveMirrorMigration.inProgress(s))return CruiseInactiveMirrorMigration.next(s,f,now)
+        if (StandaloneHelm.hold(s, f, now)) return null
         if (now-s.optLong("resumeStartedAt",now)>CruiseWaitClock.RESPONSE_LIMIT || s.optInt("recoverySteps") >= 18)
             return stop(s, "暂未找到任务入口，进度已保留，可再次继续")
         CruiseColdSavedTitle.interruptUnlessCurrentTitle(s,f,f.raw,now)

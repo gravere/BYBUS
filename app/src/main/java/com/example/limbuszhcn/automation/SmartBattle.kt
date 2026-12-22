@@ -51,9 +51,8 @@ internal object SmartBattle {
             if(f.controls.isEmpty()||f.controls.any{it.path.contains("BattleUI",true)}||
                 now-s.optLong("smartAbsent")<3500)return
         }
-        finished(s)
-        for(key in listOf("battlePhase","egoIntent","egoLedger","defenseRound","defenseRunScope",
-            "defenseWaiting","smartAbsent","takeoverRequested",CruiseBattleReceipt.KEY))s.remove(key)
+        if (s.opt("smartOnly") != true || s.has("plan") || s.has("pending") || s.optString("status") == "paused") return
+        StandaloneHelm.retire(s)
         s.put("smartBetweenBattles",true).put("status","waiting").put("label","等待下一场战斗")
     }
     fun clear(s:JSONObject) {
