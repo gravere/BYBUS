@@ -240,14 +240,18 @@ internal object CruiseShopServices {
         }
         if(kind.endsWith("Refresh")||kind=="refresh") {
             if(kind=="keywordRefresh"&&phase!="sent")return Step(CruiseKeywordRefresh.next(s,f,strategy,shop,tx,now))
-            if(shop!=null&&f.generation>tx.optLong("generation")&&CruiseKeywordRefresh.receipt(shop,tx)&&
-                (kind!="keywordRefresh"||CruisePlanRunner.data(f,CruiseKeywordRefresh.TYPE).isEmpty())) {
-                p.put(kind,p.optInt(kind)+1).put("spent",p.optInt("spent")+tx.getInt("price"))
-                listOf("enhanceDone","sellDone","skillSearchDone","fusionDone","searchUsed","skillScroll","productScroll").forEach(p::remove)
-                p.keys().asSequence().filter{it.startsWith("skillDone_")}.toList().forEach(p::remove)
-                clear(s,"商品已刷新");return Step(null)
+            val price=tx.optInt("price")
+            val result=CruiseShopRefresh.inspect(s,f,tx,shop)
+            when(result) {
+                CruiseShopRefresh.Result.WAIT->return wait(s,tx,now,"等待刷新结果，未重复消费")
+                CruiseShopRefresh.Result.SETTLING->{s.put("label","核对刷新后的商品和经费");return Step(null)}
+                CruiseShopRefresh.Result.REFUNDED->p.put("refreshRefund",p.optInt("refreshRefund")+price)
+                CruiseShopRefresh.Result.CONFIRMED->p.put("spent",p.optInt("spent")+price)
             }
-            return wait(s,tx,now,"等待刷新结果，未重复消费")
+            p.put(kind,p.optInt(kind)+1)
+            listOf("enhanceDone","sellDone","skillSearchDone","fusionDone","searchUsed","skillScroll","productScroll").forEach(p::remove)
+            p.keys().asSequence().filter{it.startsWith("skillDone_")}.toList().forEach(p::remove)
+            clear(s,if(result==CruiseShopRefresh.Result.REFUNDED)"商品已刷新，已返还 $price 经费" else "商品已刷新");return Step(null)
         }
         if(shop==null||!shop.has("cost"))return wait(s,tx,now,"正在核对商店余额")
         if(phase=="sent") {
@@ -688,7 +692,9 @@ internal object CruiseShopServices {
                 .minByOrNull{if(kind=="skill")wanted(s,rules).rank(it.optInt("personality"))else 0}?:continue
             if(skillEntry)CruiseShopScroll.prepareSkill(s,f,p,shop,entry,now)?.let{return Step(it.action)}
             val refreshing=kind in setOf("keywordRefresh","refresh")
-            if(refreshing&&(!entry.optBoolean("usesCost")||!entry.has("price")||!shop.has("refreshCount")||
+            if(refreshing&&(entry.opt("usesCost")!=true||entry.opt("priceVerified")==false||
+                entry.opt("price") !is Int||shop.opt("cost") !is Int||shop.opt("refreshCount") !is Int||
+                shop.getInt("refreshCount") !in 0 until Int.MAX_VALUE||
                 !affordable(strategy,entry.getInt("price"),shop.getInt("cost"),p.optInt("spent"))))continue
             if(refreshing&&rules.freeRefreshOnly&&entry.getInt("price")!=0)continue
             if(kind=="refresh"&&strategy.guide==MirrorGuide.Rabbit&&entry.getInt("price")>0&&
@@ -699,9 +705,14 @@ internal object CruiseShopServices {
                 .put("refreshCount",shop.getInt("refreshCount")).put("generation",f.generation)
             if(refreshing)for(key in listOf("freeRefreshCount","freeKeywordRefreshCount"))if(shop.has(key))tx.put(key,shop.getInt(key))
             if(kind=="keywordRefresh")tx.put("phase","open").put("keywordFlow",1)
-            s.put("shopTransaction",tx)
-            return send(s,f,entry,"select",when(kind){"sell"->"整理闲置饰品";"enhance"->"打开饰品强化";"skill","skillSearch"->"查看技能替换";else->"刷新商店"},now,
+            if(refreshing&&entry.getInt("price")>0) {
+                tx.put("refundEligible",CruiseShopRefresh.eligible(shop))
+                if(tx.opt("refundEligible")!=false)tx.put("stock",CruiseShopRefresh.stock(items))
+            }
+            val step=send(s,f,entry,"select",when(kind){"sell"->"整理闲置饰品";"enhance"->"打开饰品强化";"skill","skillSearch"->"查看技能替换";else->"刷新商店"},now,
                 if(refreshing)"plan_shop_service" else "plan_navigate")
+            if(step.action!=null||!refreshing)s.put("shopTransaction",tx)
+            return step
         }
         return null
     }

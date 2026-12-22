@@ -177,11 +177,17 @@ internal object CruiseShop {
             previous.put("key",key).put("instance",shop.getInt("instance"))
             previous.remove("skillScroll");previous.remove("productScroll");s.remove("planNavigation")
         } else if(previous!=null&&previous.optString("key")!=key&&pending!=null&&
-            (canInspectUpgrade(s,f,previous,shop,pending)||canInspectFusion(s,f,previous,shop,pending))) {
+            (canInspectUpgrade(s,f,previous,shop,pending)||canInspectFusion(s,f,previous,shop,pending)||
+                shop?.opt("shopMode")==true&&shop.has("instance")&&CruiseShopRefresh.canReconcile(f,shop,pending)&&
+                    sameSavedVisit(s,f,previous))) {
             // A process/window identity is not the saved shop visit. Reopen only its read
             // page; a new payment is never issued for this already-sent transaction.
             previous.put("key",key).put("instance",shop!!.getInt("instance"))
             pending.put("inspectAfterRestart",true).put("generation",f.generation)
+            if(pending.optString("kind") in setOf("refresh","keywordRefresh")) {
+                pending.remove("refreshWindow")
+                pending.put("readbackAt",f.elapsed)
+            }
             if(pending.optLong("at") !in 1..now)pending.put("at",now)
             s.remove("planNavigation")
         } else if(previous!=null&&previous.optString("key")!=key&&pending!=null&&

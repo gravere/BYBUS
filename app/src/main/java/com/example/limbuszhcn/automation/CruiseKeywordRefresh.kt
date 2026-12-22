@@ -31,15 +31,19 @@ internal object CruiseKeywordRefresh {
             return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,choice,"select"),"选择${selected.title}刷新",now)
         val confirm=CruisePlanRunner.button(f,panel,"confirm")?.takeIf{it.path.startsWith("$root/")}
             ?:return CruisePlanRunner.waitOrPause(s,now,"等待刷新确认")
-        tx.put("phase","sent").put("generation",f.generation).put("at",now);s.remove("planNavigation")
-        return CruisePlanRunner.send(s,f,confirm,"确认关键词刷新",now,"plan_shop_service")
+        val action=CruisePlanRunner.send(s,f,confirm,"确认关键词刷新",now,"plan_shop_service")?:return null
+        tx.put("phase","sent").put("generation",f.generation).put("at",now)
+        return action
     }
     fun receipt(shop:JSONObject,tx:JSONObject):Boolean {
-        if(!shop.has("refreshCount")||!shop.has("cost")||shop.getInt("cost")!=tx.getInt("before")-tx.getInt("price"))return false
-        val old=tx.optInt("refreshCount",-1);val count=shop.getInt("refreshCount")
-        if(old<0)return false
-        if(count==old+1)return true
+        val count=shop.opt("refreshCount") as? Int?:return false
+        val old=tx.opt("refreshCount") as? Int?:return false
+        val before=tx.opt("before") as? Int?:return false
+        val price=tx.opt("price") as? Int?:return false
+        if(price !in 0..before||shop.opt("cost")!=before-price||old<0||count<0)return false
+        if(count.toLong()==old+1L)return true
         val free=if(tx.optString("kind")=="keywordRefresh")"freeKeywordRefreshCount" else "freeRefreshCount"
-        return count==old&&tx.optInt("price",-1)==0&&tx.optInt(free,0)>0&&shop.has(free)&&shop.getInt(free)==tx.getInt(free)-1
+        val left=tx.opt(free) as? Int?:return false
+        return count==old&&price==0&&left>0&&shop.opt(free)==left-1
     }
 }
