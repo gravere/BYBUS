@@ -18,6 +18,9 @@
 </p>
 
 <p align="center">
+  如果 BYBUS 帮到你了，手头宽裕的话也可以去 <a href="https://ifdian.net/a/bybus">爱发电</a> 支持一下，纯粹自愿，不发电也完全一样用
+</p>
+<p align="center">
   <a href="https://www.bilibili.com/video/BV1TXUsz9EFt/"><img src="docs/assets/bybus-1.4-cover.png" width="620" alt="BYBUS 1.4 官网上线，演示找队伍、查百科和导入配置"></a><br>
   <a href="https://www.bilibili.com/video/BV1TXUsz9EFt/">看 1.4 演示 · 1 分 21 秒</a>　·　
   <a href="#开始使用">首次安装</a>　·　
