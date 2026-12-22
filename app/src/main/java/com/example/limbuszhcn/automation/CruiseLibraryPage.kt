@@ -58,14 +58,14 @@ import androidx.compose.ui.text.style.TextAlign
 @Composable internal fun CruiseLibraryPage(profiles:List<AutomationProfile>,selected:String?,editable:Boolean,wide:Boolean,
     selectedTab:Int,
     onSelect:(AutomationProfile)->Unit,onDelete:(AutomationProfile)->Unit,canImport:Boolean,importing:String?,onImport:(CruisePost)->Unit,
-    onFile:()->Unit,onCode:(Boolean)->Unit,onExport:(AutomationProfile)->Unit,onEdit:(AutomationProfile)->Unit,onGameSync:()->Unit,onGameRefresh:()->Unit,onClear:()->Unit,onRemark:(AutomationProfile)->Unit) {
+    onFile:()->Unit,onCode:(Boolean)->Unit,onExport:(AutomationProfile)->Unit,onEdit:(AutomationProfile)->Unit,onGameSync:()->Unit,onGameRefresh:()->Unit,onClear:()->Unit,onRemark:(AutomationProfile)->Unit,onBackup:()->Unit={}) {
 
-    LibraryTab(listOf("我的队伍","发现队伍")[selectedTab],profiles,selected,editable,wide,onSelect,onDelete,canImport,importing,onImport,onFile,onCode,onExport,onEdit,onGameSync,onGameRefresh,onClear,onRemark)
+    LibraryTab(listOf("我的队伍","发现队伍")[selectedTab],profiles,selected,editable,wide,onSelect,onDelete,canImport,importing,onImport,onFile,onCode,onExport,onEdit,onGameSync,onGameRefresh,onClear,onRemark,onBackup)
 }
 @OptIn(ExperimentalLayoutApi::class,ExperimentalFoundationApi::class)
 @Composable private fun LibraryTab(tab:String,profiles:List<AutomationProfile>,selected:String?,editable:Boolean,wide:Boolean,
     onSelect:(AutomationProfile)->Unit,onDelete:(AutomationProfile)->Unit,canImport:Boolean,importing:String?,onImport:(CruisePost)->Unit,
-    onFile:()->Unit,onCode:(Boolean)->Unit,onExport:(AutomationProfile)->Unit,onEdit:(AutomationProfile)->Unit,onGameSync:()->Unit,onGameRefresh:()->Unit,onClear:()->Unit,onRemark:(AutomationProfile)->Unit) {
+    onFile:()->Unit,onCode:(Boolean)->Unit,onExport:(AutomationProfile)->Unit,onEdit:(AutomationProfile)->Unit,onGameSync:()->Unit,onGameRefresh:()->Unit,onClear:()->Unit,onRemark:(AutomationProfile)->Unit,onBackup:()->Unit={}) {
     var search by rememberSaveable {mutableStateOf("")}
     var system by rememberSaveable {mutableStateOf("全部")}
     var page by rememberSaveable {mutableIntStateOf(1)}
@@ -134,7 +134,7 @@ import androidx.compose.ui.text.style.TextAlign
         contentPadding=PaddingValues(16.dp,8.dp,16.dp,24.dp),verticalItemSpacing=12.dp,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
         if(tab=="我的队伍")item(span=StaggeredGridItemSpan.FullLine) {
             CruiseLibraryActions(teams.isEmpty(),teams.size,editable,canImport,profiles.any{it.kind!=AalcImportKind.ThemeWeights},
-                if(teams.isEmpty())onGameSync else onGameRefresh,{onCode(false)},onFile,{onCode(true)},onClear)
+                if(teams.isEmpty())onGameSync else onGameRefresh,{onCode(false)},onFile,{onCode(true)},onClear,onBackup)
         }
         if(tab!="我的队伍"||teams.size>3)item(span=StaggeredGridItemSpan.FullLine) {OutlinedTextField(search,{search=it.take(120);page=1},Modifier.fillMaxWidth(),singleLine=true,
             shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),

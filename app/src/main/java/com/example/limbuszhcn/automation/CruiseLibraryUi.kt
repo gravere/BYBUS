@@ -20,18 +20,22 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 /** Entry actions stay together; an empty library never invents example formations. */
 @Composable internal fun CruiseLibraryActions(empty:Boolean,count:Int,editable:Boolean,canPreview:Boolean,canClear:Boolean,
-    onSync:()->Unit,onCode:()->Unit,onFile:()->Unit,onWeights:()->Unit,onClear:()->Unit) {
+    onSync:()->Unit,onCode:()->Unit,onFile:()->Unit,onWeights:()->Unit,onClear:()->Unit,onBackup:()->Unit={}) {
     var more by remember {mutableStateOf(false)}
     var importing by remember {mutableStateOf(false)}
     if(!empty) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
             Text("$count 支队伍",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge,color=C.Muted)
-            TextButton(onSync,enabled=editable,contentPadding=PaddingValues(horizontal=8.dp)){
+            TextButton(onBackup,enabled=editable,contentPadding=PaddingValues(horizontal=5.dp)){
+                CruiseGlyph(CruiseIcon.Export,C.Accent,Modifier.size(18.dp));Spacer(Modifier.width(4.dp));Text("备份")
+            }
+            TextButton(onSync,enabled=editable,contentPadding=PaddingValues(horizontal=5.dp)){
                 CruiseGlyph(CruiseIcon.Sync,C.Accent,Modifier.size(20.dp));Spacer(Modifier.width(7.dp));Text("同步")
             }
             Box {
                 FilledTonalButton({importing=true},enabled=canPreview,contentPadding=PaddingValues(horizontal=14.dp)){Text("导入")}
                 CruiseMenu(importing,{importing=false}) {
+                    DropdownMenuItem(text={Text("本地备份（.bybus）")},enabled=editable,onClick={importing=false;onBackup()})
                     DropdownMenuItem(text={Text("编队码（游戏／BYBUS）")},onClick={importing=false;onCode()})
                     DropdownMenuItem(text={Text("配置文件（BYBUS／AALC）")},onClick={importing=false;onFile()})
                     DropdownMenuItem(text={Text("主题权重文件（BYBUS／AALC）")},onClick={importing=false;onFile()})
@@ -86,6 +90,10 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                 } else Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     sync(Modifier.fillMaxWidth());imports(Modifier.fillMaxWidth())
                 }
+            }
+            OutlinedButton(onBackup,enabled=editable,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
+                CruiseGlyph(CruiseIcon.Import,C.Accent,Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp));Text("从本地备份还原")
             }
         }
     }

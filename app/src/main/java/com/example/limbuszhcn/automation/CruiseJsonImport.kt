@@ -4,7 +4,7 @@ import org.json.JSONTokener
 
 /** Strict, bounded JSON with ordered objects on both Android and the host JVM. */
 internal data class CruiseJsonNumber(val text:String)
-internal class CruiseJsonImport(private val text:String,private val preserveNumbers:Boolean=false) {
+internal class CruiseJsonImport(private val text:String,private val preserveNumbers:Boolean=false,private val library:Boolean=false) {
     private var at=0
     private var nodes=0
     private fun invalid():Nothing=throw IllegalArgumentException("JSON 配置格式不正确")
@@ -12,13 +12,13 @@ internal class CruiseJsonImport(private val text:String,private val preserveNumb
     private fun take(c:Char):Boolean{space();return if(text.getOrNull(at)==c){at++;true}else false}
     private fun expect(c:Char){if(!take(c))invalid()}
     fun read():Map<String,Any?> {
-        require(text.length<=AalcImport.MAX_BYTES){"配置文件超过 1 MB"}
+        require(text.length<=(if(library)10 else 1)*AalcImport.MAX_BYTES){"配置文件超过 1 MB"}
         val value=value(0);space()
         if(at!=text.length||value !is Map<*,*>)invalid()
         @Suppress("UNCHECKED_CAST") return value as Map<String,Any?>
     }
     private fun value(depth:Int):Any? {
-        require(depth<=12&&++nodes<=20000){"配置内容过多"}
+        require(if(library) depth<=40 && ++nodes<=500000 else depth<=12&&++nodes<=20000){"配置内容过多"}
         space()
         return when(text.getOrNull(at)) {
             '{'->{

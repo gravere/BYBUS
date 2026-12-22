@@ -14,8 +14,9 @@ import org.json.JSONObject
 
 /** A review of the frozen next run. Resource consent stays visible and explicit. */
 @Composable internal fun CruiseStartDialog(plan: CruisePlanSettings, profile: AutomationProfile?,
-    inventory: JSONObject?, dismiss: () -> Unit, start: () -> Unit,
+    inventory: JSONObject?, dismiss: () -> Unit, start: (Boolean) -> Unit,
     openingWarning:String?=null, settlementLimit:Int=0,onLimit:((Int)->Unit)?=null) {
+    var exit by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     BybusDialog(onDismissRequest = dismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -50,6 +51,12 @@ import org.json.JSONObject
                         }
                     }
                 }
+                Surface(shape=RoundedCornerShape(16.dp),color=C.Panel) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=8.dp)) {
+                        ToggleOption("完成后关闭 BYBUS",exit,true){exit=it}
+                        Text("仅本次生效。全部任务完成并统计收益后，退出游戏和启动器。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
+                    }
+                }
                 if(onLimit!=null && CruiseSettlementConsent.available(plan)) {
                     HorizontalDivider(color=C.Line)
                     NumberOption("本次领奖最多扣除（星芒）",settlementLimit,0..CruiseSettlementConsent.MAX,true,onLimit)
@@ -76,7 +83,7 @@ import org.json.JSONObject
                 }
             }
         }, confirmButton = {
-            Button(start, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) { Text("开始巡航") }
+            Button({start(exit)}, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) { Text("开始巡航") }
         }, dismissButton = {
             TextButton(dismiss, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) { Text("取消") }
         })

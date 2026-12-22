@@ -281,14 +281,14 @@ class AutomationActivity : ComponentActivity() {
                 presets.save(preset.name,bound.profile,bound.policy,bound.plan,System.currentTimeMillis(),preset.id)
             }.fold({null},{it.message?:"无法绑定队伍"})
         })
-        var plannedStart by remember {mutableStateOf<Pair<String,AutomationPlan>?>(null)}
+        var plannedStart by remember {mutableStateOf<Triple<String,AutomationPlan,Boolean>?>(null)}
         fun beginCruise() {
-            val (frozenPolicy,frozen)=plannedStart?:return
+            val (frozenPolicy,frozen,exit)=plannedStart?:return
             plannedStart=null
             if(busy)return
             scope.launch {
             busy=true
-            runCatching {withContext(Dispatchers.IO){CruiseService.begin(this@AutomationActivity,frozenPolicy,frozen)}}
+            runCatching {withContext(Dispatchers.IO){CruiseService.begin(this@AutomationActivity,frozenPolicy,frozen,exitAfter=exit)}}
                 .onSuccess {
                     val id=CruiseService.snapshot(this@AutomationActivity)?.optString("id")
                     if(!id.isNullOrBlank()) {
@@ -300,7 +300,7 @@ class AutomationActivity : ComponentActivity() {
         val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){ granted ->
             if(granted)beginCruise() else {plannedStart=null;error="允许通知后即可开始，暂停和结束按钮会显示在通知中。"}
         }
-        fun launchDraft(readOnly:Boolean) {
+        fun launchDraft(readOnly:Boolean,exit:Boolean=false) {
             val reviewedLimit=settlementLimit
             if(!readOnly)settlementLimit=0
             if(!settings.enabled){error="请先启用巡航";return}
@@ -309,7 +309,7 @@ class AutomationActivity : ComponentActivity() {
                     else nextPlan.plan(selected)
                 CruiseSettlementConsent.freeze(plan,reviewedLimit,readOnly)
             }.onSuccess {
-                plannedStart=policy to it
+                plannedStart=Triple(policy,it,!readOnly&&exit)
                 if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
                     permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                 else beginCruise()
@@ -325,6 +325,9 @@ class AutomationActivity : ComponentActivity() {
             }
             dailyCatalog=withContext(Dispatchers.IO){runtime.read("daily-catalog.json")}
         }
+        var backupMenu by rememberSaveable {mutableStateOf(false)}
+        LibraryBackupPicker(store,profiles.count{it.kind!=AalcImportKind.ThemeWeights},profilesLoaded&&!busy&&!active,backupMenu,
+            {backupMenu=false},{busy=it;if(it){error=null;notice=null}},{error=it},{notice=it},{refresh()})
         suspend fun syncSavedTeams():Int=withContext(Dispatchers.IO) {
             store.syncGameTeams(requireNotNull(runtime.savedGameTeams()) {"还没有保存的游戏编队"})
         }
@@ -445,7 +448,7 @@ class AutomationActivity : ComponentActivity() {
                         flingBehavior=PagerDefaults.flingBehavior(state=pager,snapPositionalThreshold=.25f)) { page->
                         Box(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter) {
                         if(page==1||page==2)CruiseLibraryPage(profiles,selected,!active&&!busy,wide,
-                            selectedTab=page-1,
+                            selectedTab=page-1,onBackup={backupMenu=true},
                             onSelect={profile->
                                 if(profile.kind==AalcImportKind.ThemeWeights) {
                                     val chosen=profiles.firstOrNull{it.id==selected&&it.kind!=AalcImportKind.ThemeWeights}
@@ -543,6 +546,16 @@ class AutomationActivity : ComponentActivity() {
                                         Text(task?.let{CruisePlanRunner.progress(it)}?:"已进行 "+(task?.optInt("turns")?:0)+" 个回合",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                                         if(task?.has("plan")==true)Text("已用模块 ${task?.optInt("modulesUsed")?:0} · 狂气 ${task?.optInt("lunacyUsed")?:0}",style=MaterialTheme.typography.bodySmall,color=C.Muted)
                                         CruiseContinueButton(task)
+                                        task?.takeIf(CruiseCompletion::editable)?.let { current->
+                                            ToggleOption("本次完成后关闭 BYBUS",current.optBoolean(CruiseCompletion.EXIT),!busy){value->
+                                                scope.launch {
+                                                    val updated=withContext(Dispatchers.IO) {
+                                                        CruiseService.setExitAfter(this@AutomationActivity,current.getString("id"),value)
+                                                    }
+                                                    if(!updated)error="任务已变化，请核对当前状态"
+                                                }
+                                            }
+                                        }
                                         CruiseTaskControls(task?.optString("status")=="paused",
                                             {CruiseService.pause(this@AutomationActivity,"已暂停")},::returnToGame,{pendingEnd=true},gameRunning)
                                         val step=task?.optJSONObject("plan")?.let{runCatching{AutomationPlan.parse(it).steps.getOrNull(task!!.optInt("planStep"))}.getOrNull()}
@@ -747,7 +760,7 @@ class AutomationActivity : ComponentActivity() {
                 } else null
             }
             CruiseStartDialog(nextPlan,profiles.firstOrNull{it.id==selected},inventory,
-                dismiss={settlementLimit=0;confirmPlan=false},start={confirmPlan=false;launchDraft(false)},
+                dismiss={settlementLimit=0;confirmPlan=false},start={exit->confirmPlan=false;launchDraft(false,exit)},
                 openingWarning=openingWarning,settlementLimit=settlementLimit,onLimit={settlementLimit=it})
         }
         if(pendingEnd)BybusDialog(onDismissRequest={pendingEnd=false},title={Text("结束本次巡航？")},

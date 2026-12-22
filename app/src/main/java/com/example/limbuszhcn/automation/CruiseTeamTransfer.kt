@@ -9,7 +9,9 @@ internal object CruiseTeamTransfer {
     private const val NAME="MainUI.FormationNameSettingsPopup"
     private const val DECK="MainUI.FormationUIDeckPanel"
     private fun rows(f:CruiseFrame)=(f.raw.optJSONArray("formations")?:JSONArray()).let{a->(0 until a.length()).mapNotNull(a::optJSONObject).filterNot{it.optString("rosterCheck")=="conflict"}}
-    fun pending(profiles:List<AutomationProfile>)=profiles.filter(CruiseTeamBinding::pending)
+    fun pending(profiles:List<AutomationProfile>,selected:String?=null)=profiles.filter {
+        CruiseTeamBinding.pending(it) && (!it.configuration.has(CruiseLibraryBackup.HINT) || it.id==selected)
+    }
     /** Explicit Stop cancels automatic delivery, not the imported draft.
      * An actual task started by the user can still sync it through next(). */
     fun autoSyncAllowed(last:JSONObject?,profiles:List<AutomationProfile>):Boolean {
@@ -21,7 +23,7 @@ internal object CruiseTeamTransfer {
     }
     fun next(s:JSONObject,f:CruiseFrame,now:Long,profiles:List<AutomationProfile>,reserve:(String,Int,String)->Unit,bind:(String,JSONObject)->AutomationProfile,selectedProfileId:String?=null):CruiseBattle.Action? {
         // Scope the work, not the reservations: all other teams still own their slots.
-        val list=pending(profiles).filter{selectedProfileId==null||it.id==selectedProfileId}
+        val list=pending(profiles,selectedProfileId).filter{selectedProfileId==null||it.id==selectedProfileId}
         if(list.isEmpty()){s.remove("teamTransfer");s.remove("transferTeamSnapshot");return null}
         if(f.raw.optJSONObject("battle")?.optBoolean("active")==true)
             return CruisePlanRunner.stop(s,"请先完成当前战斗，再同步编队")
@@ -36,6 +38,12 @@ internal object CruiseTeamTransfer {
         var slot=tx.optInt("slot",profile.configuration.optInt("_gameFormationId",profile.configuration.optInt("_gameTargetId",-1)))
         if(profile.configuration.has("_gameTargetBeforeCode")&&!tx.has("beforeCode"))tx.put("beforeCode",profile.configuration.getString("_gameTargetBeforeCode"))
         if(slot<0) {
+            // Restored slot numbers are hints only. Bind without writing the
+            // game only after seeing the full original roster in that slot.
+            all.singleOrNull { CruiseLibraryBackup.matches(profile,it.optInt("id",-1),it.optString("code")) }?.let {
+                finish(s,bind(profile.id,it))
+                return null
+            }
             val matches=CruiseTeamDuplicates.matches(profile,all)
             if(tx.optString("duplicateChoice")=="reuse") {
                 val reused=matches.singleOrNull{it.optInt("id",-1)==tx.optInt("reuseSlot",-2)&&

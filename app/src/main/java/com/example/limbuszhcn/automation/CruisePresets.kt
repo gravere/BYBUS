@@ -96,6 +96,11 @@ internal object CruisePresetSelection {
         write(CruiseSettings(context).preferences, draft.copy(presetId = null))
 
     internal fun write(preferences: SharedPreferences, draft: Draft): Draft {
+        stage(preferences,draft).apply()
+        return draft
+    }
+
+    internal fun stage(preferences:SharedPreferences,draft:Draft):SharedPreferences.Editor {
         require(draft.policy in policies)
         val encoded = draft.plan.json().toString()
         val edit = preferences.edit()
@@ -105,8 +110,7 @@ internal object CruisePresetSelection {
         if (draft.presetId == null) edit.remove(PRESET).remove(PRESET_CONTEXT)
         else edit.putString(PRESET, draft.presetId)
             .putString(PRESET_CONTEXT, binding(draft.profile, draft.policy, encoded))
-        edit.apply()
-        return draft
+        return edit
     }
 
     private fun binding(profile: String?, policy: String, encoded: String): String =

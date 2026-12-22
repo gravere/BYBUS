@@ -36,11 +36,11 @@ internal class CruiseOverlayTasks(
     private val status=label("正在读取快捷任务…",12f,muted)
     private enum class Page { List, Edit, Review }
     private val heading=label("任务设置",15f).apply{typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)}
-    private data class Review(val request:CruiseOverlayStart,val opening:String?,val missing:Int)
+    private data class Review(val request:CruiseOverlayStart,val opening:String?,val missing:Int,val exit:Boolean=false)
     private var review:Review?=null
     private var lastPage=Page.List
     private var returnToTop=false
-    private enum class Field { Team, Policy, Mirror, Difficulty, Floor, HardFrom, Runs, Rewards, NetStars, Daily, Exp, Thread, Battle, Missions, Pass, Mail }
+    private enum class Field { Exit, Team, Policy, Mirror, Difficulty, Floor, HardFrom, Runs, Rewards, NetStars, Daily, Exp, Thread, Battle, Missions, Pass, Mail }
     private var expandedChoice:Field?=null
     private var numberPage:Int?=null
     private var mirrorOpen=false
@@ -222,6 +222,9 @@ internal class CruiseOverlayTasks(
             header.addView(label((index+1).toString()+"  "+line,13f).apply{setPadding(0,dp(6),0,0)})
         }
         action(header,"更换或调整任务",click=::showList)
+        switchChoice(header,Field.Exit,"全部任务完成后",value.exit,"关闭 BYBUS","保持游戏"){
+            if(!active && review===value && !busy){review=value.copy(exit=it);render()}
+        }
         val limit=request.settlementLimit
         if(CruiseSettlementConsent.available(request.settings)) {
             val box=card()
@@ -266,7 +269,7 @@ internal class CruiseOverlayTasks(
         val controls=LinearLayout(context).apply{orientation=HORIZONTAL}
         two(controls,"确认开始","取消",{
             if(!active && isShown && review===value)runIO({
-                CruiseService.begin(app,request.policy,request.plan,overlayStart=request)
+                CruiseService.begin(app,request.policy,request.plan,overlayStart=request,exitAfter=value.exit)
             }) {
                 // Leave the task panel owned by the overlay until its active snapshot arrives.
                 // Going "back" here reopens the large settings menu on top of the running game.

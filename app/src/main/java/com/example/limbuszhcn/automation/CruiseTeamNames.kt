@@ -115,6 +115,7 @@ internal object CruiseTeamBinding {
         (profile.configuration.optBoolean("_gameCreatePending")||profile.configuration.has("_pendingGameNameParts")||profile.configuration.has(CruiseTeamChanges.RESTORE))
     fun status(profile:AutomationProfile):String=when {
         profile.configuration.has(CruiseTeamChanges.RESTORE)->"编队待恢复"
+        profile.configuration.has(CruiseLibraryBackup.HINT)->"待核对游戏编队"
         profile.configuration.optBoolean("_gameCreatePending")->"待建立到游戏"
         profile.configuration.has("_pendingGameNameParts")->"名称待同步"
         profile.configuration.has("_gameFormationId")->"游戏编队 ${profile.configuration.getInt("_gameFormationId")+1}"

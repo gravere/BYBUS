@@ -43,6 +43,7 @@ class CruiseService : Service() {
     @Volatile private var lastNotice = ""
     private var leaseAt = 0L
     private var returning=false
+    private var exitingId=""
     private var completedId=""
     private var tickInterval=650L
     private val readWindow=CruiseReadWindow()
@@ -142,6 +143,7 @@ class CruiseService : Service() {
 
     private fun tick() = synchronized(lock) {
         val state = data.read("cruise.json") ?: idleState()
+        if(exitingId.isNotEmpty() && state.optString("id")==exitingId && state.optString("status")=="done")return@synchronized
         if(BuildConfig.LOCAL_ENTRANCE_ONLY_QA && entranceTrial != null) {
             tickEntranceTrial(state)
             return@synchronized
@@ -162,6 +164,7 @@ class CruiseService : Service() {
         if (!CruiseRecovery.unfinished(state)) {
             gameBinding.update(false,observations.read(),now)
             if (state.optString("status") == "done" && completedId!=state.optString("id")) finishTask(state)
+            if(exitingId.isNotEmpty() && state.optString("id")==exitingId)return@synchronized
             keepAwake(gameBinding.parking(),now)
             tickInterval=1000
             lastWindow=data.read("window.json")
@@ -458,7 +461,7 @@ class CruiseService : Service() {
                                 val library=AutomationStore(File(filesDir,"automation"))
                                 val profiles=library.profiles()
                                 val selectedProfileId=state.optString("profileId").takeUnless{state.optBoolean("teamSyncOnly")}
-                                if(CruiseTeamTransfer.pending(profiles).none{selectedProfileId==null||it.id==selectedProfileId}) {
+                                if(CruiseTeamTransfer.pending(profiles,selectedProfileId).none{selectedProfileId==null||it.id==selectedProfileId}) {
                                     state.remove("prepareTeams")
                                     profiles.firstOrNull{it.id==state.optString("profileId")}?.let {bound->
                                         CruiseTeamSession.bound(state,bound)
@@ -536,7 +539,14 @@ class CruiseService : Service() {
             data.write("cruise.json",state)
             return
         }
+        val close=CruiseCompletion.claimExit(state,processSession)
         data.write("cruise.json",state)
+        if(close) {
+            completedId=state.getString("id")
+            finishObservation()
+            exitCompletedRun(completedId,state.getInt("completionPid"))
+            return
+        }
         if(!CruiseCompletion.shouldReturn(state,processSession)) {completedId=state.optString("id");finishObservation();return}
         returning=true
         completedId=state.optString("id")
@@ -549,6 +559,45 @@ class CruiseService : Service() {
                 .putExtra("tab",CruiseCompletion.returnTab(state))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))}
             scope.launch { finishObservation() }
+        }
+    }
+
+    // Called by the IO loop under the same lock as begin/end. Never touch the
+    // installed desktop game. An old completion cannot close a new game session.
+    private fun exitCompletedRun(id:String,pid:Int) {
+        val closed=runCatching {
+            val game=com.example.limbuszhcn.container.LocalContainerRuntime.GAME_PACKAGE
+            val manager=com.lody.virtual.client.ipc.VActivityManager.get()
+            val running=manager.getRunningAppProcesses(game,0).filter { it.packageName==game && it.pid>0 }
+            if(running.isNotEmpty()) {
+                if(running.none { it.pid==pid })return@runCatching false
+                manager.killAppByPkg(game,0)
+            }
+            true
+        }.getOrDefault(false)
+        if(!closed)return
+        exitingId=id
+        main.post {
+            synchronized(lock) {
+                exitingId=""
+                if(!CruiseCompletion.stillExiting(snapshot(this),id,pid))return@synchronized
+                CruiseAlertNotice.cancel(this)
+                main.removeCallbacks(renderOverlay)
+                overlayUpdate=null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                runCatching { getSystemService(ActivityManager::class.java).appTasks }.getOrNull()?.forEach { task->
+                    runCatching {
+                        val info=task.taskInfo
+                        val root=info.baseIntent.component
+                        val host=root?.packageName==packageName && root.className.startsWith("com.example.limbuszhcn.")
+                        val guest=com.example.limbuszhcn.container.isVirtualGameTask(
+                            com.example.limbuszhcn.container.LocalContainerRuntime.GAME_PACKAGE,
+                            info.baseIntent.type,info.baseActivity?.className,info.topActivity?.className)
+                        if(host||guest)task.finishAndRemoveTask()
+                    }
+                }
+            }
         }
     }
 
@@ -847,8 +896,18 @@ class CruiseService : Service() {
                 }
             }
         }
+        internal fun restoreLibrary(context:Context,restore:()->Boolean) = synchronized(lock) {
+            require(!CruiseRecovery.unfinished(snapshot(context))){"请先结束当前巡航，再还原队伍"}
+            restore()
+        }
+        internal fun setExitAfter(context:Context,id:String,value:Boolean) = synchronized(lock) {
+            val state=snapshot(context)?:return@synchronized false
+            if(state.optString("id")!=id||!CruiseCompletion.editable(state))return@synchronized false
+            storage(context).write("cruise.json",state.put(CruiseCompletion.EXIT,value))
+            true
+        }
         internal fun begin(context: Context, policy: String, plan: AutomationPlan? = null,
-                           soloBattle:CruiseBattleOptions?=null, overlayStart:CruiseOverlayStart?=null) = synchronized(lock) {
+                           soloBattle:CruiseBattleOptions?=null, overlayStart:CruiseOverlayStart?=null, exitAfter:Boolean=false) = synchronized(lock) {
             require(BuildConfig.CRUISE_AVAILABLE && CruiseSettings(context).enabled)
             require(policy in setOf("winrate", "damage"))
             val profileId = if(soloBattle!=null)null else plan?.profileId ?: CruiseSettings(context).selected
@@ -884,6 +943,7 @@ class CruiseService : Service() {
                 HelmDefaults.resolve(context,profile,plan?.battleOptions?:CruiseBattleOptions.fromAalc(team))
             if(plan!=null)state.put("plan",plan.copy(battleOptions=battle).json()).put("planStep",0).put("completedInStep",0)
                 .put("modulesUsed",0).put("lunacyUsed",0).put("refillsUsed",0)
+            if(exitAfter && !quotePreview && CruiseCompletion.editable(state))state.put(CruiseCompletion.EXIT,true)
             if(!quotePreview && !state.optBoolean("prepareTeams") && plan?.steps?.firstOrNull()?.let{
                     it.job==AutomationJob.Mirror && it.options.optString("existingMirror")==ExistingMirrorAction.Continue.name
                 }==true)state.put(CruiseMirrorContinuation.VERIFY,true)

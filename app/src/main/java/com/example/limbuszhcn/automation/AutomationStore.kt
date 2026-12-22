@@ -15,16 +15,39 @@ internal data class AutomationProfile(val id: String, val name: String, val kind
 
 internal class AutomationStore(private val directory: File) {
     fun profiles(): List<AutomationProfile> = synchronized(lock) {
-        val saved = read("profiles.json")?.optJSONArray("profiles")?.let { array -> (0 until array.length()).map { i ->
-            val obj = array.getJSONObject(i)
-            AutomationProfile(obj.getString("id"), obj.getString("name"), AalcImportKind.valueOf(obj.getString("kind")),
-                obj.getLong("addedAt"), obj.getJSONObject("configuration"), obj.getJSONArray("warnings").let { a -> (0 until a.length()).map(a::getString) })
-        } } ?: emptyList()
-        // Older builds persisted loading placeholders as names. Repair those records
-        // even when the captured-at stamp has not changed since the last sync.
+        val saved = decodeProfiles(read("profiles.json")?.optJSONArray("profiles") ?: JSONArray())
+        // Older builds persisted loading placeholders as names.
         val repaired = saved.map { FormationNames.recover(it, null) }
         if (repaired != saved) saveProfiles(repaired)
         repaired
+    }
+    internal fun decodeProfiles(array:JSONArray) = (0 until array.length()).map { i ->
+            val obj = array.getJSONObject(i)
+            AutomationProfile(obj.getString("id"), obj.getString("name"), AalcImportKind.valueOf(obj.getString("kind")),
+                obj.getLong("addedAt"), obj.getJSONObject("configuration"), obj.getJSONArray("warnings").let { a -> (0 until a.length()).map(a::getString) })
+        }
+
+    internal fun <T> libraryLock(action:()->T):T = synchronized(lock,action)
+
+    // Commit only after the whole library has been verified. Concurrent readers
+    // use this same lock. Recover both files if the settings commit fails.
+    internal fun replaceLibrary(profiles:JSONObject,presets:JSONObject,commit:()->Unit) = synchronized(lock) {
+        val oldProfiles=read("profiles.json")
+        val oldPresets=read("presets.json")
+        fun revert(file:String,previous:JSONObject?) {
+            if(previous!=null)write(file,previous)else Files.deleteIfExists(File(directory,file).toPath())
+        }
+        write("profiles.json",profiles)
+        try {
+            write("presets.json",presets)
+            try { commit() } catch(e:Exception) {
+                revert("presets.json",oldPresets)
+                throw e
+            }
+        } catch(e:Exception) {
+            revert("profiles.json",oldProfiles)
+            throw e
+        }
     }
     fun recoverNames(catalog: FormationNameCatalog?) = synchronized(lock) {
         val saved = profiles()
@@ -150,7 +173,8 @@ internal class AutomationStore(private val directory: File) {
                     it.configuration.optInt("_gameTargetId",-1)==slot})continue
             // Several task presets may deliberately reuse one game formation.
             // Merge the observed edit into each preset's own requested roster.
-            val indices=all.indices.filter{all[it].configuration.optInt("_gameFormationId",-1)==slot}.ifEmpty{listOf(-1)}
+            val indices=all.indices.filter{all[it].configuration.optInt("_gameFormationId",-1)==slot ||
+                CruiseLibraryBackup.matches(all[it],slot,code)}.ifEmpty{listOf(-1)}
             for(index in indices) {
             val old=all.getOrNull(index)
             val config=old?.configuration?.let{JSONObject(it.toString())}?:JSONObject()
@@ -161,6 +185,7 @@ internal class AutomationStore(private val directory: File) {
             row.optJSONArray("nameParts")?.let {config.put("_gameNameParts",it)}
             config.put("_gameName",name)
             config.remove("_gameCreatePending")
+            config.remove(CruiseLibraryBackup.HINT)
             val retained=old?.let{teamObject(config,it.kind)}
             val displayed=if(retained!=null && (config.has(CruiseTeamChanges.RESTORE) ||
                     !config.has(CruiseTeamChanges.SAVED)&&CruiseTeamChanges.deploymentOnly(retained,code)))
@@ -264,6 +289,7 @@ internal class AutomationStore(private val directory: File) {
         copy.put("_gameFormationId",slot).put("_gameName",name).put("_gameCode",row.getString("code"))
             .put("_gameNameParts",row.optJSONArray("nameParts")?:JSONArray()).put("_gameSyncedAt",System.currentTimeMillis())
         copy.remove("_gameCreatePending")
+        copy.remove(CruiseLibraryBackup.HINT)
         copy.remove(CruiseTeamChanges.RESTORE)
         copy.remove("_gameTargetId");copy.remove("_gameTargetBeforeCode")
         if(!copy.has("_importTemplateCode")&&!CruiseTeamChanges.deploymentOnly(CruiseTeams.resolve(old),row.getString("code")))
