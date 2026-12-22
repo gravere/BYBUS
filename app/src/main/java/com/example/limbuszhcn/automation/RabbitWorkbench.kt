@@ -32,7 +32,7 @@ internal object RabbitWorkbench {
             val level=gifts.single{it.optInt("gift")==id}.getInt("upgrade")
             val target=strategy.shop.enhancementTarget(id)
             val first=if(level==0&&target>=1)100 else 0
-            first+if(level<2&&target==2)200 else 0
+            CruiseShopPayment.upgradeBudget(rows,first+if(level<2&&target==2)200 else 0)
         }
     }
 
@@ -68,7 +68,7 @@ internal object RabbitWorkbench {
                     val price=refresh.getInt("price")
                     val tiers=CruiseShop.rabbitBudget(inventory,strategy).second
                     if(tiers.isNotEmpty()&&CruiseShop.rabbitRestock(strategy,JSONObject().put("inventory",inventory)
-                        .put("cost",1000000),progress,price))needed=price+keep+if(2 in tiers)140 else 200
+                        .put("cost",1000000),progress,price))needed=price+keep+CruiseShopPayment.purchaseBudget(inventory,if(2 in tiers)140 else 200)
                 }
             }
         }
@@ -77,7 +77,7 @@ internal object RabbitWorkbench {
             for(id in upgrades){
                 val level=gifts.singleOrNull{it.optInt("gift")==id}?.optInt("upgrade",-1)?:continue
                 if(level in 0 until strategy.shop.enhancementTarget(id)){
-                    needed=strategy.reserve+if(level==0)100 else 200
+                    needed=strategy.reserve+CruiseShopPayment.upgradeBudget(inventory,if(level==0)100 else 200)
                     break
                 }
             }

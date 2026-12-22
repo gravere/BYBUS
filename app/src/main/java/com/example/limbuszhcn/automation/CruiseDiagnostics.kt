@@ -107,16 +107,16 @@ internal object CruiseDiagnostics {
         task?.optJSONObject("shopTransaction")?.takeIf{it.optString("kind") in setOf("refresh","keywordRefresh")}?.let { tx ->
             val models=frame?.optJSONArray("models")
             val rows=(0 until minOf(models?.length()?:0,512)).mapNotNull{models?.optJSONObject(it)}
-            val shop=rows.singleOrNull{it.optString("type")==CruiseShopRefresh.SHOP}
-            val items=rows.filter{it.optString("type")==CruiseShopRefresh.ITEM}
+            val shop=rows.singleOrNull{it.optString("type")==CruiseShopPayment.SHOP}
+            val items=rows.filter{it.optString("type")==CruiseShopPayment.ITEM}
             val entry=items.singleOrNull{it.optString("kind")==tx.optString("kind")}
             val fields="refreshCount freeRefreshCount freeKeywordRefreshCount"
             val info=select(tx,"before price generation $fields","","kind phase")
                 .put("current",select(shop,"cost $fields","shopMode itemsVisible"))
                 .put("offer",select(entry,"price","clickable sold usesCost priceVerified"))
-                .put("window",select(tx.optJSONObject("refreshWindow"),"first last generation"))
+                .put("window",select(tx.optJSONObject("feeWindow"),"first last generation"))
                 .put("confirmation",shop?.has("confirm")==true)
-            CruiseShopRefresh.stock(items)?.let{if(tx.has("stock"))info.put("sameStock",it==tx.opt("stock"))}
+            CruiseShopPayment.stock(items)?.let{if(tx.has("stock"))info.put("sameStock",it==tx.opt("stock"))}
             out.put("shopRefresh",info)
         }
         exportPauseDisplay(task)?.let{out.put(BACKGROUND_PAUSE,it)}
@@ -404,7 +404,7 @@ internal object CruiseDiagnostics {
         }
         out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation gift price before from to currencySwitchAt fusionGoal targetTier target",
             "","kind phase"))
-        out.put("shopProgress",select(task?.optJSONObject("shopProgress"),"spent sold enhanced exchanged bought fused prepared rabbitFund blockedSaleGift fusionTarget fusionPool fusionScores fusionTiers fusionSlots fusionAllowed refresh keywordRefresh refreshRefund","sellDone enhanceDone fusionDone fusionInPool searchDebitOnly"))
+        out.put("shopProgress",select(task?.optJSONObject("shopProgress"),"spent sold enhanced exchanged bought fused prepared rabbitFund blockedSaleGift fusionTarget fusionPool fusionScores fusionTiers fusionSlots fusionAllowed refresh keywordRefresh refreshRefund enhanceRefund","sellDone enhanceDone fusionDone fusionInPool searchDebitOnly"))
         if(frame!=null) {
             val models=SmartPlanner.rows(frame.optJSONArray("models"))
             models.singleOrNull{it.optString("type")=="ChoiceEvent.ChoiceEventController" && it.optBoolean("active")}?.let { event ->

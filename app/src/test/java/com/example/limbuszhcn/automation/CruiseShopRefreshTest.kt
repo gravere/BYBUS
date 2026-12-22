@@ -11,16 +11,16 @@ class CruiseShopRefreshTest {
     private val progress get()=s.getJSONObject("shopProgress")
     private val tx get()=s.getJSONObject("shopTransaction")
     private fun frame(gen:Long,at:Long,cost:Int=956,count:Int=1,price:Int=30,free:Int=0,gift:Int=9012,pamphlet:Boolean=false):CruiseFrame {
-        val shop=JSONObject().put("type",CruiseShopRefresh.SHOP).put("shopMode",true).put("instance",33)
+        val shop=JSONObject().put("type",CruiseShopPayment.SHOP).put("shopMode",true).put("instance",33)
             .put("itemsVisible",true).put("cost",cost).put("refreshCount",count).put("freeRefreshCount",free)
             .put("freeKeywordRefreshCount",0).put("mainText","离开").put("main",1)
         val inventory=JSONArray()
         if(pamphlet)inventory.put(JSONObject().put("gift",9186).put("slot",0).put("tier",2))
         shop.put("inventory",inventory)
-        val entry=JSONObject().put("type",CruiseShopRefresh.ITEM).put("kind","refresh").put("instance",44)
+        val entry=JSONObject().put("type",CruiseShopPayment.ITEM).put("kind","refresh").put("instance",44)
             .put("clickable",true).put("sold",false).put("usesCost",true).put("priceVerified",true)
             .put("select",2).put("price",price)
-        val product=JSONObject().put("type",CruiseShopRefresh.ITEM).put("kind","gift").put("gift",gift).put("sold",false)
+        val product=JSONObject().put("type",CruiseShopPayment.ITEM).put("kind","gift").put("gift",gift).put("sold",false)
         return CruiseFrame(4009,gen,at,1280,720,(1..2).map{CruiseControl(it,"Shop/$it",emptyList(),it*50.0,50.0)},
             "shop",JSONObject().put("models",JSONArray().put(shop).put(entry).put(product)).put("capturedElapsed",at))
     }
@@ -47,6 +47,22 @@ class CruiseShopRefreshTest {
         assertEquals(0,progress.getInt("spent"))
         assertNull(act(frame(1876,4400,cost=926,count=2,gift=9240)))
         assertEquals(30,progress.getInt("spent"));assertEquals(2,progress.getInt("refresh"))
+    }
+
+    @Test fun discountedRestockUsesDisplayedPriceOnceIncludingRounding() {
+        fun discounted(gen:Long,at:Long,cost:Int,count:Int,price:Int):CruiseFrame {
+            val current=frame(gen,at,cost=cost,count=count,price=price)
+            current.models(CruiseShopPayment.SHOP).single().getJSONArray("inventory")
+                .put(JSONObject().put("gift",9188).put("slot",0).put("tier",2))
+            return current
+        }
+        send(discounted(1871,1000,956,1,21))
+        assertEquals(21,tx.getInt("price"))
+        assertNull(act(discounted(1872,1500,935,2,32)))
+        assertNull(act(discounted(1873,2100,935,2,32)))
+        assertFalse(s.has("shopTransaction"))
+        assertEquals(1,progress.getInt("refresh"));assertEquals(21,progress.getInt("spent"))
+        assertFalse(progress.has("refreshRefund"))
     }
 
     @Test fun unacknowledgedDeliveryCannotRefreshAgainOrCountAsSuccess() {
@@ -114,6 +130,53 @@ class CruiseShopRefreshTest {
         assertEquals(1,progress.getInt("refresh"));assertEquals(0,progress.optInt("spent"))
     }
 
+    private fun startSavedVisit() {
+        s.put("shopVisit","2:5:1:0")
+        send(frame(1871,1000,pamphlet=true))
+        tx.remove("stock");tx.remove("refundEligible")
+        s.put("resumeTouchAt",125000L).put("inputEpochStartedAt",140000L)
+    }
+
+    private fun restoredFrame(gen:Long,at:Long,touch:Long=125000,ready:Boolean=true)=
+        returned(gen,at).copy(pid=4011).apply {
+            raw.put("lastUserInput",JSONObject().put("at",touch))
+            if(!ready)models(CruiseShopPayment.SHOP).single().remove("inventory")
+            raw.getJSONArray("models")
+                .put(JSONObject().put("type","Dungeon.Mirror.MirrorDungeonUIManager").put("running",true).put("floor",2))
+                .put(JSONObject().put("type","Dungeon.Mirror.Map.UI.MirrorDungeonNodeUI").put("sector",5)
+                    .put("room",1).put("visited",true).put("next",true).put("encounterName","MIRROR_SHOP"))
+        }
+
+    @Test fun manualLoginBeforeResumeDoesNotInvalidateRefundWhenInventoryArrivesLate() {
+        startSavedVisit()
+        assertNull(act(restoredFrame(1,150000,ready=false)))
+        assertFalse(tx.has("inspectAfterRestart"));assertEquals("running",s.optString("status"))
+        assertNull(act(restoredFrame(2,151000)))
+        assertTrue(tx.optBoolean("inspectAfterRestart"))
+        assertNull(act(restoredFrame(3,151450)))
+        assertNull(act(restoredFrame(4,153000)))
+        assertFalse(s.has("shopTransaction"))
+        assertEquals(1,progress.getInt("refresh"));assertEquals(30,progress.getInt("refreshRefund"))
+        assertEquals(0,progress.optInt("spent"))
+    }
+
+    @Test fun touchAfterRebindingStillInvalidatesReadbackEvenIfTouchObserverHasAdvanced() {
+        startSavedVisit()
+        assertNull(act(restoredFrame(1,150000)))
+        assertNull(act(restoredFrame(2,150500)))
+        s.put("resumeTouchAt",150700L)
+        assertNull(act(restoredFrame(3,150900,touch=150700)))
+        assertTrue(s.has("shopTransaction"));assertFalse(progress.has("refreshRefund"))
+        assertEquals(0,progress.optInt("refresh"))
+    }
+
+    @Test fun missingPricesOnReopenDoNotRenewTheDeadlineOrResendPayment() {
+        startSavedVisit()
+        for(i in 0L..6)assertNull(act(restoredFrame(i+1,150000+1000*i,ready=false)))
+        assertTrue(s.has("shopTransaction"));assertEquals("paused",s.getString("status"))
+        assertFalse(tx.has("inspectAfterRestart"));assertEquals(1000L,tx.getLong("at"))
+    }
+
     @Test fun matchingPricesInAnotherShopCannotRebindTheJournal() {
         s.put("shopVisit","2:5:1:0")
         send(frame(1871,1000,pamphlet=true))
@@ -126,11 +189,11 @@ class CruiseShopRefreshTest {
         val changes=listOf<(CruiseFrame)->Unit>(
             { it.raw.put("truncated",true) },{ it.raw.put("displayTransition",true) },
             { it.raw.put("lastUserInput",JSONObject().put("at",1210)) },
-            { it.models(CruiseShopRefresh.SHOP).single().put("confirm",1) },
-            { it.models(CruiseShopRefresh.SHOP).single().put("cost",926) },
-            { it.models(CruiseShopRefresh.ITEM).last().put("gift",9456) },
-            { it.models(CruiseShopRefresh.ITEM).first().put("price",31) },
-            { it.models(CruiseShopRefresh.ITEM).first().remove("priceVerified") },
+            { it.models(CruiseShopPayment.SHOP).single().put("confirm",1) },
+            { it.models(CruiseShopPayment.SHOP).single().put("cost",926) },
+            { it.models(CruiseShopPayment.ITEM).last().put("gift",9456) },
+            { it.models(CruiseShopPayment.ITEM).first().put("price",31) },
+            { it.models(CruiseShopPayment.ITEM).first().remove("priceVerified") },
             { it.raw.put("capturedElapsed",1201) },
             { it.raw.getJSONArray("models").put(JSONObject().put("type","NetworkingUI").put("connecting",true)) },
             { s.getJSONObject("lastInput").put("generation",1868) }
@@ -148,7 +211,7 @@ class CruiseShopRefreshTest {
         tx.put("kind","keywordRefresh").put("keywordFlow",1)
         for(i in 0L..2) {
             val f=returned(1872+i,1500+900*i)
-            f.models(CruiseShopRefresh.ITEM).first().put("kind","keywordRefresh").put("price",30)
+            f.models(CruiseShopPayment.ITEM).first().put("kind","keywordRefresh").put("price",30)
             assertNull(act(f))
         }
         assertEquals(1,progress.getInt("keywordRefresh"));assertFalse(progress.has("refresh"))

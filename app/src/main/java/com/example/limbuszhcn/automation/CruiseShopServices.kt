@@ -25,11 +25,13 @@ internal object CruiseShopServices {
         price>=0&&balance>=0&&spent>=0&&price.toLong()+strategy.reserve<=balance&&spent.toLong()+price<=strategy.spendLimit
     // Leave the first + quote selected when the shop cannot fund both grades.
     // The transaction below still verifies the actual price of the selected grade.
-    internal fun enhancementLevel(strategy:MirrorStrategy,item:JSONObject,balance:Int,spent:Int):Int {
+    internal fun enhancementLevel(strategy:MirrorStrategy,item:JSONObject,balance:Int,spent:Int):Int =
+        enhancementLevel(strategy,item,balance,spent,300)
+    private fun enhancementLevel(strategy:MirrorStrategy,item:JSONObject,balance:Int,spent:Int,bothGrades:Int):Int {
         val gift=item.optInt("gift")
         val target=minOf(strategy.shop.enhancementTarget(gift),item.optInt("maximum"))
         if(strategy.guide==MirrorGuide.Rabbit&&gift in setOf(9070,9065)&&target==2&&
-            item.optInt("upgrade",-1)==0&&!affordable(strategy,300,balance,spent))return 1
+            item.optInt("upgrade",-1)==0&&!affordable(strategy,bothGrades,balance,spent))return 1
         return target
     }
     internal fun enhancement(items:List<JSONObject>,strategy:MirrorStrategy)=items.filter {m->
@@ -241,17 +243,17 @@ internal object CruiseShopServices {
         if(kind.endsWith("Refresh")||kind=="refresh") {
             if(kind=="keywordRefresh"&&phase!="sent")return Step(CruiseKeywordRefresh.next(s,f,strategy,shop,tx,now))
             val price=tx.optInt("price")
-            val result=CruiseShopRefresh.inspect(s,f,tx,shop)
+            val result=CruiseShopPayment.inspect(s,f,tx,shop)
             when(result) {
-                CruiseShopRefresh.Result.WAIT->return wait(s,tx,now,"等待刷新结果，未重复消费")
-                CruiseShopRefresh.Result.SETTLING->{s.put("label","核对刷新后的商品和经费");return Step(null)}
-                CruiseShopRefresh.Result.REFUNDED->p.put("refreshRefund",p.optInt("refreshRefund")+price)
-                CruiseShopRefresh.Result.CONFIRMED->p.put("spent",p.optInt("spent")+price)
+                CruiseShopPayment.Result.WAIT->return wait(s,tx,now,"等待刷新结果，未重复消费")
+                CruiseShopPayment.Result.SETTLING->{s.put("label","核对刷新后的商品和经费");return Step(null)}
+                CruiseShopPayment.Result.REFUNDED->p.put("refreshRefund",p.optInt("refreshRefund")+price)
+                CruiseShopPayment.Result.CONFIRMED->p.put("spent",p.optInt("spent")+price)
             }
             p.put(kind,p.optInt(kind)+1)
             listOf("enhanceDone","sellDone","skillSearchDone","fusionDone","searchUsed","skillScroll","productScroll").forEach(p::remove)
             p.keys().asSequence().filter{it.startsWith("skillDone_")}.toList().forEach(p::remove)
-            clear(s,if(result==CruiseShopRefresh.Result.REFUNDED)"商品已刷新，已返还 $price 经费" else "商品已刷新");return Step(null)
+            clear(s,if(result==CruiseShopPayment.Result.REFUNDED)"商品已刷新，已返还 $price 经费" else "商品已刷新");return Step(null)
         }
         if(shop==null||!shop.has("cost"))return wait(s,tx,now,"正在核对商店余额")
         if(phase=="sent") {
@@ -280,11 +282,27 @@ internal object CruiseShopServices {
             val expected=tx.optInt("before")+(if(kind=="sell")tx.optInt("price") else -tx.optInt("price"))
             val fresh=f.generation>tx.optLong("generation")||
                 (kind in setOf("skill","skillSearch")&&tx.has("frameAt")&&f.elapsed>tx.optLong("frameAt"))
-            if(received&&shop.getInt("cost")==expected&&fresh) {
+            if(kind=="enhance"&&received&&!fresh&&tx.optBoolean("inspectAfterRestart")&&
+                f.generation==tx.optLong("generation")&&f.elapsed-tx.optLong("readbackAt") in 0..5000)
+                return Step(null)
+            val upgradeResult=if(kind=="enhance"&&received&&fresh&&
+                (shop.opt("cost")!=expected||tx.opt("refundEligible")==true||CruiseShopPayment.eligible(shop,true)==true)) {
+                CruiseShopPayment.inspect(s,f,tx,shop,upgradedSlot.takeIf{panel!=null})
+            } else null
+            if(kind=="enhance"&&!received)tx.remove("feeWindow")
+            if(upgradeResult==CruiseShopPayment.Result.SETTLING) {
+                s.put("label","核对强化等级和经费")
+                return Step(null)
+            }
+            val refunded=upgradeResult==CruiseShopPayment.Result.REFUNDED
+            if(received&&fresh&&(refunded||shop.opt("cost")==expected&&upgradeResult!=CruiseShopPayment.Result.WAIT)) {
                 val counter=when(kind){"enhance"->"enhanced";"sell"->"sold";else->"exchanged"}
                 p.put(counter,p.optInt(counter)+1)
                 if(kind=="sell")RabbitWorkbench.trace(p,shop,strategy,"sold",tx)
-                else p.put("spent",p.optInt("spent")+tx.getInt("price"))
+                else if(refunded) {
+                    p.put("enhanceRefund",p.optInt("enhanceRefund")+tx.getInt("price"))
+                    s.put("label","饰品已强化，已返还 ${tx.getInt("price")} 经费")
+                } else p.put("spent",p.optInt("spent")+tx.getInt("price"))
                 if(kind in setOf("skill","skillSearch"))return finish(s,f,p,tx,panel,now)
                 if(kind=="enhance")noteEnhancementReadback(s,f,tx,shop,inventory,upgradedSlot.takeIf{panel!=null},now)
                 tx.put("phase","select").put("at",now);tx.remove("gift");s.remove("planNavigation");return Step(null)
@@ -311,7 +329,8 @@ internal object CruiseShopServices {
             if(kind=="enhance"&&panel==null&&confirmation==null&&
                 (tx.optBoolean("inspectAfterRestart")||CruiseWaitClock.elapsed(s,tx.optLong("at"),now)>=1200)&&
                 !CruiseWaitClock.expired(s,tx.optLong("at"),now)&&
-                shop.getInt("cost")==expected) {
+                (shop.getInt("cost")==expected||tx.opt("refundEligible")==true&&shop.opt("cost")==tx.opt("before")&&
+                    !shop.has("inventory"))) {
                 val entry=CruisePlanRunner.data(f,"Dungeon.Shop.MirrorDungeonShopItemSlot").singleOrNull {
                     it.optString("kind")=="enhance"&&it.optBoolean("clickable")
                 }
@@ -383,7 +402,8 @@ internal object CruiseShopServices {
                 CruiseShopScroll.reveal(s,f,tx,panel,chosen,now,upgrade=true)?.let{return Step(it.action)}
                 if(CruisePlanRunner.button(f,chosen,"select")==null)return wait(s,tx,now,"等待强化饰品按钮")
             }
-            for(key in listOf("price","target","generation","inspectAfterRestart","saleSelectionRejected","enhancementWindow"))tx.remove(key)
+            for(key in listOf("price","target","generation","inspectAfterRestart","saleSelectionRejected","enhancementWindow",
+                "feeWindow","readbackAt","priorTouch","shopLoadingAt","refundEligible","singleGrade"))tx.remove(key)
             tx.put("gift",chosen.getInt("gift")).put("phase","selected").put("at",now).put("before",shop.getInt("cost"))
             s.remove("planNavigation")
             if(kind=="sell"&&strategy.guide==MirrorGuide.Rabbit)tx.put("saleQuote",chosen.getInt("price"))
@@ -415,7 +435,19 @@ internal object CruiseShopServices {
             if(confirmation.optInt("gift")!=tx.optInt("gift"))return Step(CruisePlanRunner.stop(s,"饰品已变化，未确认"))
             val quote=if(kind=="enhance")enhancementQuote(confirmation,selected,shop) else null
             val quotedTarget=confirmation.opt("target") as? Int
-            val goalLevel=if(kind=="enhance")enhancementLevel(strategy,selected,shop.optInt("cost",-1),p.optInt("spent")) else 0
+            // A discount changes the Rabbit budget for ++. Only the final, selected
+            // grade's own before/after quote can authorize a payment.
+            val goalLevel=if(kind=="enhance") {
+                val both=when {
+                    tx.optBoolean("singleGrade")->Int.MAX_VALUE
+                    quote?.target==2->quote.price.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    quote?.upgrade==0&&quote.target==1&&quote.price in 1L..99L->(quote.price*3).toInt()
+                    else->CruiseShopPayment.upgradeBudget(shop.optJSONArray("inventory"),300)
+                }
+                enhancementLevel(strategy,selected,shop.optInt("cost",-1),p.optInt("spent"),both).also {
+                    if(it==1&&quotedTarget==2)tx.put("singleGrade",true)
+                }
+            } else 0
             if(kind=="enhance"&&(quote==null||quote.target!=goalLevel))tx.remove("enhancementWindow")
             // A disabled confirm and a missing result amount can be the
             // actual insufficient-funds view. Never interpret it as zero cost.
@@ -484,6 +516,10 @@ internal object CruiseShopServices {
             s.remove("planNavigation")
             val action=CruisePlanRunner.send(s,f,button,if(kind=="enhance")"强化体系饰品" else "出售闲置饰品",now,"plan_shop_service")
                 ?:return Step(null)
+            if(kind=="enhance") {
+                tx.remove("feeWindow");tx.remove("readbackAt")
+                tx.put("refundEligible",CruiseShopPayment.eligible(shop,true))
+            }
             tx.put("phase","sent").put("before",quote?.before?:shop.getInt("cost")).put("price",price).put("target",quote?.target?:confirmation.optInt("target"))
                 .put("generation",f.generation).put("at",now)
             return Step(action)
@@ -706,8 +742,8 @@ internal object CruiseShopServices {
             if(refreshing)for(key in listOf("freeRefreshCount","freeKeywordRefreshCount"))if(shop.has(key))tx.put(key,shop.getInt(key))
             if(kind=="keywordRefresh")tx.put("phase","open").put("keywordFlow",1)
             if(refreshing&&entry.getInt("price")>0) {
-                tx.put("refundEligible",CruiseShopRefresh.eligible(shop))
-                if(tx.opt("refundEligible")!=false)tx.put("stock",CruiseShopRefresh.stock(items))
+                tx.put("refundEligible",CruiseShopPayment.eligible(shop))
+                if(tx.opt("refundEligible")!=false)tx.put("stock",CruiseShopPayment.stock(items))
             }
             val step=send(s,f,entry,"select",when(kind){"sell"->"整理闲置饰品";"enhance"->"打开饰品强化";"skill","skillSearch"->"查看技能替换";else->"刷新商店"},now,
                 if(refreshing)"plan_shop_service" else "plan_navigate")

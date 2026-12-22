@@ -48,7 +48,7 @@ internal object CruiseShop {
         val needed=if(strategy.fusionGoals.isEmpty())2 else
             strategy.fusionGoals.count{goal->gifts.none{it.optInt("gift")==goal.gift}}.coerceAtMost(2)
         val wanted=RabbitMaterials.restock(free.map{it.optInt("tier")},needed)
-        return maxOf(keep,RabbitWorkbench.reserve(strategy,stock)?:0) to wanted
+        return maxOf(CruiseShopPayment.upgradeBudget(stock,keep),RabbitWorkbench.reserve(strategy,stock)?:0) to wanted
     }
 
     // A paid normal reroll is useful only while we can still buy a missing tier.
@@ -68,7 +68,7 @@ internal object CruiseShop {
         if(tiers.isEmpty())return false
         // Material prices vary. This is only a planning threshold. Actual purchases
         // require a fresh item quote and the usual spending/receipt checks.
-        val material=if(2 in tiers)140 else 200
+        val material=CruiseShopPayment.purchaseBudget(stock,if(2 in tiers)140 else 200)
         val next=price.toLong()+material
         return next+maxOf(keep,strategy.reserve)<=shop.optInt("cost",-1)&&
             next+progress.optInt("spent")<=strategy.spendLimit
@@ -98,7 +98,7 @@ internal object CruiseShop {
     internal fun purchase(items:List<JSONObject>,strategy:MirrorStrategy,balance:Int,spent:Int,inventory:JSONArray?=null):JSONObject? {
         val rabbit=if(strategy.guide==MirrorGuide.Rabbit)rabbitBudget(inventory,strategy)else null
         val tiers=if(strategy.guide==MirrorGuide.Thrill)thrillTierLimit(inventory,strategy)else rabbit?.second
-        val keep=maxOf(strategy.reserve,if(strategy.guide==MirrorGuide.Thrill)480 else rabbit?.first?:0)
+        val keep=maxOf(strategy.reserve,if(strategy.guide==MirrorGuide.Thrill)CruiseShopPayment.purchaseBudget(inventory,480) else rabbit?.first?:0)
         val stock=if(strategy.shop.buyFusionMaterials && strategy.buy)checkedStock(inventory) else null
         val gathering=stock!=null && 4 !in stock.values
         fun material(item:JSONObject):Boolean = gathering && item.opt("tier")==3 &&
@@ -107,7 +107,7 @@ internal object CruiseShop {
             (!item.has("upgrade") || item.opt("upgrade")==0)
         return items
         .filter {it.optString("kind")=="gift"&&it.has("sold")&&!it.getBoolean("sold")&&it.optBoolean("clickable")&&
-            it.has("price")&&it.optInt("price")>=0&&it.optInt("gift")>0&&
+            it.opt("priceVerified")!=false&&it.opt("price") is Int&&it.optInt("price")>=0&&it.optInt("gift")>0&&
             it.optInt("price").toLong()+purchaseReserve(strategy,it,keep)<=balance.toLong()&&
             spent.toLong()+it.optInt("price")<=strategy.spendLimit&&
             (material(it)||it.optInt("gift") in strategy.purchasePriority||it.optInt("gift") in strategy.preferredGifts||
@@ -178,16 +178,16 @@ internal object CruiseShop {
             previous.remove("skillScroll");previous.remove("productScroll");s.remove("planNavigation")
         } else if(previous!=null&&previous.optString("key")!=key&&pending!=null&&
             (canInspectUpgrade(s,f,previous,shop,pending)||canInspectFusion(s,f,previous,shop,pending)||
-                shop?.opt("shopMode")==true&&shop.has("instance")&&CruiseShopRefresh.canReconcile(f,shop,pending)&&
+                shop?.opt("shopMode")==true&&shop.has("instance")&&CruiseShopPayment.canReconcile(f,shop,pending)&&
                     sameSavedVisit(s,f,previous))) {
             // A process/window identity is not the saved shop visit. Reopen only its read
             // page; a new payment is never issued for this already-sent transaction.
+            if(pending.optString("kind") in setOf("refresh","keywordRefresh","enhance")) {
+                val previousPid=previous.optString("key").substringBefore(':').toIntOrNull()
+                CruiseShopPayment.rebind(s,f,pending,previousPid)
+            }
             previous.put("key",key).put("instance",shop!!.getInt("instance"))
             pending.put("inspectAfterRestart",true).put("generation",f.generation)
-            if(pending.optString("kind") in setOf("refresh","keywordRefresh")) {
-                pending.remove("refreshWindow")
-                pending.put("readbackAt",f.elapsed)
-            }
             if(pending.optLong("at") !in 1..now)pending.put("at",now)
             s.remove("planNavigation")
         } else if(previous!=null&&previous.optString("key")!=key&&pending!=null&&
@@ -197,6 +197,16 @@ internal object CruiseShop {
             // purchases/fusions remain receipts and must never be replayed.
             previous.put("key",key).put("instance",shop!!.getInt("instance"))
             s.remove("shopTransaction");s.remove("planNavigation");s.remove("fusionKeywordState")
+        }
+        // Inventory and prices can arrive after the shop controller. During
+        // recovery allow a bounded read-only interval, never another payment.
+        if(previous!=null&&previous.optString("key")!=key&&sameVisit&&pending!=null&&pending.optString("phase")=="sent"&&
+            pending.optString("kind") in setOf("refresh","keywordRefresh","enhance")) {
+            if(!pending.has("shopLoadingAt"))pending.put("shopLoadingAt",f.elapsed)
+            if(f.elapsed-pending.optLong("shopLoadingAt") in 0..5000) {
+                s.put("label","正在核对原商店的商品和经费")
+                return null
+            }
         }
         val progress=previous?.takeIf{it.optString("key")==key}?:JSONObject().put("key",key).put("instance",shop?.optInt("instance")?:0).also{
             if(s.has("shopTransaction"))return CruisePlanRunner.stop(s,"商店已变化，上一笔结果需要确认")
@@ -266,11 +276,24 @@ internal object CruiseShop {
                     if(popup==null)return wait(s,tx,now,"等待商品确认")
                     if(!popup.has("gift")||!popup.has("beforeCost")||!popup.has("afterCost")||product==null||!product.has("price"))
                         return wait(s,tx,now,"正在核对商品与报价")
-                    if(popup.optInt("gift")!=tx.optInt("gift")||product.optInt("price")!=tx.optInt("price")||shop.optInt("cost")!=tx.optInt("before")||
-                        popup.getInt("beforeCost")!=tx.getInt("before")||popup.getInt("afterCost")!=tx.getInt("before")-tx.getInt("price")||
-                        product.optBoolean("sold",true)||!product.optBoolean("clickable"))
-                        return CruisePlanRunner.stop(s,"商品或价格已改变，未付款")
+                    val amount=CruiseShopPayment.purchasePrice(shop,tx,product,popup)
+                        ?:return CruisePlanRunner.stop(s,"商品或价格已改变，未付款")
                     val button=CruisePlanRunner.button(f,popup,"confirm")?:return wait(s,tx,now,"等待购买按钮")
+                    if(amount!=tx.getInt("price")) {
+                        // The quote may still be animating. Recheck on a new frame.
+                        val at=f.raw.optLong("capturedElapsed",f.elapsed)
+                        if(at !in 1..f.elapsed||f.raw.optBoolean("truncated")||f.raw.optBoolean("displayTransition"))
+                            return wait(s,tx,now,"等待折后价显示完整")
+                        if(tx.opt("discount")!=amount||tx.optInt("discountButton")!=button.id||
+                            at-tx.optLong("discountAt") !in 0..2500) {
+                            tx.put("discount",amount).put("discountAt",at)
+                                .put("discountGen",f.generation).put("discountButton",button.id)
+                            return wait(s,tx,now,"核对折后价格")
+                        }
+                        if(f.generation<=tx.optLong("discountGen")||at-tx.optLong("discountAt")<350)
+                            return wait(s,tx,now,"核对折后价格")
+                        tx.put("price",amount)
+                    }
                     CruisePurchaseReceipt.capture(tx,shop,f.generation)
                     tx.put("phase","sent").put("at",now);s.remove("planNavigation")
                     return CruisePlanRunner.send(s,f,button,"购买饰品",now,"plan_shop_buy")
@@ -337,7 +360,7 @@ internal object CruiseShop {
                     ?:return CruisePlanRunner.waitOrPause(s,now,"等待商品按钮就绪")
                 s.put("shopTransaction",JSONObject().put("kind","buy").put("phase","open").put("gift",candidate.getInt("gift"))
                     .put("price",candidate.getInt("price")).put("before",shop.getInt("cost")).put("at",now))
-                candidate.optInt("instance").takeIf{it>0}?.let{s.getJSONObject("shopTransaction").put("entry",it)}
+                candidate.optInt("instance").takeIf{it!=0}?.let{s.getJSONObject("shopTransaction").put("entry",it)}
                 return CruisePlanRunner.send(s,f,select,"查看饰品",now)
             }
         }
@@ -365,7 +388,8 @@ internal object CruiseShop {
         if(shop?.optBoolean("shopMode")!=true||!shop.has("instance")||!shop.has("cost")||
             tx.optString("kind")!="enhance"||tx.optString("phase")!="sent"||
             !tx.has("before")||!tx.has("price")||tx.optInt("price",-1)<0||tx.optInt("gift")<=0||
-            tx.optInt("target") !in 1..2||shop.getInt("cost")!=tx.getInt("before")-tx.getInt("price"))return false
+            tx.optInt("target") !in 1..2||shop.getInt("cost")!=tx.getInt("before")-tx.getInt("price")&&
+                !CruiseShopPayment.upgradeRefund(shop,tx))return false
         return sameSavedVisit(s,f,p)
     }
     internal fun canRestartFusionSelection(s:JSONObject,f:CruiseFrame,p:JSONObject,shop:JSONObject?,tx:JSONObject):Boolean {
