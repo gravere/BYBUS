@@ -87,5 +87,39 @@ int main() {
     assert(events.muted && fmod);
     events.reconcile(false,true,get,set);
     assert(!events.muted && !fmod);
+    // A latched Studio flag can coexist with an audible Core master when
+    // the output or bank is created after the original mute request.
+    CruiseMasterOutput master;
+    int core=1,output=2,replacement=3,calls=0;
+    bool coreMuted=false,available=false;
+    auto tick=[&](bool background,int *group){
+        master.update(background,&core,group,
+            [&](bool &v){v=coreMuted;return available;},
+            [&](bool v){++calls;coreMuted=v;return true;},
+            [&](float &gain){gain=coreMuted?0.f:0.7f;return available;});
+    };
+    tick(false,&output);
+    tick(true,&output);
+    assert(calls==0 && !master.gate.known && !master.audibilityKnown);
+    available=true;
+    tick(true,&output);tick(true,&output);
+    assert(calls==1 && master.gate.owned && master.inaudible && coreMuted);
+    coreMuted=false;
+    tick(true,&output);
+    assert(calls==2 && master.gate.muted && master.inaudible);
+    tick(false,nullptr);
+    assert(master.gate.owned && !master.gate.known);
+    tick(false,&output);tick(false,&output);
+    assert(calls==3 && !master.gate.owned && !coreMuted && !master.inaudible);
+    coreMuted=true;
+    tick(true,&output);tick(false,&output);
+    assert(calls==3 && coreMuted && !master.gate.owned);
+    coreMuted=false;
+    tick(true,&output);
+    tick(false,&replacement); // A new mixer may have been muted by the player.
+    assert(calls==4 && coreMuted && !master.gate.owned);
+    tick(true,&replacement);tick(false,&replacement);
+    assert(calls==4 && coreMuted);
+    std::puts("PASS scoped Core master mute, missing output, drift, replacement, idempotence, foreground");
     std::puts("PASS result announcer ownership, background cap, user FPS, two independent mixers, readback, retry and restore");
 }

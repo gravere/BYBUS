@@ -11,20 +11,8 @@ std::string last;
 Method method(const char *type,const char *name,const char *args,const char *ret,bool stat=false) {
     return api.method(api.klass(type),name,args,ret,stat);
 }
-bool ok(Method m,void *self,void **args) {
-    int32_t result=-1;
-    return self && api.value(m,self,result,args) && result==0;
-}
-limbus_managed::Ref box(const char *name,void *handle) {
-    auto *type=api.klass(name);
-    uint32_t alignment=0;
-    if(!handle||!type||api.value_size(type,&alignment)!=sizeof(handle))return {};
-    auto object=limbus_managed::retain(api.gc,api.object_new(type));
-    auto *storage=object?api.unbox(object->get()):nullptr;
-    if(!storage)return {};
-    memcpy(storage,&handle,sizeof(handle));
-    return object;
-}
+using game_fmod::ok;
+using game_fmod::box;
 #if defined(BYBUS_LOCAL_MUSIC_SCENE_TRACE)
 } // namespace music_scene_trace
 #include "LimbusLobbyOwnerTrace.inc"

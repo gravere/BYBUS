@@ -41,6 +41,7 @@ std::atomic<bool> available{false};
 std::atomic<bool> background_muted{false};
 CruiseMixer<bool> fmod_mixer;
 CruiseMixer<float> unity_mixer;
+CruiseMasterOutput master_output;
 bool last_mute_request=false;
 int background_frame_limit=0;
 BackgroundCpuBudget cruise_cpu;
@@ -729,6 +730,11 @@ void capture() {
         <<",\"audioMuteAvailable\":"<<(audio_get&&audio_set?"true":"false")
         <<",\"audioMuteKnown\":"<<(fmod_mixer.known?"true":"false")<<",\"audioMuted\":"<<(fmod_mixer.muted?"true":"false")
         <<",\"unityAudioKnown\":"<<(unity_mixer.known?"true":"false")<<",\"unityAudioMuted\":"<<(unity_mixer.muted?"true":"false")
+        <<",\"masterMuteKnown\":"<<(master_output.gate.known?"true":"false")
+        <<",\"masterMuted\":"<<(master_output.gate.known&&master_output.gate.muted?"true":"false")
+        <<",\"masterMuteOwned\":"<<(master_output.gate.owned?"true":"false")
+        <<",\"masterLevelKnown\":"<<(master_output.audibilityKnown?"true":"false")
+        <<",\"masterSilent\":"<<(master_output.audibilityKnown&&master_output.inaudible?"true":"false")
         <<",\"backgroundFrameLimit\":"<<background_frame_limit<<",\"backgroundCpuPercent\":"<<cruise_cpu.percent
         <<",\"generation\":"<<++generation<<",\"capturedMs\":"<<started
         <<",\"width\":"<<width<<",\"height\":"<<height<<",\"hitTestTarget\":"<<hit_target<<",\"hitTestEnd\":"<<hit_end
@@ -1452,6 +1458,7 @@ void update_mixer(CruiseMixer<T>& mixer, Method get, Method set, bool mute, T si
             return !error;
         });
 }
+#include "LimbusCruiseAudio.inc"
 #include "LimbusPortraitReload.inc"
 #include "LimbusSkinVisual.inc"
 #if defined(BYBUS_LOCAL_BATTLE_SIDECAR)
@@ -1511,11 +1518,16 @@ void render(Method method) {
         skin_voice::suspend(now);
 #endif
     }
-    if(mute!=last_mute_request||((mute||fmod_mixer.owned||unity_mixer.owned)&&now-audio_checked>=500)) {
+    // Read the actual device-facing group independently of RuntimeManager's
+    // cached event bit. Check sooner during output creation or a missed write.
+    const bool masterPending=mute&&(!master_output.gate.known||!master_output.gate.muted);
+    if(mute!=last_mute_request||((master_output.needed(mute)||fmod_mixer.owned||unity_mixer.owned)&&
+            now-audio_checked>=(masterPending?100:350))) {
         audio_checked=now;
         last_mute_request=mute;
         update_mixer(fmod_mixer,audio_get,audio_set,mute,true);
         update_mixer(unity_mixer,volume_get,volume_set,mute,0.0f);
+        if(master_output.needed(mute))game_fmod::update_master(mute);
     }
     if(!available.load()||lease_until.load()==0)return;
     if(now>lease_until.load())return;

@@ -399,7 +399,7 @@ internal object CruiseResume {
         if(!typed&&!taskPage&&!formation)close(f)?.let{return navigate(s,f,it,now)}
         val driving = job in setOf(AutomationJob.Mirror,AutomationJob.Experience,AutomationJob.Thread)
         val mainNavigation = if (typed) !CruiseEntranceSafety.protectedSurface(f) &&
-            (CruiseEntranceTargets.bottomTab(f,"Lobby")!=null || driving &&
+            (CruiseRewards.atLobby(f,job) || CruiseEntranceTargets.bottomTab(f,"Lobby")!=null || driving &&
                 (CruiseEntranceTargets.bottomTab(f,"Stage")!=null ||
                     CruiseEntranceTargets.stageMapBack(f)!=null ||
                     CruiseEntranceTargets.stageEntry(f,job==AutomationJob.Mirror)!=null))

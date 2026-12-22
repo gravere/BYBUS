@@ -173,6 +173,30 @@ class CruiseResumeTest {
         assertEquals("running",s.optString("status"))
     }
 
+    @Test fun selectedLobbyCanResumeOnlyItsOwnRewardEntry() {
+        val lobby=JSONObject().put("type","MainUI.LowerMenuButtonSlot")
+            .put("navigationPhase","Lobby").put("navigationSelected",true).put("instance",77)
+        val mail=control("UI/Top/[Button]Mail",9)
+        val f=frame("lobby",mail,models=listOf(lobby))
+        f.raw.put("navigationSchema",1)
+        val s=task(AutomationJob.ClaimMail)
+        assertTrue(CruisePlanRunner.readyForPlan(s,f))
+        assertFalse(CruisePlanRunner.readyForPlan(task(AutomationJob.ClaimPass),f))
+        assertTrue(CruiseResume.begin(s,f,null,5000))
+        assertNull(stable(s,f))
+        assertEquals("running",s.optString("status"))
+        // The resume observation cannot double as permission to send a tap.
+        assertNull(CruisePlanRunner.next(s,f.copy(elapsed=6600),6600))
+        assertEquals(9,CruisePlanRunner.next(s,f.copy(generation=5,elapsed=8000),8000)?.control?.id)
+        assertFalse(CruiseRewards.atLobby(f.copy(controls=listOf(mail,mail.copy(id=8))),AutomationJob.ClaimMail))
+        val covered=frame("dialog",mail,models=listOf(lobby,JSONObject().put("type","MainUI.TextOkUIPopup")))
+        covered.raw.put("navigationSchema",1)
+        val occluded=task(AutomationJob.ClaimMail)
+        CruiseResume.begin(occluded,covered,null,5000)
+        assertNull(stable(occluded,covered))
+        assertEquals("recovering",occluded.optString("status"))
+    }
+
     @Test fun typedUnknownConfirmationCannotReplayLearnedClose() {
         val s=task(AutomationJob.ClaimMail)
         val f=frame("dialog",control("UI/UnknownPopup/[Button]Cancel",9),models=listOf(

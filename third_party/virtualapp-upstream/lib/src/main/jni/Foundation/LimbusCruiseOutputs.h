@@ -88,4 +88,31 @@ template <class T> struct CruiseMixer {
         if (!background && current == target) owned = false;
     }
 };
+
+// The Studio event flag is not the Core master fader. Remember a change only
+// for the exact output we muted. Tokens are compared, never dereferenced.
+struct CruiseMasterOutput {
+    CruiseMixer<bool> gate;
+    const void *system=nullptr, *group=nullptr;
+    bool audibilityKnown=false, inaudible=false;
+
+    bool needed(bool background) const { return background || gate.owned; }
+    void unavailable() { gate.known=false; audibilityKnown=false; }
+
+    template<class Read,class Write,class Level>
+    void update(bool background,const void *core,const void *master,Read read,Write write,Level level) {
+        if(!needed(background))return;
+        if(!core||!master){unavailable();return;}
+        if(system!=core||group!=master) {
+            *this={};
+            if(!background)return;
+            system=core;
+            group=master;
+        }
+        gate.reconcile(background,true,read,write);
+        float gain=0.f;
+        audibilityKnown=gate.known && level(gain) && gain>=0.f;
+        inaudible=audibilityKnown && gain==0.f;
+    }
+};
 }

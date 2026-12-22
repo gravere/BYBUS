@@ -31,7 +31,7 @@ internal object CruisePlanRunner {
         if(CruiseEntranceSafety.knownInspection(f))return CruiseEntranceSafety.verifiedClose(f)!=null
         val preflight = CruiseExistingMirror.pending(s)
         val driving = preflight || step.job in setOf(AutomationJob.Mirror,AutomationJob.Experience,AutomationJob.Thread)
-        return CruiseEntranceTargets.bottomTab(f,"Lobby")!=null ||
+        return (!preflight && CruiseRewards.atLobby(f,step.job)) || CruiseEntranceTargets.bottomTab(f,"Lobby")!=null ||
             driving && (CruiseEntranceTargets.bottomTab(f,"Stage")!=null ||
                 CruiseEntranceTargets.stageMapBack(f)!=null ||
                 CruiseEntranceTargets.stageEntry(f,step.job==AutomationJob.Mirror||preflight)!=null) ||

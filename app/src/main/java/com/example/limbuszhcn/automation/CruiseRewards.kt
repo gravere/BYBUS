@@ -13,6 +13,17 @@ internal object CruiseRewards {
     internal fun ownsMailClose(f:CruiseFrame,c:CruiseControl)=
         mailPanel(f)?.let{CruisePlanRunner.button(f,it,"close")}==c
 
+    private fun lobbyEntry(f:CruiseFrame,mail:Boolean)=f.controls.singleOrNull {
+        if(mail) it.path.endsWith("/[Button]Mail")||it.path.endsWith("/Button_Mail")
+        else it.path.contains("Prefab_MainLobbyBannerUI")&&it.path.endsWith("/[Script]FirstBanner")
+    }
+
+    // A selected Lobby tab is deliberately not a navigation target. Resume only
+    // the matching job from the same unique entry used by normal execution.
+    fun atLobby(f:CruiseFrame,job:AutomationJob?):Boolean =
+        (job==AutomationJob.ClaimMail||job==AutomationJob.ClaimMissions||job==AutomationJob.ClaimPass) &&
+            CruiseEntranceTargets.selected(f,"Lobby") && lobbyEntry(f,job==AutomationJob.ClaimMail)!=null
+
     fun next(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):CruiseBattle.Action? {
         val mail=step.job==AutomationJob.ClaimMail
         val panel=if(mail)mailPanel(f) else CruisePlanRunner.data(f,"MainUI.BattlePassUIPopup").singleOrNull()
@@ -79,8 +90,7 @@ internal object CruiseRewards {
         // are not proof that the mailbox is absent or should be dismissed.
         if(mail&&CruisePlanRunner.data(f,MAIL_PANEL).isNotEmpty())
             return CruisePlanRunner.waitOrPause(s,now,"等待邮箱前台页面就绪")
-        val entry=f.controls.filter{if(mail)it.path.endsWith("/[Button]Mail")||it.path.endsWith("/Button_Mail")
-            else it.path.contains("Prefab_MainLobbyBannerUI")&&it.path.endsWith("/[Script]FirstBanner")}.singleOrNull()
+        val entry=lobbyEntry(f,mail)
         return if(entry!=null)CruisePlanRunner.send(s,f,entry,"打开${if(mail)"邮件" else "通行证"}",now)
             else CruisePlanRunner.goHome(s,f,now)
     }

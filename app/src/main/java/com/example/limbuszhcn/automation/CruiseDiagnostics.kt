@@ -106,7 +106,8 @@ internal object CruiseDiagnostics {
                 "takeoverRequested verifyOpeningHand checkAfterBattle checkTeamChange","status"))
         exportPauseDisplay(task)?.let{out.put(BACKGROUND_PAUSE,it)}
         val capture=select(frame,"pid generation receivedElapsed capturedElapsed capturedMs width height totalControls visited queryMs walkBudgetMs walkMs hitTestMs captureMs handMs helmFlags controlsMs inventoryMs formationsMs modelsMs objectQueries objectQueryHits displayEpoch displayFrames displayLastFrameElapsed backgroundFrameLimit backgroundCpuPercent",
-            "truncated focused privateDisplay displayTransition touchActive battleRosterDeferred audioMuteAvailable audioMuteRequested audioMuteKnown audioMuted unityAudioKnown unityAudioMuted","status truncatedReason displayState ioError")
+            "truncated focused privateDisplay displayTransition touchActive battleRosterDeferred audioMuteAvailable audioMuteRequested audioMuteKnown audioMuted unityAudioKnown unityAudioMuted " +
+                "masterMuteKnown masterMuted masterMuteOwned masterLevelKnown masterSilent","status truncatedReason displayState ioError")
         capture.put("present",frame!=null)
         if(frame?.has("receivedElapsed")==true)capture.put("ageMs",now-frame.optLong("receivedElapsed"))
         capture.put("usable",CruiseFrame.current(frame,now))
@@ -684,7 +685,8 @@ internal object CruiseDiagnostics {
             task.optJSONObject("smartHand")?.has("waitingSince"),
             task.optJSONObject("lastInput")?.optLong("at"),binding?.optString("state"),binding?.optInt("pid"),
             binding?.optInt("importance"),frame?.optString("displayState"),frame?.optJSONObject("battle")?.optBoolean("outroTouch"),frame?.optBoolean("audioMuteRequested"),
-            frame?.optBoolean("audioMuteKnown"),frame?.optBoolean("audioMuted")).joinToString(":")
+            frame?.optBoolean("audioMuteKnown"),frame?.optBoolean("audioMuted"),
+            frame?.optBoolean("masterMuteKnown"),frame?.optBoolean("masterMuted"),frame?.optBoolean("masterSilent")).joinToString(":")
         if(now-lastAt<1500 || event==lastEvent && now-lastAt<30_000)return
         lastEvent=event;lastAt=now
         val evidence=snapshot(task,frame,window,null,now)
