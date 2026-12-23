@@ -52,7 +52,10 @@ internal object CruiseProgress {
                 phase=="waiting"->"waiting"
                 else->"current"
             }
+            val rounds=outcome?.optInt("completed")?:if(i==index)source.optInt("completedInStep") else 0
             val detail=when {
+                step.options.optBoolean("repeatUntilNoReward")&&status in setOf("ended","done")->
+                    "已完成 $rounds 轮"+outcome?.optString("reason")?.takeIf{it.isNotBlank()}?.let{" · $it"}.orEmpty()
                 status=="done"->"已完成"
                 outcome?.optString("status")=="stopped"->outcome.optString("reason","已结束")
                 status=="ended"->"已结束"
@@ -120,11 +123,28 @@ internal object CruiseProgress {
         }
     }
 
+    // Each mirror run has its own floor scale, even with no round limit.
+    fun notificationProgress(state:JSONObject):Pair<Int,Int> {
+        val plan=runCatching{AutomationPlan.parse(state.getJSONObject("plan"))}.getOrNull()
+        val step=plan?.steps?.getOrNull(state.optInt("planStep"))
+        if(step?.job==AutomationJob.Mirror) {
+            val total=step.options.optInt("endFloor",5).coerceIn(1,15)
+            val floor=if(state.optBoolean("mirrorProgressStale"))0 else state.optInt("mirrorFloor",-1)+1
+            return total to floor.coerceIn(0,total)
+        }
+        if(step!=null&&step.count>1)return step.count to state.optInt("completedInStep").coerceIn(0,step.count)
+        val tasks=tasks(state)
+        return tasks.size to tasks.count{it.state=="done"}
+    }
+
     fun notificationTitle(state: JSONObject): String {
         if(navigatorWaiting(state))return "领航待命"
         val status = if (state.optString("status") == "paused") "巡航已暂停" else "巡航运行中"
-        return location(state)?.let { "$status · 第 ${state.getInt("mirrorFloor") + 1} 层" } ?: status
+        return location(state)?.let {
+            val (total,floor)=notificationProgress(state)
+            "$status · 第 $floor 层 / 共 $total 层 · 第 ${state.optInt("completedInStep")+1} 轮"
+        } ?: status
     }
 
-    fun notificationKey(state: JSONObject) = notificationTitle(state) + "\n" + mainProgress(state)+"\n"+state.optString("label")
+    fun notificationKey(state: JSONObject) = notificationTitle(state) + "\n" + mainProgress(state)+"\n"+state.optString("label")+"\n"+notificationProgress(state)
 }

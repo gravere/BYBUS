@@ -49,6 +49,26 @@ internal object CruiseMirror {
                 }
             }
         }
+        // Intentional early exits show DEFEAT above a still-mounted theme selector.
+        // Only dismiss this run's result. Rewards require their own receipt.
+        if(s.has("mirrorEarlyExit") && f.models("MainUI.BattleResultUIPanel").isNotEmpty()) {
+            val exit=s.getJSONObject("mirrorEarlyExit")
+            val target=step.options.optInt("endFloor",5)
+            val result=f.models("MainUI.BattleResultUIPanel").singleOrNull()
+            if(exit.optInt("pid")!=f.pid || target !in 1..14 || target%5==0 ||
+                step.options.optBoolean("saveRewards") || result?.opt("defeat")!=true ||
+                result.optBoolean("victory") || f.raw.optJSONObject("battle")?.optBoolean("active")==true)
+                return CruisePlanRunner.stop(s,"探索结果与指定结束楼层不一致，已保留进度")
+            val saved=f.models("Cruise.MirrorSave").singleOrNull()?:savedRun
+            val cleared=exit.optInt("clearedFloor",saved?.optInt("clearedFloor",s.optInt("mirrorClearedFloor",-1))?:-1)
+            if(cleared<target-1 || saved?.opt("ended")!=true || f.raw.optBoolean("truncated") ||
+                f.raw.optBoolean("displayTransition") || f.raw.optBoolean("touchActive"))
+                return CruisePlanRunner.waitOrPause(s,now,"正在核对指定楼层的探索结果")
+            val confirm=CruisePlanRunner.button(f,result,"confirm")?.takeIf {
+                it.path.startsWith("[Canvas]MirrorDungeonPanels/BattleResultPanel_renewal/")
+            }?:return CruisePlanRunner.waitOrPause(s,now,"等待探索结果确认按钮")
+            return CruisePlanRunner.send(s,f,confirm,"确认第 $target 层探索结果",now)
+        }
         if(CruiseEventBuffs.present(f))return CruiseEventBuffs.next(s,f,now)
         if(CruiseMirrorScenes.floorRewardPresent(f))return CruiseMirrorScenes.floorReward(s,f,now,
             CruiseTreatment.strategy(step.options.optJSONObject("strategy"),s.optJSONObject("teamSnapshot")))
@@ -332,7 +352,8 @@ internal object CruiseMirror {
         if(step.options.optBoolean("saveRewards")) {
             CruisePlanRunner.finishStep(s,step);s.put("label","已完成第 ${step.options.optInt("endFloor")} 层，探索已保留");return null
         }
-        if(!s.has("mirrorEarlyExit"))s.put("mirrorEarlyExit",JSONObject().put("pid",f.pid).put("at",now))
+        if(!s.has("mirrorEarlyExit"))s.put("mirrorEarlyExit",JSONObject().put("pid",f.pid).put("at",now)
+            .put("clearedFloor",s.optInt("mirrorClearedFloor",-1)))
         val exit=s.getJSONObject("mirrorEarlyExit")
         if(exit.optInt("pid")!=f.pid)return CruisePlanRunner.stop(s,"游戏已重启，请先核对探索是否结束")
         val confirm=CruisePlanRunner.data(f,"MirrorDungeonExitPopup").singleOrNull()

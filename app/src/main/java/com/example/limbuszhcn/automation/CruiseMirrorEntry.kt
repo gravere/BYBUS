@@ -29,8 +29,49 @@ internal object CruiseMirrorEntry {
             s.optJSONObject("entryRepair")?.takeIf { it.optInt("stage")==stage && it.optInt("pid")==f.pid }
                 ?.let{tx.put("retries",it.optInt("retries"))}
         }
+        val save=f.models("Cruise.MirrorSave").singleOrNull()
+            ?:f.models("Dungeon.Mirror.MirrorDungeonUIManager").singleOrNull()
+        val floor=save?.optInt("floor",-1)?.takeIf{it in 0..14}
+            ?:s.optInt("mirrorFloor",-1).takeIf{s.optInt("mirrorProgressPid")==f.pid&&!s.optBoolean("mirrorProgressStale")}
+        if(floor!=null&&floor in 0..14)tx.put("originFloor",floor)
+        if(save!=null&&save.optInt("dungeon")>0)tx.put("dungeon",save.optInt("dungeon"))
         s.put(KEY,tx)
         return action
+    }
+
+    // A loading fight can expose a controller before its ID and slots exist.
+    // Keep the entry and checkpoint intact until a usable sample or normal timeout.
+    fun loadingController(s:JSONObject,f:CruiseFrame,now:Long):Boolean {
+        val tx=s.optJSONObject(KEY)?:return false
+        val b=f.raw.optJSONObject("battle")?:return false
+        return tx.optInt("pid")==f.pid&&tx.opt("delivered")==true&&tx.optInt("freeStage")>0&&
+            now-tx.optLong("at") in 0..30_000&&b.opt("active")==false&&b.optInt("liveControllers")==1&&
+            b.optInt("controllerId")==0&&b.optInt("slotCount")==0&&b.optInt("egoAnimation")==0&&
+            f.models("MainUI.BattleResultUIPanel").isEmpty()&&f.models("MirrorDungeonSelectThemeUIPanel").isEmpty()
+    }
+
+    // If the observer missed the fight, only a live next-floor picker can
+    // supersede its loading ticket. No victory, payout or new start is inferred.
+    fun atNextTheme(s:JSONObject,f:CruiseFrame,tx:JSONObject):Boolean {
+        if(tx.optInt("pid")!=f.pid||tx.optInt("freeStage")<=0||tx.opt("delivered")!=true||
+            f.generation<=tx.optLong("generation")||s.has("pending")||s.has("unconfirmedInput")||
+            s.has("planTransaction")||s.has("mirrorRewardTx")||s.has("shopTransaction")||
+            f.raw.optBoolean("truncated")||f.raw.optBoolean("displayTransition")||f.raw.optBoolean("touchActive")||
+            CruisePopups.present(f)||CruiseDefeat.present(f)||f.models("MainUI.BattleResultUIPanel").isNotEmpty()||
+            f.models("MainUI.FormationUIPanel").isNotEmpty()||f.models("MirrorDungeonSelectThemeUIPanel").size!=1||
+            f.raw.optJSONObject("battle")?.let{it.optBoolean("active")||it.optInt("egoAnimation")!=0}==true)return false
+        val run=f.models("Dungeon.Mirror.MirrorDungeonUIManager").singleOrNull()?:return false
+        val floor=tx.optInt("originFloor",-1)
+        val captured=f.raw.optLong("capturedElapsed",f.elapsed)
+        if(floor !in 0..13||run.opt("running")!=true||run.optBoolean("ended")||run.optBoolean("cleared")||
+            run.optInt("clearedFloor",-1)!=floor||run.optInt("floor",-1) !in floor..floor+1||
+            tx.has("dungeon")&&tx.opt("dungeon")!=run.opt("dungeon")||
+            captured<=tx.optLong("retryAt",tx.optLong("at"))||captured>f.elapsed)return false
+        if(f.models("MirrorDungeonSelectThemeItemUI").none{it.optInt("theme")>0&&
+            CruisePlanRunner.button(f,it,"select")!=null})return false
+        s.remove(KEY);s.remove("entryRepair");s.remove("formationRefresh");s.remove("planNavigation")
+        s.remove("planWait");s.remove("jobScene")
+        return true
     }
 
     private fun current(s:JSONObject,f:CruiseFrame,tx:JSONObject):JSONObject? {

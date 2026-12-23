@@ -432,6 +432,8 @@ class CruiseService : Service() {
                         action?.let{send(state,frame,it.control,it.purpose,it.dragY,it.dragX,it.holdMs)}
                     } else if(state.optString("status")=="recovering") {
                         recover(state,frame)
+                    } else if(CruiseMirrorEntry.loadingController(state,frame,now)) {
+                        state.put("label","正在载入战斗")
                     } else if(CruiseMirrorMapRecovery.pauseIfUnsafe(state,frame)) {
                         // Preserve the verified existing exploration. This fence
                         // precedes every supply, directory, and reward handler.
@@ -1178,7 +1180,7 @@ class CruiseService : Service() {
             if(restore!=null)builder.addAction(Notification.Action.Builder(null,CruiseOverlayNotice.OPEN,restore).build())
             if(active)builder.setStyle(Notification.BigTextStyle().bigText(
                 (if(overlayHidden)CruiseOverlayNotice.OPEN+"\n" else "")+CruiseProgress.mainProgress(state)+"\n"+state.optString("label")))
-                .setProgress(CruiseProgress.tasks(state).size,CruiseProgress.tasks(state).count{it.state=="done"},false)
+                .apply { val (total,value)=CruiseProgress.notificationProgress(state);setProgress(total,value,false) }
                 .addAction(Notification.Action.Builder(null, if (paused) "继续" else "暂停", continueAction?:action(PAUSE)).build())
                 .addAction(Notification.Action.Builder(null, "结束", action(END)).build())
             return builder.build()

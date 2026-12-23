@@ -43,8 +43,8 @@ import java.util.Locale
                                 val icon=when(entry.status){"success"->CruiseIcon.Check;"paused"->CruiseIcon.Pause;"failed","stopped"->CruiseIcon.End;"pending"->CruiseIcon.Plans;else->CruiseIcon.Signal}
                                 CruiseGlyph(icon,if(entry.status=="failed")C.Error else if(entry.status=="pending")C.Muted else C.Accent,Modifier.size(19.dp))
                                 Text(entry.title,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium)
-                                Text(when {entry.status=="pending"->"待执行";entry.status=="paused"->"暂停";entry.status=="failed"->"失败"
-                                    entry.status=="stopped"->"已结束";entry.status=="success"&&entry.title=="制作模块"->"完成";entry.target==0->"${entry.completed} 轮"
+                                Text(when {entry.status=="pending"->"待执行";entry.target==0->"已完成 ${entry.completed} 轮";entry.status=="paused"->"暂停";entry.status=="failed"->"失败"
+                                    entry.status=="stopped"->"已结束";entry.status=="success"&&entry.title=="制作模块"->"完成"
                                     entry.target>1->"${entry.completed} / ${entry.target}";entry.status=="success"->"完成";else->"进行中"},
                                     style=MaterialTheme.typography.labelLarge,color=if(entry.status=="failed")C.Error else C.Muted)
                             }

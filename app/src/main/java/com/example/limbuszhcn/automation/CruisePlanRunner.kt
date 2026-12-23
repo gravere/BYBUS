@@ -357,7 +357,9 @@ internal object CruisePlanRunner {
             s.remove("planTransaction")
         }
         if(dailyEntry==null && step.job==AutomationJob.Mirror)
-            s.optJSONObject("expectedBattleEntry")?.let{CruiseMirrorEntry.resultReached(s,f,it)}
+            s.optJSONObject("expectedBattleEntry")?.let{
+                if(!CruiseMirrorEntry.resultReached(s,f,it))CruiseMirrorEntry.atNextTheme(s,f,it)
+            }
         val entry=s.optJSONObject("planTransaction")?.takeIf{it.optString("kind")=="daily_entry"}
             ?:s.optJSONObject("expectedBattleEntry")
         if(entry!=null) {
