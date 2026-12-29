@@ -14,6 +14,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.limbuszhcn.ConfirmedOperation
 import com.example.limbuszhcn.OperationConfirmation
@@ -452,65 +455,10 @@ open class MigrationActivity : ComponentActivity() {
         val model = MigrationModel.get(application)
         if (model.state.shouldInspectOnEntry(restoring = savedInstanceState != null)) model.refresh()
         setContent {
-            LimbusZhCNTheme {
-                val state = model.state
-                var confirmation by rememberSaveable { mutableStateOf<ConfirmedOperation?>(null) }
-                var selectedResource by rememberSaveable { mutableStateOf<String?>(null) }
-                var wholeGame by rememberSaveable { mutableStateOf(false) }
-                var exportDestination by rememberSaveable { mutableStateOf<String?>(null) }
-                val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-                    exportDestination = uri?.toString()
-                }
-                LaunchedEffect(exportDestination, state.busy) {
-                    val destination = exportDestination
-                    if (destination != null && !state.busy) {
-                        exportDestination = null
-                        model.exportResources(Uri.parse(destination), wholeGame)
-                    }
-                }
-                val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-                    if (uri != null) {
-                        selectedResource = uri.toString()
-                        confirmation = if (wholeGame) ConfirmedOperation.ImportGame else ConfirmedOperation.ImportResources
-                    }
-                }
-                BackHandler { leaveMigration() }
-                MigrationScreen(state = state, onBack = ::leaveMigration, onRefresh = model::refresh,
-                    onMigrate = { confirmation = ConfirmedOperation.Migrate },
-                    onImportGame = {
-                        wholeGame = true
-                        runCatching { picker.launch(arrayOf("application/zip", "application/octet-stream")) }.onFailure(model::pickerFailed)
-                    },
-                    onExportGame = { confirmation = ConfirmedOperation.ExportGame },
-                    onSelectFile = { wholeGame = false; runCatching { picker.launch(arrayOf("application/zip", "application/octet-stream")) }.onFailure(model::pickerFailed) },
-                    onOpenLegacy = {
-                        packageManager.getLaunchIntentForPackage(MigrationArchive.LEGACY)?.let(::startActivity)
-                    }, onFinish = ::leaveMigration,
-                    onExport = { confirmation = ConfirmedOperation.ExportResources }, onCancelExport = model::cancelExport,
-                    onRootImport = { confirmation = ConfirmedOperation.ImportRootResources }, onCancelRootImport = model::cancelRootImport)
-                confirmation?.let { operation ->
-                    OperationConfirmation(operation, enabled = !state.busy,
-                        onDismiss = { confirmation = null; selectedResource = null }) {
-                        val resource = selectedResource
-                        confirmation = null
-                        selectedResource = null
-                        if (!state.busy) when (operation) {
-                            ConfirmedOperation.Migrate -> model.start(prepareTarget())
-                            ConfirmedOperation.ImportRootResources -> model.importRootResources()
-                            ConfirmedOperation.ExportResources, ConfirmedOperation.ExportGame -> {
-                                wholeGame = operation == ConfirmedOperation.ExportGame
-                                runCatching { exportPicker.launch(if (wholeGame) "Limbus-Game.zip" else "BYBUS-resources.zip") }.onFailure(model::pickerFailed)
-                            }
-                            ConfirmedOperation.ImportGame, ConfirmedOperation.ImportResources -> resource?.let {
-                                val uri = Uri.parse(it)
-                                // Selecting a document is not consent to retain access after
-                                // cancelling the confirmation. The worker releases this grant.
-                                runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-                                model.importResources(uri, prepareTarget(), operation == ConfirmedOperation.ImportGame)
-                            }
-                            else -> Unit
-                        }
-                    }
+            LimbusZhCNTheme(firstVisits=true) {
+                Box(Modifier.fillMaxSize()) {
+                    TransferFlow(model, quick=false, front=true, ::prepareTarget, ::leaveMigration)
+                    com.example.limbuszhcn.automation.CruiseShelfHost()
                 }
             }
         }
@@ -521,5 +469,116 @@ open class MigrationActivity : ComponentActivity() {
     private fun openMain() {
         startActivity(Intent(this, MainActivity::class.java).putExtra("skip_legacy_migration", true))
         finish()
+    }
+}
+
+/** Do not initialise the migration worker for a neighbour the pager is merely measuring.
+ * Recovery may close an old game, so a running game gates the launcher entry separately. */
+@Composable
+internal fun ComponentActivity.MigrationWorkspace(front:Boolean, allowed:Boolean, onFinished:()->Unit, leave:()->Unit) {
+    val model=remember(application) { MigrationModel.get(application) }
+    val state=model.state
+    val finish by rememberUpdatedState(onFinished)
+    val view=androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(view,front,state.busy) {
+        val keep=front && state.busy && !view.keepScreenOn
+        if(keep)view.keepScreenOn=true
+        onDispose { if(keep)view.keepScreenOn=false }
+    }
+    LaunchedEffect(front,state.done) {
+        if(front && state.done)finish()
+    }
+    if(allowed || state.busy || state.done) {
+        TransferFlow(model, quick=true, front=front, prepareTarget={true}) {
+            if(model.state.done)model.refresh()
+            leave()
+        }
+    } else MigrationUnavailable()
+}
+
+@Composable internal fun MigrationUnavailable() {
+    androidx.compose.foundation.layout.Column {
+        com.example.limbuszhcn.WorkspaceTitle(com.example.limbuszhcn.Glyph.Folder,"数据迁移")
+        com.example.limbuszhcn.DetailCard {
+            androidx.compose.material3.Text("请先结束游戏或等待当前操作完成。")
+        }
+    }
+}
+
+@Composable private fun ComponentActivity.TransferFlow(
+    model:MigrationModel, quick:Boolean, front:Boolean, prepareTarget:()->Boolean, leave:()->Unit
+) {
+    val state = model.state
+    var confirmation by rememberSaveable { mutableStateOf<ConfirmedOperation?>(null) }
+    var selectedResource by rememberSaveable { mutableStateOf<String?>(null) }
+    var wholeGame by rememberSaveable { mutableStateOf(false) }
+    var exportDestination by rememberSaveable { mutableStateOf<String?>(null) }
+    val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        exportDestination = uri?.toString()
+    }
+    LaunchedEffect(exportDestination, state.busy, front) {
+        val destination = exportDestination
+        if (destination != null && !state.busy && front) {
+            exportDestination = null
+            model.exportResources(Uri.parse(destination), wholeGame)
+        }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            selectedResource = uri.toString()
+            confirmation = if (wholeGame) ConfirmedOperation.ImportGame else ConfirmedOperation.ImportResources
+        }
+    }
+    // A quick page may request the normal picker or review, never the transfer itself.
+    LaunchedEffect(state.busy) {
+        if (state.busy || quick) return@LaunchedEffect
+        val request = intent.getStringExtra("migration_review") ?: return@LaunchedEffect
+        intent.removeExtra("migration_review")
+        if (state.pending || state.done || confirmation != null || selectedResource != null) return@LaunchedEffect
+        when (request) {
+            "import" -> {
+                wholeGame = true
+                runCatching { picker.launch(arrayOf("application/zip","application/octet-stream")) }.onFailure(model::pickerFailed)
+            }
+            "export" -> if (state.canExport) confirmation = ConfirmedOperation.ExportGame
+        }
+    }
+    if (!quick) BackHandler { leave() }
+    MigrationScreen(state = state, quick = quick, onBack = leave, onRefresh = model::refresh,
+        onMigrate = { confirmation = ConfirmedOperation.Migrate },
+        onImportGame = {
+            wholeGame = true
+            runCatching { picker.launch(arrayOf("application/zip", "application/octet-stream")) }.onFailure(model::pickerFailed)
+        },
+        onExportGame = { confirmation = ConfirmedOperation.ExportGame },
+        onSelectFile = { wholeGame = false; runCatching { picker.launch(arrayOf("application/zip", "application/octet-stream")) }.onFailure(model::pickerFailed) },
+        onOpenLegacy = {
+            packageManager.getLaunchIntentForPackage(MigrationArchive.LEGACY)?.let(::startActivity)
+        }, onFinish = leave,
+        onExport = { confirmation = ConfirmedOperation.ExportResources }, onCancelExport = model::cancelExport,
+        onRootImport = { confirmation = ConfirmedOperation.ImportRootResources }, onCancelRootImport = model::cancelRootImport)
+    if (front) confirmation?.let { operation ->
+        OperationConfirmation(operation, enabled = !state.busy,
+            onDismiss = { confirmation = null; selectedResource = null }) {
+            val resource = selectedResource
+            confirmation = null
+            selectedResource = null
+            if (!state.busy) when (operation) {
+                ConfirmedOperation.Migrate -> model.start(prepareTarget())
+                ConfirmedOperation.ImportRootResources -> model.importRootResources()
+                ConfirmedOperation.ExportResources, ConfirmedOperation.ExportGame -> {
+                    wholeGame = operation == ConfirmedOperation.ExportGame
+                    runCatching { exportPicker.launch(if (wholeGame) "Limbus-Game.zip" else "BYBUS-resources.zip") }.onFailure(model::pickerFailed)
+                }
+                ConfirmedOperation.ImportGame, ConfirmedOperation.ImportResources -> resource?.let {
+                    val uri = Uri.parse(it)
+                    // Selecting a document is not consent to retain access after
+                    // cancelling the confirmation. The worker releases this grant.
+                    runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                    model.importResources(uri, prepareTarget(), operation == ConfirmedOperation.ImportGame)
+                }
+                else -> Unit
+            }
+        }
     }
 }

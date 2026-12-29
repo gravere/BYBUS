@@ -23,7 +23,7 @@ internal fun RepairPane(state: LauncherUiState, onRepair: () -> Unit, onExport: 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             IconTile(Glyph.Repair, accent = true)
-            Text("修复汉化与启动文件", style = MaterialTheme.typography.titleMedium)
+            Text("修复汉化与启动文件",Modifier.guideTarget("修复汉化与启动文件"), style = MaterialTheme.typography.titleMedium)
         }
         Text("修复时会关闭游戏，账号和已下载的游戏资源会保留。", style = MaterialTheme.typography.bodyMedium)
         DetailCard {
@@ -50,7 +50,7 @@ internal fun RepairPane(state: LauncherUiState, onRepair: () -> Unit, onExport: 
         if (state.installedVersion == null && !state.busy)
             Text("请先安装官方游戏。", style = MaterialTheme.typography.bodyMedium)
         Button(onClick = onRepair, enabled = !state.busy && state.installedVersion != null,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+            modifier = Modifier.fillMaxWidth().guideTarget("开始修复").heightIn(min = 52.dp)) {
             Text(when (repair.phase) {
                 RepairPhase.Running -> "正在修复"
                 RepairPhase.Complete -> "再次修复"
@@ -60,6 +60,6 @@ internal fun RepairPane(state: LauncherUiState, onRepair: () -> Unit, onExport: 
         }
         if (repair.phase == RepairPhase.Failed)
             OutlinedButton(onClick = onExport, enabled = !state.busy,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("导出诊断") }
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("导出诊断",Modifier.guideTarget("导出诊断")) }
     }
 }

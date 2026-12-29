@@ -46,6 +46,7 @@ internal data class LauncherUiState(
     val desktopVersion: Long? = null,
     val desktopName: String? = null,
     val independent: Boolean = false,
+    val accounts: com.example.limbuszhcn.container.GameProfiles? = null,
     val canResumeGame: Boolean = false,
     val nativeCompatibilityIssue: String? = null,
     val gameUpdate: GameUpdateCatalog = GameUpdateCatalog(),
@@ -76,7 +77,8 @@ internal data class LauncherUiState(
     val workProgress: WorkProgress = WorkProgress(),
     val message: String = "正在检测手机上的边狱巴士",
     val failed: Boolean = false,
-    val exportRequest: File? = null
+    val exportRequest: File? = null,
+    val launchProblem:LaunchProblem?=null
 ) {
     val canInspectCoverage: Boolean get() = !busy && !coverage.loading && coverage.language != null && container?.gameImported == true
     val canEditAiTranslations: Boolean get() = !busy && !ai.hasPendingTask && !gameInstallPending && gameInstallReview == null
@@ -90,6 +92,13 @@ internal class LaunchCoordinator private constructor(application: Application) {
     var state by mutableStateOf(LauncherUiState())
         private set
     private val app = application
+
+    fun acknowledgeProblem(problem:LaunchProblem) {
+        if(state.launchProblem?.id!=problem.id)return
+        HostLaunchHistory.acknowledge(app,problem)
+        state=state.copy(launchProblem=null)
+    }
+
     val github = com.example.limbuszhcn.tracking.GitHubProjectRepository(
         app.filesDir.toPath().resolve("project-tracker/github.json"))
     private val gameCompatibility = com.example.limbuszhcn.container.GameLaunchCompatibility(app)
@@ -123,6 +132,8 @@ internal class LaunchCoordinator private constructor(application: Application) {
     private val diagnosticExport = DiagnosticExportState(app.filesDir.toPath().resolve("diagnostics"))
     private var exportSaveQueued = false
     private val packageUpdates = GamePackageInstaller(app)
+    private val independentRemoval by lazy { com.example.limbuszhcn.container.IndependentRemoval(
+        app.filesDir.toPath().resolve("container-workspace")) }
     private val privateGame = com.example.limbuszhcn.container.IndependentGame(app)
     private var preparedUpdate: PreparedGameUpdate? = null
     private val cancelDownload = java.util.concurrent.atomic.AtomicBoolean()
@@ -139,6 +150,9 @@ internal class LaunchCoordinator private constructor(application: Application) {
 
     init {
         worker.execute {
+            runCatching {HostLaunchHistory.pending(app)}.getOrNull()?.let {prior->
+                publish { if(it.launchProblem==null)it.copy(launchProblem=prior) else it }
+            }
             runCatching { aiTaskStore.recover(translationSources.read()) }
                 .onSuccess { task ->
                     AiTaskService.restorePaused(app, task)
@@ -160,7 +174,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
                 .onSuccess { pending -> publish { it.copy(gameInstallPending = pending) } }
                 .onFailure { PersistentDiagnosticLog.error(TAG, "Recover package update", it) }
         }
-        refresh()
+        refresh(automatic=true,opening=true)
         queueDiagnosticSave(recovering = true)
     }
 
@@ -183,13 +197,24 @@ internal class LaunchCoordinator private constructor(application: Application) {
     }
 
     private fun perform(label: String, allowPackageUpdate: Boolean = false,
-        preserveFailure: Boolean = false, page: String = "status", foregroundAi: Boolean = false, task: () -> String) {
+        preserveFailure: Boolean = false, page: String = "status", foregroundAi: Boolean = false,
+        launchAction:StartAction?=null, task: () -> String) {
         if (state.busy || exportSaveQueued || com.example.limbuszhcn.migration.MigrationModel.currentState()?.busy == true) return
         if (!allowPackageUpdate && (state.gameInstallPending || state.gameInstallReview != null)) {
             state = state.copy(updatesRequest = nextUpdatesRequest(state))
             return
         }
         state = state.beginOperation(label, preserveFailure, android.os.SystemClock.elapsedRealtime()).copy(taskPage = page)
+        val attempt=android.os.SystemClock.elapsedRealtimeNanos().coerceAtLeast(1)
+        fun notice(current:LauncherUiState,error:Throwable?):LaunchProblem? {
+            if(launchAction==null || error==null || error is java.util.concurrent.CancellationException)return current.launchProblem
+            if(launchAction==StartAction.Check)return current.launchProblem ?: LaunchProblem(attempt,"启动检查未完成",
+                "BYBUS 没能读取游戏或汉化状态。","先重新检测。若仍然失败，请检查安装来源或反馈。",StartAction.Check)
+            val match=LaunchProblems.interrupted(current.runtimeStatus,current.canResumeGame,
+                System.currentTimeMillis(),HostLaunchHistory.lastGame(app))
+            if(match!=null && current.launchStep==2)return match
+            return LaunchProblems.failed(attempt,current.launchStep,error,launchAction==StartAction.OriginalText)
+        }
         val foreground = if (foregroundAi) {
             synchronized(aiControl) { aiCancelled.set(false); aiDiscarded.set(false); aiCommitting = false; aiRequestControl = AiRequestControl() }
             try { AiTaskService.start(app) {
@@ -203,7 +228,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
             } } catch (error: Exception) {
                 AiTaskService.restorePaused(app, state.ai.task)
                 state = state.finishOperation(error.userMessage(), failed = !preserveFailure, preserveFailure = preserveFailure)
-                    .copy(ai = state.ai.copy(running = false, stopping = false, failed = true, message = error.userMessage()))
+                    .copy(launchProblem=notice(state,error),ai = state.ai.copy(running = false, stopping = false, failed = true, message = error.userMessage()))
                 return
             }
         } else null
@@ -215,6 +240,13 @@ internal class LaunchCoordinator private constructor(application: Application) {
                 com.example.limbuszhcn.storage.OperationLock.run(app.filesDir.toPath()) {
                 check(!com.example.limbuszhcn.migration.MigrationAccess.preferences(app).getBoolean("pending", false)) {
                     "旧数据迁移尚未完成，请先继续导入"
+                }
+                if(com.example.limbuszhcn.container.GameProfilesStore.needsRecovery(app) || independentRemoval.pending()) {
+                    check(!runtime.hasRunningGame()){"请先结束游戏，再恢复未完成的操作"}
+                    runtime.stopGame()
+                    if(com.example.limbuszhcn.container.GameProfilesStore.needsRecovery(app))
+                        com.example.limbuszhcn.container.GameProfilesStore.open(app).recover()
+                    independentRemoval.resume()
                 }
                 task()
             } } catch (error: Exception) {
@@ -243,6 +275,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
                 val cancelled = error is java.util.concurrent.CancellationException
                 val finished = it.finishOperation(result.getOrElse { failure -> failure.userMessage() },
                     failed = result.isFailure && !cancelled && !(foregroundAi && preserveFailure), preserveFailure = preserveFailure)
+                    .copy(launchProblem=notice(it,error))
                 if (foregroundAi && error != null) finished.copy(ai = it.ai.copy(running = false, stopping = false,
                     failed = !cancelled && foreground?.backgroundStopReason == null,
                     task = if (aiDiscarded.get()) null else aiTaskStore.latest() ?: it.ai.task,
@@ -256,6 +289,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
     private fun readGameStatus(): Pair<ContainerStatus, Long?> {
         val desktop = runCatching { AndroidInstalledGameImporter.installedVersionCode(app.packageManager) }.getOrNull()
         val desktopName = runCatching { AndroidInstalledGameImporter.installedVersionName(app.packageManager) }.getOrNull()
+        val accounts=com.example.limbuszhcn.container.GameProfilesStore.snapshot(app)
         val local = runtime.status()
         val independent = local.importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE
         val installed = if (independent) local.importedVersionCode else desktop
@@ -265,7 +299,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
         val preferred = GameUpdateSource.fromKey(updatePreferences.getString("preferred", null)) ?: GameStores.sourceFor(source)
         val canResume = runtime.hasRunningGame()
         publish { it.copy(container = container, installedVersion = installed, installedVersionName = name,
-            desktopVersion = desktop, desktopName = desktopName, independent = independent,
+            desktopVersion = desktop, desktopName = desktopName, independent = independent, accounts=accounts,
             onlineGame = it.onlineGame.takeIf { _ -> it.independent == independent && it.installedVersion == installed },
             onlineIssue = it.onlineIssue.takeIf { _ -> it.independent == independent && it.installedVersion == installed },
             installSource = source, preferredGameSource = preferred, canResumeGame = canResume) }
@@ -298,7 +332,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
             savedKeyRevision = it.ai.savedKeyRevision + if (keySaved) 1 else 0)) }
     }
 
-    private fun prepareTranslation(patch: ContainerPatchInstaller, repair: Boolean = false): PatchInstallSummary {
+    private fun prepareTranslation(patch: ContainerPatchInstaller, repair: Boolean = false, allowCached: Boolean = true): PatchInstallSummary {
         coverageRequest.incrementAndGet()
         publish { it.copy(coverage = it.coverage.copy(loading = false)) }
         val source = translationSources.read().selected
@@ -311,6 +345,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
                 patch.installFromGitHub(RELEASE_URL, forceRebuild = true)
             } else runCatching { patch.installFromGitHub(RELEASE_URL) }.getOrElse { error ->
                 if (error is java.util.concurrent.CancellationException || Thread.currentThread().isInterrupted) throw error
+                if (!allowCached) throw IllegalStateException("${error.updateFailureLabel()}，本地汉化未更新", error)
                 val cached = runCatching { patch.verifyCachedForLaunch() }
                 cached.getOrNull()?.also { PersistentDiagnosticLog.warn(TAG, "Update unavailable; verified cached translation", error) }
                     ?: throw IllegalStateException("${error.updateFailureLabel()}；本地汉化未通过完整校验", cached.exceptionOrNull() ?: error)
@@ -862,7 +897,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
 
     fun launchForAiResources() {
         if (state.ai.hasPendingTask) return
-        perform("下载游戏原文", page = "ai-entries") {
+        perform("下载游戏原文", page = "ai-entries",launchAction=StartAction.OriginalText) {
             val approved = gameCompatibility.requireApproved()
             prepareGame(); stopGame()
             installer().uninstallLatest()
@@ -1201,8 +1236,9 @@ internal class LaunchCoordinator private constructor(application: Application) {
     private fun nextUpdatesRequest(value: LauncherUiState) =
         nextUiRequestId(value.updatesRequest, android.os.SystemClock.elapsedRealtimeNanos())
 
-    fun refresh(preserveFailure: Boolean = false) = perform("正在检测游戏", allowPackageUpdate = true,
-        preserveFailure = preserveFailure) {
+    fun refresh(preserveFailure: Boolean = false, automatic:Boolean=preserveFailure,opening:Boolean=false) = perform("正在检测游戏", allowPackageUpdate = true,
+        page=if(automatic)"auto-check" else "status",preserveFailure = preserveFailure,
+        launchAction=if(opening)StartAction.Check else null) {
         SourceActivation(translationCache).recover()
         publishSources()
         val (container, installed) = readGameStatus()
@@ -1233,11 +1269,44 @@ internal class LaunchCoordinator private constructor(application: Application) {
             com.example.limbuszhcn.container.LocalContainerRuntime(app.filesDir.toPath().resolve("container-workspace")).compactSnapshots()
         }.getOrElse { error -> PersistentDiagnosticLog.warn(TAG, "Snapshot reuse skipped", error); 0L }
         if (saved > 0) PersistentDiagnosticLog.info(TAG, "Deduplicated committed APK snapshots savedBytes=$saved")
+        val detected=when {
+            opening && !container.available->LaunchProblem(android.os.SystemClock.elapsedRealtimeNanos(),
+                "启动环境未就绪","BYBUS 未能初始化游戏容器。","请重新检测，核对设备兼容性与本体版本。",StartAction.Check)
+            else->null
+        }
         publish { it.copy(translation = active, resourcePreparation = if (active != null) null else preparation ?: it.resourcePreparation,
             compatibility = compatibility, runtimeStatus = runtimeStatus,
+            launchProblem=it.launchProblem ?: detected ?: LaunchProblems.interrupted(runtimeStatus,it.canResumeGame,
+                System.currentTimeMillis(),HostLaunchHistory.lastGame(app)),
             canResumeGame = it.canResumeGame && !runtimeStatus.earlyGameExit,
             nativeCompatibilityIssue = nativeIssue.takeIf(String::isNotEmpty)) }
         container.message
+    }
+
+    private fun requireIdleGame() {
+        check(!runtime.hasRunningGame()) { "请先结束游戏，收起画面不会退出游戏" }
+        check(!com.example.limbuszhcn.automation.CruiseRecovery.unfinished(
+            com.example.limbuszhcn.automation.CruiseService.snapshot(app))) { "请先结束当前巡航，再更改账号或游戏副本" }
+        check(!state.onlineDownloading){"请等待游戏下载完成"}
+        runtime.stopGame()
+    }
+    fun switchAccount(request:com.example.limbuszhcn.container.ProfileAction)=perform(if(request.remove!=null)"正在删除本机档案" else "正在切换账号",page="game-accounts") {
+        requireIdleGame()
+        val profiles=com.example.limbuszhcn.container.GameProfilesStore.open(app).change(request)
+        publish { it.copy(accounts=profiles,canResumeGame=false) }
+        if(request.remove!=null)"已删除本机档案" else "已保存账号档案"
+    }
+
+    fun deleteIndependent(version:Long)=perform("正在删除独立安装包",page="updates") {
+        requireIdleGame()
+        val current=runtime.status()
+        check(current.importSource==com.lody.virtual.helper.compat.PrivateGameSource.SOURCE && current.importedVersionCode==version) {
+            "运行方式已变化，未删除文件"
+        }
+        independentRemoval.remove(version)
+        readGameStatus()
+        publish {it.copy(nativeCompatibilityIssue=null,canResumeGame=false)}
+        "已删除独立安装包，游戏资源和账号均已保留"
     }
 
     fun switchGameSource(independent: Boolean) = perform(
@@ -1456,8 +1525,8 @@ internal class LaunchCoordinator private constructor(application: Application) {
         if (state.rootImportOffer) return
         // A Play/DNS outage must not stall the existing translation/launch path.
         checkGameUpdate(force = true)
-        perform("准备启动", foregroundAi = update?.choice == AiUpdateChoice.Supplement) {
-            stage("返回游戏", 2)
+        perform("准备启动", foregroundAi = update?.choice == AiUpdateChoice.Supplement,launchAction=StartAction.Retry) {
+            stage("检查游戏进程", 0)
             if ((update == null || update.choice == AiUpdateChoice.Current) && runtime.resumeGameIfRunning()) {
                 publish { it.copy(canResumeGame = true) }
                 return@perform "已返回游戏"
@@ -1477,7 +1546,12 @@ internal class LaunchCoordinator private constructor(application: Application) {
             if (update != null) AiUpstreamUpdate.requireCurrent(update.offer, selectedSource)
             val followsOfficial = selectedSource.kind == "ai" && !selectedSource.independent && (selectedSource.baseId == null || selectedSource.baseId == "zero")
             val metadata = if (update == null && (selectedSource.isOfficial || followsOfficial))
-                releaseCheck.start(if (selectedSource.kind == "ai" || localCandidate) 4_000 else 15_000) else null
+                releaseCheck.start(when {
+                    selectedSource.kind=="ai" -> 4_000
+                    !localCandidate -> 15_000
+                    state.translation?.indexActivated==true && !prepareResources -> 500
+                    else -> 4_000
+                }) else null
             if (update == null && followsOfficial) {
                 val latest = runCatching { requireNotNull(metadata).await() }.getOrElse { error ->
                     if (error is java.util.concurrent.CancellationException) throw error
@@ -1542,11 +1616,12 @@ internal class LaunchCoordinator private constructor(application: Application) {
         }
         require(readGameStatus().first.gameImported) { "请先启动一次游戏以准备容器" }
         stopGame()
-        val patch = installer(metadata = github::releaseForManualCheck)
-        val summary = prepareTranslation(patch)
+        val patch = installer(metadata = github::releaseForManualCheck) { stage(it) }
+        val summary = prepareTranslation(patch, allowCached = false)
         val active = if (summary.indexActivated) summary else patch.activeInstallSummary()
         publish { it.copy(translation = active) }
-        summary.description()
+        check(active?.version == summary.version) { "汉化尚未生效，仍在使用 ${active?.version ?: "本地版本"}" }
+        "当前汉化 · ${summary.version}"
     }
 
     fun repair() = perform("正在修复", page = "repair") {

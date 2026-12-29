@@ -15,7 +15,20 @@ class DesktopPortableTextAssetsTest {
     @get:Rule val temp=TemporaryFolder()
 
     @Test fun reboxedNikaidouCannotSilentlyDiscardTheAuthoredIdleSkeleton() {
-        rejects("BYBUS_NIKAIDOU_REPACK_ZIP","eb6416a68b0da14c35ab32e0ef873064a34b62e478a452bb5fe3c1b36f51a914")
+        val file=System.getenv("BYBUS_NIKAIDOU_REPACK_ZIP")?.let(Path::of)
+        assumeTrue(file!=null && Files.isRegularFile(file))
+        val archive=requireNotNull(file)
+        val digest="eb6416a68b0da14c35ab32e0ef873064a34b62e478a452bb5fe3c1b36f51a914"
+        assertEquals(digest,ModStore.digest(archive))
+        val store=ModStore(temp.newFolder().toPath())
+        val item=Files.newInputStream(archive).use{store.import(it,"repacked.zip").item}
+        val asset=item.assets.single()
+        assertTrue(ExactSceneProfile.HIRO.owns(item,asset))
+        assertEquals(ModStore.Kind.BUNDLE,asset.kind)
+        assertEquals(HiroExactScene.AUTHOR,ModStore.digest(store.assetPath(item,asset)))
+        assertFalse(item.enabled)
+        assertNull(ModRuntime.open(store.root))
+        assertEquals(digest,ModStore.digest(archive))
     }
 
     @Test fun catherineCannotSilentlyDiscardTheAuthoredPaperKumaSkeleton() {

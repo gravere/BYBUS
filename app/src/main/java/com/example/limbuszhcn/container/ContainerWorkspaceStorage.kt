@@ -87,11 +87,19 @@ class ContainerWorkspaceStorage @JvmOverloads constructor(
 
     // Construct candidates only when both roots contain this locale, stopping at the
     // first readable source. Pin the selected roots before any game text is translated.
-    internal fun indexSourceReaderForLocale(paths: (String) -> Sequence<String>): (String, Int) -> ByteArray? {
+    internal fun indexSourceReaderForLocale(paths: (String) -> Sequence<String>): (String, Int) -> ByteArray? =
+        localeReader(paths,::readWithin)
+
+    internal fun indexSourceHashes(paths: List<String>, digest:(Path)->String): (String,Int)->String? =
+        localeReader({ paths.asSequence() }) { root,target,limit,owner ->
+            validatedSource(root,target,limit,owner)?.let { digest(it.first) }
+        }
+
+    private fun <T> localeReader(paths:(String)->Sequence<String>, load:(Path,Path,Int,Path?)->T?): (String,Int)->T? {
         // Resolve each owner once per verification pass. Every individual target still
         // goes through toRealPath and the containment check, including nested links.
         val primary = runCatching { localizeRoot.toRealPath() }.getOrNull()
-        fun primaryRead(path:String,limit:Int) = readWithin(localizeRoot,resolveAbsolute(path),limit,primary)
+        fun primaryRead(path:String,limit:Int) = load(localizeRoot,resolveAbsolute(path),limit,primary)
         val fallback = indexFallbackRoot ?: return ::primaryRead
         fun hasLocale(root: Path, locale: String) = Files.isDirectory(
             root.resolve(locale), java.nio.file.LinkOption.NOFOLLOW_LINKS)
@@ -116,11 +124,11 @@ class ContainerWorkspaceStorage @JvmOverloads constructor(
             val name = relative.fileName.toString()
             if (relative.nameCount < 2 || !name.startsWith(locale.uppercase(java.util.Locale.ROOT) + "_") ||
                 !name.endsWith(".json")) return@read null
-            readWithin(fallback.resolve(locale), fallback.resolve(relative), limit,owners[locale])
+            load(fallback.resolve(locale), fallback.resolve(relative), limit,owners[locale])
         }
     }
 
-    private fun readWithin(root: Path, target: Path, limit: Int, owner:Path?=null): ByteArray? {
+    private fun validatedSource(root: Path,target:Path,limit:Int,owner:Path?):Pair<Path,Long>? {
         return try {
             val attrs=Files.readAttributes(target, java.nio.file.attribute.BasicFileAttributes::class.java,
                 java.nio.file.LinkOption.NOFOLLOW_LINKS)
@@ -129,6 +137,13 @@ class ContainerWorkspaceStorage @JvmOverloads constructor(
             if (!file.startsWith(owner ?: root.toRealPath())) return null
             val size = attrs.size()
             if (size !in 1L..limit.toLong()) return null
+            file to size
+        } catch (_: IOException) { null }
+    }
+
+    private fun readWithin(root: Path, target: Path, limit: Int, owner:Path?=null): ByteArray? {
+        val (file,size)=validatedSource(root,target,limit,owner) ?:return null
+        return try {
             java.io.DataInputStream(Files.newInputStream(file)).use { stream ->
                 val bytes = ByteArray(size.toInt())
                 stream.readFully(bytes)

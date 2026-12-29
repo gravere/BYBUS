@@ -29,9 +29,9 @@ internal fun AiPricePicker(model: String, state: AiPricingState?, enabled: Boole
     val matches = remember(options, query) { searchPriceOptions(options, query) }
     // Refresh may replace a catalogue price; require a fresh selection before confirming it.
     val choice = selected?.takeIf { options.any { option -> option == it } }
-    BybusDialog(onDismissRequest = onDismiss, title = { Text("选择参考价格") }, text = {
+    BybusDialog(guide="ai-price", onDismissRequest = onDismiss, title = { Text("选择参考价格") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(query, { query = it.take(160) }, Modifier.fillMaxWidth().semantics { contentDescription = "搜索价格模型" },
+            OutlinedTextField(query, { query = it.take(160) }, Modifier.fillMaxWidth().guideTarget("搜索价格模型").semantics { contentDescription = "搜索价格模型" },
                 placeholder = { Text("模型名称、ID 或服务商", style = MaterialTheme.typography.bodyMedium) },
                 textStyle = MaterialTheme.typography.bodyMedium, singleLine = true, shape = RoundedCornerShape(12.dp),
                 trailingIcon = { if (query.isNotEmpty()) ActionIconButton(Glyph.Close, "清空价格搜索", { query = "" }) })
@@ -59,6 +59,6 @@ internal fun AiPricePicker(model: String, state: AiPricingState?, enabled: Boole
             }
             Text("只用于费用估算，不会更换翻译模型。", color = C.Muted, style = MaterialTheme.typography.bodySmall)
         }
-    }, confirmButton = { TextButton({ choice?.let(onSelect) }, enabled = enabled && choice != null && state?.loading != true) { Text("使用此价格") } },
+    }, confirmButton = { TextButton({ choice?.let(onSelect) }, enabled = enabled && choice != null && state?.loading != true) { Text("使用此价格",Modifier.guideTarget("使用此价格")) } },
         dismissButton = { TextButton(onDismiss) { Text("取消") } })
 }

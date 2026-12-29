@@ -38,7 +38,7 @@ internal fun AiBaseUpdatePane(state: LauncherUiState, actions: TranslationAction
     Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
         DetailCard{
             Row(verticalAlignment=Alignment.CenterVertically){
-                Text("同步原包译文",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+                Text("同步原包译文",Modifier.weight(1f).guideTarget("同步原包译文"),style=MaterialTheme.typography.titleSmall)
                 ActionIconButton(Glyph.Refresh,"检查原包更新",{update.sourceId?.let(actions.inspectBaseUpdate)},enabled=!state.busy,busy=update.loading)
             }
             if(state.busy && state.taskPage == "ai-base-update") OperationProgress(state)
@@ -69,9 +69,9 @@ internal fun AiBaseUpdatePane(state: LauncherUiState, actions: TranslationAction
                         Checkbox(row.id in selected,{if(it&&selected.size<1000)selected[row.id]=true else selected.remove(row.id)},enabled=enabled)
                     }
                     if(expanded==row.id){
-                        Text("当前译文",style=MaterialTheme.typography.labelSmall,color=C.Muted)
+                        Text("当前译文",Modifier.guideTarget("当前译文"),style=MaterialTheme.typography.labelSmall,color=C.Muted)
                         Text(row.current?:"尚无译文",style=MaterialTheme.typography.bodyMedium)
-                        Text("原包新译文",style=MaterialTheme.typography.labelSmall,color=C.Muted)
+                        Text("原包新译文",Modifier.guideTarget("原包新译文"),style=MaterialTheme.typography.labelSmall,color=C.Muted)
                         Text(row.updated,style=MaterialTheme.typography.bodyMedium)
                     }
                 }
@@ -88,7 +88,7 @@ internal fun AiBaseUpdatePane(state: LauncherUiState, actions: TranslationAction
             }
         }
     }
-    confirmation?.let{request->BybusDialog(onDismissRequest={confirmation=null},title={Text("更新 AI 汉化包？")},
+    confirmation?.let{request->BybusDialog(guide="ai-base-update", onDismissRequest={confirmation=null},title={Text("更新 AI 汉化包？")},
         text={Text("将关闭游戏，用原包译文替换所选 ${request.count} 条。其他 AI 译文保留，不调用 AI、不产生 API 费用。可撤回这次改动。")},
         confirmButton={TextButton({confirmation=null;actions.applyBaseUpdate(request)},enabled=enabled){Text("更新")}},
         dismissButton={TextButton({confirmation=null}){Text("取消")}})}

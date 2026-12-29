@@ -145,7 +145,10 @@ void ego_candidate(std::ostringstream &out,void *unit,void *action,void *ego,boo
     const int32_t helm=smart_observation.load();
     if(helm&&!(helm&kHelmLinksOnly)&&skill) {
         int32_t id=0;get_int(ego,"get_ID",id);
-        if(id==20211||id==20510||id==20107||(overclock&&id/100==204)) {
+        // capture_ego has already scoped the list to the requested identity
+        // and equipped E.G.O. An awakening requested by a recovery rule also
+        // needs its real roll. A second whitelist here dropped all healers.
+        if(id>0 && (!overclock||id==20211||id==20510||id==20107||id/100==204)) {
             auto other=get_ref(get_ref(action,"get_CurrentBattleAction","BattleActionModel"),"GetMainTargetSinAction","SinActionModel");
             out<<",\"roll\":{\"ego\":"<<id;
             tactics_roll(out,skill,unit,get_ref(other,"get_UnitModel","BattleUnitModel"));

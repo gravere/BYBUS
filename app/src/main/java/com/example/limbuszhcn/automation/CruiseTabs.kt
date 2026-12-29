@@ -22,18 +22,20 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 /** Shared top-level navigation style used by Cruise and other swipeable pages. */
 @Composable internal fun CruiseTabs(tabs: List<Pair<String, CruiseIcon>>, selected: Int, onSelect: (Int) -> Unit) {
-    val largeText=LocalDensity.current.fontScale>1.5f
-    Surface(color=C.Panel,shape=RoundedCornerShape(20.dp)) {
-        Row(Modifier.fillMaxWidth().padding(5.dp).selectableGroup()) {
-            tabs.forEachIndexed { i,(title,icon)->
-                val active=i==selected
-                val tint by animateColorAsState(if(active)C.AccentSoft else C.Panel,tween(200),label="分页选中状态")
-                Row(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(tint)
-                    .selectable(selected=active,role=Role.Tab,onClick={onSelect(i)})
-                    .heightIn(min=48.dp).padding(horizontal=6.dp,vertical=10.dp),
-                    horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
-                    if(!largeText){CruiseGlyph(icon,if(active)C.Accent else C.Muted,Modifier.size(19.dp));Spacer(Modifier.width(8.dp))}
-                    Text(title,style=MaterialTheme.typography.labelLarge,color=if(active)C.Ink else C.Muted,maxLines=1)
+    BoxWithConstraints {
+        val largeText=maxWidth < (tabs.size * 70 * LocalDensity.current.fontScale).dp
+        Surface(color=C.Panel,shape=RoundedCornerShape(24.dp)) {
+            Row(Modifier.fillMaxWidth().padding(5.dp).selectableGroup()) {
+                tabs.forEachIndexed { i,(title,icon)->
+                    val active=i==selected
+                    val tint by animateColorAsState(if(active)C.AccentSoft else C.Panel,tween(200),label="分页选中状态")
+                    Row(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(tint)
+                        .selectable(selected=active,role=Role.Tab,onClick={onSelect(i)})
+                        .heightIn(min=48.dp).padding(horizontal=6.dp,vertical=10.dp),
+                        horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
+                        if(!largeText){CruiseGlyph(icon,if(active)C.Accent else C.Muted,Modifier.size(16.dp));Spacer(Modifier.width(5.dp))}
+                        Text(title,style=MaterialTheme.typography.labelLarge,color=if(active)C.Ink else C.Muted,maxLines=1)
+                    }
                 }
             }
         }

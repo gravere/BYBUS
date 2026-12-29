@@ -53,9 +53,20 @@ class ModLiveReceiptSourceTest {
     @Test fun oldPidCannotAcknowledgeTheSameSelectionAfterColdRestart() {
         val old = receipt(pid = 699).put("portrait", "detail-applied")
         assertFalse(isCurrentModReceipt(old, pointer, now, main))
-        val blocked = modReceiptPendingState(old, pointer, now, main)!!.message
-        assertTrue(blocked.contains("尚未确认"))
-        assertFalse(blocked.contains("已应用"))
+        val blocked = requireNotNull(modReceiptPendingState(old, pointer, now, main))
+        assertEquals(ModLiveState(false,"已保存选择，等待当前游戏进程确认"),blocked)
+        assertFalse(blocked.message.contains("已应用"))
+        // Even a complete set of resource requests in a stale session is not
+        // evidence of a read by the current game process.
+        old.put("appearanceResources",2).put("appearanceRequests",2)
+            .put("voiceReads",1).put("voiceFiles",1)
+        assertEquals(blocked,modReceiptPendingState(old,pointer,now,main))
+        assertEquals(blocked,modReceiptPendingState(null,pointer,now,main))
+        val off=ModLivePointer(null)
+        val restored=receipt(pid=699,selection=off).put("portrait","restored")
+        assertFalse(isCurrentModReceipt(restored,off,now,main))
+        assertEquals(ModLiveState(false,"当前游戏进程尚未确认停用，不代表已还原"),
+            modReceiptPendingState(restored,off,now,main))
         assertTrue(isCurrentModReceipt(receipt(), pointer, now, main))
         assertNull(modReceiptPendingState(receipt(), pointer, now, main))
     }
@@ -99,17 +110,25 @@ class ModLiveReceiptSourceTest {
         assertFalse(state.contains("使用原版"))
     }
 
-    @Test fun toggleOnlySavesSelectionForSceneAssetAndBank() {
+    @Test fun togglesPromiseFreshReadsButNotLiveObjectsOrForcedRestart() {
         for (kind in listOf(ModStore.Kind.APPEARANCE, ModStore.Kind.BUNDLE, ModStore.Kind.BANK)) {
             val packageWithScene = ModStore.Package("a".repeat(64), "样本", listOf(
                 ModStore.Asset(kind, "fixture", "asset", "b".repeat(64), 1)))
-            assertTrue(modSavedSelectionMessage(packageWithScene, true).contains("重启游戏后核对"))
-            assertTrue(modSavedSelectionMessage(packageWithScene, false).contains("仅重进战斗不会切换"))
+            assertTrue(modSavedSelectionMessage(packageWithScene, true).contains("下次读取"))
+            assertFalse(modSavedSelectionMessage(packageWithScene, false).contains("重启"))
             assertFalse(modSavedSelectionMessage(packageWithScene, true).contains("已生效"))
         }
     }
 
-    @Test fun exactAppearanceRequestsKeepTheBootSelectionAcrossReentryAndOnlyColdRestartRepins() {
+    @Test fun readCountersReportOnlyValidatedFileRequests() {
+        val state=JSONObject().put("bundleFiles",3).put("bundleReads",2).put("voiceFiles",2).put("voiceReads",0)
+        val text=requireNotNull(resourceReadSummary(state))
+        assertTrue(text.contains("2 / 3") && text.contains("等待游戏读取"))
+        assertFalse(text.contains("已生效"))
+        assertNull(resourceReadSummary(state.put("bundleReads",4).put("voiceReads",-1)))
+    }
+
+    @Test fun freshAppearanceReadSwapsGenerationButTheOpenStreamRetainsItsExactBytes() {
         val root = tmp.newFolder().toPath()
         val stock = root.resolve("files/UnityCache/Shared/${"a".repeat(32)}/${"b".repeat(32)}/__data")
         Files.createDirectories(stock.parent)
@@ -137,6 +156,27 @@ class ModLiveReceiptSourceTest {
         assertTrue(bootPatched.needsRestart(null))
         repeat(2) { assertEquals(bytePath, bootPatched.managedRead(path, null)) }
         assertNull(SceneBundleLaunchPin(null).managedRead(path, null))
+        val off=ModLiveGeneration.Selection("off",null,true)
+        val live=ModReadRoutes(off,false)
+        assertNull(live.appearance(path))
+        live.publish(ModLiveGeneration.Selection("a",selected,true))
+        val a=requireNotNull(live.appearance(path))
+        assertEquals(bytePath,a)
+        assertEquals(a,live.bundle(path))
+        assertEquals(a,live.cached(path))
+        assertEquals(1,live.active.appearanceReads)
+        assertEquals(1,live.active.bundleReads)
+        Files.newInputStream(java.nio.file.Paths.get(a)).use { held ->
+            live.publish(ModLiveGeneration.Selection("b",generation(byteArrayOf(91),"second"),true))
+            assertEquals(0,live.active.bundleReads)
+            val b=java.nio.file.Paths.get(requireNotNull(live.appearance(path)))
+            assertArrayEquals(byteArrayOf(91),Files.readAllBytes(b))
+            live.publish(off)
+            assertNull(live.appearance(path))
+            assertNull(live.bundle(path))
+            assertNull(live.cached(path))
+            assertEquals(17,held.read())
+        }
         assertArrayEquals(byteArrayOf(5), Files.readAllBytes(stock))
     }
 }

@@ -127,7 +127,10 @@ public final class LimbusGestureFrames {
         return nextSlotLink(now,currentFrame,false,0,0,0);
     }
     private int nextSlotLink(long now,long currentFrame,boolean follow,long point,int width,int height) {
-        if(finished||!dragging||settleScroll||frame<0||currentFrame<frame||now<at||now-started>=TIMEOUT_MS) {
+        // A moving, valid pair can span more than a tap window under a 5 FPS
+        // cap. Still abort on a stalled clock or an invalid/rebound endpoint.
+        if(finished||!dragging||settleScroll||frame<0||currentFrame<frame||now<at||
+                now-at>=TIMEOUT_MS||now-started>=DRAG_TIMEOUT_MS) {
             finished=true;
             return CANCEL;
         }

@@ -31,6 +31,13 @@ internal object SmartRuleGuide {
         else -> "第 ${r.from} 至 ${r.to} 回合"
     }
 
+    fun sameConditions(a: SmartRule,b:SmartRule):Boolean {
+        if(a.family!=SmartFamily.Personal || b.family!=SmartFamily.Personal)return false
+        fun condition(r:SmartRule)=r.copy(enabled=true,move=SmartMove.Keep,specificSkill=0,
+            target=SmartTarget.Game,color=if(r.need==0)0 else r.color)
+        return condition(a)==condition(b)
+    }
+
     fun contradictory(r: SmartRule) = r.family == SmartFamily.Personal && r.missing > 0 &&
         r.move == listOf(SmartMove.Keep, SmartMove.First, SmartMove.Second, SmartMove.Third)[r.missing]
 
@@ -54,6 +61,9 @@ internal object SmartRuleGuide {
             if (r.slot > 0) add("第 ${r.slot} 个槽")
             if (r.missing > 0) add(condition(r))
             if (r.threat != SmartThreat.Any) add(r.threat.title)
+            if (r.wave != SmartWave.Any) add(r.wave.title)
+            if (r.targetEffect.isNotEmpty()) add("当前目标有" + (book.statuses[r.targetEffect]?.name ?: r.targetEffect) +
+                if(r.targetStacks>0)"强度至少 ${r.targetStacks}" else "")
             if (r.atLeast > 0) add("指定阵容至少 ${r.atLeast} 人")
             if (r.minSanity > -45 || r.maxSanity < 45) add("理智 ${r.minSanity} 至 ${r.maxSanity}")
             if (r.hpAtMost < 100) add("生命不超过 ${r.hpAtMost}%")
@@ -74,7 +84,8 @@ internal object SmartRuleGuide {
     fun simple(r: SmartRule) = r.family == SmartFamily.Personal && r.move in basicMoves &&
         r.copy(identity = 0, from = 1, to = 99, enabled = true, missing = 0, wholeHand = false,
             move = SmartMove.Third, specificSkill = 0, venue = SmartVenue.Any,
-            encounter = CruiseEgoEncounter.Any, threat = SmartThreat.Any) == SmartRule() &&
+            encounter = CruiseEgoEncounter.Any, threat = SmartThreat.Any,
+            wave = SmartWave.Any, targetEffect = "", targetStacks = 0) == SmartRule() &&
         r.specificSkill == 0
 
     fun indexOf(p: SmartPolicy, r: SmartRule) = p.rules.indexOfFirst { it.copy(enabled = r.enabled) == r }

@@ -611,7 +611,15 @@ internal fun isVirtualGameTask(
     val usesShadowActivity = sequenceOf(baseActivityClassName, topActivityClassName)
         .filterNotNull()
         .any { className -> className.startsWith("com.lody.virtual.client.stub.ShadowActivity") }
-    return targetsPackage && usesShadowActivity
+    if (targetsPackage && usesShadowActivity) return true
+    // Only the game root can use a non-occluding host for the ticket handoff.
+    // A dialog above another app, account chooser or billing task cannot qualify.
+    if (packageName != "com.ProjectMoon.LimbusCompany" ||
+        baseIntentType != "$packageName/$packageName.LimbusCompanyActivity" &&
+        baseIntentType != "$packageName/com.unity3d.player.UnityPlayerActivity") return false
+    val prefix = "com.lody.virtual.client.stub.ShadowDialogActivity\$P"
+    val slot = baseActivityClassName?.takeIf { it.startsWith(prefix) }?.removePrefix(prefix) ?: return false
+    return slot.length in 1..2 && slot.all { it in '0'..'9' } && slot.toInt().toString() == slot
 }
 
 private fun Intent.describeForLog(): String =

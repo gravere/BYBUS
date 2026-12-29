@@ -104,8 +104,8 @@ class LimbusZhCNApplication : Application() {
                 VirtualCore.get().context.filesDir.toPath().resolve(com.example.limbuszhcn.mods.GameMusicSlot.LOBBY.directory))
         }
 
-        private var titleEnabled = false
-        private var lobbyEnabled = false
+        @Volatile private var titleEnabled = false
+        @Volatile private var lobbyEnabled = false
         private fun musicOn() = ExtensionGate.MUSIC.enabled(VirtualCore.get().context.filesDir.toPath())
         override fun hasLimbusAppearances(): Boolean = mods?.hasAppearances==true
         override fun hasLimbusModResources(): Boolean = mods != null || titleEnabled || lobbyEnabled
@@ -128,7 +128,7 @@ class LimbusZhCNApplication : Application() {
                 "detail-portrait" -> mods?.detailPortrait()
                 "skin-fx-report" -> null.also { mods?.reportEffects(path) }
                 "skin-frame-stats" -> null.also { mods?.reportFrames(path) }
-                "skin-generation","skin-voices","skin-voice","skin-units","skin-poses","skin-motion","skin-ahead","skin-frame","skin-dialogue","skin-raw","skin-fx-index","skin-fx-spec","skin-effect","skin-texture","skin-spine" ->
+                "skin-generation","skin-visual-content","skin-audio-content","skin-voices","skin-voice","skin-units","skin-poses","skin-clips","skin-motion","skin-ahead","skin-frame","skin-dialogue","skin-raw","skin-pixels","skin-fx-index","skin-fx-spec","skin-effect","skin-texture","skin-spine" ->
                     mods?.current?.skins?.request(kind,path)
                 "portrait-generation" -> mods?.portraitKey
                 "portrait-receipt-token" -> mods?.portraitReceiptToken()
@@ -149,6 +149,36 @@ class LimbusZhCNApplication : Application() {
         override fun getLimbusGameFrameLimit(): Int =
             com.example.limbuszhcn.container.GameFrameRateStore.read(VirtualCore.get().context)
 
+        override fun setLimbusGameFrameLimit(fps: Int) {
+            com.example.limbuszhcn.container.GameFrameRateStore(VirtualCore.get().context.filesDir.toPath()).write(fps)
+        }
+
+        override fun openLimbusViewer(owner: android.app.Activity, endpoint: android.os.ResultReceiver, width: Int, height: Int) {
+            val system=com.lody.virtual.client.automation.LimbusEmbedded.isSystemWindow(endpoint)
+            val remote=HomeDisplay.transport(endpoint)
+            val extras=android.os.Bundle().apply {
+                putParcelable(com.lody.virtual.client.automation.LimbusEmbedded.EXTRA,remote)
+                putBoolean(HomeDisplay.SPLIT,com.lody.virtual.client.automation.LimbusEmbedded.isSplit(endpoint))
+                putInt("width",width)
+                putInt("height",height)
+            }
+            val request=android.os.Bundle(extras)
+            val still=com.lody.virtual.client.automation.LimbusEmbedded.transitionImage(endpoint)
+            if(still!=null)runCatching {
+                val image=if(android.os.Build.VERSION.SDK_INT>=31)still.asShared() else still
+                request.putParcelable(com.lody.virtual.client.automation.LimbusEmbedded.STILL,image)
+            }
+            val accepted=runCatching {
+                VirtualCore.get().context.contentResolver.call(
+                    android.net.Uri.parse("content://$hostPackageName.game-preview"),if(system)"system" else "attach",null,request)
+                    ?.getBoolean("accepted")==true
+            }.getOrDefault(false)
+            if (!accepted) {
+                check(!system) { "System viewer unavailable" }
+                owner.startActivity(HomeDisplay.intent(hostPackageName,extras))
+            }
+        }
+
         override fun getLimbusGameDisplayDirectory(): String =
             com.example.limbuszhcn.container.GameResolutionStore(VirtualCore.get().context.filesDir.toPath()).directory.toString()
 
@@ -167,6 +197,44 @@ class LimbusZhCNApplication : Application() {
         override fun collectLimbusFaultMarkers(callerPid: Int, sinceMillis: Long): android.os.Bundle =
             collectGameFaultMarkers(callerPid, sinceMillis)
 
+        @Volatile private var preparedExtensions=false
+        @Synchronized override fun refreshLimbusExtensions() {
+            if(!BuildConfig.MODS_AVAILABLE)return
+            val files=VirtualCore.get().context.filesDir.toPath()
+            val root=files.resolve("mods")
+            val music=ExtensionGate.MUSIC.enabled(files)
+            titleEnabled=music && BuildConfig.LOCAL_TITLE_MUSIC_QA && ModLaunchGate.hasMusic(files,GameMusicSlot.TITLE) && titleMusic.enabled()
+            lobbyEnabled=music && BuildConfig.LOCAL_LOBBY_MUSIC_QA && ModLaunchGate.hasMusic(files,GameMusicSlot.LOBBY) && lobbyMusic.enabled()
+            val old=mods
+            if(!ExtensionGate.MODS.enabled(files) || !ModLaunchGate.hasPackages(root)) {
+                mods=null
+                old?.close()
+                return
+            }
+            if(old!=null && !old.isClosed) {
+                old.invalidate()
+                return
+            }
+            // A cold launch stages fonts in the host. On a later opt-in the
+            // display observer runs here on its I/O worker, never on the Canvas.
+            if(preparedExtensions)runCatching {
+                com.example.limbuszhcn.mods.GameFonts.prepare(com.example.limbuszhcn.mods.ModStore(root),
+                    files.resolve("translation-cache/runtime-font"),live=true)
+            }
+            val guest=com.example.limbuszhcn.mods.ModLiveGuest(root,Process.myPid())
+            mods=guest
+            guest.start(onChanged={
+                if(mods===guest) com.lody.virtual.client.NativeEngine.refreshLimbusResourceFlags()
+            }) {
+                synchronized(this) {
+                    if(mods===guest) {
+                        mods=null
+                        com.lody.virtual.client.NativeEngine.refreshLimbusResourceFlags()
+                    }
+                }
+            }
+        }
+
         override fun prepareLimbusTranslationResources(): Boolean {
             // Run before the guest Application too: repeatedly failing early
             // launches must not accumulate native trace files indefinitely.
@@ -182,18 +250,7 @@ class LimbusZhCNApplication : Application() {
                     PersistentDiagnosticLog.info("KeywordLinks", "table=$table stage=$stage enrichedFields=$fields")
                 }
             liveTranslation = session.translator
-            if (BuildConfig.MODS_AVAILABLE && mods == null) {
-                val files = VirtualCore.get().context.filesDir.toPath()
-                val root = files.resolve("mods")
-                val music = ExtensionGate.MUSIC.enabled(files)
-                titleEnabled = music && BuildConfig.LOCAL_TITLE_MUSIC_QA && ModLaunchGate.hasMusic(files,GameMusicSlot.TITLE) && titleMusic.enabled()
-                lobbyEnabled = music && BuildConfig.LOCAL_LOBBY_MUSIC_QA && ModLaunchGate.hasMusic(files,GameMusicSlot.LOBBY) && lobbyMusic.enabled()
-                if (ExtensionGate.MODS.enabled(files) && ModLaunchGate.hasPackages(root)) {
-                    val guest = com.example.limbuszhcn.mods.ModLiveGuest(root, Process.myPid())
-                    mods = guest
-                    guest.start { if (mods === guest) mods = null }
-                }
-            }
+            if (BuildConfig.MODS_AVAILABLE) { refreshLimbusExtensions();preparedExtensions=true }
             notices = com.example.limbuszhcn.translation.NoticeRuntime(cache, session.notices)
             return liveTranslation != null || hasLimbusModResources()
         }

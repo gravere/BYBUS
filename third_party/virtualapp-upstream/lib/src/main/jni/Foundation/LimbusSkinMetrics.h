@@ -3,8 +3,90 @@
 #include <cmath>
 #include <cstddef>
 #include <string>
+#include <map>
+#include <list>
+#include <utility>
 
 namespace limbus_skin {
+// Unity can report both sides of a blend on one render. A tied or
+// invalid weight never chooses an unrelated frame from a different pose.
+struct DominantClip {
+    float best=0;
+    int index=-1;
+    bool tied=false;
+    bool push(int slot,float weight) {
+        if(!std::isfinite(weight)||weight<0 || weight>1.001f)return false;
+        if(weight>best+0.00001f){index=slot;best=weight;tied=false;}
+        else if(weight>0 && std::abs(weight-best)<=0.00001f)tied=true;
+        return true;
+    }
+    int selected() const {return tied?-1:index;}
+};
+
+// Timeline can trim a clip past its media end. During a hit stop the
+// renderer holds that final sample even when the Animator is already idle.
+// Only accept samples within the participating segment (including its Hold).
+enum class MotionRepeat { Unknown, Once, Loop };
+inline double motionProgress(double local, double length, double offset, double duration,
+                             double scale, MotionRepeat repeat) {
+    if (!std::isfinite(local) || !std::isfinite(length) || !std::isfinite(offset) ||
+        !std::isfinite(duration) || !std::isfinite(scale) || !(length>0 && length<3600) ||
+        local<0 || offset<0 || duration<=0 || scale<=0) return -1;
+    const double value=local/length;
+    if(value<=1) return value;
+    const double end=offset+duration*scale;
+    if(!std::isfinite(end) || local>end+1e-6) return -1;
+    if(repeat==MotionRepeat::Loop) return std::fmod(local,length)/length;
+    if(value<=1.00001 || (repeat==MotionRepeat::Once && offset<=length+1e-6)) return 1;
+    return -1;
+}
+
+// TMP may use the same keyword name in several contexts. Only a complete
+// entry explicitly provided by the active appearance can claim a cell.
+inline bool statusTarget(const std::string &wire,const std::string &name) {
+    if(name.empty() || name.size()>64 ||
+       name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")!=std::string::npos)
+        return false;
+    const auto token="@"+name+":128x128";
+    const auto at=wire.find(token);
+    if(at==std::string::npos || (at&&wire[at-1]!=';'))return false;
+    const auto end=at+token.size();
+    return (end==wire.size()||wire[end]==';') && wire.find(token,end)==std::string::npos;
+}
+inline bool atlasBounds(int x,int y,int w,int h,int cols,int rows) {
+    return cols>0&&rows>0&&w>0&&h>0&&w<=cols&&h<=rows&&
+           x>=0&&y>=0&&x<=cols-w&&y<=rows-h;
+}
+
+// Metadata only, never Unity assets. A long session must still be able to
+// resolve a new clip after the first map's poses have filled the cache.
+class PoseCache {
+    static constexpr std::size_t capacity=640;
+    std::list<std::string> used;
+    struct Entry { std::string wire; std::list<std::string>::iterator at; };
+    std::map<std::string,Entry> entries;
+public:
+    PoseCache()=default;
+    PoseCache(const PoseCache&)=delete;
+    PoseCache &operator=(const PoseCache&)=delete;
+    std::size_t size() const {return entries.size();}
+    void clear() {entries.clear();used.clear();}
+    const std::string *lookup(const std::string &key) {
+        auto hit=entries.find(key);
+        if(hit==entries.end())return nullptr;
+        used.splice(used.begin(),used,hit->second.at);
+        return &hit->second.wire;
+    }
+    const std::string *remember(const std::string &key,std::string wire) {
+        if(wire.empty())return nullptr;
+        if(auto hit=lookup(key))return hit;
+        if(entries.size()==capacity){entries.erase(used.back());used.pop_back();}
+        used.push_front(key);
+        auto it=entries.emplace(key,Entry{std::move(wire),used.begin()}).first;
+        return &it->second.wire;
+    }
+};
+
 // An atlas is a packing detail. A non-atlas motion is eligible only when
 // CharacterAppearance still points to this exact renderer and its ID is unique.
 inline bool directMotion(const std::string& target,const std::string& appearance,
@@ -129,5 +211,5 @@ inline float heightFit(float source, float child) {
     if (child<source*.68f) return std::min(4.f,source/child);
     return child>source*1.15f?source/child:1.f;
 }
-constexpr size_t idleBudget=12u*1024u*1024u;
+constexpr size_t idleBudget=28u*1024u*1024u;
 } // namespace limbus_skin

@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,8 +18,8 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     onChange:(CruiseShopOptions)->Unit) {
     val selected=shop.skillPersonalities
     FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-        FilterChip(selected==null,{onChange(shop.copy(skillPersonalities=null))},enabled=editable,label={Text("按参战顺序")})
-        FilterChip(selected!=null,{onChange(shop.copy(skillPersonalities=selected?:emptyList()))},enabled=editable,label={Text("指定人格")})
+        FilterChip(selected==null,{onChange(shop.copy(skillPersonalities=null,skillOverrides=emptyMap()))},enabled=editable,label={Text("按参战顺序")})
+        FilterChip(selected!=null,{onChange(shop.copy(skillPersonalities=selected?:emptyList()))},modifier=Modifier.guideTarget("指定人格"),enabled=editable,label={Text("指定人格")})
     }
     if(selected==null) {
         FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {listOf(1,3,7,12).forEach {count->
@@ -27,7 +29,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     }
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
         Text(if(selected.isEmpty())"选择要替换技能的人格" else "替换顺序 · 已选 ${selected.size} 人",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
-        TextButton({onChange(shop.copy(skillPersonalities=emptyList()))},enabled=editable&&selected.isNotEmpty()){Text("清空")}
+        TextButton({onChange(shop.copy(skillPersonalities=emptyList(),skillOverrides=emptyMap()))},enabled=editable&&selected.isNotEmpty()){Text("清空")}
     }
     if(identities.isEmpty())Text("请先同步或导入编队",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
     val choices=(identities+selected).distinct()
@@ -38,7 +40,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             choices.chunked(columns).forEach {row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 row.forEach {id->
                     val rank=selected.indexOf(id)+1
-                    Surface(onClick={onChange(shop.copy(skillPersonalities=if(rank>0)selected-id else selected+id))},
+                    Surface(onClick={onChange(shop.copy(skillPersonalities=if(rank>0)selected-id else selected+id,skillOverrides=shop.skillOverrides-id))},
                         enabled=editable&&(rank>0||selected.size<12),modifier=Modifier.weight(1f),shape=RoundedCornerShape(14.dp),
                         color=if(rank>0)C.AccentSoft else C.Panel,
                         border=BorderStroke(if(rank>0)2.dp else 1.dp,if(rank>0)C.Accent else C.Line)) {
@@ -56,5 +58,13 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                 repeat(columns-row.size){Spacer(Modifier.weight(1f))}
             }}
         }
+    }
+    selected.forEachIndexed { index,id->
+        val name=CruiseSinners.index(id)?.let{CruiseSinners.names[it]}?:id.toString()
+        val title="${index+1} · $name"
+        if(editable)ChoiceChips(title,listOf("跟随默认")+SkillExchange.entries.drop(1).map{it.title},
+            shop.skillOverrides[id]?.ordinal?:0) { n->
+            onChange(shop.copy(skillOverrides=if(n==0)shop.skillOverrides-id else shop.skillOverrides+(id to SkillExchange.entries[n])))
+        } else Text("$title · ${shop.exchangeFor(id).title}")
     }
 }

@@ -23,6 +23,57 @@ class CruiseEntrancePlanTest {
         .put("modulesUsed",2).put("lunacyUsed",3).put("plan",
             AutomationPlan(listOf(AutomationStep(job,1)),AutomationBudget(0,5)).json())
 
+    private fun directory(t:Long,selected:Boolean=true,extra:List<JSONObject> = emptyList())=frame(
+        listOf(control(7,"Tabs/Drive"),control(8,"Tabs/Lobby")),
+        listOf(tabModel(7,"Stage",selected),tabModel(8,"Lobby",!selected))+extra,at=t,g=11)
+
+    @Test fun stuckDirectoryReopensViaOneVerifiedHomePerIterationAndNeverStartsABattle(){
+        val state=task().put("status","running")
+        assertNull(CruisePlanRunner.goDrive(state,directory(1000),"mirror",1000))
+        assertNull(CruisePlanRunner.goDrive(state,directory(2250),"mirror",2250))
+        val reset=CruisePlanRunner.goDrive(state,directory(4000),"mirror",4000)
+        assertEquals(8,reset?.control?.id);assertEquals("plan_navigate",reset?.purpose)
+        val lobby=directory(4400,false)
+        assertEquals(directory(4000).scene,lobby.scene)
+        assertEquals(7,CruisePlanRunner.goDrive(state,lobby,"mirror",4400)?.control?.id)
+        repeat(8){val time=5000+it*1200L;assertNull(CruisePlanRunner.goDrive(state,directory(time),"mirror",time))}
+        assertEquals(2,state.getInt("modulesUsed"));assertEquals(3,state.getInt("lunacyUsed"))
+        assertFalse(state.has("expectedBattleEntry"));assertFalse(state.has("planTransaction"))
+        state.put("completedInStep",1)
+        assertNull(CruisePlanRunner.goDrive(state,directory(18000),"mirror",18000))
+        assertNull(CruisePlanRunner.goDrive(state,directory(19400),"mirror",19400))
+        assertEquals(8,CruisePlanRunner.goDrive(state,directory(21100),"mirror",21100)?.control?.id)
+    }
+
+    @Test fun directoryResetNeverConsumesAPendingReceiptOrCountsOneFrozenFrameTwice(){
+        for(key in listOf("pending","planTransaction","shopTransaction","dailySkipTx","mirrorRewardTx","expectedBattleEntry","unconfirmedInput")){
+            val s=task().put("status","running").put(key,JSONObject())
+            for(t in 1000L..6100L step 1000)assertNull(key,CruiseLocation.resetTab(s,directory(t),"mirror",t))
+            assertTrue(s.has(key))
+        }
+        val s=task().put("status","running")
+        for(t in 1000L..6000L step 1000) {
+            val f=directory(t)
+            f.raw.put("privateDisplay",true).put("displayFrames",133).put("displayLastFrameElapsed",t)
+            assertNull(CruiseLocation.resetTab(s,f,"mirror",t))
+        }
+        for(t in 7000L..12000L step 1000)
+            assertNull(CruiseLocation.resetTab(s,directory(t,true,listOf(model("MainUI.FormationUIPanel"))),"mirror",t))
+    }
+
+    @Test fun inPlaceSelectionCannotTriggerTheOldSceneRetryLimit(){
+        val s=task().put("status","recovering").put("resumeStartedAt",1000)
+        val stage=directory(2000)
+        assertNull(CruiseResume.next(s,stage,2000))
+        s.put("resumeNavigation",JSONObject().put("scene",stage.scene).put("at",2050).put("attempts",2))
+        val home=directory(3100,false)
+        assertEquals(stage.scene,home.scene)
+        assertNotEquals(CruiseLocation.stamp(stage),CruiseLocation.stamp(home))
+        assertNull(CruiseResume.next(s,home,3100));assertFalse(s.has("resumeNavigation"))
+        assertNull(CruiseResume.next(s,directory(4240,false),4240))
+        assertEquals("running",s.getString("status"))
+    }
+
     private val daily="[Canvas]RatioMainUI/[Rect]PanelRoot/[UIPanel]RewardDungeonUIPanel(Clone)/"
     private fun picker(owner:Int=10, reachable:Boolean=true, skip:Boolean=false, extra:List<JSONObject> = emptyList()) =
         frame(listOf(control(21,daily+"[Script]CheckPopup/Background",reachable,"ThreadPickerDismiss")
@@ -48,6 +99,22 @@ class CruiseEntrancePlanTest {
         assertFalse(s.has("existingMirrorTx"))
         assertEquals(2,s.optInt("modulesUsed"))
         assertEquals(3,s.optInt("lunacyUsed"))
+    }
+
+    @Test fun passAfterThreadUsesTheVerifiedReadOnlyBackAndNeverClosesItsOwnPanel() {
+        val after=task(AutomationJob.ClaimMissions)
+        val f=picker()
+        assertEquals(21,CruisePlanRunner.goHome(after,f,4000)?.control?.id)
+        val list=frame(listOf(control(22,daily+"[Button]Back")),listOf(model("MainUI.ThreadDungeonItem")),4500,5)
+        assertEquals(22,CruisePlanRunner.goHome(after,list,4500)?.control?.id)
+        assertNull(CruisePlanRunner.goHome(task(AutomationJob.ClaimPass).put("claimSent",true),f,4000))
+        assertNull(CruisePlanRunner.goHome(task(AutomationJob.Thread),f,4000))
+        val pass=frame(listOf(control(33,"[Canvas]RatioMainUI/[Rect]PopupRoot/BattlePassUIPopup(Clone)/[Button]Close")),
+            listOf(model("MainUI.BattlePassUIPopup").put("close",33).put("instance",333)))
+        val s=task(AutomationJob.ClaimPass).put("status","recovering").put("resumeStartedAt",3900)
+        assertNull(CruiseResume.next(s,pass,4000))
+        assertNull(CruiseResume.next(s,pass.copy(elapsed=5400,generation=6),5400))
+        assertEquals("running",s.optString("status"))
     }
 
     @Test fun mirrorStartAndResumeAgreeOnDailyExitAndLeaveTheThreadJobInPlace() {

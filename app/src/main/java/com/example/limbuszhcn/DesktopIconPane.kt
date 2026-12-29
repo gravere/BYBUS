@@ -104,57 +104,64 @@ internal fun DesktopIconPane() {
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("内置样式", style = MaterialTheme.typography.titleMedium)
+        var customChoice by rememberSaveable { mutableStateOf(false) }
+        val customTab=customChoice || guideStep("desktop-icon")>0
+        SourceTabs(listOf(false,true),customTab,{if(it)"自选图片" else "内置样式"},"图标来源",{customChoice=it})
         val onStyle: (DesktopIconStyle) -> Unit = { style -> work {
             withContext(Dispatchers.IO) { icons.select(style) }
             selected = icons.selected()
             "已切换为${style.label}，桌面可能需要片刻刷新。"
         } }
-        DesktopIconGrid(listOf(DesktopIconStyle.Default, DesktopIconStyle.Light, DesktopIconStyle.Dark),
-            selected, !busy, 3, onStyle)
-        Text("LIMBUS COMPANY", style = MaterialTheme.typography.labelLarge, color = C.Muted)
-        DesktopIconGrid(listOf(DesktopIconStyle.Locomotive, DesktopIconStyle.StackedWordmark,
-            DesktopIconStyle.Wordmark, DesktopIconStyle.FullLogo), selected, !busy, 4, onStyle)
-        HorizontalDivider(color = C.Line)
-        Text("自选图片", style = MaterialTheme.typography.titleMedium)
-        Text("创建自选图片的桌面入口，原图标保留。",
-            style = MaterialTheme.typography.bodyMedium, color = C.Muted)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("桌面名称", style = MaterialTheme.typography.labelMedium, color = C.Muted)
-                Text(desktopName, style = MaterialTheme.typography.bodyLarge)
-            }
-            ActionIconButton(Glyph.Edit, "修改桌面名称", { nameDraft = desktopName; editingName = true }, enabled = !busy)
-        }
-        Surface(color = C.Background, shape = RoundedCornerShape(20.dp)) {
-            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (custom != null) Image(requireNotNull(custom).asImageBitmap(), "自选图标预览",
-                    Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)))
-                else LauncherGlyph(Glyph.Image, C.Muted, Modifier.size(40.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(current?.label ?: "选择一张图片", style = MaterialTheme.typography.titleSmall)
-                    TextButton(onClick = { runCatching { picker.launch(arrayOf("image/*")) }.onFailure {
-                        failed = true; message = "无法打开图片选择器"
-                    } }, enabled = !busy, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)) {
-                        Text(if (custom == null) "选择图片" else "更换图片")
+        if(!customTab)DetailCard {
+            WorkspaceLabel("BYBUS")
+            DesktopIconGrid(listOf(DesktopIconStyle.Default, DesktopIconStyle.Light, DesktopIconStyle.Dark),
+                selected, !busy, 3, onStyle)
+            HorizontalDivider(color=C.Line)
+            WorkspaceLabel("Limbus Company")
+            DesktopIconGrid(listOf(DesktopIconStyle.Locomotive, DesktopIconStyle.StackedWordmark,
+                DesktopIconStyle.Wordmark, DesktopIconStyle.FullLogo), selected, !busy, 4, onStyle)
+        } else WorkspaceSheet {
+            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                Text("创建自选图片的桌面入口，原图标保留。",
+                    style = MaterialTheme.typography.bodyMedium, color = C.Muted)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("桌面名称",Modifier.guideTarget("桌面名称"), style = MaterialTheme.typography.bodyMedium, color = C.Muted)
+                        Text(desktopName, style = MaterialTheme.typography.bodyLarge)
+                    }
+                    ActionIconButton(Glyph.Edit, "修改桌面名称", { nameDraft = desktopName; editingName = true }, enabled = !busy)
+                }
+                Surface(color = C.AccentSoft, shape = RoundedCornerShape(20.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        if (custom != null) Image(requireNotNull(custom).asImageBitmap(), "自选图标预览",
+                            Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)))
+                        else LauncherGlyph(Glyph.Image, C.Muted, Modifier.size(40.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(current?.label ?: "选择一张图片", style = MaterialTheme.typography.titleSmall)
+                            TextButton(onClick = { runCatching { picker.launch(arrayOf("image/*")) }.onFailure {
+                                failed = true; message = "无法打开图片选择器"
+                            } }, enabled = !busy, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)) {
+                                Text(if (custom == null) "选择图片" else "更换图片")
+                            }
+                        }
+                        if (current != null) ActionIconButton(Glyph.Close, "清除当前图片", { clearing = true }, enabled = !busy)
                     }
                 }
-                if (current != null) ActionIconButton(Glyph.Close, "清除当前图片", { clearing = true }, enabled = !busy)
+                Button(onClick = { work {
+                    withContext(Dispatchers.IO) { icons.requestCustom() }.also { pinAttempt++ }
+                } }, enabled = !busy && custom != null && supported,
+                    modifier = Modifier.fillMaxWidth().guideTarget("应用到桌面").heightIn(min = 48.dp)) { Text(if (pinned) "更新桌面图标" else "应用到桌面") }
+                if (!supported) Text("当前桌面不支持自定义入口，可使用内置样式。", style = MaterialTheme.typography.bodyMedium)
             }
         }
-        Button(onClick = { work {
-            withContext(Dispatchers.IO) { icons.requestCustom() }.also { pinAttempt++ }
-        } }, enabled = !busy && custom != null && supported,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(if (pinned) "更新桌面图标" else "应用到桌面") }
-        if (!supported) Text("当前桌面不支持自定义入口，可使用内置样式。", style = MaterialTheme.typography.bodyMedium)
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         message?.let { Text(it, color = if (failed) C.Error else C.Accent, style = MaterialTheme.typography.bodyMedium) }
         if (failed && icons.preferences.contains("pending_request")) TextButton(onClick = {
             runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 android.net.Uri.parse("package:${context.packageName}"))) }.onFailure { message = "请在系统设置中查看 BYBUS 的桌面快捷方式权限" }
         }) { Text("查看应用权限") }
-        if (history.isNotEmpty()) {
+        if (customTab && history.isNotEmpty()) {
             HorizontalDivider(color = C.Line)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("历史图片", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -167,7 +174,7 @@ internal fun DesktopIconPane() {
                 } }, onDelete = { deleting = it.id })
         }
     }
-    if (editingName) BybusDialog(onDismissRequest = { editingName = false }, title = { Text("桌面名称") },
+    if (editingName) BybusDialog(guide="desktop-icon", onDismissRequest = { editingName = false }, title = { Text("桌面名称",Modifier.guideTarget("桌面名称")) },
         text = { OutlinedTextField(nameDraft, { if (it.codePointCount(0, it.length) <= 24) nameDraft = it },
             Modifier.fillMaxWidth().semantics { contentDescription = "桌面名称" },
             singleLine = true, textStyle = MaterialTheme.typography.bodyMedium, shape = RoundedCornerShape(14.dp),

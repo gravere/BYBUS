@@ -10,6 +10,14 @@ public final class LimbusAppleAuthPolicy {
     public static final String GAME = "com.ProjectMoon.LimbusCompany";
     public static final String ACTIVITY = "com.google.firebase.auth.internal.GenericIdpActivity";
     private LimbusAppleAuthPolicy() {}
+    // Private VAM route, never a browser-supplied action or URL.
+    public static final String RETURN_OWNER = "bybus.firebase.apple.liveOwner";
+
+    public static boolean boundReturn(String targetPackage, String targetClass, String action,
+                                      String uri, boolean sameToken, boolean live, boolean top) {
+        return sameToken && live && top && GAME.equals(targetPackage) && ACTIVITY.equals(targetClass)
+                && "android.intent.action.VIEW".equals(action) && "genericidp://firebase.auth/".equals(uri);
+    }
 
     public static boolean preparing(String pkg, String activity, String action, String provider) {
         return GAME.equals(pkg) && ACTIVITY.equals(activity) && "apple.com".equals(provider) &&

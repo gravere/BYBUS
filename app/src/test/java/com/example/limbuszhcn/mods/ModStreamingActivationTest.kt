@@ -138,23 +138,21 @@ class ModStreamingActivationTest {
         loader.prepare(roots,"511")
         val active=store.root.resolve("active.json");val before=Files.readAllBytes(active)
         assertEquals("65217ee38245ca9cf4207e7f25b7a1935ac024d0fadcd50039f5f6b686101b3e",ModStore.digest(zip))
-        // A rejected Android graph must not become a partial portable skin,
-        // even when the real device can decode all of its ASTC textures.
-        val pack=try {
-            store.import(Files.newInputStream(zip),zip.fileName.toString()).item
-        } catch (e: PortableSkin.Incomplete) {
-            assertTrue(e.message.orEmpty().contains("完整适配"))
-            assertTrue(e.message.orEmpty().contains("资源依赖表"))
-            assertTrue(e.message.orEmpty().contains("不能降级"))
-            assertArrayEquals(before,Files.readAllBytes(active))
-            assertEquals(listOf(prior.item.id),store.list().map { it.id })
-            assertNoPending(store)
-            // Independently pin the author's exact nested CAB and exercise
-            // the independent full-BUNDLE activation-stage dependency rejection.
-            val payload=dir.resolve("patched.bundle")
-            assertEquals("f1a1105e8913b8e56d6921eeeae63e92f213c13545281edd24e728da19f1358a",ModStore.digest(payload))
-            archive(store,payload)
+        val scene=Files.newInputStream(zip).use {store.import(it,zip.fileName.toString()).item}
+        assertEquals(setOf(ModStore.Kind.APPEARANCE),scene.kinds)
+        val unavailable=assertThrows(ModActivation.Blocked::class.java) {
+            store.changeSelection({store.select(scene.id,true)},{loader.prepare(roots,"511")})
         }
+        assertEquals(ModActivation.Category.UNVERIFIED_TARGET,unavailable.category)
+        assertEquals(setOf(scene.id),unavailable.unavailable)
+        assertArrayEquals(before,Files.readAllBytes(active))
+        assertEquals(listOf(prior.item.id),store.list().filter{it.enabled}.map { it.id })
+        assertNoPending(store)
+        // A raw payload without the original-patched pairing may not use
+        // the full-scene qualification or displace the prior selection.
+        val payload=dir.resolve("patched.bundle")
+        assertEquals("f1a1105e8913b8e56d6921eeeae63e92f213c13545281edd24e728da19f1358a",ModStore.digest(payload))
+        val pack=archive(store,payload)
         assertTrue(pack.kinds.contains(ModStore.Kind.BUNDLE))
         val error=assertThrows(ModActivation.Blocked::class.java) {
             store.changeSelection({store.select(pack.id,true)},{loader.prepare(roots,"511")})

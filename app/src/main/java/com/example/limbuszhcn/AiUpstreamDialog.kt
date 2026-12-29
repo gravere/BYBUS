@@ -24,7 +24,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 internal fun AiUpstreamDialog(offer: AiUpstreamOffer, hasKey: Boolean, enabled: Boolean,
     onChoice: (AiUpdateChoice?) -> Unit, onConfigure: () -> Unit) {
     var choice by remember(offer.sourceId, offer.revision, offer.version) { mutableStateOf(AiUpdateChoice.Reuse) }
-    BybusDialog(onDismissRequest = { if (enabled) onChoice(null) }, containerColor = C.Panel,
+    BybusDialog(guide="ai-base-update", onDismissRequest = { if (enabled) onChoice(null) }, containerColor = C.Panel,
         title = { Text(if (offer.baseVersion == null) "更新汉化" else "零协汉化有更新") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

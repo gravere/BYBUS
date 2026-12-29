@@ -34,14 +34,17 @@ internal data class CruiseShopOptions(
     /** Null retains deployment-order selection; an empty explicit list selects nobody. */
     val skillPersonalities:List<Int>?=null,
     val sellKeywordless:Boolean=false, val sellTierLimit:Int=2,
-    val buyFusionMaterials:Boolean=false
+    val buyFusionMaterials:Boolean=false,
+    val skillOverrides:Map<Int,SkillExchange> = emptyMap()
 ) {
     init {require(sellTierLimit in 2..4)
         require(maxEnhancements in 0..30&&targetLevel in 1..2&&maxSales in 0..30)
         require(refreshLimit in 0..20&&keywordRefreshLimit in 0..20&&skillSinnerCount in listOf(1,3,7,12)&&maxExchanges in 0..30)
+        require(skillOverrides.all { (id,rule)->skillPersonalities?.contains(id)==true && rule!=SkillExchange.Off })
         require(enhancements.size<=200&&enhancements.map{it.gift}.distinct().size==enhancements.size)
         skillPersonalities?.let { ids->require(ids.size<=12&&ids.distinct()==ids&&
             ids.all{CruiseSinners.index(it)!=null&&it%100 in 1..99}) {"技能替换人格无效"} }}
+    fun exchangeFor(id:Int)=skillOverrides[id]?:skillExchange
     fun enhancementTarget(gift:Int):Int=enhancements.firstOrNull{it.gift==gift}?.level
         ?:if(onlySelectedEnhancements)0 else targetLevel
     fun customSale()=sellKeywordless||sellTierLimit!=2
@@ -53,6 +56,9 @@ internal data class CruiseShopOptions(
         .put("enhancements",JSONArray(enhancements.map{it.json()}))
         .put("onlySelectedEnhancements",onlySelectedEnhancements).put("freeRefreshOnly",freeRefreshOnly)
         .apply {
+            if(skillOverrides.isNotEmpty())put("skillOverrides",JSONObject().apply {
+                skillOverrides.toSortedMap().forEach { (id,mode)->put(id.toString(),mode.name) }
+            })
             skillPersonalities?.let{put("skillPersonalities",JSONArray(it))}
             if(sellKeywordless)put("sellKeywordless",true)
             if(sellTierLimit!=2)put("sellTierLimit",sellTierLimit)
@@ -68,7 +74,14 @@ internal data class CruiseShopOptions(
             if(o.has("skillPersonalities"))o.getJSONArray("skillPersonalities").let{a->
                 require(a.length()<=12);(0 until a.length()).map{a.getInt(it)}}else null,
             o.opt("sellKeywordless")==true,if(o.has("sellTierLimit"))o.getInt("sellTierLimit") else 2,
-            o.opt("buyFusionMaterials")==true)
+            o.opt("buyFusionMaterials")==true,
+            if(!o.has("skillOverrides"))emptyMap() else o.getJSONObject("skillOverrides").let { overrides->
+                require(overrides.length()<=12)
+                overrides.keys().asSequence().associate { key->
+                    val id=key.toInt();require(id.toString()==key)
+                    id to SkillExchange.valueOf(overrides.getString(key))
+                }
+            })
         fun fromAalc(o:JSONObject)=CruiseShopOptions(
             enhance=o.has("do_not_enhance")&&!o.optBoolean("do_not_enhance"),
             sellSpare=o.has("do_not_sell")&&!o.optBoolean("do_not_sell"),

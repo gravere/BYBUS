@@ -763,6 +763,14 @@ struct SkinFx {
         const auto a=actual.size(),b=requested.size();
         return b&&b<=a&&(a==b||actual[a-b-1]=='/')&&actual.compare(a-b,b,requested)==0;
     }
+    // The renderer independently checked the complete visual content key.
+    // Keep current emitters alive, but do not attribute a previous observation
+    // to the new selection.
+    void renewUnchanged(const std::string &token) {
+        receiptToken=token;
+        exactObserved.clear();exactRejected.clear();lastEffectsReport.clear();
+        nextShared=nextLookup=0;
+    }
     void load(const std::vector<std::string> &ids,const std::string &token){
         receiptToken=token;
         pendingColors.clear();

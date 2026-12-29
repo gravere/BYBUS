@@ -281,7 +281,8 @@ internal object OrdinaryLink {
     }
 
     fun forgetSample(hand:JSONObject) {
-        hand.optJSONObject(KEY)?.apply { remove("sample");remove("swapSample") };hand.remove(RELOCATION)
+        hand.optJSONObject(KEY)?.apply { remove("sample");remove("swapSample") }
+        hand.remove(GAP);hand.remove(RELOCATION)
     }
 
     fun observe(s:JSONObject,hand:JSONObject,f:CruiseFrame,b:JSONObject,incomplete:Boolean,now:Long) {
@@ -290,6 +291,11 @@ internal object OrdinaryLink {
         fun invalid(sample:JSONObject,shape:String?)=incomplete||captured(f,now)==null||
             shape!=sample.optString("board")||now-sample.optLong("captured")>1600||
             CruiseWaitClock.elapsed(s,sample.optLong("captured"),now)!=now-sample.optLong("captured")
+        hand.optJSONObject(GAP)?.let { sample->
+            val first=sample.optLong("first")
+            if(incomplete || first<=0 || captured(f,now)==null || now-first !in 0L..1500L ||
+                CruiseWaitClock.elapsed(s,first,now)!=now-first)hand.remove(GAP)
+        }
         if(proof!=null)for(key in listOf("sample","swapSample"))
             proof.optJSONObject(key)?.let { if(invalid(it,shape(b,proof)))proof.remove(key) }
         if(relocation!=null&&invalid(relocation,LimbusOrdinaryGuardEvidence.board(b)))hand.remove(RELOCATION)

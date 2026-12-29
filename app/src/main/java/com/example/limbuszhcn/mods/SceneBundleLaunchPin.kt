@@ -1,6 +1,7 @@
 package com.example.limbuszhcn.mods
 
-/** A scene graph is one unit: its loaded renderers and other assets may stay in Unity's cache. */
+/** Immutable read lease for one validated generation. ModReadRoutes
+ * publishes a new lease on user selection and does not mutate an old one. */
 internal class SceneBundleLaunchPin(private val startup: ModRuntime?) {
     fun needsRestart(current: ModRuntime?): Boolean =
         startup?.sceneBundleIdentity.orEmpty() != current?.sceneBundleIdentity.orEmpty()

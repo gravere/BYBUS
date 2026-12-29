@@ -116,13 +116,22 @@ internal object GameFonts {
         return 0
     }
 
-    // Called only after stopping the previous guest. A failed role goes back to Sarasa.
+    // A live guest can retain an existing font file. Reclaim unused files only
+    // while staging the next cold launch, after the old guest has stopped.
     fun clearOverride(directory:Path) {
         if(Files.isRegularFile(directory.resolve(POINTER),NOFOLLOW_LINKS)) Files.deleteIfExists(directory.resolve(POINTER))
     }
-    fun prepare(store:ModStore,directory:Path):Boolean {
+    fun stageLive(store:ModStore) {
+        val files=store.root.parent
+        check(ExtensionGate.MODS.enabled(files)) { "请先启用 Mod" }
+        check(prepare(store,files.resolve("translation-cache/runtime-font"),live=true)) {
+            "字体校验失败，已保留之前的字体"
+        }
+        ExtensionRefresh.notify(files)
+    }
+    fun prepare(store:ModStore,directory:Path,live:Boolean=false):Boolean {
         val pointer=directory.resolve(POINTER)
-        Files.deleteIfExists(pointer)
+        if(!live)Files.deleteIfExists(pointer)
         val names=mutableMapOf<Int,String>()
         var complete=true
         val items=store.list().filter { it.font!=null && it.enabled }
@@ -149,6 +158,8 @@ internal object GameFonts {
             if(item.fontRoles and BODY!=0)names[BODY]=name
             if(item.fontRoles and TITLE!=0)names[TITLE]=name
         }
+        if(!complete && live)return false
+        if(names.isEmpty() && live)clearOverride(directory)
         if(names.isNotEmpty()) {
             val temp=Files.createTempFile(directory,".bybus-",".tmp")
             try {
@@ -156,7 +167,7 @@ internal object GameFonts {
                 AtomicFiles.move(temp,pointer,true)
             } finally { Files.deleteIfExists(temp) }
         }
-        if(Files.isDirectory(directory))Files.newDirectoryStream(directory).use { stream ->
+        if(!live && Files.isDirectory(directory))Files.newDirectoryStream(directory).use { stream ->
             for(file in stream) {
                 val name=file.fileName.toString()
                 if(stagedName.matches(name) && name !in names.values && Files.isRegularFile(file,NOFOLLOW_LINKS))

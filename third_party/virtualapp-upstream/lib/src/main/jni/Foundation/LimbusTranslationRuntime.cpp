@@ -210,6 +210,10 @@ limbus_managed::Registry<bool> g_translated_objects(g_gc, 262144);
 limbus_managed::RecentOutputs g_recent_font_outputs;
 limbus_managed::Ref g_tmp_font_root, g_body_mod_root, g_title_mod_root;
 limbus_managed::Ref g_ui_font_root;
+limbus_managed::Ref g_previous_ui_root;
+bool is_owned_ui_face(void *face) {
+    return face && (face==g_ui_font || (g_previous_ui_root && face==g_previous_ui_root->get()));
+}
 // Called with g_font_state_lock held. Identity survives GC safely and content
 // evidence is used only for styling copies, never to veto another source.
 bool remember_translated_text(void *object, const std::string &text) {
@@ -2122,6 +2126,33 @@ bool is_unity_main_thread() {
     return value && *static_cast<uint8_t *>(value) != 0;
 }
 
+limbus_managed::Ref create_localized_tmp_face(void *font_path) {
+    if (!font_path) return {};
+    // Match the shipped Japanese body/title SDF assets (34pt, padding 5).
+    // Keeping only the material's numeric effects while changing this ratio
+    // enlarged shadows/outlines relative to the Chinese glyphs.
+    int32_t face_index = 0, sampling_size = 34, atlas_padding = 5;
+    int32_t render_mode = 4169; // GlyphRenderMode.SDFAA.
+    // Sarasa CJK needs this capacity; a 1024 atlas lost previously visible glyphs.
+    int32_t atlas_width = 4096, atlas_height = 4096;
+    int32_t population_mode = 1; // AtlasPopulationMode.Dynamic.
+    uint8_t multi_atlas = 1;
+    void *args[] = {font_path, &face_index, &sampling_size, &atlas_padding, &render_mode,
+                    &atlas_width, &atlas_height, &population_mode, &multi_atlas};
+    void *exception = nullptr;
+    void *asset = g_create_tmp_font_info ? g_runtime_invoke(g_create_tmp_font_info, nullptr, args, &exception) : nullptr;
+    if (exception || !asset) return {};
+    auto root = limbus_managed::retain(g_gc, asset);
+    if (!root) {
+        if (g_destroy_object_info) {
+            void *destroy_args[] = {asset};
+            g_runtime_invoke(g_destroy_object_info, nullptr, destroy_args, &exception);
+        }
+        return {};
+    }
+    return root;
+}
+
 // Called only on Unity's main thread, under g_lock and a reentrancy guard.
 bool prepare_tmp_font(void *fallback_list) {
     if (!g_font_gc_validated) {
@@ -2143,34 +2174,8 @@ bool prepare_tmp_font(void *fallback_list) {
     auto path_root = limbus_managed::retain(g_gc, new_managed_string(font_file));
     void *font_path = path_root ? path_root->get() : nullptr;
     if (!font_path) return false;
-    auto create_face = [&](void *font_path) -> limbus_managed::Ref {
-        if (!font_path) return {};
-        // Match the shipped Japanese body/title SDF assets (34pt, padding 5).
-        // Keeping only the material's numeric effects while changing this ratio
-        // enlarged shadows/outlines relative to the Chinese glyphs.
-        int32_t face_index = 0, sampling_size = 34, atlas_padding = 5;
-        int32_t render_mode = 4169; // GlyphRenderMode.SDFAA.
-        // Sarasa CJK needs this capacity; a 1024 atlas lost previously visible glyphs.
-        int32_t atlas_width = 4096, atlas_height = 4096;
-        int32_t population_mode = 1; // AtlasPopulationMode.Dynamic.
-        uint8_t multi_atlas = 1;
-        void *args[] = {font_path, &face_index, &sampling_size, &atlas_padding, &render_mode,
-                        &atlas_width, &atlas_height, &population_mode, &multi_atlas};
-        void *exception = nullptr;
-        void *asset = g_create_tmp_font_info ? g_runtime_invoke(g_create_tmp_font_info, nullptr, args, &exception) : nullptr;
-        if (exception || !asset) return {};
-        auto root = limbus_managed::retain(g_gc, asset);
-        if (!root) {
-            if (g_destroy_object_info) {
-                void *destroy_args[] = {asset};
-                g_runtime_invoke(g_destroy_object_info, nullptr, destroy_args, &exception);
-            }
-            return {};
-        }
-        return root;
-    };
     if (!g_tmp_font_root) {
-        g_tmp_font_root=create_face(font_path);
+        g_tmp_font_root=create_localized_tmp_face(font_path);
         if (!g_tmp_font_root) return false;
         g_tmp_font_asset = g_tmp_font_root->get();
     }
@@ -2191,11 +2196,12 @@ bool prepare_tmp_font(void *fallback_list) {
     // Always register Sarasa first, including when both roles are replaced. TMP
     // uses it for glyphs absent from a selected face and for stock-only labels.
     const auto selected=limbus_mod_fonts::read(font_file.substr(0,font_file.find_last_of('/')+1));
+    limbus_mod_fonts::applied=selected;
     auto load_mod = [&](const std::string &path, bool body) -> limbus_managed::Ref {
         if (path.empty()) return {};
         auto ref=limbus_managed::retain(g_gc,new_managed_string(path));
         if (!ref) return {};
-        auto face=create_face(ref->get());
+        auto face=create_localized_tmp_face(ref->get());
         if (face && body && !g_ui_font_root) g_ui_font_root=load_bundled_ui_font(ref->get());
         return face;
     };
@@ -3621,7 +3627,7 @@ void restore_ui_component_state(void *instance) {
     bool restore = g_original_ui_states.take(instance, id, &state);
     pthread_mutex_unlock(&g_font_state_lock);
     if (!restore) return;
-    if (invoke_object_getter(g_ui_get_font_info, instance) != g_ui_font) return;
+    if (!is_owned_ui_face(invoke_object_getter(g_ui_get_font_info, instance))) return;
     if (state.font != nullptr) invoke_object_setter(g_ui_set_font_info, instance, state.font);
     if (state.has_font_style) invoke_int_setter(g_ui_set_font_style_info, instance, state.font_style);
     int32_t value = 0;
@@ -5446,7 +5452,8 @@ void *prepare_ui_text(void *instance, void *managed_text) {
     if (instance == nullptr || g_ui_font == nullptr) return managed_text;
     void *current_font = invoke_object_getter(g_ui_get_font_info, instance);
     if (current_font != g_ui_font) {
-        if (!capture_ui_component_state(instance)) return managed_text;
+        // Never recapture the previous Mod face as the user’s stock font.
+        if (!is_owned_ui_face(current_font) && !capture_ui_component_state(instance)) return managed_text;
         invoke_object_setter(g_ui_set_font_info, instance, g_ui_font);
         uint64_t switches = g_ui_primary_font_switches.fetch_add(
                 1, std::memory_order_relaxed) + 1;
@@ -8384,6 +8391,8 @@ bool install_global_dlsym_lifecycle_hook() {
 }
 
 }  // namespace
+
+#include "LimbusLiveFonts.inc"
 
 void record_limbus_integrity_diagnostic(bool protection, bool accepted) {
     char event[100];

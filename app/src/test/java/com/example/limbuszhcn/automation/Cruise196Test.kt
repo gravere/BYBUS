@@ -180,4 +180,19 @@ class Cruise196Test {
         val updated=CruiseHistory.update(JSONObject().put("schema",1).put("entries",entries),s,now)!!
         assertEquals(500,updated.getJSONArray("entries").length())
     }
+
+    @Test fun titleWaitDoesNotUseLastAttemptWhileConnectionIsInProgress() {
+        val model=JSONObject().put("type","LoginSceneManager").put("inputReady",true)
+        val net=JSONObject().put("type","NetworkingUI").put("connecting",true)
+        val trigger=CruiseControl(12,"[Script]LoginSceneManager/Start",emptyList(),100.0,100.0,"login_start")
+        val f=CruiseFrame(7,52,24001,1000,500,listOf(trigger),"title",JSONObject().put("models",JSONArray().put(model).put(net)))
+        val s=state().put("loginAttempts",2).put("loginGeneration",20).put("loginPid",7).put("loginSentAt",100)
+            .put("lastInput",JSONObject().put("purpose","plan_login").put("delivered",true).put("at",110))
+        assertNull(CruiseLogin.next(s,f,24001))
+        assertEquals(2,s.getInt("loginAttempts"))
+        net.put("connecting",false)
+        assertNull(CruiseLogin.next(s,f.copy(generation=53,elapsed=25000),25000))
+        assertEquals("plan_login",CruiseLogin.next(s,f.copy(generation=54,elapsed=30100),30100)?.purpose)
+        assertEquals(3,s.getInt("loginAttempts"))
+    }
 }

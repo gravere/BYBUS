@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -15,13 +17,13 @@ import org.json.JSONObject
 /** A review of the frozen next run. Resource consent stays visible and explicit. */
 @Composable internal fun CruiseStartDialog(plan: CruisePlanSettings, profile: AutomationProfile?,
     inventory: JSONObject?, dismiss: () -> Unit, start: (Boolean) -> Unit,
-    openingWarning:String?=null, settlementLimit:Int=0,onLimit:((Int)->Unit)?=null) {
+    openingWarning:String?=null, settlementLimit:Int=0,onLimit:((Int)->Unit)?=null,replacesSolo:Boolean=false) {
     var exit by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    BybusDialog(onDismissRequest = dismiss,
+    BybusDialog(guide="start", onDismissRequest = dismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 CruiseIconTile(CruiseIcon.Compass)
-                Text("开始巡航", style = MaterialTheme.typography.titleMedium)
+                Text("核对巡航任务",Modifier.guideTarget("核对巡航任务"), style = MaterialTheme.typography.titleMedium)
             }
         }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -36,6 +38,7 @@ import org.json.JSONObject
                         }
                     }
                 }
+                if(replacesSolo)Text("确认后将结束独立领航，按这支队伍的规则巡航。",color=C.Accent)
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     plan.plan().steps.forEach { step ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,
@@ -68,7 +71,7 @@ import org.json.JSONObject
                 }
                 if (review.isNotEmpty()) {
                     HorizontalDivider(color = C.Line)
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.guideTarget("资源预算"),verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         review.forEach { line ->
                             if(line.value!=null)ResourceRow(line.label,line.value,line.warning)
                             else Text(line.label,style=MaterialTheme.typography.bodySmall,
@@ -83,7 +86,7 @@ import org.json.JSONObject
                 }
             }
         }, confirmButton = {
-            Button({start(exit)}, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) { Text("开始巡航") }
+            Button({start(exit)}, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) { Text("确认开始",Modifier.guideTarget("确认开始")) }
         }, dismissButton = {
             TextButton(dismiss, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) { Text("取消") }
         })

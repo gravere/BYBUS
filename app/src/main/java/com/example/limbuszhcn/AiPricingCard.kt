@@ -32,7 +32,7 @@ internal fun AiPricingCard(endpoint: String, model: String, ai: AiUiState, actio
     }
     DetailCard {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("模型价格", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Text("模型价格", Modifier.weight(1f).guideTarget("模型价格"), style = MaterialTheme.typography.titleSmall)
             ActionIconButton(Glyph.Refresh, "同步模型价格", { actions.loadPrice(endpoint, model, true) }, enabled = enabled, busy = current?.loading == true)
         }
         if (price == null) Text(if (current?.loading == true) "正在查询价格…" else "未自动匹配，可选择目录价格或手动填写", color = C.Muted, style = MaterialTheme.typography.bodySmall)
@@ -43,24 +43,24 @@ internal fun AiPricingCard(endpoint: String, model: String, ai: AiUiState, actio
         }
         current?.message?.let { Text(it, color = C.Muted, style = MaterialTheme.typography.bodySmall) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton({ choosing = true }, enabled = enabled, contentPadding = PaddingValues(horizontal = 8.dp)) {
+            TextButton({ choosing = true }, modifier=Modifier.guideTarget("选择价格"), enabled = enabled, contentPadding = PaddingValues(horizontal = 8.dp)) {
                 Text("选择价格", style = MaterialTheme.typography.labelMedium)
             }
-            TextButton({ editing = true }, enabled = enabled, contentPadding = PaddingValues(horizontal = 8.dp)) {
+            TextButton({ editing = true }, modifier=Modifier.guideTarget("手动填写"), enabled = enabled, contentPadding = PaddingValues(horizontal = 8.dp)) {
                 Text("手动填写", style = MaterialTheme.typography.labelMedium)
             }
         }
     }
     if (choosing) AiPricePicker(model, current, enabled, onRefresh = { actions.loadPrice(endpoint, model, true) },
         onDismiss = { choosing = false }, onSelect = { actions.savePrice(endpoint, model, it.selectedPrice()); choosing = false })
-    if (editing) BybusDialog(onDismissRequest = { editing = false }, title = { Text("自定义模型价格") }, text = {
+    if (editing) BybusDialog(guide="ai-price", onDismissRequest = { editing = false }, title = { Text("自定义模型价格") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val fieldColors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = C.Line,
                 focusedBorderColor = C.Accent, unfocusedContainerColor = C.Background, focusedContainerColor = C.Background)
             Text("按每百万 Token 填写。留空缓存单价时，按普通输入计费。")
             listOf(Triple("输入单价", input, { s: String -> input = s }), Triple("输出单价", output, { s: String -> output = s }),
                 Triple("缓存输入（可选）", cached, { s: String -> cached = s })).forEach { (label, value, change) ->
-                OutlinedTextField(value, { if (it.length <= 20) change(it) }, Modifier.fillMaxWidth(), label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                OutlinedTextField(value, { if (it.length <= 20) change(it) }, Modifier.fillMaxWidth().guideTarget(label), label = { Text(label, style = MaterialTheme.typography.labelMedium) },
                     shape = RoundedCornerShape(12.dp), colors = fieldColors,
                     singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next), textStyle = MaterialTheme.typography.bodyMedium)
             }

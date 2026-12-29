@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import com.example.limbuszhcn.ui.theme.rowPress
 import android.content.Context
 import android.content.Intent
@@ -26,7 +28,13 @@ internal class CruiseSettings(private val context: Context) {
         set(value) {
             CruiseRuntimeGate.write(context, value)
             preferences.edit().putBoolean("enabled", value).apply()
-            if(value) CruiseService.keepEnabled(context) else CruiseService.end(context)
+            if(value) CruiseService.keepEnabled(context) else {
+                val prefs=context.applicationContext.getSharedPreferences("home_experience",Context.MODE_PRIVATE)
+                val clear=prefs.edit()
+                prefs.all.keys.filter{it.startsWith("ticket_cruise:")}.forEach{clear.remove(it)}
+                clear.apply()
+                CruiseService.end(context)
+            }
         }
     var acknowledged: Boolean
         get() = preferences.getBoolean("risk_acknowledged", false)
@@ -56,38 +64,42 @@ internal class CruiseSettings(private val context: Context) {
         onDismiss, onEnable)
 }
 
-@Composable internal fun CruiseEntry() {
+@Composable internal fun CruiseEntryRow(label:String) {
     val context = LocalContext.current
     val settings = remember { CruiseSettings(context) }
     val enabled = rememberCruiseEnabled()
     var confirm by remember { mutableStateOf(false) }
-    DetailActionSection("巡航") {
-        Row(Modifier.fillMaxWidth().rowPress { context.startActivity(Intent(context, AutomationActivity::class.java)) }
-            .heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                IconTile(Glyph.Cruise)
-                Text("任务与队伍", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                LauncherGlyph(Glyph.Chevron, C.Muted, Modifier.size(17.dp))
-            }
-            Switch(checked = enabled, onCheckedChange = { on ->
-                if (on && !settings.acknowledged) confirm = true
-                else settings.enabled = on
-            }, modifier = Modifier.padding(end = 16.dp))
+    Row(Modifier.fillMaxWidth().rowPress { context.startActivity(Intent(context, AutomationActivity::class.java)) }
+        .heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            IconTile(Glyph.Cruise)
+            Text(label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            LauncherGlyph(Glyph.Chevron, C.Muted, Modifier.size(17.dp))
         }
+        Switch(checked = enabled, onCheckedChange = { on ->
+            if (on && !settings.acknowledged) confirm = true
+            else settings.enabled = on
+        }, modifier = Modifier.padding(end = 16.dp))
     }
     if (confirm) CruiseRiskDialog({ confirm = false }) {
         settings.acknowledged = true; settings.enabled = true; confirm = false
     }
 }
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable internal fun CruiseHeader(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        ActionIconButton(Glyph.Chevron, "返回上一页", onBack, rotation = 180f,
-            modifier = Modifier.clip(CircleShape).background(C.Panel))
-        Text(title, Modifier.weight(1f).padding(horizontal = 12.dp).basicMarquee(iterations=Int.MAX_VALUE).semantics { heading() },
-            style = MaterialTheme.typography.titleLarge, maxLines=1, softWrap=false)
-        actions()
+@Composable internal fun CruiseHeader(title:String,onBack:()->Unit,
+    lesson:String=com.example.limbuszhcn.GuideBook.workspace(title),autoGuide:Boolean=true,
+    actions:@Composable RowScope.()->Unit={}) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val narrow=maxWidth<360.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale>1.16f
+        Row(Modifier.fillMaxWidth().padding(vertical=if(narrow)4.dp else 8.dp),
+            verticalAlignment=Alignment.CenterVertically) {
+            ActionIconButton(Glyph.Chevron,"返回上一页",onBack,rotation=180f,
+                modifier=Modifier.clip(CircleShape).background(C.Panel))
+            ControlText(title,Modifier.weight(1f).guideTarget(title).guideTarget("页面标题").padding(horizontal=if(narrow)5.dp else 10.dp).semantics {heading()},
+                style=if(narrow)MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
+            com.example.limbuszhcn.GuideButton(lesson,automatic=autoGuide)
+            actions()
+        }
     }
 }

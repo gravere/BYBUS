@@ -6,6 +6,8 @@ struct MotionTimeline {
         Ref track,clip;
         std::string name;
         double start,duration,clipIn,scale,length;
+        limbus_skin::MotionRepeat repeat;
+        bool visual;
     };
     Ref director,asset;
     std::vector<Segment> segments;
@@ -73,6 +75,23 @@ struct MotionTimeline {
         state|=muted?4096u:8192u;
         return !muted;
     }
+    static limbus_skin::MotionRepeat repetition(void *source,void *animation) {
+        using Mode=limbus_skin::MotionRepeat;
+        auto field=api.field(api.object_class(source),"m_Loop");
+        if(!field || (api.field_flags(field)&0x10u))return Mode::Unknown;
+        const auto type=api.type(api.field_type(field));
+        if(type!="UnityEngine.Timeline.AnimationPlayableAsset/LoopMode" &&
+           type!="UnityEngine.Timeline.AnimationPlayableAsset+LoopMode" &&
+           type!="UnityEngine.Timeline.AnimationPlayableAsset.LoopMode")return Mode::Unknown;
+        int32_t mode=-1;
+        api.field_value(source,field,&mode);
+        if(mode==1)return Mode::Loop;
+        if(mode==2)return Mode::Once;
+        if(mode!=0)return Mode::Unknown;
+        static const Method looping=find("UnityEngine.Motion","get_isLooping","","System.Boolean");
+        bool loop=false;
+        return looping && api.value(looping,animation,loop)?(loop?Mode::Loop:Mode::Once):Mode::Unknown;
+    }
     void collect(const Ref &track,const Ref &animator,uint32_t &state) {
         if(!isType(track->get(),"UnityEngine.Timeline.AnimationTrack"))return;
         state|=4;
@@ -88,7 +107,7 @@ struct MotionTimeline {
             state|=32;
             float len=0;
             static const Method getLength=find("UnityEngine.AnimationClip","get_length","","System.Single");
-            Segment s{track,clip,nameOf(animation),0,0,0,1,0};
+            Segment s{track,clip,nameOf(animation),0,0,0,1,0,limbus_skin::MotionRepeat::Unknown,false};
             if(!api.value(getLength,animation->get(),len)||!(len>0&&len<3600)||s.name.empty()||
                s.name.find('|')!=std::string::npos||
                !seconds(clip->get(),"get_start","m_Start",s.start)||
@@ -96,6 +115,8 @@ struct MotionTimeline {
                !seconds(clip->get(),"get_timeScale","m_TimeScale",s.scale)||s.scale<=0||
                !seconds(clip->get(),"get_clipIn","m_ClipIn",s.clipIn))return;
             s.length=len;
+            if(s.clipIn+s.duration*s.scale>len)
+                s.repeat=repetition(source->get(),animation->get());
             segments.emplace_back(std::move(s));state|=64;
         };
         auto cache=keep(ref_field(track->get(),"m_ClipsCache","UnityEngine.Timeline.TimelineClip[]"));
@@ -108,7 +129,7 @@ struct MotionTimeline {
             for(int i=0;i<n;++i)if(auto c=keep(element(cache->get(),i)))add(c);
         } else each(track->get(),"m_Clips","UnityEngine.Timeline.TimelineClip",add);
     }
-    template<class Match> std::string lookup(const Ref &animator,uint32_t &state,bool authored,Match match) {
+    template<class Match> std::string lookup(const Ref &animator,uint32_t &state,bool authored,const std::vector<std::string> *visualClips,Match match) {
         lastName.clear();lastTime=-1;
         if(!checked){
             checked=true;
@@ -163,6 +184,15 @@ struct MotionTimeline {
                 }
             }
             if(segments.empty())each(asset->get(),"m_Tracks","UnityEngine.ScriptableObject",visit);
+            // Transform-only tracks can share the Animator. They have no
+            // sprite keys and must not supply the body's clock or clip bounds.
+            bool indexed=false;
+            if(visualClips)for(auto &s:segments) {
+                s.visual=std::binary_search(visualClips->begin(),visualClips->end(),s.name);
+                indexed|=s.visual;
+            }
+            // Legacy exports may have only projected director rules.
+            if(!indexed)for(auto &s:segments)s.visual=true;
         }
         if(segments.empty())return {};
         double t=0;
@@ -182,6 +212,7 @@ struct MotionTimeline {
         bool participates=false;
         bool triedAuthor=false;
         for(auto &s:segments) {
+            if(!s.visual)continue;
             // Segments are contiguous per output track. Evaluate its current
             // hierarchy once per sample, before resolving or prefetching art.
             if(previousTrack!=s.track->get()) {
@@ -220,8 +251,9 @@ struct MotionTimeline {
             }
             if(local&&!api.value(local,clip,sample,args))continue;
             if(!inside)state|=2048;
-            double normalized=sample/s.length;
-            if(!(normalized>=0&&normalized<=1.00001))continue;
+            const double normalized=limbus_skin::motionProgress(sample,s.length,s.clipIn,s.duration,s.scale,s.repeat);
+            if(normalized<0)continue;
+            if(sample>s.length*1.00001 && s.repeat==limbus_skin::MotionRepeat::Once)state|=32768u;
             state|=256;
             lastName=s.name;lastTime=normalized;
             // Retimed appearances can replace an entire sequence with clips
@@ -230,7 +262,7 @@ struct MotionTimeline {
             if(authored&&!triedAuthor&&!assetName.empty()) {
                 triedAuthor=true;
                 double first=s.start,last=s.start+s.duration;
-                for(const auto &part:segments)if(part.track->get()==s.track->get()){
+                for(const auto &part:segments)if(part.visual&&part.track->get()==s.track->get()){
                     first=std::min(first,part.start);
                     last=std::max(last,part.start+part.duration);
                 }

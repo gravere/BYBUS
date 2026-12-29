@@ -44,7 +44,7 @@ internal object CruiseSelectAnimation {
         val live = CruiseFrame.current(raw, now) && f.elapsed >= at && now-at in 0..MAX_PAIR &&
             f.generation >= check.optLong("generation") &&
             manual > after && manual <= at && !raw.optBoolean("touchActive") && !raw.optBoolean("displayTransition") &&
-            (raw.optBoolean("focused") || privateDisplay) &&
+            CruiseFrameLoss.playable(raw) &&
             (!privateDisplay || draws > 0 && drawnAt > manual && now-drawnAt in 0..MAX_PAIR)
         if (!live) return evidence?.optBoolean("confirmed") == true && hold()
 

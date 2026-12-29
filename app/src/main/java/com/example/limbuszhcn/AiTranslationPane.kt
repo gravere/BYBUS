@@ -66,6 +66,8 @@ internal fun AiTranslationPane(state: LauncherUiState, actions: TranslationActio
     var cancelTask by remember { mutableStateOf(false) }
     LaunchedEffect(state.aiCancelPrompt) { if (state.aiCancelPrompt != null) cancelTask = false }
     var showConfiguration by remember { mutableStateOf(false) }
+    val reviewingConnection=guideStep("ai-key")>=0 || guideStep("ai-translation")>=0
+    val reviewingOptions=reviewingConnection || guideStep("ai-price")>=0
     var clear by remember { mutableStateOf<AiKeyChoice?>(null) }
     var undo by remember { mutableStateOf<com.example.limbuszhcn.translation.AiUndoPoint?>(null) }
     var prompt by remember(ai.config.prompt) { mutableStateOf(ai.config.prompt) }
@@ -111,7 +113,7 @@ internal fun AiTranslationPane(state: LauncherUiState, actions: TranslationActio
             }
             if (!showConfiguration) AiSettingsFeedback(ai, config(), key)
         }
-        if (!pending || showConfiguration) {
+        if (!pending || showConfiguration || reviewingOptions) {
         if (requestedEntries != null) DetailCard {
             Text("${requestedEntries.report.name} · ${requestedEntries.report.language.displayName}", style = MaterialTheme.typography.titleSmall)
             Text("已选 ${requestedEntries.count} 条，本次最多 ${minOf(limit, requestedEntries.count)} 条", style = MaterialTheme.typography.bodyMedium)
@@ -123,82 +125,92 @@ internal fun AiTranslationPane(state: LauncherUiState, actions: TranslationActio
                 "已选 ${requestedCoverage.count} 条").joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
             if (!coverageReady) TextButton(onCoverage) { Text("返回覆盖明细重新选择") }
         } else if (missing) CoverageSummary(state, onCoverage, actions.inspectCoverage)
+        var connectionOpen by remember { mutableStateOf(!savedKeyAvailable || model.isBlank()) }
         DetailCard {
-            Text("连接设置", style = MaterialTheme.typography.titleSmall)
-            AiField("服务地址", endpoint, { if (it.length <= 2048) endpoint = it }, "https://api.openai.com/v1",
-                enabled, type = KeyboardType.Uri)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("API Key", color = C.Muted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                    if (ai.keys.isNotEmpty()) TextButton({ finishEditing(); selectingKey = true }, enabled = enabled,
-                        contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Text("切换密钥（${ai.keys.size}）", style = MaterialTheme.typography.labelMedium)
-                    }
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
+                IconTile(Glyph.Ai,true)
+                Column(Modifier.weight(1f)) {
+                    Text("连接设置",style=MaterialTheme.typography.titleMedium)
+                    if(!connectionOpen)Text(model.ifBlank{"尚未选择模型"},maxLines=2,style=MaterialTheme.typography.bodyMedium)
                 }
-                AiInput(key, { if (it.length <= 1024) key = it }, "API Key",
-                    if (savedKeyAvailable) ai.keys.find { it.id == ai.activeKeyId }?.let { "当前使用 ${it.name}" }
-                        ?: "已保存密钥" else "输入服务商提供的密钥",
-                    enabled, type = KeyboardType.Password,
-                    transformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailing = if (key.isNotEmpty()) ({ TextButton({ reveal = !reveal }) { Text(if (reveal) "隐藏" else "显示") } }) else null)
-                if (key.isNotBlank()) {
-                    FilledTonalButton({ finishEditing(); reveal = false; namingKey = true },
-                        enabled = enabled, modifier = Modifier.align(Alignment.End)) { Text("保存密钥") }
-                }
+                TextButton({finishEditing();connectionOpen=!connectionOpen}){Text(if(connectionOpen)"收起" else "展开")}
             }
-            HorizontalDivider(color = C.Line)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("模型", color = C.Muted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                    TextButton({ finishEditing(); actions.loadModels(endpoint.trim(), key) },
-                        enabled = enabled && !ai.models.loading && endpoint.isNotBlank(), contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        if (ai.models.loading) LauncherSpinner(Modifier.size(16.dp), strokeWidth = 1.6.dp)
-                        else LauncherGlyph(Glyph.Refresh, LocalContentColor.current, Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (ai.models.loading) "正在获取" else "获取模型", style = MaterialTheme.typography.labelMedium)
+            if(connectionOpen || reviewingConnection) {
+                AiField("服务地址", endpoint, { if (it.length <= 2048) endpoint = it }, "https://api.openai.com/v1",
+                    enabled, type = KeyboardType.Uri)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("API Key", color = C.Muted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                        if (ai.keys.isNotEmpty()) TextButton({ finishEditing(); selectingKey = true }, modifier=Modifier.guideTarget("切换密钥"),enabled = enabled,
+                            contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text("切换密钥（${ai.keys.size}）", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    AiInput(key, { if (it.length <= 1024) key = it }, "API Key",
+                        if (savedKeyAvailable) ai.keys.find { it.id == ai.activeKeyId }?.let { "当前使用 ${it.name}" }
+                            ?: "已保存密钥" else "输入服务商提供的密钥",
+                        enabled, type = KeyboardType.Password,
+                        transformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailing = if (key.isNotEmpty()) ({ TextButton({ reveal = !reveal }) { Text(if (reveal) "隐藏" else "显示") } }) else null)
+                    if (key.isNotBlank()) {
+                        FilledTonalButton({ finishEditing(); reveal = false; namingKey = true },
+                            enabled = enabled, modifier = Modifier.align(Alignment.End)) { Text("保存密钥",Modifier.guideTarget("保存密钥")) }
                     }
                 }
-                AiInput(model, { if (it.length <= 128) model = it }, "模型", "填写模型 ID，或从上游选择", enabled,
-                    type = KeyboardType.Ascii,
-                    trailing = if (ai.models.values.isNotEmpty()) ({ ActionIconButton(Glyph.Chevron,
-                        if (showModels) "收起模型列表" else "选择上游模型", { showModels = !showModels }, rotation = if (showModels) 270f else 90f) }) else null)
-                ai.models.error?.let { Text(it, color = C.Error, style = MaterialTheme.typography.bodySmall) }
-                AnimatedVisibility(showModels && ai.models.values.isNotEmpty()) {
-                    Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AiInput(search, { search = it.take(128) }, "搜索上游模型", "搜索模型", enabled, type = KeyboardType.Text)
-                        val matches = remember(ai.models.values, search) {
-                            ai.models.values.filter { it.contains(search.trim(), ignoreCase = true) }
+                HorizontalDivider(color = C.Line)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("模型", color = C.Muted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                        TextButton({ finishEditing(); actions.loadModels(endpoint.trim(), key) }, modifier=Modifier.guideTarget("获取模型"),
+                            enabled = enabled && !ai.models.loading && endpoint.isNotBlank(), contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            if (ai.models.loading) LauncherSpinner(Modifier.size(16.dp), strokeWidth = 1.6.dp)
+                            else LauncherGlyph(Glyph.Refresh, LocalContentColor.current, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (ai.models.loading) "正在获取" else "获取模型", style = MaterialTheme.typography.labelMedium)
                         }
-                        if (matches.isEmpty()) Text("没有匹配的模型，仍可手动填写", color = C.Muted, style = MaterialTheme.typography.bodySmall)
-                        else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp).clip(RoundedCornerShape(14.dp)).background(C.Panel)) {
-                            items(matches, key = { it }) { id ->
-                                Row(Modifier.fillMaxWidth().rowPress(enabled = enabled) {
-                                    model = id; showModels = false; finishEditing()
-                                }.padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(id, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                    if (id == model) LauncherGlyph(Glyph.Check, C.Accent, Modifier.padding(start = 8.dp).size(18.dp))
+                    }
+                    AiInput(model, { if (it.length <= 128) model = it }, "模型", "填写模型 ID，或从上游选择", enabled,
+                        type = KeyboardType.Ascii,
+                        trailing = if (ai.models.values.isNotEmpty()) ({ ActionIconButton(Glyph.Chevron,
+                            if (showModels) "收起模型列表" else "选择上游模型", { showModels = !showModels }, rotation = if (showModels) 270f else 90f) }) else null)
+                    ai.models.error?.let { Text(it, color = C.Error, style = MaterialTheme.typography.bodySmall) }
+                    AnimatedVisibility(showModels && ai.models.values.isNotEmpty()) {
+                        Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AiInput(search, { search = it.take(128) }, "搜索上游模型", "搜索模型", enabled, type = KeyboardType.Text)
+                            val matches = remember(ai.models.values, search) {
+                                ai.models.values.filter { it.contains(search.trim(), ignoreCase = true) }
+                            }
+                            if (matches.isEmpty()) Text("没有匹配的模型，仍可手动填写", color = C.Muted, style = MaterialTheme.typography.bodySmall)
+                            else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp).clip(RoundedCornerShape(14.dp)).background(C.Panel)) {
+                                items(matches, key = { it }) { id ->
+                                    Row(Modifier.fillMaxWidth().rowPress(enabled = enabled) {
+                                        model = id; showModels = false; finishEditing()
+                                    }.padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(id, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                        if (id == model) LauncherGlyph(Glyph.Check, C.Accent, Modifier.padding(start = 8.dp).size(18.dp))
+                                    }
                                 }
                             }
+                            Text("来自上游的 ${ai.models.values.size} 个模型，请选择支持文本对话的模型。",
+                                color = C.Muted, style = MaterialTheme.typography.bodySmall)
                         }
-                        Text("来自上游的 ${ai.models.values.size} 个模型，请选择支持文本对话的模型。",
-                            color = C.Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("流式接收", style = MaterialTheme.typography.bodyMedium)
-                    Text("持续接收回复；服务不支持时可关闭", color = C.Muted, style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("流式接收", style = MaterialTheme.typography.bodyMedium)
+                        Text("服务不支持流式回复时可关闭", color = C.Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(stream, { stream = it }, enabled = enabled)
                 }
-                Switch(stream, { stream = it }, enabled = enabled)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FilledTonalButton({ finishEditing(); reveal = false; actions.saveAi(config(), key, false) },
+                        enabled = enabled, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("保存设置") }
+                    TextButton({ finishEditing(); reveal = false; actions.saveAi(config(), key, true) },
+                        enabled = enabled && hasCredential, modifier = Modifier.weight(1f).guideTarget("测试翻译").heightIn(min = 48.dp)) { Text(if (ai.settingsBusy) "处理中" else "测试翻译") }
+                }
+                AiSettingsFeedback(ai, config(), key)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilledTonalButton({ finishEditing(); reveal = false; actions.saveAi(config(), key, false) },
-                    enabled = enabled, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("保存设置") }
-                TextButton({ finishEditing(); reveal = false; actions.saveAi(config(), key, true) },
-                    enabled = enabled && hasCredential, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(if (ai.settingsBusy) "处理中" else "测试翻译") }
-            }
-            AiSettingsFeedback(ai, config(), key)
         }
         DetailCard {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -227,7 +239,7 @@ internal fun AiTranslationPane(state: LauncherUiState, actions: TranslationActio
         if (!pending && ai.progress.requests > 0) DetailCard { Text("上次翻译用量", style = MaterialTheme.typography.titleSmall); AiUsageSummary(ai.progress) }
         if (!pending) DetailCard {
             if (requestedEntries == null && requestedCoverage == null) {
-            Text("翻译方式", style = MaterialTheme.typography.titleSmall)
+            WorkspaceLabel("翻译方式")
             SourceTabs(listOf(true, false), missing, { if (it) "补充当前汉化" else "从零全局翻译" }, "翻译方式", { if (enabled) missing = it })
             if (!missing) Text("无需现成汉化包，可选择全部原文或指定类别。", style = MaterialTheme.typography.bodySmall, color = C.Muted)
             }
@@ -241,7 +253,7 @@ internal fun AiTranslationPane(state: LauncherUiState, actions: TranslationActio
                 coverageRequest?.let { Text("当前范围 ${it.count} 条", style = MaterialTheme.typography.bodySmall, color = C.Muted) }
                 if (scope.review) Text("待核对：译文仍含日语或韩语。先查看明细，避免改掉刻意保留的用词。", style = MaterialTheme.typography.bodySmall, color = C.Muted)
             }
-            Text("本次翻译数量", style = MaterialTheme.typography.titleSmall)
+            WorkspaceLabel("本次翻译数量")
             SourceTabs(listOf(100, 1000, 10000, com.example.limbuszhcn.translation.MAX_AI_TASK_ENTRIES), limit,
                 { if (it == com.example.limbuszhcn.translation.MAX_AI_TASK_ENTRIES) "全部" else "$it 条" }, "翻译上限", { if (enabled) limit = it })
             Text("“全部”会连续处理所选范围，可随时暂停。按 API 用量计费。",
@@ -251,14 +263,14 @@ internal fun AiTranslationPane(state: LauncherUiState, actions: TranslationActio
         if (!pending) {
             if (!missing && requestedEntries == null) {
                 Button({ finishEditing(); onEntries(null) }, enabled = enabled,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("读取原文并选择范围") }
+                    modifier = Modifier.fillMaxWidth().guideTarget("翻译范围").heightIn(min = 48.dp)) { Text("读取原文并选择范围") }
             } else if (requestedEntries == null && (!state.coverage.current || state.coverage.report?.entryIndex == null)) {
                 FilledTonalButton({ finishEditing(); actions.inspectCoverage() }, enabled = enabled && state.canInspectCoverage,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    modifier = Modifier.fillMaxWidth().guideTarget("翻译范围").heightIn(min = 48.dp)) {
                     Text(if (state.coverage.loading) "正在检查汉化覆盖" else "先检查汉化覆盖")
                 }
             } else Button({ finishEditing(); confirm = true }, enabled = enabled && hasCredential && coverageReady,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                modifier = Modifier.fillMaxWidth().guideTarget("开始翻译").heightIn(min = 48.dp)) {
                 Text(when {
                     coverageReady -> "生成并使用"
                     !missing && !state.coverage.independentReady -> "暂时无法读取独立翻译进度"
@@ -298,15 +310,15 @@ internal fun AiTranslationPane(state: LauncherUiState, actions: TranslationActio
     }
     if (cancelTask) AiTaskCancelDialog({ cancelTask = false }, { cancelTask = false; actions.cancelAi() },
         ai.task?.phase != com.example.limbuszhcn.translation.AiTaskPhase.Applying)
-    if (confirm) BybusDialog(onDismissRequest = { confirm = false }, title = { Text("开始 AI 翻译？") },
+    if (confirm) BybusDialog(guide="ai-translation", onDismissRequest = { confirm = false }, title = { Text("开始 AI 翻译？") },
         text = { val count = requestedEntries?.count ?: coverageRequest?.count ?: 0
             Text("${if (requestedEntries != null) "所选文本" else if (missing) scope.label else "尚未完成的可译文本"}共 $count 条，本次最多 ${minOf(limit, count)} 条。将关闭游戏，使用你的 API 翻译并计费。${if (requestedEntries != null) "仅翻译所选条目，其余译文保留。" else "已完成的译文保留。"}") },
         confirmButton = { TextButton({ confirm = false; reveal = false
             if (requestedEntries != null) actions.generateEntries(config(), key, requestedEntries)
             else coverageRequest?.let { actions.generateCoverage(config(), key, it) }
-        }, enabled = enabled && coverageReady) { Text("开始翻译") } },
+        }, enabled = enabled && coverageReady) { Text("开始翻译",Modifier.guideTarget("开始翻译")) } },
         dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
-    if (namingKey) BybusDialog(onDismissRequest = { namingKey = false }, title = { Text("保存密钥") },
+    if (namingKey) BybusDialog(guide="ai-key", onDismissRequest = { namingKey = false }, title = { Text("保存密钥",Modifier.guideTarget("保存密钥")) },
         text = { AiField("密钥名称", newKeyName, { if (it.length <= 48) newKeyName = it },
             "可选，例如「个人账号」", enabled, KeyboardType.Text) },
         confirmButton = { TextButton({ namingKey = false; actions.saveKey(endpoint, model, key, newKeyName) },
@@ -467,7 +479,7 @@ private fun AiInput(value: String, onValue: (String) -> Unit, description: Strin
     val outline by animateColorAsState(if (focused) C.Accent else C.Line.copy(alpha = .6f), tween(140), label = "AI input focus")
     val shape = RoundedCornerShape(14.dp)
     val focus = LocalFocusManager.current
-    OutlinedTextField(value, onValue, modifier = Modifier.fillMaxWidth().semantics { contentDescription = description },
+    OutlinedTextField(value, onValue, modifier = Modifier.fillMaxWidth().guideTarget(description).semantics { contentDescription = description },
         placeholder = { Text(placeholder, style = MaterialTheme.typography.bodyMedium) },
         enabled = enabled, shape = shape, singleLine = true, textStyle = MaterialTheme.typography.bodyMedium,
         visualTransformation = transformation, interactionSource = interactions, trailingIcon = trailing,

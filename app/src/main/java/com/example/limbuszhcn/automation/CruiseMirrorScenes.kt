@@ -55,6 +55,29 @@ internal object CruiseMirrorScenes {
         }
     }
 
+    /** A stored mirror run may coexist with a daily battle. The live scene,
+     * controller and concrete battle canvas must agree before choosing. */
+    fun combatEvent(f:CruiseFrame,job:AutomationJob,owned:Boolean):Boolean {
+        if(!owned || f.raw.optBoolean("truncated") || f.raw.optBoolean("touchActive") ||
+            f.raw.optBoolean("displayTransition"))return false
+        val b=f.raw.optJSONObject("battle")?:return false
+        if(b.opt("active")!=true || b.optInt("controllerId")==0 || b.optInt("liveControllers")!=1 ||
+            b.optInt("egoAnimation")!=0 || b.optBoolean("outroPlaying"))return false
+        val type=b.optString("stageType")
+        if(when(job){
+            AutomationJob.Thread->type!="THREAD_DUNGEON"
+            AutomationJob.Experience->type!="EXP_DUNGEON"
+            AutomationJob.Battle->!SmartVenue.Mirror.accepts(b)&&!SmartVenue.Outside.accepts(b)
+            else->true
+        })return false
+        val owner=f.models("ChoiceEvent.ChoiceEventController").singleOrNull{it.optBoolean("active")}?:return false
+        val parts=owner.optJSONArray("root")?:return false
+        if(owner.optInt("instance")==0||owner.optInt("event")<=0||parts.length() !in 2..16)return false
+        val root=(0 until parts.length()).joinToString("/"){parts.optString(it)}
+        return root.startsWith("[Script]BattleUIRoot/[Canvas]BattleFrontUI/") &&
+            root.contains("ChoiceEventController") && f.controls.any{it.path.startsWith("$root/")}
+    }
+
     fun eventPresent(f:CruiseFrame)=CruisePlanRunner.data(f,"ChoiceEvent.ChoiceEventController").any{it.optBoolean("active")}
 
     fun event(s:JSONObject,f:CruiseFrame,now:Long,eventChoices:List<CruisePackEventChoice> = emptyList()):CruiseBattle.Action? {
@@ -222,7 +245,7 @@ internal object CruiseMirrorScenes {
         val captured=raw.optLong("capturedElapsed")
         if(root.isBlank() || controller.optInt("instance")==0 || controller.optInt("event")<=0 ||
             !CruiseFrame.current(raw,now) || raw.optInt("pid")!=f.pid || raw.optLong("generation")!=f.generation ||
-            !(raw.optBoolean("focused") || raw.optBoolean("privateDisplay")) ||
+            !CruiseFrameLoss.playable(raw) ||
             raw.optBoolean("displayTransition") || raw.optBoolean("touchActive") || s.has("pending") ||
             !CruisePacing.fresh(s,f))return waitForPicker()
         fun owned(c:CruiseControl?)=c?.takeIf{it.path.startsWith("$root/")}

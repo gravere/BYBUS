@@ -14,6 +14,11 @@ internal data class AutomationProfile(val id: String, val name: String, val kind
 }
 
 internal class AutomationStore(private val directory: File) {
+    /** A precomposed launcher neighbour must not repair files or modify the active account. */
+    fun previewProfiles():List<AutomationProfile> = synchronized(lock) {
+        decodeProfiles(read("profiles.json")?.optJSONArray("profiles") ?: JSONArray())
+    }
+
     fun profiles(): List<AutomationProfile> = synchronized(lock) {
         val saved = decodeProfiles(read("profiles.json")?.optJSONArray("profiles") ?: JSONArray())
         // Older builds persisted loading placeholders as names.
@@ -149,10 +154,14 @@ internal class AutomationStore(private val directory: File) {
         EquippedRoster.check(rows)
         val skipped=mutableListOf<Int>()
         val seen=HashSet<Int>()
+        val unused=mutableMapOf<Int,String>()
         val incoming=(0 until rows.length()).mapNotNull {i->
             val row=rows.getJSONObject(i);val slot=row.optInt("id",-1);val code=row.optString("code")
             require(slot in 0..39 && seen.add(slot)){"游戏编队位置无效或重复"}
-            if(row.optBoolean("empty")&&!row.optBoolean("current"))return@mapNotNull null
+            if(CruiseTeamBinding.unused(row)){
+                unused[slot]=code
+                return@mapNotNull null
+            }
             val formation=(FormationCode.read(code) as? FormationRead.Known)?.formation
             if(formation?.usable!=true) {
                 skipped+=slot+1
@@ -161,11 +170,22 @@ internal class AutomationStore(private val directory: File) {
             Triple(slot,code,
                 row.optString("name").trim().take(160))
         }
-        require(incoming.isNotEmpty()) {
+        require(incoming.isNotEmpty() || unused.isNotEmpty() && skipped.isEmpty()) {
             if(skipped.isEmpty())"游戏内没有可用的参战编队"
             else "第 ${skipped.joinToString("、")} 队数据不完整，已保留原队伍"
         }
         val all=profiles().toMutableList()
+        if(unused.isNotEmpty()) {
+            val stale=all.filter{CruiseTeamBinding.unmodifiedCopy(it,unused)}
+            if(stale.isNotEmpty()) {
+                val references=listOf("plan.json","presets.json","task.json","cruise.json").mapNotNull{read(it)?.toString()}
+                val removable=stale.filterNot{p->references.any{p.id in it}}
+                if(removable.isNotEmpty()){
+                    write("unused-defaults.json",profileDocument(removable))
+                    all.removeAll(removable.toSet())
+                }
+            }
+        }
         for((slot,code) in incoming) {
             // A newly imported slot may be visible before its creator saves the binding.
             // Leave that reservation to the transfer reconciler instead of adding a second profile.
@@ -237,7 +257,26 @@ internal class AutomationStore(private val directory: File) {
         val updated=old.copy(configuration=config)
         saveProfiles(all.map{if(it.id==id)updated else it});updated
     }
-    fun update(id:String,name:String,team:JSONObject,plan:CruisePlanSettings,catalog:FormationNameCatalog?=null):AutomationProfile = synchronized(lock) {
+    internal fun createTeam(team:JSONObject,plan:CruisePlanSettings):AutomationProfile=synchronized(lock) {
+        val profiles=profiles()
+        require(profiles.size<100){"最多保存 100 份配置"}
+        val unique=generateSequence(1){it+1}.map { "自建队伍 $it" }.first { name->profiles.none { it.name==name } }
+        val config=JSONObject(team.toString())
+        listOf("profileId","profileName","_gameFormationId","_gameCode","_requestedCode",
+            "_gameTargetId","_gameTargetBeforeCode","_gameName","_gameNameParts","_gameSyncedAt",
+            CruiseTeamChanges.SAVED,CruiseTeamChanges.RESTORE,CruiseLibraryBackup.HINT).forEach(config::remove)
+        val localName=CruiseTeamLabels.normalize(config.optString(CruiseTeamLabels.KEY)).ifBlank {unique}
+        config.put("remark_name",localName).put("_gameCreatePending",true).put("_gameCreatedHere",true)
+            .put("_bybus_team_plan",JSONObject().put("strategy",plan.strategy.json()).put("battleOptions",plan.battleOptions.json()))
+        val entry=AutomationProfile(UUID.randomUUID().toString(),localName,AalcImportKind.Team,System.currentTimeMillis(),config,emptyList())
+        val validated=CruiseTeams.resolve(entry)
+        require(CruiseTeamChanges.known(validated.optString("team_code"))!=null)
+        CruiseBench.validate(validated)
+        saveProfiles(profiles+entry)
+        entry
+    }
+    fun update(id:String,name:String,team:JSONObject,plan:CruisePlanSettings,catalog:FormationNameCatalog?=null,
+               rosterBase:String?=null):AutomationProfile = synchronized(lock) {
         val all=profiles();val current=requireNotNull(all.firstOrNull{it.id==id}) { "队伍已被删除" }
         require(name==current.name) { "队伍名称只能选择游戏内词条" }
         val pending=team.optJSONArray("_pendingGameNameParts")
@@ -263,6 +302,11 @@ internal class AutomationStore(private val directory: File) {
             copy.put("_pendingGameNameParts",pending)
             catalog?.let{copy.put("_pendingNameDisplay",it.display(FormationNameCatalog.parts(pending)))}
         } else {copy.remove("_pendingGameNameParts");copy.remove("_pendingNameDisplay")}
+        if(rosterBase!=null) {
+            val base=CruiseTeams.displayCode(CruiseTeams.resolve(current))
+            require(CruiseTeamBinding.sameCode(rosterBase,base)){"编队在编辑期间发生变化，请重新打开后再设置"}
+            CruiseLoadouts.protectBinding(current,team,copy)
+        }
         val updated=current.copy(name=name.trim(),configuration=copy)
         CruiseTeams.resolve(updated)
         saveProfiles(all.map{if(it.id==id)updated else it});updated
@@ -288,7 +332,7 @@ internal class AutomationStore(private val directory: File) {
         copy.put(FormationNames.UNAVAILABLE,FormationNames.needsRecovery(row,old)).put("remark_name",name)
         copy.put("_gameFormationId",slot).put("_gameName",name).put("_gameCode",row.getString("code"))
             .put("_gameNameParts",row.optJSONArray("nameParts")?:JSONArray()).put("_gameSyncedAt",System.currentTimeMillis())
-        copy.remove("_gameCreatePending")
+        copy.remove("_gameCreatePending");copy.remove("_gameCreatedHere")
         copy.remove(CruiseLibraryBackup.HINT)
         copy.remove(CruiseTeamChanges.RESTORE)
         copy.remove("_gameTargetId");copy.remove("_gameTargetBeforeCode")
@@ -310,9 +354,10 @@ internal class AutomationStore(private val directory: File) {
         val updated=old.copy(name=name,configuration=copy)
         saveProfiles(all.map{if(it.id==id)updated else it});updated
     }
-    private fun saveProfiles(profiles: List<AutomationProfile>) = write("profiles.json", JSONObject().put("schema", 1)
+    private fun saveProfiles(profiles: List<AutomationProfile>) = write("profiles.json", profileDocument(profiles))
+    private fun profileDocument(profiles:List<AutomationProfile>)=JSONObject().put("schema", 1)
         .put("profiles", JSONArray(profiles.map { p -> JSONObject().put("id", p.id).put("name", p.name)
-            .put("kind", p.kind.name).put("addedAt", p.addedAt).put("configuration", p.configuration).put("warnings", JSONArray(p.warnings)) })))
+            .put("kind", p.kind.name).put("addedAt", p.addedAt).put("configuration", p.configuration).put("warnings", JSONArray(p.warnings)) }))
     private fun teamObject(config:JSONObject,kind:AalcImportKind)=CruiseTeams.source(config,kind)
     private fun setTeamCode(config:JSONObject,kind:AalcImportKind,code:String) {
         teamObject(config,kind).apply {
@@ -332,7 +377,10 @@ internal class AutomationStore(private val directory: File) {
         check(name in ALLOWED)
         require(value.optInt("schema") == 1)
         val previous=if(name=="cruise.json")read(name) else null
-        if(name=="cruise.json")CruiseHistory.track(previous,value,System.currentTimeMillis())
+        if(name=="cruise.json") {
+            CruiseShelf.markPause(previous,value)
+            CruiseHistory.track(previous,value,System.currentTimeMillis())
+        }
         check(directory.isDirectory || directory.mkdirs()) { "无法保存自动化配置" }
         val target = File(directory, name).toPath()
         val temp = File(directory, "$name.pending")
@@ -340,6 +388,8 @@ internal class AutomationStore(private val directory: File) {
         require(bytes.size <= 4 * AalcImport.MAX_BYTES)
         java.io.FileOutputStream(temp).use { it.write(bytes); it.fd.sync() }
         Files.move(temp.toPath(), target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        if(name=="cruise.json")CruiseUiSignal.committed(previous,value)
+        if(name=="profiles.json")CruiseUiSignal.teamsChanged()
         if(name=="cruise.json")runCatching {
             var history=read(CruiseHistory.FILE)
             if(previous!=null&&previous.optString("id")!=value.optString("id"))
@@ -350,7 +400,7 @@ internal class AutomationStore(private val directory: File) {
     }
     companion object {
         private val lock = Any()
-        private val ALLOWED = setOf("profiles.json", "presets.json", "task.json", "observe.json", "plan.json", "snapshot.json",
+        private val ALLOWED = setOf("unused-defaults.json","profiles.json", "presets.json", "task.json", "observe.json", "plan.json", "snapshot.json",
             "cruise.json", "task-history.json", "input.json", "input-result.json", "routes.json", "enabled.json", "display-command.json", "window.json", "formations.json", "formation-names.json", "daily-catalog.json", "inventory.json", "observation-catalog.json", "process-binding.json", CruiseEntranceTrial.FILE)
     }
 }

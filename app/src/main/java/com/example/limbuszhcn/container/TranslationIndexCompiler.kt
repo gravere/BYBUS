@@ -631,13 +631,13 @@ internal class TranslationIndexStore(private val root: Path) {
     }
 
     /** Only report a persistent index as usable after checking its location and SHA-256. */
-    fun activeManifest(): Properties? = runCatching {
+    fun activeManifest(hash:(Path)->String={it.sha256()}): Properties? = runCatching {
         val pointer = root.resolve(ACTIVE_POINTER)
         if (!Files.isRegularFile(pointer)) return null
         val indexFile = Paths.get(pointer.readText(Charsets.UTF_8).trim()).toAbsolutePath().normalize()
         val versions = root.resolve("versions").toAbsolutePath().normalize()
         if (!indexFile.startsWith(versions) || indexFile.fileName.toString() != INDEX_FILE) return null
-        validatedManifest(indexFile.parent)?.takeIf { it.getProperty("indexKind", "full") == "full" }
+        validatedManifest(indexFile.parent,hash=hash)?.takeIf { it.getProperty("indexKind", "full") == "full" }
     }.getOrNull()
 
     private fun validPointer(pointer: Path, allowPreviousSchema: Boolean = false): Path? = runCatching {
@@ -660,14 +660,14 @@ internal class TranslationIndexStore(private val root: Path) {
         return keep.mapNotNull { validatedManifest(it.parent, true)?.getProperty("version") }.toSet()
     }
 
-    private fun validatedManifest(directory: Path, allowPreviousSchema: Boolean = false): Properties? = runCatching {
+    private fun validatedManifest(directory: Path, allowPreviousSchema: Boolean = false, hash:(Path)->String={it.sha256()}): Properties? = runCatching {
         val indexFile = directory.resolve(INDEX_FILE)
         val manifest = directory.resolve(MANIFEST_FILE)
         if (!Files.isRegularFile(indexFile) || !Files.isRegularFile(manifest) || Files.size(manifest) > 16 * 1024) return null
         val properties = Properties().apply { manifest.inputStream().use(::load) }
         val schema = properties.getProperty("schema")?.toIntOrNull()
         if ((schema != INDEX_SCHEMA && !(allowPreviousSchema && schema == INDEX_SCHEMA - 1)) ||
-            properties.getProperty("indexSha256") != indexFile.sha256()) return null
+            properties.getProperty("indexSha256") != hash(indexFile)) return null
         if (properties.getProperty("version").isNullOrBlank()) return null
         if (schema == INDEX_SCHEMA) {
             // A valid binary digest alone does not make the metadata safe to reuse.

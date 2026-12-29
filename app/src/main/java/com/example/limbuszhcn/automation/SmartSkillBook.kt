@@ -12,7 +12,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * compare basic cards that the game has already offered, never grant an action.
  * A generation is built off the battle thread and published in one step. */
 internal object SmartSkillBook {
-    data class Trait(val label:String,val applies:Int,val checks:Int,val partner:Int,val unknown:Boolean,val assists:Set<Int> = emptySet())
+    data class Trait(val label:String,val applies:Int,val checks:Int,val partner:Int,val unknown:Boolean,val assists:Set<Int> = emptySet(),
+        val poise:Boolean=false,val surge:Boolean=false,val explosion:Boolean=false,
+        val addsRuptureCount:Boolean=false,val addsSinkingCount:Boolean=false)
     data class Book(val skills:Map<Int,Trait>,val red:Set<Int>,val black:Set<Int>,val synced:Boolean=true,
                     val titles:Map<Int,String> = emptyMap(),
                     val statuses:Map<String,SmartStatusIndex.Entry> = SmartStatusIndex.common)
@@ -32,6 +34,9 @@ internal object SmartSkillBook {
         "VibrationExplosion","AttackUp","DefenseUp","AttackDown","DefenseDown","Agility","Protection")
     private val status=listOf("Vibration" to "震颤","Burst" to "破裂","Combustion" to "烧伤",
         "Laceration" to "流血","Sinking" to "沉沦")
+    private val gainPoise=Regex("""(?:获得|增加)[0-9一二三四五六七八九十]*[级层]?(?:\[Breath]|呼吸法)""")
+    private val feedBurst=Regex("""对目标施加\d+层破裂""")
+    private val feedSinking=Regex("""对目标施加\d+层沉沦""")
     private val feeds=status.map{(_,name)->Regex("""\[OnSucceedAttack](?:对目标施加\d+层|使目标增加\d+级)$name""")}
     private val uses=status.map{(key,name)->
         Regex("""目标(?:的|每带有|带有|身上)(?:\d+[级层])?$name(?:强度|层数)"""+
@@ -67,7 +72,12 @@ internal object SmartSkillBook {
                 named.matchEntire(clean(line))?.let{names[it.groupValues[1]]}
             }.filter{it>0}.toSet() else emptySet()
         return Trait(level.optString("name").take(90).replace(tag,"").replace('\n',' ').take(32),
-            feedsMask,usesMask,peer,novel||"[ComboSkill]" in text&&peer==0&&assists.isEmpty(),assists)
+            feedsMask,usesMask,peer,novel||"[ComboSkill]" in text&&peer==0&&assists.isEmpty(),assists,
+            poise=gainPoise.containsMatchIn(text),
+            surge="[SinkingSurge]" in text || "沉沦泛滥" in text,
+            explosion="[VibrationExplosion]" in text || "震颤引爆" in text,
+            addsRuptureCount=feedBurst.containsMatchIn(text),
+            addsSinkingCount=feedSinking.containsMatchIn(text))
     }
 
     // Intersect levels instead of lending an Uptie IV effect to an earlier unlock.
@@ -101,6 +111,10 @@ internal object SmartSkillBook {
                     next.copy(applies=prev.applies and next.applies,checks=prev.checks and next.checks,
                         partner=if(prev.partner==next.partner)next.partner else 0,
                         assists=prev.assists.intersect(next.assists),
+                        poise=prev.poise&&next.poise,surge=prev.surge&&next.surge,
+                        explosion=prev.explosion&&next.explosion,
+                        addsRuptureCount=prev.addsRuptureCount&&next.addsRuptureCount,
+                        addsSinkingCount=prev.addsSinkingCount&&next.addsSinkingCount,
                         unknown=prev.unknown||next.unknown||prev.partner!=next.partner||
                             (prev.assists.isNotEmpty()||next.assists.isNotEmpty())&&prev.assists.none{it in next.assists})
                 }

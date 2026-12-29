@@ -55,6 +55,11 @@ internal enum class ExactSceneProfile(
     }
 
     companion object {
+        // An app update may carry the exact same cache. These builds still
+        // require the unique Android root, cache version, original bytes,
+        // author bytes, object graph and the complete read-back digest.
+        fun supportsBuild(version:String)=version=="511" || version=="514"
+
         fun candidate(source:Path,raw:Path,entries:List<String>,layout:List<InstallerBundles.Entry>):Origin? = when {
             LeiHengLowHeapTransport.candidate(source,raw,entries,layout) ->
                 Origin(LeiHengLowHeapTransport.ZIP_SHA,LeiHengLowHeapTransport.FORMAT,LEI_HENG.androidKey,true)

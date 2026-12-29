@@ -92,7 +92,7 @@ internal object SkinPack {
             ModStore.writeJson(spec,settings)
             parts+=Part(Kind.STYLE,"$id/style.json",spec)
         }
-        return Pack(title.take(120),parts)
+        return Pack(ModName.checked(title),parts)
     }
 
     /** Loose voice subtitles use their own line IDs, independent of the user's language. */

@@ -42,6 +42,7 @@ struct Lease {
     bool importedGeometry;
     std::string motionKey;
     bool expired;
+    uint8_t missedClock;
     bool retired; // pending release from an older resource generation
     bool bodyPose; // prepared whole body, not an imported signed transform
     bool idlePose;
@@ -83,13 +84,40 @@ struct Api {
     Method apply=find(texture_type,"Apply","System.Boolean,System.Boolean","System.Void");
     Method applyImpl=find(texture_type,"ApplyImpl","System.Boolean,System.Boolean","System.Void");
     Method shorter=find(sprite_type,"Create","UnityEngine.Texture2D,UnityEngine.Rect,UnityEngine.Vector2",sprite_type,true);
+    Method directUpload=find(texture_type,"LoadRawTextureData","System.IntPtr,System.Int32","System.Void");
+    Ref fromPng(const std::string &file,int w,int h) {
+        limbus_skin::DecodedPng data;
+        if(!directUpload || !data.decode(file,w,h))return {};
+        auto image=keep(api.object_new(api.klass(texture_type)));
+        int32_t rgba=4;bool mip=false,discard=true;
+        void *size[]={&w,&h,&rgba,&mip,&mip};
+        if(!image||!api.perform(rawCtor?rawCtor:rawLinear,image->get(),size))return {};
+        void *ptr=data.rgba.get(),*args[]={&ptr,&data.size},*finish[]={&mip,&discard};
+        if(api.perform(directUpload,image->get(),args) && api.perform(apply?apply:applyImpl,image->get(),finish))return image;
+        dispose(image);return {};
+    }
     Ref decode(const std::string &file,int &w,int &h,bool prepared=false) {
         if(!read||!destroy||!api.string_new||file.empty())return {};
         const bool canRaw=(rawCtor||rawLinear)&&(upload||impl)&&(apply||applyImpl);
         if((prepared&&canRaw)||!ctor||(!load&&!brief)||!width||!height) {
             if(!canRaw)return {};
-            auto fields=split(ask(file.substr(file.rfind('/')+1),"skin-raw"));
+            const auto base=file.substr(file.rfind('/')+1);
             const auto dir=file.substr(0,file.rfind('/')+1);
+            auto fields=split(ask(base,prepared&&directUpload?"skin-pixels":"skin-raw"));
+            if(fields.size()==3 && fields[0]==file && !dir.empty() && base.size()>=10 &&
+                base.compare(0,5,"skin-")==0 && base.compare(base.size()-4,4,".png")==0) {
+                w=atoi(fields[1].c_str());h=atoi(fields[2].c_str());
+                auto decoded=fromPng(file,w,h);
+                static unsigned pngCount=0;
+                if(pngCount<8) {
+                    ++pngCount;
+                    __android_log_print(ANDROID_LOG_INFO,"BybusMods","on-demand motion pixels %dx%d direct=%d",w,h,!!decoded);
+                }
+                if(decoded)return decoded;
+                // No native decoder on older devices. The fallback is still
+                // at source resolution, never a lower-detail neighbour.
+                fields=split(ask(base,"skin-raw"));
+            }
             if(fields.size()!=3 || dir.empty() || fields[0].find('/',dir.size())!=std::string::npos ||
                fields[0].size()<dir.size()+12 || fields[0].substr(fields[0].size()-5)!=".rgba")return {};
             const bool temporary=fields[0].compare(0,dir.size()+7,dir+".frame-")==0;
@@ -318,6 +346,16 @@ struct Api {
                    api.value(forced,mesh->get(),off)&&!off)return false;
             }
         }
+        // Unity can reset a pooled child without changing the actor's source sprite.
+        // Verify the actual child before hiding the stock renderer, even when the
+        // previous camera pass said the child was visible.
+        if(!l.replacement || !l.replacement->get())return false;
+        if(api.call(sprite,dst)!=l.replacement->get()) {
+            void *args[]={l.replacement->get()};
+            if(!reusable(l)||!api.perform(setSprite,dst,args)||api.call(sprite,dst)!=l.replacement->get())return false;
+        }
+        bool enabledNow=false;
+        if(!api.value(enabled,dst,enabledNow)||(!enabledNow&&!show(dst,true)))return false;
         auto orderSource=l.mesh?l.mesh->get():src;
         sync<int32_t>(sorting,setSorting,orderSource,dst);
         sync<int32_t>(order,setOrder,orderSource,dst);
@@ -723,7 +761,7 @@ struct Api {
         if(spec.size()!=4&&spec.size()!=6)return false;
         const bool animated=spec.size()==6;
         const int cycle=animated?atoi(spec[5].c_str()):0;
-        Lease l{obj,src,{},{},sprite,setSprite,{},now,cycle,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false,{},false,false,false,false,0.f,{}};
+        Lease l{obj,src,{},{},sprite,setSprite,{},now,cycle,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false,{},false,0,false,false,false,0.f,{}};
         bool visibleBody=false;
         if(!api.value(enabled,obj->get(),visibleBody))return false;
         stage="await-renderer";
@@ -773,9 +811,9 @@ struct Api {
             int w=0,h=0;
             stage="decode";
             l.image=decode(animated?spec[4]:spec[0],w,h,true);
-            if(animated&&(!l.image||w%4||h%4||w>1280||h>1280||cycle<200||cycle>60000)){
+            if(animated&&(!l.image||w%4||h%4||w>2048||h>2048||cycle<200||cycle>60000)){
                 dispose(l.image);
-                return frame(leases,obj,src,staticWire(spec,foot>0?"I"+std::to_string(foot)+"|"+canvas:canvas),now,unit);
+                return frame(leases,obj,src,staticWire(spec,foot>0?"I"+std::to_string(foot)+"|"+canvas:canvas),now,unit,false,bodyOwner);
             }
             if(!l.image)return false;
             l.bytes=size_t(w)*h*4;
@@ -883,7 +921,7 @@ struct Api {
             int w=0,h=0;img=cachedImage?cachedImage:decode(asset,w,h);
             if(img){void *arg[]={img->get()};changed|=api.perform(setImage,clone->get(),arg);}
         }
-        Lease l{obj,base,clone,cachedImage?Ref{}:img,shared,bind,{},0,0,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false,{},false,false,false,false,0.f,{}};
+        Lease l{obj,base,clone,cachedImage?Ref{}:img,shared,bind,{},0,0,{},{},{},{},{},false,false,{},0,1.f,0.f,0.f,false,false,{},1.f,1.f,false,{},false,0,false,false,false,0.f,{}};
         l.materialImages=std::move(images);
         if(changed&&set(l,false)){leases.push_back(l);return true;}
         discard(l);return false;
@@ -894,7 +932,7 @@ struct Api {
 struct View {
     Api a;
     SkinFx fx;
-    std::string generation;
+    std::string generation,visualContent;
     std::vector<std::string> ids;
     int64_t scan=0,check=0;
     bool suspended=false;
@@ -905,11 +943,16 @@ struct View {
         Ref appearance,animator;
         Ref effectParent; // the exact character SpriteRenderer, never an atlas-name guess
         mutable MotionTimeline timeline;
+        // A source sprite can change just before the bound timeline crosses a key.
+        // Keep one confirmed body sample only, never an FX renderer or another clip.
+        std::string priorClip,priorKey;
+        int64_t priorAt=0;
+        double priorTime=-1;
         Actor(Ref component,std::string key,Ref bound={}):
             sprite(std::move(component)),id(std::move(key)),appearance(std::move(bound)){}
     };
     std::vector<Actor> actors;
-    std::map<std::string,std::vector<std::string>> poses;
+    std::map<std::string,std::vector<std::string>> poses,visualClips;
     // The source sprite can stay unchanged over several replacement poses.
     // Only query an animator for names explicitly identified as ambiguous.
     bool needsClip(const Actor &actor,const std::string &pose) const {
@@ -995,7 +1038,9 @@ struct View {
         // A bound Timeline supplies the actual animation and clip-in. The
         // Animator's state clock may keep ticking idle under that animation.
         const bool authored=!actor.effectParent&&needsClip(actor,"__timeline_body");
-        auto playback=actor.timeline.lookup(actor.animator,timelines,authored,match);
+        const auto clipsForUnit=visualClips.find(actor.id);
+        auto playback=actor.timeline.lookup(actor.animator,timelines,authored,
+            clipsForUnit==visualClips.end()?nullptr:&clipsForUnit->second,match);
         if(!playback.empty()){++directed;return playback;}
         static const Method clips=find("UnityEngine.Animator","GetCurrentAnimatorClipInfo","System.Int32","UnityEngine.AnimatorClipInfo[]");
         static const Method clip=find("UnityEngine.AnimatorClipInfo","get_clip","","UnityEngine.AnimationClip");
@@ -1005,11 +1050,36 @@ struct View {
         if(!clips||!clip||!state||!time){reason|=2;return {};}
         int32_t layer=0;void *args[]={&layer};
         auto list=keep(api.call(clips,actor.animator->get(),args));
-        if(!list||length(list->get())!=1){reason|=4;return {};}
-        auto item=keep(element(list->get(),0));
+        static const Method weight=find("UnityEngine.AnimatorClipInfo","get_weight","","System.Single");
+        static const Method transition=find("UnityEngine.Animator","IsInTransition","System.Int32","System.Boolean");
+        static const Method nextClips=find("UnityEngine.Animator","GetNextAnimatorClipInfo","System.Int32","UnityEngine.AnimatorClipInfo[]");
+        static const Method nextState=find("UnityEngine.Animator","GetNextAnimatorStateInfo","System.Int32","UnityEngine.AnimatorStateInfo");
+        const int n=list?length(list->get()):0;
+        bool blending=false;
+        Ref incoming;
+        if(weight && nextClips && nextState && transition &&
+           api.value(transition,actor.animator->get(),blending,args) && blending)
+            incoming=keep(api.call(nextClips,actor.animator->get(),args));
+        const int m=incoming?length(incoming->get()):0;
+        if(n<0||m<0||n>8||m>8||n+m<1){reason|=4;return {};}
+        int slot=0;
+        if(n+m>1){
+            if(!weight){reason|=4;return {};}
+            limbus_skin::DominantClip dominant;
+            for(int i=0;i<n+m;++i) {
+                auto candidate=keep(i<n?element(list->get(),i):element(incoming->get(),i-n));
+                float value=0;
+                if(!candidate || !api.value(weight,candidate->get(),value) || !dominant.push(i,value)){
+                    reason|=4;return {};
+                }
+            }
+            slot=dominant.selected();
+            if(slot<0){reason|=4;return {};}
+        }
+        auto item=keep(slot<n?element(list->get(),slot):element(incoming->get(),slot-n));
         auto name=item?nameOf(keep(api.call(clip,item->get()))):std::string{};
         if(name.empty()||name.find('|')!=std::string::npos)return {};
-        auto info=keep(api.call(state,actor.animator->get(),args));
+        auto info=keep(api.call(slot<n?state:nextState,actor.animator->get(),args));
         float t=0;bool looping=false;
         if(!info||!api.value(time,info->get(),t)||!std::isfinite(t)||t<0){reason|=8;return {};}
         if(t>=1&&api.value(loop,info->get(),looping)&&looping)t-=std::floor(t);
@@ -1028,14 +1098,11 @@ struct View {
             if(key==next.key||key.size()<8||key.size()>11||key.compare(0,7,"motion_")!=0||
                key.find_first_not_of("0123456789",7)!=std::string::npos)continue;
             const auto name=next.id+"/"+key;
-            auto found=frames.find(name);
-            if(found==frames.end()){
-                if(frames.size()>=640)break;
-                auto wire=ask(name,"skin-frame");if(wire.empty())continue;
-                found=frames.emplace(name,std::move(wire)).first;
-            }
-            if(std::any_of(a.idle.begin(),a.idle.end(),[&](const Lease &l){return l.cacheKey==found->second;}))continue;
-            if(millis()-now<4)a.frame(leases,next.actor,src,found->second,now,next.id,true);
+            const auto *wire=frames.lookup(name);
+            if(!wire)wire=frames.remember(name,ask(name,"skin-frame"));
+            if(!wire)continue;
+            if(std::any_of(a.idle.begin(),a.idle.end(),[&](const Lease &l){return l.cacheKey==*wire;}))continue;
+            if(millis()-now<4)a.frame(leases,next.actor,src,*wire,now,next.id,true);
             break;
         }
     }
@@ -1051,10 +1118,21 @@ struct View {
             if(it==actors.end()||!lease.original||!lease.component->get()||
                api.call(a.sprite,lease.component->get())!=lease.original->get()) {lease.expired=true;continue;}
             const auto resolved=resolvePose(*it,nameOf(lease.original));
+            // During a blend the animator can report no dominant clip for a frame.
+            // Retain only this exact owner's unchanged body sprite; never bridge a
+            // different renderer, effect layer, source pose or asset generation.
+            const bool sameBody=lease.owner && it->appearance && !it->effectParent &&
+                lease.owner->get()==it->appearance->get() && live(lease.owner->get()) &&
+                ref_field(it->appearance->get(),"sprenderer_charactermotion",renderer)==lease.component->get();
+            if(resolved.empty() && sameBody && lease.missedClock<2) {
+                ++lease.missedClock;
+                continue;
+            }
+            lease.missedClock=0;
             lease.expired=resolved!=lease.motionKey;
         }
     }
-    std::map<std::string,std::string> frames;
+    limbus_skin::PoseCache frames;
     std::map<std::string,int64_t> retry;
     int64_t noBattleSince=0;
     std::vector<Actor> last;
@@ -1125,18 +1203,30 @@ struct View {
             const auto key=ask("","skin-generation");
             const auto token=ask("","portrait-receipt-token");
             if(token.substr(0,token.find(':'))!=(key.empty()?"off":key)){check=0;return;}
-            if(key==generation && token!=fx.receiptToken) {
+            const bool changed=key!=generation;
+            const auto content=changed&&!key.empty()?ask(key,"skin-visual-content"):std::string{};
+            if(changed && ask("","portrait-receipt-token")!=token){check=0;return;}
+            if(changed && !content.empty() && content==visualContent) {
+                // Keep the exact sprite on screen while switching an unrelated
+                // archive. Reacquire paths for the new generation on demand.
+                generation=key;frames.clear();retry.clear();nextFrame={};
+                ++renewals;fx.renewUnchanged(token);scan=0;
+            } else if(key==generation && token!=fx.receiptToken) {
                 // A new acknowledgement epoch for identical assets is not a
                 // content change. Keep live sprite bindings and decoded frames.
                 ++renewals;fx.reset(a);fx.load(ids,token);scan=0;
             } else if(key!=generation) {
                 ++reloads;layerDraws=0;fx.reset(a);a.release(leases,true);actors.clear();last.clear();frames.clear();retry.clear();reported=false;diagnostic=0;
                 noBattleSince=0;
-                generation=key;ids=key.empty()?std::vector<std::string>{}:split(ask("","skin-units"));
-                poses.clear();
+                generation=key;visualContent=content;ids=key.empty()?std::vector<std::string>{}:split(ask("","skin-units"));
+                poses.clear();visualClips.clear();
                 for(const auto &id:ids){
                     auto names=split(ask(id,"skin-poses"));
-                    if(!names.empty())poses.emplace(id,std::move(names));
+                    if(names.empty())continue;
+                    poses.emplace(id,std::move(names));
+                    auto clips=split(ask(id,"skin-clips"));
+                    std::sort(clips.begin(),clips.end());
+                    if(!clips.empty())visualClips.emplace(id,std::move(clips));
                 }
                 fx.load(ids,token);scan=0;
             }
@@ -1160,8 +1250,16 @@ struct View {
         struct Retire {Api &api; ~Retire(){api.retireSurfaces();}} retire{a};
         a.release(leases,false,true);
         a.animate(leases,now);
+        // A pooled appearance can replace its motion renderer in the same
+        // frame. Resolve the exact owner now, without waiting for a sweep.
+        if(now<scan)for(const auto &actor:actors) {
+            if(!actor.appearance || actor.effectParent || !actor.appearance->get())continue;
+            if(!live(actor.appearance->get()))continue;
+            void *body=ref_field(actor.appearance->get(),"sprenderer_charactermotion",renderer);
+            if(body && actor.sprite->get()!=body){scan=0;break;}
+        }
         if(now>=scan){
-            scan=now+920;
+            scan=now+(actors.empty()?120:920);
             auto battle=api.klass("BattleUI.Operation.NewOperationController");
             auto activeBattles=battle?objects(battle):ObjectListPtr{};
             // During attacks the selection panel is briefly inactive. Do not tear
@@ -1204,6 +1302,7 @@ struct View {
                 if(body)actors.emplace_back(actor,id);
             }
             collectMotions();
+            if(actors.empty() && !noBattleSince)scan=now+160;
             // Scans can coincide with the one frame when the appearance list
             // is being rebuilt. Reuse a clock only if the exact body is still
             // owned by that same appearance and Animator. Never cross units.
@@ -1238,7 +1337,8 @@ struct View {
                 if(actor.appearance){++bodyCalls;if(!bound->retired&&(!bound->child||bound->hiddenBody))++bodyBound;}
                 continue;
             }
-            if(leases.size()>=24)continue;
+            // Keep capacity for a complete party when temporary FX own the first slots.
+            if(leases.size()>=(actor.appearance&&!actor.effectParent?36u:24u))continue;
             auto src=keep(api.call(a.sprite,actor.sprite->get()));if(!src)continue;
             auto name=nameOf(src);if(name.empty())continue;
             auto tex=keep(api.call(a.texture,src->get()));
@@ -1258,10 +1358,16 @@ struct View {
             }
             if(actor.appearance)++bodyCalls;
             const bool timed=needsClip(actor,name);
-            const auto key=timed?resolvePose(actor,name):actor.id+"/"+name;
+            auto key=timed?resolvePose(actor,name):actor.id+"/"+name;
+            const bool bodyClock=timed && actor.appearance && !actor.effectParent &&
+                !actor.timeline.lastName.empty() && actor.timeline.lastTime>=0.;
+            const bool bridge=bodyClock && key.empty() && !actor.priorKey.empty() &&
+                actor.priorClip==actor.timeline.lastName && now>=actor.priorAt && now-actor.priorAt<=42 &&
+                actor.timeline.lastTime>=actor.priorTime && actor.timeline.lastTime-actor.priorTime<=.035;
+            if(bridge)key=actor.priorKey;
+            actor.priorKey.clear();
             if(key.empty()){
-                // Keep transition misses separate from an absent sprite. A blend
-                // can have two clips, so it is unsafe to guess either one.
+                // An unresolved blend must not select another actor's clip.
                 if(timed) {
                     ++unmatched;
                     const auto tag=animationTag(name);
@@ -1280,26 +1386,32 @@ struct View {
                 if(now<wait->second)continue;
                 retry.erase(wait);
             }
-            if(!frames.count(key)&&frames.size()<640){
-                const auto value=ask(key,"skin-frame");
+            const auto *wire=frames.lookup(key);
+            if(!wire){
+                auto value=ask(key,"skin-frame");
                 if(frames.size()<4)__android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-lookup matched=%d idle=%d",!value.empty(),name=="idle");
                 if(value.empty()){
                     if(actor.appearance){++missing;missTag=animationTag(name);}
                     a.pose(name,"missing");
                     // A transient bridge failure must not poison this pose
                     // for the rest of the generation.
-                    if(retry.size()<640)retry.emplace(key,now+1500);
+                    // A missing preloaded frame can become available on the
+                    // very next render. A negative answer is not a 1.5s lease.
+                    if(retry.size()<640)retry.emplace(key,now+(timed?16:96));
                     continue;
                 }
-                frames.emplace(key,value);
+                wire=frames.remember(key,std::move(value));
             }
-            auto it=frames.find(key);
-            if(it!=frames.end()&&!it->second.empty()&&a.frame(leases,actor.sprite,src,it->second,now,actor.id,false,actor.effectParent?Ref{}:actor.appearance)){
+            if(wire&&a.frame(leases,actor.sprite,src,*wire,now,actor.id,false,actor.effectParent?Ref{}:actor.appearance)){
                 if(actor.effectParent&&layerDraws++==0)
                     __android_log_print(ANDROID_LOG_INFO,"BybusMods","skin-timed-layer-bound");
                 if(actor.appearance&&(!leases.back().child||leases.back().hiddenBody))++bodyBound;
                 ++draws;
                 if(timed)leases.back().motionKey=key;
+                if(bodyClock && !bridge && leases.back().hiddenBody) {
+                    actor.priorClip=actor.timeline.lastName;actor.priorTime=actor.timeline.lastTime;
+                    actor.priorKey=key;actor.priorAt=now;
+                }
                 a.pose(name,leases.back().mesh?"spine":leases.back().localY!=0||leases.back().localX!=0?"offset":leases.back().child?"child":"direct");
                 if(!reported){
                     auto &bound=leases.back();
@@ -1309,7 +1421,7 @@ struct View {
                         !!bound.child,!!bound.mesh,renderable,int(bound.loop.size()));
                 }
                 reported=true;
-            }else if(it!=frames.end()&&!it->second.empty()) {
+            }else if(wire) {
                 // Keep the resolved path. The owner/mesh can be temporarily
                 // unavailable during a motion transition or camera cut.
                 a.pose(name,a.stage);
@@ -1353,7 +1465,7 @@ void suspend(){
     if(!view.suspended){
         view.fx.reset(view.a);view.fx.tables.clear();
         view.a.release(view.leases,true);view.actors.clear();view.last.clear();
-        view.retry.clear();view.frames.clear();view.generation.clear();view.ids.clear();
+        view.retry.clear();view.frames.clear();view.generation.clear();view.visualContent.clear();view.ids.clear();
         view.check=0;view.suspended=true;
     }else if(!view.leases.empty())view.a.release(view.leases,false);
     // An off-selection receipt must not be stamped with the previous mod token.

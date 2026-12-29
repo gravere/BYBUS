@@ -5,6 +5,18 @@
 
 namespace limbus_voice_slots {
 
+// Read all known events before a 300 ms onset expires, leaving time to
+// prepare the wave. Bound the work per render, including the fallback API
+// that allocates an instance array for each event.
+inline std::size_t scanBatch(std::size_t total,bool counted,int64_t elapsed) {
+    if(!total)return 0;
+    const auto period=static_cast<std::size_t>(std::max<int64_t>(16,std::min<int64_t>(64,elapsed)));
+    const auto passes=std::max<std::size_t>(1,200/period);
+    const auto requested=total/passes+(total%passes!=0);
+    const std::size_t lo=counted?20:5, hi=counted?160:18;
+    return std::min(total,std::min(hi,std::max(lo,requested)));
+}
+
 struct Owner {
     void *event;
     void *instance;

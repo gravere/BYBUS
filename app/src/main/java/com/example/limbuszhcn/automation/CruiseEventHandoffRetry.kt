@@ -58,7 +58,7 @@ internal object CruiseEventHandoffRetry {
             s.has("mirrorRewardTx")||s.has("supplyTransaction"))return drop()
         if(!CruiseFrame.current(f.raw,now)||f.generation<=ticket.optLong("generation")||captured<=at||
             now-at<FAST||f.raw.optBoolean("displayTransition")||f.raw.optBoolean("touchActive")||
-            !(f.raw.optBoolean("focused")||f.raw.optBoolean("privateDisplay")))return false
+            !CruiseFrameLoss.playable(f.raw))return false
         if(f.raw.optBoolean("privateDisplay")&&(f.raw.optLong("displayFrames")<=0||
                 f.raw.optLong("displayLastFrameElapsed")<=at))return false
         val expected=ticket.optString("owner")

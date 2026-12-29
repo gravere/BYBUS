@@ -40,9 +40,9 @@ internal object FocusedGuard {
     // Don't relink another unit or steal a teammate's clash. A live incoming
     // attack on this action remains valid even when the defender is slower.
     fun target(rows:List<JSONObject>,original:Int,slot:JSONObject, reserved:(Int)->Boolean={false}):JSONObject? {
-        fun find(action:Int)=rows.singleOrNull{it.optInt("action")==action}
+        fun find(action:Int)=if(action==0||reserved(action))null else rows.singleOrNull{it.optInt("action")==action}
         return find(original)?:SmartEncounter.incoming(slot).sortedByDescending{it.optInt("speed")}
-            .firstNotNullOfOrNull{find(it.optInt("action"))}?:rows.singleOrNull()?.takeUnless{reserved(it.optInt("action"))}
+            .firstNotNullOfOrNull{find(it.optInt("action"))}?:rows.singleOrNull()?.let{find(it.optInt("action"))}
     }
 
     fun missing(rows:List<JSONObject>):JSONObject? = rows.singleOrNull { row ->
@@ -66,12 +66,94 @@ internal object FocusedGuard {
 
     /** Restore a previously known pair, never infer a replacement from screen position.
      * Slots disconnected by a later guard may still have their original card selected. */
+    /** Never open another picker while an earlier attack is still empty. The
+     * single-gap proof cannot be reconstructed once a second edit clears a card. */
+    fun holdEdit(hand:JSONObject,move:JSONObject,live:JSONObject?,now:Long) {
+        if(hand.optInt("at")+1 >= (hand.optJSONArray("moves")?.length()?:0) ||
+            hand.optBoolean("partial") || move.optBoolean("guard") || move.optBoolean("ordered") ||
+            move.optBoolean("repair") || move.optInt("skill")<=0 || move.optInt("unit")==0 ||
+            live==null || live.optInt("unit")!=move.optInt("unit") ||
+            live.optInt("identity")!=move.optInt("identity") || !live.optBoolean("playable") ||
+            live.opt("equipped")!=false || live.optInt("picked",-1)!=0 || live.optInt("targetAction",-1)!=0)return
+        hand.put("closingEdit",JSONObject().put("cursor",hand.getInt("at")).put("since",now)
+            .put("cutoff",hand.optLong("since",now)))
+    }
+
+    fun finishEdit(s:JSONObject,f:CruiseFrame,b:JSONObject,hand:JSONObject,
+                   slots:List<JSONObject>,targets:List<JSONObject>,now:Long):CruiseDefense.Decision? {
+        val closing=hand.optJSONObject("closingEdit")?:return null
+        fun waiting():CruiseDefense.Decision {
+            val expired=CruiseWaitClock.elapsed(s,closing.getLong("since"),now)>6800
+            if(expired)s.put("status","paused")
+            s.put("label",if(expired)"上一格未连好，已保留其他选招" else "核对上一格连线")
+            return CruiseDefense.Decision(true)
+        }
+        val index=closing.optInt("cursor",-1)
+        val step=hand.optJSONArray("moves")?.optJSONObject(index)?:return waiting()
+        val action=step.optInt("action")
+        val row=slots.singleOrNull{it.optInt("action")==action && it.optInt("unit")==step.optInt("unit") &&
+            it.optInt("identity")==step.optInt("identity")}?:return waiting()
+        if(hand.optInt("at")!=index+1 || s.has("pending") ||
+            f.generation<=hand.optLong("generation") || f.raw.optBoolean("touchActive") ||
+            f.raw.optBoolean("truncated") || f.raw.optBoolean("displayTransition"))return waiting()
+        val picked=row.optInt("picked")
+        val target=row.optInt("targetAction")
+        val original=step.optInt("original")
+        val intended=if(step.optBoolean("cover"))original else
+            step.optInt("tapAim",step.optInt("preferred")).takeIf{it!=0}?:original
+        val manual=(f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L)>=closing.getLong("cutoff")
+        if(picked!=0 && target!=0 && b.optBoolean("selectedAll") && b.opt("guardDrawing")==false) {
+            // A manual completion is not another automated input. Keep the user's
+            // selection, and let the normal final check verify the rest of the board.
+            val exact=target==intended && LimbusSmartInput.orderedSkill(row,step)
+            if(!exact && !manual)return waiting()
+            if(exact)hand.put("verified",hand.optInt("verified")+1)
+                .put("skipped",(hand.optInt("skipped")-1).coerceAtLeast(0))
+            for(key in listOf("closingEdit","stage","skip","retry","vacantSince","vacantRead","vacantTarget"))
+                hand.remove(key)
+            s.remove("smartInput")
+            return null
+        }
+        if(b.optBoolean("selectedAll") || manual ||
+            CruiseWaitClock.elapsed(s,closing.getLong("since"),now)>6800)return waiting()
+        return relink(s,f,b,hand,slots,targets,now,action)?:waiting()
+    }
+
     fun relink(s: JSONObject, f: CruiseFrame, b: JSONObject, hand: JSONObject,
-               slots: List<JSONObject>, targets: List<JSONObject>, now: Long): CruiseDefense.Decision? {
-        if (s.has("pending") || !hand.optBoolean("focused") || b.opt("guardDrawing") != false ||
+               slots: List<JSONObject>, targets: List<JSONObject>, now: Long,
+               onlyAction:Int=0): CruiseDefense.Decision? {
+        if (s.has("pending") || !hand.optBoolean("focused") ||
             !hand.has("since") || f.raw.optJSONObject("lastUserInput")?.optLong("at")
                 ?.let { it >= hand.optLong("since") } == true) return null
         val prior = s.optJSONObject("smartInput")?.takeIf { it.optBoolean("repairLink") }
+        if(hand.optBoolean("vacantTarget"))return null
+        if(prior?.optBoolean("vacantAttack")==true && b.opt("guardDrawing")==true) {
+            // A drag may only have opened the picker. Wait for two settled
+            // native target observations before finishing this exact pair.
+            val age=CruiseWaitClock.elapsed(s,hand.getLong("since"),now)
+            if(age>3300 || f.raw.optBoolean("touchActive") || f.raw.optBoolean("displayTransition") ||
+                f.raw.optBoolean("truncated") || b.optBoolean("selectedAll") ||
+                b.optInt("egoAnimation")!=0 || s.has("egoIntent"))return null
+            val row=slots.singleOrNull{it.optInt("action")==prior.optInt("action")}?:return null
+            if(!row.optBoolean("playable") || row.optBoolean("selectedDefense") ||
+                row.optInt("targetAction",-1)!=0 || row.optInt("picked",-1) !in setOf(0,prior.optInt("control")) ||
+                row.optInt("identity")!=prior.optInt("identity") || row.optInt("unit")!=prior.optInt("unit") ||
+                SmartPlanner.rows(row.optJSONArray("hand")).singleOrNull{it.optInt("id")==prior.optInt("control")}
+                    ?.optInt("skill")!=prior.optInt("skill"))return null
+            val enemy=targets.singleOrNull{it.optInt("action")==prior.optInt("target")}?:return null
+            val control=f.controls.singleOrNull{it.id==enemy.optInt("control")&&it.role=="battle_defense_target"}?:return null
+            val evidence=hand.optJSONObject("vacantRead")?:return null
+            if(f.generation<=hand.optLong("generation") || settling(evidence,f,control) || age<225)
+                return CruiseDefense.Decision(true)
+            val target=JSONObject().put("stage","target").put("vacantPicker",true)
+                .put("unit",row.getInt("unit")).put("action",row.getInt("action")).put("identity",row.getInt("identity"))
+                .put("picked",row.getInt("picked")).put("control",control.id).put("target",prior.getInt("target"))
+                .put("sourceControl",prior.getInt("control")).put("skill",prior.getInt("skill"))
+            hand.put("generation",f.generation).put("since",now).put("vacantTarget",true)
+            s.put("smartInput",target).put("label","确认当前技能目标").put("phaseSince",now)
+            return CruiseDefense.Decision(true,CruiseBattle.Action(control,SmartBattle.PURPOSE))
+        }
+        if(b.opt("guardDrawing")!=false)return null
         if (prior != null) {
             val live = slots.singleOrNull { it.optInt("action") == prior.optInt("action") }
             val sameSelection=if (prior.optInt("skill")==0)
@@ -91,24 +173,52 @@ internal object FocusedGuard {
         for (row in slots) {
             if (!row.optBoolean("playable") || row.optBoolean("selectedDefense") || row.optInt("targetAction",-1)!=0) continue
             val action = row.optInt("action")
+            if(onlyAction!=0 && (onlyAction!=action || row.optBoolean("equipped")))continue
             val key = action.toString()
             if (attempts.optInt(key)>0) continue
             val picked = row.optInt("picked",-1)
             val guard = picked==0 && row.optBoolean("equipped")
-            val origin = (if (guard) moves else links).singleOrNull {
+            // The pre-edit chain deliberately excludes any planned attack.
+            // If its target tap cleared the card, the move is the only owner
+            // of both the intended skill and the target.
+            val edited=if(guard)null else moves.singleOrNull{
+                it.optInt("action")==action && it.optInt("identity")==row.optInt("identity") &&
+                    it.optInt("unit")!=0 && it.optInt("unit")==row.optInt("unit") &&
+                    !it.optBoolean("guard") && !it.optBoolean("ordered") && !it.optBoolean("repair") &&
+                    it.optInt("skill")>0
+            }
+            val saved = (if (guard) moves else links).singleOrNull {
                 it.optInt("action")==action && it.optInt("identity")==row.optInt("identity") &&
                     it.optBoolean("guard")==guard
-            } ?: continue
+            }
+            // A cover edit added after planning can still have an older backup
+            // in links. Only the specific edit owns this in-flight gap.
+            val origin = (if(onlyAction!=0)edited else saved?:edited) ?: continue
+            val vacancy=origin===edited&&picked==0
+            if(vacancy&&(s.has("egoIntent") || b.optInt("egoAnimation")!=0 ||
+                    b.optJSONObject("ego")?.optBoolean("open")==true || hand.has("stage") ||
+                    !row.has("equipped") || row.optBoolean("equipped") || slots.any{other->
+                        other!==row&&other.optBoolean("playable")&&
+                            (other.optInt("picked")==0||other.optInt("targetAction")==0)
+                    }))continue
             val ordered=origin.optBoolean("ordered")
             if (ordered && (guard || !LimbusSmartInput.orderedSkill(row,origin))) continue
             val id = when {
                 guard -> origin.optInt("guardControl")
                 ordered -> picked
+                origin===edited -> {
+                    val cards=SmartPlanner.rows(row.optJSONArray("hand")).filter{card->
+                        card.optInt("skill")==origin.optInt("skill") && card.optInt("id")!=0 &&
+                            !CruiseSmartClash.forbidden(card)}
+                    val exact=if(picked!=0)picked else origin.optInt("control")
+                    (cards.singleOrNull{it.optInt("id")==exact}?:cards.singleOrNull())?.optInt("id")?:continue
+                }
                 else -> origin.optInt("control")
             }
             val preferred=when {
                 guard -> SmartBattle.guardTarget(origin)
                 ordered -> origin.optInt("preferred")
+                origin===edited && !origin.optBoolean("cover")->origin.optInt("tapAim",origin.optInt("preferred"))
                 else -> 0
             }
             val enemy = preferred.takeIf{it!=0}?:origin.optInt("original")
@@ -118,6 +228,18 @@ internal object FocusedGuard {
                 .put("identity",row.optInt("identity")).put("control",id).put("picked",picked)
                 .put("skill",if (guard) 0 else origin.optInt("skill")).put("target",enemy)
                 .put("slotEnd",target.optInt("control"))
+            if(vacancy) {
+                input.put("vacantAttack",true).put("unit",row.optInt("unit"))
+                if(!LimbusSmartInput.canLink(f.raw,input))continue
+                if(!hand.has("vacantSince"))hand.put("vacantSince",now)
+                if(CruiseWaitClock.elapsed(s,hand.optLong("vacantSince"),now)>3000)continue
+                val observed=hand.optJSONObject("vacantRead")
+                if(observed==null||listOf("unit","target","action","control","skill").any{observed.optInt(it)!=input.optInt(it)}) {
+                    hand.put("vacantRead",JSONObject(input.toString()).put("generation",f.generation))
+                    return CruiseDefense.Decision(true)
+                }
+                if(f.generation<=observed.optLong("generation"))return CruiseDefense.Decision(true)
+            }
             if (!LimbusSmartInput.canLink(f.raw,input)) continue
             attempts.put(key,if (attempts.optInt(key)<0) 2 else 1)
             hand.put("pairAttempts",attempts).put("pairRepairs",hand.optInt("pairRepairs")+1)

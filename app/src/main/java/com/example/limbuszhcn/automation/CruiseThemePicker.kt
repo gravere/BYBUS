@@ -2,6 +2,8 @@
 
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import com.example.limbuszhcn.ui.theme.rowPress
 
 import androidx.compose.foundation.Image
@@ -87,9 +89,10 @@ internal fun matchesThemePack(id:Int, theme:CruiseTheme?, query:String, hard:Boo
 @Composable internal fun CruiseThemeFilters(
     query:String, onQuery:(String)->Unit, hard:Boolean?, floor:Int,
     allowAll:Boolean=false, floorState:LazyListState=rememberLazyListState(),
+    searchHint:String="搜索卡包名称或编号",
     onFloor:((Boolean?,Int)->Unit)?=null
 ) {
-    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth().guideTarget("卡包筛选"),verticalArrangement=Arrangement.spacedBy(6.dp)) {
         if(onFloor!=null) {
             val options=if(allowAll)listOf(null,false,true) else listOf(false,true)
             SourceTabs(options,hard,{when(it){null->"全部";true->"困难";false->"普通"}},"卡包难度",{mode->
@@ -102,16 +105,16 @@ internal fun matchesThemePack(id:Int, theme:CruiseTheme?, query:String, hard:Boo
                 if(floorState.layoutInfo.visibleItemsInfo.none{it.index==floor-start})floorState.scrollToItem(floor-start)
             }
             LazyRow(state=floorState,horizontalArrangement=Arrangement.spacedBy(7.dp),
-                modifier=Modifier.fillMaxWidth().testTag("theme-floor-list")) {
+                modifier=Modifier.fillMaxWidth().guideTarget("卡包楼层").testTag("theme-floor-list")) {
                 items((start..end).toList(),key={it}) {n->
                     FilterChip(floor==n,{onFloor(hard,n)},modifier=Modifier.testTag("theme-floor-$n"),
                         label={Text(if(n==0)"全部楼层" else "第 $n 层",maxLines=1,softWrap=false)})
                 }
             }
         }
-        OutlinedTextField(query,{onQuery(it.take(100))},Modifier.fillMaxWidth().testTag("theme-search"),
+        OutlinedTextField(query,{onQuery(it.take(100))},Modifier.fillMaxWidth().testTag("theme-search").guideTarget("搜索卡包"),
             singleLine=true,textStyle=MaterialTheme.typography.bodyMedium,
-            placeholder={Text("搜索卡包名称或编号")},shape=RoundedCornerShape(16.dp),
+            placeholder={Text(searchHint)},shape=RoundedCornerShape(16.dp),
             trailingIcon=if(query.isEmpty())null else {{TextButton(onClick={onQuery("")}){Text("清空")}}})
     }
 }
@@ -122,6 +125,12 @@ internal fun matchesThemePack(id:Int, theme:CruiseTheme?, query:String, hard:Boo
     var floor by rememberSaveable{mutableIntStateOf(1)}
     var query by rememberSaveable{mutableStateOf("")}
     var catalog by remember{mutableStateOf<List<CruiseTheme>>(emptyList())}
+    var gifts by remember{mutableStateOf<List<CruiseGift>>(emptyList())}
+    LaunchedEffect(context) {
+        gifts=withContext(Dispatchers.IO){
+            runCatching{CruiseGiftCatalog.load(context,null,includeUnobserved=true,registryOnly=true)}.getOrDefault(emptyList())
+        }
+    }
     var refresh by remember{mutableIntStateOf(0)}
     var busy by remember{mutableStateOf(true)}
     var error by remember{mutableStateOf<String?>(null)}
@@ -140,9 +149,19 @@ internal fun matchesThemePack(id:Int, theme:CruiseTheme?, query:String, hard:Boo
         if(shared) {onChange(value.copy(picks=value.picks.copy(common=ids)));return}
         onChange(value.copy(floorThemes=value.floorThemes.toMutableMap().apply{if(ids.isEmpty())remove(key)else put(key,ids)}))}
     val exactFloorAvailable=!shared&&catalog.any{floor in it.floors(hard)}
-    val visible=remember(catalog,hard,floor,query,shared){
-        catalog.filter{matchesThemePack(it.id,it,query,hard.takeIf{exactFloorAvailable},if(exactFloorAvailable)floor else 0)}
+    val giftIds=remember(query,gifts) {
+        val term=query.trim()
+        if(term.isBlank())emptySet() else gifts.filter {
+            it.name.contains(term,true) || it.english.contains(term,true) || it.aliases.any { name->name.contains(term,true) }
+        }.mapTo(mutableSetOf()){it.id}+listOfNotNull(term.removePrefix("#").toIntOrNull())
     }
+    val visible=remember(catalog,hard,floor,query,shared,giftIds){
+        catalog.filter{theme->
+            val matchesGift=theme.giftPool.any(giftIds::contains)
+            matchesThemePack(theme.id,theme,if(matchesGift)"" else query,hard.takeIf{exactFloorAvailable},if(exactFloorAvailable)floor else 0)
+        }
+    }
+    val matchingPacks=visible.filter{t->t.giftPool.any(giftIds::contains)}.map{it.id}
     CruiseFullScreenDialog(onDismiss) {
         Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
             Box(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
@@ -150,12 +169,26 @@ internal fun matchesThemePack(id:Int, theme:CruiseTheme?, query:String, hard:Boo
                     Box(Modifier.padding(horizontal=20.dp)){CruiseHeader("主题卡包",onDismiss){TextButton(onDismiss){Text("完成")}}}
                     Column(Modifier.padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                         SourceTabs(listOf(false,true),shared,{if(it)"通用备选"else"逐层优先"},"选择顺序",{shared=it;selectedId=0;query=""})
-                        CruiseThemeFilters(query,{query=it},hard,floor,onFloor=if(shared)null else {mode,n->
+                        CruiseThemeFilters(query,{query=it},hard,floor,searchHint="搜索卡包或饰品",onFloor=if(shared)null else {mode,n->
                             hard=requireNotNull(mode);floor=n;selectedId=0
                         })
                     }
                     LazyVerticalGrid(GridCells.Adaptive(132.dp),Modifier.weight(1f).testTag("theme-grid"),contentPadding=PaddingValues(20.dp),
                         verticalArrangement=Arrangement.spacedBy(10.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                        if(matchingPacks.isNotEmpty())item("gift",span={GridItemSpan(maxLineSpan)}) {
+                            CruisePanel {
+                                val ids=visible.flatMap{it.giftPool}.toSet().intersect(giftIds)
+                                val names=gifts.filter{it.id in ids}.map{it.name}.ifEmpty{ids.map{"#$it"}}
+                                Text("含${names.take(3).joinToString("、")}的卡包 · ${matchingPacks.size}",style=MaterialTheme.typography.titleSmall)
+                                val merged=(matchingPacks+selected).distinct()
+                                FilledTonalButton({set(merged);selectedId=merged.first()},enabled=merged!=selected&&merged.size<=(if(shared)200 else 100)) {
+                                    Text("优先选这些卡包",Modifier.guideTarget("优先选这些卡包"))
+                                }
+                                Text("只按专属饰品池匹配，进入卡包后不保证获得。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                            }
+                        } else if(!busy&&query.isNotBlank()&&visible.isEmpty())item("empty",span={GridItemSpan(maxLineSpan)}) {
+                            Text("没有匹配的卡包。通用掉落和合成饰品不限定卡包。",color=C.Muted)
+                        }
                         item("order",span={GridItemSpan(maxLineSpan)}) {CruisePanel {
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 Text(if(selected.isEmpty())"按通用规则选包"else"优先顺序 · ${selected.size} 个",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
@@ -170,8 +203,8 @@ internal fun matchesThemePack(id:Int, theme:CruiseTheme?, query:String, hard:Boo
                                 }}
                                 val at=selected.indexOf(selectedId)
                                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
-                                    TextButton({set(selected.toMutableList().apply{add(at-1,removeAt(at))})},enabled=at>0){Text("提前")}
-                                    TextButton({set(selected.toMutableList().apply{add(at+1,removeAt(at))})},enabled=at>=0&&at<selected.lastIndex){Text("后移")}
+                                    TextButton({set(selected.toMutableList().apply{add(at-1,removeAt(at))})},enabled=at>0){Text("提前",Modifier.guideTarget("提前"))}
+                                    TextButton({set(selected.toMutableList().apply{add(at+1,removeAt(at))})},enabled=at>=0&&at<selected.lastIndex){Text("后移",Modifier.guideTarget("后移"))}
                                     TextButton({set(selected-selectedId);selectedId=0},enabled=at>=0){Text("移除",color=if(at>=0)C.Error else C.Muted)}
                                 }
                             }

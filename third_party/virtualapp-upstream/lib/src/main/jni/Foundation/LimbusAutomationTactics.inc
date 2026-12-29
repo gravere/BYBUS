@@ -36,6 +36,7 @@ void tactics_status(std::ostringstream &out,void *unit) {
 // A unit can own several speed slots. Walk its buff list just once in
 // this capture. An incomplete read remains retryable even in the same frame.
 struct TacticsStatusFrame {
+    bool reads_reserves=false;
     std::vector<std::pair<void*,std::string>> values;
     void append(std::ostringstream &out,void *unit) {
         if(!unit)return;
@@ -165,7 +166,22 @@ void tactics_mirror_guard(std::ostringstream &out,int32_t flags) {
 // All samples are typed readbacks, on the same Unity frame as the hand.
 #include "LimbusAutomationSpider.inc"
 
-void tactics_stage(std::ostringstream &out,void *stage,bool full,int32_t flags) {
+// A venue is not a stage id. Read from this controller's model, never a
+// previous GlobalGameManager result. Only an opening hand needs batch proof.
+void tactics_daily_batch(std::ostringstream &out,void *stage,void *model,int32_t id) {
+    auto result=get_ref(model,"get_StageResult","StageResultData");
+    int32_t actual=0,count=0;
+    bool valid=false,continuous=true;
+    if(get_bool(result,"get_IsVaild",valid)&&valid) {
+        if(!get_int(get_ref(result,"get_StageData","StageStaticData"),"get_ID",actual)||actual!=id||
+           !get_int(result,"GetProgressCount",count)||count<1||count>1000)return;
+        out<<",\"dailyBatch\":"<<count;
+    } else if(get_bool(stage,"IsContinuousMineStage",continuous)&&!continuous) {
+        out<<",\"dailyBatch\":1";
+    }
+}
+
+void tactics_stage(std::ostringstream &out,void *stage,bool full,int32_t flags,bool opening) {
     auto model=get_ref(stage,"get_StageModel","StageModel");
     int32_t kind=0,n=0;
     if(tactics_enum(model,"get_StageType","STAGE_TYPE",kind)) {
@@ -175,7 +191,20 @@ void tactics_stage(std::ostringstream &out,void *stage,bool full,int32_t flags) 
         }
         for(auto tag:{"MIRROR_DUNGEON","NORMAL_BATTLE","STORY_DUNGEON","STORY_MIRROR_DUNGEON",
                       "EXP_DUNGEON","THREAD_DUNGEON","RAILWAY_DUNGEON","EVENT_DAWN_OF_GREEN","PROJECT_GS","BOSS_RAID"})
-            if(enum_is(kind,"STAGE_TYPE",tag)){out<<",\"stageType\":"<<quote(tag);break;}
+            if(enum_is(kind,"STAGE_TYPE",tag)){
+                out<<",\"stageType\":"<<quote(tag);
+                int32_t id=0;
+                if(get_int(get_ref(model,"get_ClassInfo","StageStaticData"),"get_ID",id)&&id>0) {
+                    out<<",\"battleStage\":"<<id;
+                    if(opening&&(!strcmp(tag,"THREAD_DUNGEON")||!strcmp(tag,"EXP_DUNGEON")))
+                        tactics_daily_batch(out,stage,model,id);
+                }
+                if(!strcmp(tag,"MIRROR_DUNGEON")) {
+                    auto save=get_ref(initialized_user_data(),"get_MirrorDungeonSaveData","UserMirrorDungeonSaveData");
+                    add_get_int(out,get_ref(save,"GetCurrentNode","MirrorDungeonMapNodeInfo"),"get_nodeId","battleNode");
+                }
+                break;
+            }
     }
     if(!full)return; // No threat, wave or enemy-list work for a broken chain.
     add_get_int(out,model,"GetWaveMaxCount","waves");
@@ -285,7 +314,7 @@ void tactics_guard(std::ostringstream &out,void *def,void *unit,bool include_rol
     if(!tactics_enum(skill,"GetDefenseType","DEFENSE_TYPE",kind))return;
     for(auto label:{"EVADE","GUARD","COUNTER"})if(enum_is(kind,"DEFENSE_TYPE",label)){
         out<<",\"guardCard\":{\"kind\":"<<quote(label);
-        if(smart_observation.load()&kHelmSpiderVideo)add_get_int(out,skill,"GetID","skill");
+        if(include_roll||(smart_observation.load()&kHelmSpiderVideo))add_get_int(out,skill,"GetID","skill");
         if(include_roll)tactics_roll(out,skill,unit,nullptr);
         out<<'}';return;
     }
@@ -372,7 +401,11 @@ bool tactics_order(void *sin,bool &marked) {
 }
 
 template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,void *unit,void *selected,void *portrait,void *def,bool full,bool detail,TacticsStatusFrame &effects,Emit emit) {
-    add_get_int(out,unit,"GetUnitID","identity");
+    int32_t identity=0;
+    if(unit&&get_int(unit,"GetUnitID",identity)){
+        out<<",\"identity\":"<<identity;
+        if(identity==10711||identity==10910||identity==11011||identity==10812)effects.reads_reserves=true;
+    }
     add_get_int(out,unit,"get_Mp","sanity");
     add_get_int(out,unit,"get_Hp","hp");
     add_get_int(out,unit,"get_MaxHp","maxHp");
@@ -410,7 +443,8 @@ template<typename Emit> void tactics_hand(std::ostringstream &out,void *slot,voi
         }
     }
     // A confirmed layout change can happen before all slots are relinked.
-    // Read only the inexpensive typed guard identity for the opt-in recipe.
+    // The planner needs the actual stance's defense ID. Link-only samples
+    // keep their cheaper existing witness and never walk the whole hand.
     if((full&&detail)||(smart_observation.load()&kHelmSpiderVideo))
         tactics_guard(out,def,unit,full&&detail);
     const bool erosion_known=get_bool(unit,"IsErodedThisTurn",eroded);

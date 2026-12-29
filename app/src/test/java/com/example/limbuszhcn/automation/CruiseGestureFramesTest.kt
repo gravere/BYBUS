@@ -7,6 +7,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CruiseGestureFramesTest {
+    @Test fun aMovingTargetGetsTheDragBudgetInTheGuestAndBothReceiptReaders(){
+        val g=LimbusGestureFrames(100,1,true)
+        fun move(frame:Long,x:Int)=g.followSlot(100+200*frame,frame+1,
+            (x.toLong() shl 40)+(300L shl 8),1200,780)
+        for(n in 2L..9L)assertEquals(LimbusGestureFrames.MOVE,move(n,300+n.toInt()*8))
+        assertEquals(LimbusGestureFrames.UP,move(10,372))
+        val p=org.json.JSONObject().put("purpose","battle_smart").put("slotEnd",-3)
+        assertTrue(CruiseReceipts.dragging(p))
+        assertFalse(LimbusGestureFrames.receiptExpired(10,2510,6000,CruiseReceipts.dragging(p)))
+        assertTrue(CruiseReceipts.dragging(p.put("purpose","battle_ego_slot")))
+        assertFalse(CruiseReceipts.dragging(p.put("purpose","plan_navigate")))
+        val stalled=LimbusGestureFrames(100,1,true)
+        assertEquals(LimbusGestureFrames.CANCEL,stalled.followSlot(1701,1,0,1200,780))
+    }
+
     @Test fun trackSameActionAcrossZoomUntilReleasedInsideItsLiveSlot() {
         val g=LimbusGestureFrames(100,0,true)
         fun sample(f:Long,x:Int,y:Int)=g.followSlot(100+f*40,f,(x.toLong() shl 40)+(y.toLong() shl 8),1200,800)

@@ -27,7 +27,7 @@ internal data class HomeProjectDisplay(val source: TranslationSource, val pinned
 @Composable
 internal fun HomeProjectCard(state: LauncherUiState, tracking: ProjectTrackingState, pinnedId: String?,
     onPin: (String?) -> Unit, onProject: () -> Unit, onSources: () -> Unit, onAi: (String) -> Unit,
-    modifier: Modifier = Modifier) {
+    modifier: Modifier = Modifier, refresh:()->Unit={}) {
     val display = HomeProjectDisplay.resolve(state.sources, pinnedId)
     val source = display.source
     var choose by remember { mutableStateOf(false) }
@@ -41,9 +41,9 @@ internal fun HomeProjectCard(state: LauncherUiState, tracking: ProjectTrackingSt
             TranslationSourceIcon(source, Modifier.size(28.dp))
             Text(source.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             if (display.pinned) LauncherGlyph(Glyph.Pin, C.Muted, Modifier.size(16.dp), "固定显示")
-            Box {
+            Box(Modifier.spot("more")) {
                 ActionIconButton(Glyph.More, "首页卡片显示", { choose = true })
-                if (choose) HomeProjectDisplayPopup(state.sources, pinnedId, onPin) { choose = false }
+                if (choose) HomeProjectDisplayPopup(state.sources, pinnedId, onPin,details=open,refresh=refresh) { choose = false }
             }
         }
         Spacer(Modifier.height(12.dp))

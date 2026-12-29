@@ -118,6 +118,8 @@ class Cruise195Test {
         CruiseTeamTransfer.next(s,frame().copy(raw=JSONObject().put("formations",JSONArray().put(row))),4000,listOf(p),
             {_,_,_->fail("no empty slot")},{_,_->error("do not silently reuse")})
         assertEquals("paused",s.optString("status"));assertTrue(s.getString("label").contains("空编队栏"))
+        assertTrue(s.getString("label").contains("新建"))
+        assertFalse(s.getString("label").contains("没有匹配"))
     }
     @Test fun loginAndPartialInventoryCannotEraseCompleteCache() {
         assertTrue(LimbusInventoryCache.canSave(inventory()))

@@ -19,7 +19,11 @@ internal object HelmDefaults {
     fun merge(base:SmartPolicy,team:SmartPolicy,global:SmartPolicy):SmartPolicy {
         if(team==base)return global
         if(global==base)return team
-        val schedule=if(team.copy(enabled=base.enabled,rules=base.rules,floors=base.floors)==base)global else team
+        val schedule=if(team.copy(enabled=base.enabled,rules=base.rules,floors=base.floors,scenes=base.scenes,boughs=base.boughs)==base)global else team
+        val scenes=HelmScene.choices.mapNotNull{venue->
+            val source=if(team.scenes[venue]==base.scenes[venue])global else team
+            source.scenes[venue]?.let{venue to it}
+        }.toMap()
         val floors=(1..15).mapNotNull{n->
             (if(base.floors[n]==team.floors[n])global.floors[n] else team.floors[n])?.let{n to it}
         }.toMap()
@@ -27,7 +31,8 @@ internal object HelmDefaults {
             base.rules->global.rules
             else->mergeRules(base.rules,team.rules,global.rules)
         }
-        return schedule.copy(enabled=if(team.enabled==base.enabled)global.enabled else team.enabled,rules=rules,floors=floors)
+        return schedule.copy(enabled=if(team.enabled==base.enabled)global.enabled else team.enabled,rules=rules,
+            floors=floors,scenes=scenes,boughs=if(team.boughs==base.boughs)global.boughs else team.boughs)
     }
 
     private fun mergeRules(base:List<SmartRule>,team:List<SmartRule>,global:List<SmartRule>):List<SmartRule> {

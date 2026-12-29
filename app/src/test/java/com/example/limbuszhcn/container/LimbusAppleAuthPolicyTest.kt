@@ -5,6 +5,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LimbusAppleAuthPolicyTest {
+    @Test fun privateAppleCallbackMustReturnToTheInitiatingLiveActivity() {
+        fun ok(same:Boolean=true,alive:Boolean=true,top:Boolean=true,pkg:String=Policy.GAME,
+               target:String=Policy.ACTIVITY,uri:String="genericidp://firebase.auth/") =
+            Policy.boundReturn(pkg,target,"android.intent.action.VIEW",uri,same,alive,top)
+        assertTrue(ok())
+        assertFalse(ok(same=false));assertFalse(ok(alive=false));assertFalse(ok(top=false))
+        assertFalse(ok(pkg="elsewhere"));assertFalse(ok(target="MainActivity"))
+        assertFalse(ok(uri="genericidp://firebase.auth/foo"))
+    }
     @Test fun postReturnFromAppleAcceptsTheObservedHandlerBeforeDisplayedUrlChanges() {
         val flow = com.lody.virtual.helper.compat.LimbusAppleNavigation("game-test.firebaseapp.com")
         val apple = "https://appleid.apple.com/auth/authorize"

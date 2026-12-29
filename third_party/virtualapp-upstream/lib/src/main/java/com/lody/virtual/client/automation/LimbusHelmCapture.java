@@ -44,7 +44,12 @@ public final class LimbusHelmCapture {
     public static boolean needsHand(JSONObject helm) {
         if (helm == null || !helm.optBoolean("enabled")) return false;
         JSONArray rules = helm.optJSONArray("rules");
-        return helm.optInt("guardTurns") != 0 || rules == null || rules.length() != 0;
+        return helm.optInt("guardTurns") != 0 || rules == null || rules.length() != 0 || hasBoughs(helm);
+    }
+
+    private static boolean hasBoughs(JSONObject helm) {
+        JSONArray powers=helm.optJSONArray("boughs");
+        return powers!=null&&powers.length()>0&&powers.length()<=5;
     }
 
     public static boolean usesOrders(JSONObject task) {
@@ -66,11 +71,13 @@ public final class LimbusHelmCapture {
         boolean observeEgo=usesOrders(task) && (task!=null&&task.has("egoIntent") || ego!=null&&ego.length()>0);
         if (helm == null || !helm.optBoolean("enabled")) return fixed||observeEgo||verifyOpening ? HAND | LINKS_ONLY : 0;
         boolean scripted = helm.optInt("guardTurns") != 0;
-        boolean floor = helm.has("floors") || (task != null && task.has("helmBase")) ||
+        boolean floor = helm.has("floors") || helm.has("scenes") ||
+                (task != null && (task.has("helmBase") || task.optBoolean("autoHelmTeam"))) ||
                 (scripted && (helm.optInt("guardFloor") > 0 || helm.optBoolean("guardOpeningBattle")));
         boolean hand = needsHand(helm);
         if (!floor && !hand) return fixed||observeEgo||verifyOpening ? HAND | LINKS_ONLY : 0;
         int flags = HAND;
+        if (hasBoughs(helm)) flags |= 1024;
         if (scripted || !hand) flags |= LINKS_ONLY;
         if (scripted && helm.optInt("guardGift") > 0) flags |= GIFT;
         if (floor) flags |= FLOOR;

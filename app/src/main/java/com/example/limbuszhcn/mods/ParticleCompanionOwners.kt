@@ -54,6 +54,12 @@ internal object ParticleCompanionOwners {
             }
         }
 
+        fun rootOwner(node:Node):Long {
+            var current=node
+            while(current.parent!=0L)current=byTransform.getValue(current.parent)
+            return current.owner
+        }
+
         fun requireExact(rule:Rule,expected:Map<Long,Set<Long>>) {
             val matching=candidates(rule)
             if(matching.map{it.owner}.toSet()!=expected.keys)

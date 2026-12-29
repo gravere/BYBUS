@@ -9,6 +9,16 @@ internal object CruiseThemeFloorIndex {
     private val modes = listOf(Mode(false, 1..5), Mode(true, 1..5), Mode(true, 6..10), Mode(true, 11..15))
     private val sprite = Regex("[A-Za-z0-9_-]{1,100}")
 
+    fun gifts(row:JSONObject):Set<Int> {
+        val values=row.optJSONArray("specificEgoGiftPool")?:return emptySet<Int>().also {
+            require(row.isNull("specificEgoGiftPool"))
+        }
+        require(values.length()<=2000)
+        return (0 until values.length()).mapTo(linkedSetOf()) { i->
+            values.getInt(i).also{require(it in 1..1_000_000)}
+        }
+    }
+
     fun compile(tables: List<JSONObject>, labels: JSONObject, previous: List<CruiseTheme>): List<CruiseTheme> {
         require(tables.size == 7)
         val known = previous.associateBy(CruiseTheme::id)
@@ -57,7 +67,7 @@ internal object CruiseThemeFloorIndex {
                     ?: clean(row.optString("desc")).ifBlank { "卡包 $id" }
                 val overlay = ui.optString("packSpriteOverlayId").takeIf(sprite::matches)
                     ?: base?.overlay.orEmpty()
-                CruiseTheme(id, base?.name ?: displayEnglish, displayEnglish, image, overlay, normal, hard)
+                CruiseTheme(id, base?.name ?: displayEnglish, displayEnglish, image, overlay, normal, hard, gifts(row))
             }
         }
         require(candidate.size in 1..2000 && hasAllFloors(candidate))
@@ -74,8 +84,8 @@ internal object CruiseThemeFloorIndex {
         label.trim().takeIf { it.length in 1..200 && '\uFFFD' !in it && it.none(Char::isISOControl) }.orEmpty()
 
     fun serialize(themes: List<CruiseTheme>, revision: String): JSONObject = JSONObject()
-        .put("schema", 2).put("revision", revision)
+        .put("schema", 2).put("revision", revision).put("hasGiftPools",true)
         .put("packs", JSONArray(themes.map { row -> JSONObject().put("id", row.id)
             .put("name", row.name).put("english", row.english).put("image", row.image).put("overlay", row.overlay)
-            .put("normal", JSONArray(row.normal.sorted())).put("hard", JSONArray(row.hard.sorted())) }))
+            .put("specificEgoGiftPool", JSONArray(row.giftPool.sorted())).put("normal", JSONArray(row.normal.sorted())).put("hard", JSONArray(row.hard.sorted())) }))
 }

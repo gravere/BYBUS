@@ -15,106 +15,54 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.limbuszhcn.DetailDisclosure
+import com.example.limbuszhcn.*
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 /** Entry actions stay together; an empty library never invents example formations. */
-@Composable internal fun CruiseLibraryActions(empty:Boolean,count:Int,editable:Boolean,canPreview:Boolean,canClear:Boolean,
+@Composable internal fun CruiseLibraryActions(create:(()->Unit)?,editable:Boolean,canPreview:Boolean,canClear:Boolean,
     onSync:()->Unit,onCode:()->Unit,onFile:()->Unit,onWeights:()->Unit,onClear:()->Unit,onBackup:()->Unit={}) {
-    var more by remember {mutableStateOf(false)}
-    var importing by remember {mutableStateOf(false)}
-    if(!empty) {
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-            Text("$count 支队伍",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge,color=C.Muted)
-            TextButton(onBackup,enabled=editable,contentPadding=PaddingValues(horizontal=5.dp)){
-                CruiseGlyph(CruiseIcon.Export,C.Accent,Modifier.size(18.dp));Spacer(Modifier.width(4.dp));Text("备份")
-            }
-            TextButton(onSync,enabled=editable,contentPadding=PaddingValues(horizontal=5.dp)){
-                CruiseGlyph(CruiseIcon.Sync,C.Accent,Modifier.size(20.dp));Spacer(Modifier.width(7.dp));Text("同步")
-            }
-            Box {
-                FilledTonalButton({importing=true},enabled=canPreview,contentPadding=PaddingValues(horizontal=14.dp)){Text("导入")}
-                CruiseMenu(importing,{importing=false}) {
-                    DropdownMenuItem(text={Text("本地备份（.bybus）")},enabled=editable,onClick={importing=false;onBackup()})
-                    DropdownMenuItem(text={Text("编队码（游戏／BYBUS）")},onClick={importing=false;onCode()})
-                    DropdownMenuItem(text={Text("配置文件（BYBUS／AALC）")},onClick={importing=false;onFile()})
-                    DropdownMenuItem(text={Text("主题权重文件（BYBUS／AALC）")},onClick={importing=false;onFile()})
-                    DropdownMenuItem(text={Text("主题权重码（AALC）")},onClick={importing=false;onWeights()})
+    val review=LocalGuideReview.current?.topic
+    var menu by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf(if(review=="team-import")"import" else "")}
+    DeckGroup {
+        if(create!=null) {
+            val ink=C.OnPrimary
+            Button(onClick=create,enabled=editable,modifier=Modifier.fillMaxWidth().guideTarget("新建队伍").padding(vertical=6.dp).heightIn(min=48.dp),
+                shape=RoundedCornerShape(15.dp)) {
+                androidx.compose.foundation.Canvas(Modifier.size(17.dp)) {
+                    val width=1.8.dp.toPx()
+                    drawLine(ink,androidx.compose.ui.geometry.Offset(0f,center.y),
+                        androidx.compose.ui.geometry.Offset(size.width,center.y),width,androidx.compose.ui.graphics.StrokeCap.Round)
+                    drawLine(ink,androidx.compose.ui.geometry.Offset(center.x,0f),
+                        androidx.compose.ui.geometry.Offset(center.x,size.height),width,androidx.compose.ui.graphics.StrokeCap.Round)
                 }
-            }
-            Box {
-                IconButton({more=true},Modifier.semantics{contentDescription="队伍管理"},enabled=editable){CruiseGlyph(CruiseIcon.More,C.Muted,Modifier.size(22.dp))}
-                CruiseMenu(more,{more=false}) {
-                    if(canClear)DropdownMenuItem(text={Text("清空队伍",color=C.Error)},onClick={more=false;onClear()},leadingIcon={CruiseGlyph(CruiseIcon.Trash,C.Error)})
-                }
+                Spacer(Modifier.width(9.dp))
+                Text("新建队伍",style=MaterialTheme.typography.titleSmall)
             }
         }
-        return
-    }
-    Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.TopCenter) {
-    Surface(Modifier.widthIn(max=840.dp).fillMaxWidth(),color=C.Panel,shape=RoundedCornerShape(22.dp)) {
-        Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                CruiseIconTile(CruiseIcon.Crew)
-                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                    Text("添加第一支队伍",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
-                }
-                Box {
-                    IconButton({more=true},Modifier.semantics{contentDescription="队伍管理"},enabled=editable){CruiseGlyph(CruiseIcon.More,C.Muted,Modifier.size(22.dp))}
-                    CruiseMenu(more,{more=false}) {
-                        DropdownMenuItem(text={Text("主题权重文件（BYBUS／AALC）")},onClick={more=false;onFile()},leadingIcon={CruiseGlyph(CruiseIcon.Plans)})
-                        DropdownMenuItem(text={Text("主题权重码（AALC）")},onClick={more=false;onWeights()},leadingIcon={CruiseGlyph(CruiseIcon.Plans)})
-                        if(canClear)DropdownMenuItem(text={Text("清空队伍",color=C.Error)},onClick={more=false;onClear()},leadingIcon={CruiseGlyph(CruiseIcon.Trash,C.Error)})
-                    }
-                }
-            }
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                // No tall empty illustration: the first import uses the same compact action rows.
-                val wide=maxWidth>=600.dp*maxOf(1f,LocalDensity.current.fontScale)
-                val sync:@Composable (Modifier)->Unit={m->
-                    Surface(onClick=onSync,enabled=editable,modifier=m.heightIn(min=if(wide)104.dp else 0.dp),shape=RoundedCornerShape(16.dp),color=C.AccentSoft) {
-                        Row(Modifier.padding(horizontal=16.dp,vertical=14.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                            CruiseGlyph(CruiseIcon.Sync,if(editable)C.Accent else C.Muted,Modifier.size(22.dp))
-                            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                                Text("同步游戏队伍",style=MaterialTheme.typography.labelLarge,color=C.Ink)
-                                if(empty)Text("读取实际编队与队名",style=MaterialTheme.typography.bodySmall,color=C.Muted)
-                            }
-                        }
-                    }
-                }
-                val imports:@Composable (Modifier)->Unit={m->
-                    CruiseImportActions(m,canPreview,onCode,onFile,wide)
-                }
-                if(wide)Row(horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                    sync(Modifier.weight(1f));imports(Modifier.weight(1f))
-                } else Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    sync(Modifier.fillMaxWidth());imports(Modifier.fillMaxWidth())
-                }
-            }
-            OutlinedButton(onBackup,enabled=editable,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
-                CruiseGlyph(CruiseIcon.Import,C.Accent,Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp));Text("从本地备份还原")
-            }
+        DeckActions {
+            DeckTool(CruiseIcon.Sync,"同步",editable,onSync)
+            DeckTool(CruiseIcon.Import,"导入"){menu="import"}
+            DeckTool(CruiseIcon.More,"管理"){menu="manage"}
         }
     }
-    }
+    if(menu.isNotEmpty())BybusDialog(guide="team-import", onDismissRequest={menu=""},title={Text(if(menu=="import")"导入队伍" else "管理队伍")},
+        confirmButton={TextButton({menu=""}){Text("关闭")}},text={
+            fun doAction(action:()->Unit) {menu="";action()}
+            if(menu=="import"){
+                SheetAction(Glyph.Team,"编队码或在线短码",canPreview){doAction(onCode)}
+                DetailActionDivider()
+                SheetAction(Glyph.File,"配置或主题权重文件",canPreview){doAction(onFile)}
+                DetailActionDivider()
+                SheetAction(Glyph.Folder,"主题权重码",canPreview){doAction(onWeights)}
+            } else {
+                SheetAction(Glyph.Export,"备份与还原",editable,navigation=true){doAction(onBackup)}
+                if(canClear) {
+                    DetailActionDivider()
+                    SheetAction(Glyph.Delete,"清空队伍",editable,destructive=true){doAction(onClear)}
+                }
+            }
+        })
 }
-
-@Composable private fun CruiseImportActions(modifier:Modifier,editable:Boolean,onCode:()->Unit,onFile:()->Unit,vertical:Boolean=false) {
-    BoxWithConstraints(modifier) {
-        val stacked=vertical||maxWidth<520.dp*LocalDensity.current.fontScale
-        val code:@Composable (Modifier)->Unit={m->OutlinedButton(onCode,m.heightIn(min=48.dp),enabled=editable,contentPadding=PaddingValues(horizontal=12.dp,vertical=8.dp)) {
-            Text("编队码（游戏／BYBUS）",style=MaterialTheme.typography.labelLarge)
-        }}
-        val file:@Composable (Modifier)->Unit={m->OutlinedButton(onFile,m.heightIn(min=48.dp),enabled=editable,contentPadding=PaddingValues(horizontal=12.dp,vertical=8.dp)) {
-            Text("配置文件（BYBUS／AALC）",style=MaterialTheme.typography.labelLarge)
-        }}
-        if(stacked)Column(verticalArrangement=Arrangement.spacedBy(4.dp)){code(Modifier.fillMaxWidth());file(Modifier.fillMaxWidth())}
-        else Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){code(Modifier.weight(1f));file(Modifier.weight(1f))}
-    }
-}
-
-/** Bounded portraits form a compact strip rather than stretching a single member into a banner. */
 @Composable internal fun CruiseRosterStrip(identities:List<Int>,modifier:Modifier=Modifier) {
     if(identities.isNotEmpty()) CompactRoster(identities,modifier)
 }
@@ -123,17 +71,17 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 @Composable internal fun ProfileCard(profile:AutomationProfile,selected:Boolean,modifier:Modifier,members:List<Int> = emptyList(),
     onSelect:()->Unit,onDelete:()->Unit,onEdit:()->Unit,onExport:()->Unit,editable:Boolean=true,onRemark:()->Unit={},reserves:List<Int> = emptyList()) {
     var more by remember {mutableStateOf(false)}
-    val outline=if(selected)C.Accent.copy(alpha=.55f) else C.Line.copy(alpha=.45f)
     val theme=profile.kind==AalcImportKind.ThemeWeights
-    Surface(modifier.fillMaxWidth(),color=C.Panel,shape=RoundedCornerShape(20.dp),border=BorderStroke(1.dp,outline)) {
-        Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+    Surface(modifier.fillMaxWidth(),color=C.Panel,shape=RoundedCornerShape(18.dp),
+        border=if(selected)BorderStroke(1.dp,C.Accent.copy(alpha=.65f)) else null) {
+        Column(Modifier.padding(horizontal=16.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                if(members.size==1)TeamPortrait(members.single(),Modifier.width(54.dp).height(64.dp))
+                if(members.size==1)TeamPortrait(members.single(),Modifier.size(52.dp),trainingOverlay=false)
                 else if(theme)CruiseIconTile(CruiseIcon.Plans)
                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                    Text(profile.displayName,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    Text(profile.displayName,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
                     if(profile.remark.isNotEmpty()&&profile.remark!=profile.name)
-                        Text("游戏内 · ${profile.name}",Modifier.basicMarquee(iterations=Int.MAX_VALUE),style=MaterialTheme.typography.bodySmall,color=C.Muted,maxLines=1,softWrap=false)
+                        Text(profile.name,style=MaterialTheme.typography.bodyMedium,color=C.Muted,maxLines=1,overflow=TextOverflow.Ellipsis)
                     Text(if(theme)"主题与路线偏好" else buildString {
                         append(CruiseTeamBinding.status(profile).removePrefix("游戏"));if(members.isNotEmpty())append(" · ${members.size} 人")
                     },style=MaterialTheme.typography.bodySmall,color=C.Muted)
@@ -150,13 +98,14 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             if(reserves.isNotEmpty())key(profile.id,reserves) {
                 DetailDisclosure("未出战人格 · ${reserves.size} 人") { CruiseRosterStrip(reserves) }
             }
+            DeckLine()
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                FilledTonalButton(onSelect,Modifier.weight(1f).heightIn(min=48.dp),enabled=editable,contentPadding=PaddingValues(horizontal=10.dp,vertical=8.dp)) {
-                    if(selected){CruiseGlyph(CruiseIcon.Check,C.Accent,Modifier.size(17.dp));Spacer(Modifier.width(6.dp))}
-                    Text(if(selected)"已选择" else if(theme)"应用权重" else "选择队伍",style=MaterialTheme.typography.labelLarge)
+                TextButton(onSelect,Modifier.weight(1f).heightIn(min=48.dp),enabled=editable,contentPadding=PaddingValues(2.dp)) {
+                    if(selected){CruiseGlyph(CruiseIcon.Check,C.Accent,Modifier.size(16.dp));Spacer(Modifier.width(4.dp))}
+                    Text(if(selected)"已选" else if(theme)"应用权重" else "选用")
                 }
-                if(!theme)TextButton(onEdit,Modifier.heightIn(min=48.dp),enabled=editable,contentPadding=PaddingValues(horizontal=10.dp)){Text("配置",style=MaterialTheme.typography.labelLarge)}
-                IconButton(onExport,Modifier.semantics{contentDescription="导出${profile.displayName}"}){CruiseGlyph(CruiseIcon.Export,C.Accent,Modifier.size(21.dp))}
+                if(!theme)TextButton(onEdit,Modifier.weight(1f).heightIn(min=48.dp),enabled=editable,contentPadding=PaddingValues(2.dp)){Text("编辑",Modifier.guideTarget("编辑"))}
+                TextButton(onExport,Modifier.weight(1f).heightIn(min=48.dp).semantics{contentDescription="导出${profile.displayName}"},contentPadding=PaddingValues(2.dp)){Text("导出")}
             }
             if(profile.warnings.isNotEmpty())DetailDisclosure("${profile.warnings.size} 项配置提醒") {
                 profile.warnings.forEach {Text(it,style=MaterialTheme.typography.bodySmall)}

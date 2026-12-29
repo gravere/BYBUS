@@ -1,8 +1,10 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.staggeredgrid.*
+import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -18,54 +20,42 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.foundation.ExperimentalFoundationApi
 import kotlinx.coroutines.delay
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextAlign
 
-/** Labels stay fixed; only the selection follows the content swipe. */
-@Composable internal fun CruiseLibraryTabs(position:()->Float,onTab:(Int)->Unit) {
-    val selectedIndex by remember(position){derivedStateOf{if(position()<.5f)0 else 1}}
-    val selectionColor=C.AccentSoft
-    Box(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp)
-        .clip(RoundedCornerShape(16.dp)).background(C.Panel)) {
-        Canvas(Modifier.matchParentSize()) {
-            val inset=4.dp.toPx();val cell=(size.width-inset*2)/2
-            drawRoundRect(selectionColor,Offset(inset+cell*position().coerceIn(0f,1f),inset),
-                Size(cell,size.height-inset*2),CornerRadius(12.dp.toPx()))
-        }
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(4.dp).selectableGroup()) {
-            listOf("我的队伍","发现队伍").forEachIndexed {index,title->
-                val selected=selectedIndex==index
-                Box(Modifier.weight(1f).fillMaxHeight().heightIn(min=48.dp)
-                    .clip(RoundedCornerShape(12.dp)).selectable(selected,role=Role.Tab,onClick={onTab(index)})
-                    .padding(horizontal=8.dp,vertical=12.dp),contentAlignment=Alignment.Center) {
-                    Text(title,style=MaterialTheme.typography.titleSmall,color=if(selected)C.Accent else C.Muted,textAlign=TextAlign.Center)
-                }
-            }
+internal class CruiseLibraryIndex private constructor(val source:List<AutomationProfile>,val teams:List<AutomationProfile>,
+    val portraits:Map<String,TeamRoster>) {
+    companion object {
+        val empty=CruiseLibraryIndex(emptyList(),emptyList(),emptyMap())
+        fun build(source:List<AutomationProfile>):CruiseLibraryIndex {
+            val teams=source.filter(CruiseTeamBinding::real)
+            return CruiseLibraryIndex(source,teams,teams.associate { it.id to profileRoster(it) })
         }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun CruiseLibraryPage(profiles:List<AutomationProfile>,selected:String?,editable:Boolean,wide:Boolean,
-    selectedTab:Int,
+@Composable internal fun CruiseLibraryPage(library:CruiseLibraryIndex,selected:String?,editable:Boolean,wide:Boolean,
     onSelect:(AutomationProfile)->Unit,onDelete:(AutomationProfile)->Unit,canImport:Boolean,importing:String?,onImport:(CruisePost)->Unit,
-    onFile:()->Unit,onCode:(Boolean)->Unit,onExport:(AutomationProfile)->Unit,onEdit:(AutomationProfile)->Unit,onGameSync:()->Unit,onGameRefresh:()->Unit,onClear:()->Unit,onRemark:(AutomationProfile)->Unit,onBackup:()->Unit={}) {
+    onFile:()->Unit,onCode:(Boolean)->Unit,onExport:(AutomationProfile)->Unit,onEdit:(AutomationProfile)->Unit,onGameSync:()->Unit,onGameRefresh:()->Unit,onClear:()->Unit,onRemark:(AutomationProfile)->Unit,onBackup:()->Unit={},onCreate:(()->Unit)?=null,inset:androidx.compose.ui.unit.Dp=16.dp,inFront:Boolean=true) {
 
-    LibraryTab(listOf("我的队伍","发现队伍")[selectedTab],profiles,selected,editable,wide,onSelect,onDelete,canImport,importing,onImport,onFile,onCode,onExport,onEdit,onGameSync,onGameRefresh,onClear,onRemark,onBackup)
+    val review=com.example.limbuszhcn.guideStep("discover")>=0
+    var discovering by rememberSaveable { mutableStateOf(false) }
+    val showCommunity=discovering || review
+    androidx.activity.compose.BackHandler(discovering && inFront) { discovering=false }
+    Column(Modifier.fillMaxSize()) {
+        val holder=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+        Box(Modifier.fillMaxWidth().padding(horizontal=inset,vertical=8.dp)) {
+            CruiseSegments(listOf("我的队伍","发现队伍"),if(showCommunity)1 else 0){ discovering=it==1 }
+        }
+        holder.SaveableStateProvider(if(showCommunity)"community" else "local") {
+            LibraryTab(if(showCommunity)"发现队伍" else "我的队伍",library,selected,editable,wide,onSelect,onDelete,canImport,importing,onImport,onFile,onCode,onExport,onEdit,onGameSync,onGameRefresh,onClear,onRemark,onBackup,onCreate,inset,inFront)
+        }
+    }
 }
 @OptIn(ExperimentalLayoutApi::class,ExperimentalFoundationApi::class)
-@Composable private fun LibraryTab(tab:String,profiles:List<AutomationProfile>,selected:String?,editable:Boolean,wide:Boolean,
+@Composable private fun LibraryTab(tab:String,library:CruiseLibraryIndex,selected:String?,editable:Boolean,wide:Boolean,
     onSelect:(AutomationProfile)->Unit,onDelete:(AutomationProfile)->Unit,canImport:Boolean,importing:String?,onImport:(CruisePost)->Unit,
-    onFile:()->Unit,onCode:(Boolean)->Unit,onExport:(AutomationProfile)->Unit,onEdit:(AutomationProfile)->Unit,onGameSync:()->Unit,onGameRefresh:()->Unit,onClear:()->Unit,onRemark:(AutomationProfile)->Unit,onBackup:()->Unit={}) {
+    onFile:()->Unit,onCode:(Boolean)->Unit,onExport:(AutomationProfile)->Unit,onEdit:(AutomationProfile)->Unit,onGameSync:()->Unit,onGameRefresh:()->Unit,onClear:()->Unit,onRemark:(AutomationProfile)->Unit,onBackup:()->Unit,onCreate:(()->Unit)?,inset:androidx.compose.ui.unit.Dp,inFront:Boolean) {
     var search by rememberSaveable {mutableStateOf("")}
     var system by rememberSaveable {mutableStateOf("全部")}
     var page by rememberSaveable {mutableIntStateOf(1)}
@@ -83,8 +73,13 @@ import androidx.compose.ui.text.style.TextAlign
     val rows=result?.posts.orEmpty()
     val hasNext=result?.hasNext==true
     var details by remember(query){mutableStateOf<CruisePost?>(null)}
-    LaunchedEffect(tab,query,refresh) {
+    val tutorial=com.example.limbuszhcn.guideStep("discover")
+    LaunchedEffect(inFront,tab,query,refresh) {
         if(tab!="发现队伍")return@LaunchedEffect
+        if(!inFront) {
+            if(tutorial>=0)result=withContext(Dispatchers.IO){runCatching{remote.offline(query)}.getOrNull()}
+            return@LaunchedEffect
+        }
         loading=true
         message=null
         try {
@@ -105,47 +100,49 @@ import androidx.compose.ui.text.style.TextAlign
         }finally{loading=false}
     }
     details?.let{post->
-        com.example.limbuszhcn.BybusDialog(onDismissRequest={details=null},title={Text(post.title)},
+        com.example.limbuszhcn.BybusDialog(guide="discover", onDismissRequest={details=null},title={Text(post.title)},
             text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text(listOf(post.author,post.system,post.floor).filter{it.isNotBlank()}.joinToString(" · "),color=C.Accent)
                 if(post.portraits.isNotEmpty())CruiseRosterStrip(post.portraits)
                 Text(post.description.ifBlank{"作者未填写说明"})
-                Text("保存到「我的队伍」，不会自动开始巡航。",color=C.Muted,style=MaterialTheme.typography.bodySmall)
-            }},confirmButton={TextButton({details=null;onImport(post)},enabled=canImport){Text("一键导入")}},
+            }},confirmButton={TextButton({details=null;onImport(post)},enabled=canImport){Text("一键导入",Modifier.guideTarget("一键导入"))}},
             dismissButton={TextButton({details=null}){Text("取消")}})
     }
-    val teams=remember(profiles){profiles.filter(CruiseTeamBinding::real)}
-    // Resolve each formation once per library snapshot, not on every re-entry into the viewport.
-    val portraits=remember(teams) { teams.associate { p -> p.id to profileRoster(p) } }
-    if(tab=="我的队伍") LaunchedEffect(portraits) {
-        val app=context.applicationContext
-        withContext(Dispatchers.IO) {
-            // Only warm local files. Never start a network request for an off-screen card.
-            for(id in portraits.values.flatMap{it.activeIds}.distinct().take(96)) {
-                kotlinx.coroutines.yield()
-                if(TeamArtwork.thumbnail(id)==null)TeamArtwork.loadThumbnail(app,id,localOnly=true)
-            }
+    val profiles=library.source
+    val teams=library.teams
+    val portraits=library.portraits
+    val visibleTeams=remember(teams,search){if(teams.size<=3||search.isBlank())teams else teams.filter{CruiseTeamLabels.matches(it,search)}}
+    val state=rememberLazyGridState()
+    var firstView by remember { mutableStateOf(true) }
+    LaunchedEffect(tutorial,rows.isEmpty()) {
+        if(tutorial>=0 && tab=="发现队伍"){
+            val offset=if(tutorial==2 && rows.isNotEmpty())4+(if(loading)1 else 0)+(if(message!=null)1 else 0) else 0
+            state.scrollToItem(offset)
         }
     }
-    val visibleTeams=remember(teams,search){if(teams.size<=3||search.isBlank())teams else teams.filter{CruiseTeamLabels.matches(it,search)}}
-    val state=rememberLazyStaggeredGridState()
-    LaunchedEffect(tab,system,search,order,page) {state.scrollToItem(0)}
-    LazyVerticalStaggeredGrid(columns=if(wide)StaggeredGridCells.Adaptive(340.dp*maxOf(1f,LocalDensity.current.fontScale)) else StaggeredGridCells.Fixed(1),modifier=Modifier.fillMaxSize(),state=state,
-        contentPadding=PaddingValues(16.dp,8.dp,16.dp,24.dp),verticalItemSpacing=12.dp,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-        if(tab=="我的队伍")item(span=StaggeredGridItemSpan.FullLine) {
-            CruiseLibraryActions(teams.isEmpty(),teams.size,editable,canImport,profiles.any{it.kind!=AalcImportKind.ThemeWeights},
+    LaunchedEffect(tab,system,search,order,page) {
+        if(!firstView)state.scrollToItem(0)
+        firstView=false
+    }
+    LazyVerticalGrid(columns=GridCells.Fixed(if(wide)2 else 1),modifier=Modifier.fillMaxSize(),state=state,
+        contentPadding=PaddingValues(inset,12.dp,inset,24.dp),verticalArrangement=Arrangement.spacedBy(12.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        if(tab=="我的队伍")item(span={GridItemSpan(maxLineSpan)}) {
+            CruiseLibraryActions(onCreate,editable,canImport,profiles.any{it.kind!=AalcImportKind.ThemeWeights},
                 if(teams.isEmpty())onGameSync else onGameRefresh,{onCode(false)},onFile,{onCode(true)},onClear,onBackup)
         }
-        if(tab!="我的队伍"||teams.size>3)item(span=StaggeredGridItemSpan.FullLine) {OutlinedTextField(search,{search=it.take(120);page=1},Modifier.fillMaxWidth(),singleLine=true,
-            shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+        if(tab=="我的队伍" && teams.isEmpty())item(span={GridItemSpan(maxLineSpan)}){
+            Text("从游戏同步，或新建第一支队伍。",style=MaterialTheme.typography.bodyLarge,color=C.Muted,modifier=Modifier.padding(12.dp))
+        }
+        if(tab!="我的队伍"||teams.size>3)item(span={GridItemSpan(maxLineSpan)}) {OutlinedTextField(search,{search=it.take(120);page=1},Modifier.fillMaxWidth().guideTarget(if(tab=="发现队伍")"搜索配置、作者或人格" else "搜索队伍"),singleLine=true,
+            shape=RoundedCornerShape(14.dp),
             textStyle=MaterialTheme.typography.bodyMedium,placeholder={Text(if(tab=="发现队伍")"搜索配置、作者或人格" else "搜索队伍")},
             leadingIcon={CruiseGlyph(CruiseIcon.Search,C.Muted,Modifier.size(20.dp))})}
-        if(tab!="我的队伍")item(span=StaggeredGridItemSpan.FullLine) {FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        if(tab!="我的队伍")item(span={GridItemSpan(maxLineSpan)}) {FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             (listOf("全部")+MirrorSystem.entries.filter{it!=MirrorSystem.Any}.map{it.title}).forEach {name->FilterChip(system==name,{system=name;page=1},label={Text(name)})}
         }}
-        if(tab=="发现队伍")item(span=StaggeredGridItemSpan.FullLine){SourceTabs(listOf("active","top","new"),order,{when(it){"active"->"推荐";"top"->"最受欢迎";else->"最新发布"}},"配置排序",{order=it;page=1})}
-        if(loading)item(span=StaggeredGridItemSpan.FullLine){LinearProgressIndicator(Modifier.fillMaxWidth())}
-        message?.let {text->item(span=StaggeredGridItemSpan.FullLine){Text(text,style=MaterialTheme.typography.bodyMedium,color=C.Accent)}}
+        if(tab=="发现队伍")item(span={GridItemSpan(maxLineSpan)}){SourceTabs(listOf("active","top","new"),order,{when(it){"active"->"推荐";"top"->"最受欢迎";else->"最新发布"}},"配置排序",{order=it;page=1})}
+        if(loading)item(span={GridItemSpan(maxLineSpan)}){LinearProgressIndicator(Modifier.fillMaxWidth())}
+        message?.let {text->item(span={GridItemSpan(maxLineSpan)}){Text(text,style=MaterialTheme.typography.bodyMedium,color=C.Accent)}}
         when(tab) {
             "我的队伍"->{
                 val visible=visibleTeams
@@ -156,16 +153,17 @@ import androidx.compose.ui.text.style.TextAlign
                         onEdit={onEdit(profile)},onExport={onExport(profile)},editable=editable,onRemark={onRemark(profile)})
                 }
                 if(teams.isNotEmpty()&&visible.isEmpty())item{Text("没有匹配的队伍",color=C.Muted)}
-                if(profiles.any{it.kind==AalcImportKind.ThemeWeights})item(span=StaggeredGridItemSpan.FullLine){Text("主题权重",style=MaterialTheme.typography.titleSmall)}
+                if(profiles.any{it.kind==AalcImportKind.ThemeWeights})item(span={GridItemSpan(maxLineSpan)}){Text("主题权重",style=MaterialTheme.typography.titleSmall)}
                 items(profiles.filter{it.kind==AalcImportKind.ThemeWeights},key={it.id}) {profile->
                     ProfileCard(profile,false,Modifier,onSelect={if(editable)onSelect(profile)},
                         onDelete={if(editable)onDelete(profile)},onEdit={},onExport={onExport(profile)},editable=editable)
                 }
             }
             "发现队伍"->{
-                item(span=StaggeredGridItemSpan.FullLine) {Row(verticalAlignment=Alignment.CenterVertically) {
-                    Text("bybus.org · 巡航配置",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
-                    TextButton({refresh++},enabled=!loading){Text("刷新")}
+                item(span={GridItemSpan(maxLineSpan)}) {Row(verticalAlignment=Alignment.CenterVertically) {
+                    Text("巡航配置",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+                    com.example.limbuszhcn.GuideButton("discover")
+                    TextButton({refresh++},Modifier.guideTarget("刷新配置"),enabled=!loading){Text("刷新")}
                 }}
                 items(rows,key={it.id},contentType={"cruise-post"}) {post->
                     CruisePanel {
@@ -178,13 +176,13 @@ import androidx.compose.ui.text.style.TextAlign
                         if(post.portraits.isNotEmpty())CruiseRosterStrip(post.portraits)
                         if(post.description.isNotBlank())Text(post.description,style=MaterialTheme.typography.bodyMedium,
                             maxLines=3,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        CruiseActionPair({m->Button({onImport(post)},m,enabled=canImport){
+                        CruiseActionPair({m->Button({onImport(post)},m.then(if(post.id==rows.firstOrNull()?.id)Modifier.guideTarget("一键导入") else Modifier),enabled=canImport){
                             Text(if(importing==post.id)"正在导入…" else "一键导入")
                         }},{m->OutlinedButton({details=post},m){Text("查看详情")}})
                     }
                 }
                 if(!loading&&rows.isEmpty()&&result!=null)item{Text("没有匹配的配置",color=C.Muted)}
-                if(page>1||hasNext)item(span=StaggeredGridItemSpan.FullLine){
+                if(page>1||hasNext)item(span={GridItemSpan(maxLineSpan)}){
                     CruiseActionPair({m->OutlinedButton({page--},m,enabled=!loading&&page>1){Text("上一页")}},
                         {m->OutlinedButton({page++},m,enabled=!loading&&hasNext){Text("下一页")}})
                 }

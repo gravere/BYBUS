@@ -37,8 +37,8 @@ void *shop_product_scroll(void *panel,bool skills=false) {
     }
     return found;
 }
-void *shop_upgrade_scroll(void *panel) {
-    auto slots=objects(api.klass("EGOGift.EgoGiftUpgradeSlot"));Root hold_slots(slots);
+void *shop_gift_scroll(void *panel,bool sale) {
+    auto slots=objects(api.klass(sale?"EGOGift.EgoGiftSellSlot":"EGOGift.EgoGiftUpgradeSlot"));Root hold_slots(slots);
     if(!hold_slots.valid()||length(slots)>160)return nullptr;
     void *slot=nullptr;
     for(int i=0;i<length(slots);++i) {
@@ -296,7 +296,7 @@ void capture_shop_services(std::ostringstream &out) {
         s<<",\"hitOwner\":"<<id_of(api.call(get_transform,o));
         add_button(s,o,"btn_close","close");add_button(s,o,"btn_upgrade","upgrade");
         s<<",\"upgradeViewportRequired\":true";
-        add_scroll_viewport(s,shop_upgrade_scroll(o));
+        add_scroll_viewport(s,shop_gift_scroll(o,false));
         add_gift(s,model_field(o,"_currentGiftData","EGOGiftStaticData"));add_int(s,o,"_currentGiftUpgradeLevel","upgradeLevel");
     });
     visible_models(out,"EGOGift.EgoGiftUpgradeSlot",[](std::ostringstream &s,void *o){
@@ -321,6 +321,7 @@ void capture_shop_services(std::ostringstream &out) {
     visible_models(out,"EGOGift.EgoGiftSellPanelUI",[](std::ostringstream &s,void *o){
         s<<",\"hitOwner\":"<<id_of(api.call(get_transform,o));
         add_button(s,o,"btn_close","close");add_button(s,o,"btn_sell","sell");
+        if(void *scroll=shop_gift_scroll(o,true))add_scroll_viewport(s,scroll);
         void *gift=model_field(o,"_currentGiftData","Dungeon.UI.EgoGift.EgoGiftUIData");
         add_gift(s,get_ref(gift,"get_staticData","EGOGiftStaticData"));
         add_shop_number(s,o,"tmp_informationCost","price",ShopSign::Proceeds);
@@ -329,6 +330,7 @@ void capture_shop_services(std::ostringstream &out) {
         void *gift=get_ref(o,"GetEgoGift","Dungeon.UI.EgoGift.EgoGiftUIData");
         add_gift(s,get_ref(gift,"get_staticData","EGOGiftStaticData"));add_get_int(s,gift,"get_upgradeLevel","upgrade");
         add_get_int(s,gift,"get_stack","stack");
+        add_fusion_slot_center(s,o);
         add_bool(s,o,"_canSell","allowed");add_bool(s,o,"_isSelected","selected");
         add_shop_number(s,o,"tmp_cost","price",ShopSign::Proceeds);s<<",\"select\":"<<id_of(o);
     });

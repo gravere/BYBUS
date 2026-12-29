@@ -321,6 +321,23 @@ public class NativeEngine {
         catch (Throwable e) { VLog.e(TAG, "Frame limit unavailable: " + e.getClass().getSimpleName()); }
     }
 
+    /** Storage events only invalidate the table. The app decides which opt-ins are active. */
+    public static void refreshLimbusExtensions() {
+        if (!"com.ProjectMoon.LimbusCompany".equals(VClient.get().getCurrentPackage())) return;
+        try {
+            VirtualCore.getConfig().refreshLimbusExtensions();
+            refreshLimbusResourceFlags();
+        } catch (Throwable error) {
+            VLog.e(TAG,"Extension reload unavailable: "+error.getClass().getSimpleName());
+        }
+    }
+
+    public static void refreshLimbusResourceFlags() {
+        if (!"com.ProjectMoon.LimbusCompany".equals(VClient.get().getCurrentPackage())) return;
+        nativeConfigureLimbusMods(VirtualCore.getConfig().hasLimbusModResources(),
+                VirtualCore.getConfig().hasLimbusAppearances());
+    }
+
     @Keep
     public static String resolveLimbusModResource(String path, String kind) {
         if (!"com.ProjectMoon.LimbusCompany".equals(VClient.get().getCurrentPackage())) return null;

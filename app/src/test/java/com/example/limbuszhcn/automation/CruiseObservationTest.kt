@@ -23,6 +23,36 @@ class CruiseObservationTest {
         JSONObject().put("models",JSONArray(models.toList())).put("inventory",i).put("capturedMs",i.optLong("sampledAt")))
     private fun state()=JSONObject().put("status","running")
 
+    @Test fun onlyReopensAnUnchangedReachableReviewOnceAfterTwoFreshObservations() {
+        for(change in listOf("clean","ledger","covered","manual","popup","price","missing")) {
+            val p=panel().put("reviewReachable",true)
+            val ledger=JSONObject().put("type","Cruise.MirrorSave").put("running",true).put("totalStarlight",180)
+                .put("observationConsumed",0)
+            val s=state()
+            fun read(at:Long)=CruiseObservation.next(s,frame(inventory(),p,ledger).copy(elapsed=at).also{
+                if(change=="manual"&&at>3000)it.raw.put("lastUserInput",JSONObject().put("at",3999))
+            },strategy,at)
+            assertEquals("plan_observation_review",read(3000)?.purpose)
+            s.put("lastInput",JSONObject().put("pid",7).put("at",3200).put("delivered",true).put("purpose","plan_observation_review"))
+            when(change) {
+                "covered"->p.put("reviewReachable",false)
+                "price"->p.put("cost",151)
+                "popup"->p.put("cancelConfirm",3)
+                "missing"->ledger.remove("observationConsumed")
+                "ledger"->ledger.put("observationConsumed",150)
+            }
+            assertNull(read(5300))
+            assertNull(read(5300))
+            val action=read(5690)
+            if(change!="clean"){assertNull(change,action);continue}
+            assertEquals("plan_observation_review",action?.purpose)
+            assertNull(read(8100));assertNull(read(8700))
+            p.put("purchaseConfirm",2)
+            assertEquals("plan_observation_confirm",read(9000)?.purpose)
+            assertNull(read(9900)); assertNull(read(11500))
+        }
+    }
+
     @Test fun usesNonlinearGameQuoteAndBlocksInsufficientBalance() {
         val i=inventory()
         assertEquals(150,CruiseStarlight.cost(i,2));assertEquals(0,CruiseStarlight.cost(null,0))

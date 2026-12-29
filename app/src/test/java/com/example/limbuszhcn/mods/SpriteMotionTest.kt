@@ -97,6 +97,21 @@ class SpriteMotionTest {
         assertEquals(mapOf(3L to 1L),SkinTimeline.redirects(listOf(stock to seq(2),stock to seq(1)),names))
     }
 
+    @Test fun endpointUsesTheObservedPoseAndTheVisualTrackOnly() {
+        val rows=JSONArray()
+            .put(JSONArray(listOf("body","attack",0,.12,"motion_1")))
+            .put(JSONArray(listOf("body","attack",.987654328,1,"motion_2")))
+            .put(JSONArray(listOf("body","other",.9,1,"motion_3")))
+            .put(JSONArray(listOf(SkinTimeline.BODY,"director",.5,1,"motion_4")))
+        val r=SpriteMotion.Resolver(JSONObject().put("motionTracks",rows))
+        assertEquals(listOf("attack","other"),r.clips)
+        assertEquals("motion_2",r.resolve("body","attack",1.0))
+        assertNull(r.resolve("body","attack",.45))
+        assertNull(r.resolve("prop","attack",1.0))
+        assertNull(r.resolve("body","idle",1.0))
+        assertEquals("motion_4",r.resolve(SkinTimeline.BODY,"director",1.0))
+    }
+
     @Test fun projectOnlyReachableBodyClipsAtAuthoredTimes() {
         val first=SkinTimeline.Part(1,0.0,.25,.25,2.0,true)
         val next=SkinTimeline.Part(2,.75,.25,0.0,1.0,false)

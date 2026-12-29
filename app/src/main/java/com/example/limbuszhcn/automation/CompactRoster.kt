@@ -1,9 +1,7 @@
 package com.example.limbuszhcn.automation
 
 import android.graphics.*
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -25,10 +23,11 @@ import kotlinx.coroutines.withContext
     val inventory=LocalTeamPortraits.current
     val art=remember(ids) { ids.map { mutableStateOf(TeamArtwork.thumbnail(it)) } }
     val needsLoad=remember(art){art.any { it.value==null }}
-    if(needsLoad)LaunchedEffect(art) {
+    val live=LocalDeckFront.current
+    if(needsLoad)LaunchedEffect(art,live) {
         ids.forEachIndexed { i,id ->
             if(art[i].value==null) launch {
-                art[i].value=TeamArtwork.thumbnail(id) ?: withContext(Dispatchers.IO){TeamArtwork.loadThumbnail(context,id)}
+                art[i].value=TeamArtwork.thumbnail(id) ?: withContext(Dispatchers.IO){TeamArtwork.loadThumbnail(context,id,localOnly=!live)}
             }
         }
     }
@@ -45,12 +44,16 @@ import kotlinx.coroutines.withContext
     val tile=C.AccentSoft.toArgb()
     val mark=C.Accent.toArgb()
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val width=((maxWidth-6.dp*5)/6).coerceIn(42.dp,88.dp)
-        val total=width*ids.size + 6.dp*(ids.size-1)
-        val scroll=if(total>maxWidth) Modifier.horizontalScroll(rememberScrollState()) else Modifier
-        Spacer(scroll.width(total).height(width*1.12f).semantics { contentDescription=description }.drawWithCache {
+        // A roster is a preview, not another horizontal pager. Fit all selected members
+        // into balanced rows and leave horizontal motion to the navigation tabs.
+        val columns=rosterColumns(maxWidth.value,ids.size)
+        val rows=(ids.size+columns-1)/columns
+        val width=((maxWidth-6.dp*(columns-1))/columns).coerceIn(1.dp,78.dp)
+        val total=width*columns+6.dp*(columns-1)
+        val height=width*1.12f
+        Spacer(Modifier.width(total).height(height*rows+6.dp*(rows-1)).semantics { contentDescription=description }.drawWithCache {
             val w=width.toPx()
-            val h=size.height
+            val h=height.toPx()
             val gap=6.dp.toPx()
             val pad=minOf(gap,w*.09f)
             val bounds=RectF(0f,0f,w,h)
@@ -68,19 +71,20 @@ import kotlinx.coroutines.withContext
             }
             val label=Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 typeface=Typeface.DEFAULT_BOLD
-                textSize=minOf((if(width<70.dp)10.sp else 12.sp).toPx(),w*.216f)
+                textSize=minOf(14.sp.toPx(),w*.30f)
                 setShadowLayer(2f,0f,1f,Color.BLACK)
             }
-            val levels=ids.map { id -> inventory.training[id]?.let { it.stage to "LV. ${it.level}" } }
+            val levels=ids.map { id -> inventory.training[id]?.let { it.stage to if(width<68.dp)it.level.toString() else "LV. ${it.level}" } }
             val unavailable=ids.map { inventory.owned?.contains(it)==false }
             val dest=RectF()
             onDrawBehind {
                 val canvas=drawContext.canvas.nativeCanvas
                 ids.forEachIndexed { i,_ ->
-                    val left=i*(w+gap)
-                    if(canvas.quickReject(left,0f,left+w,h,Canvas.EdgeType.AA))return@forEachIndexed
+                    val left=(i%columns)*(w+gap)
+                    val top=(i/columns)*(h+gap)
+                    if(canvas.quickReject(left,top,left+w,top+h,Canvas.EdgeType.AA))return@forEachIndexed
                     val saved=canvas.save()
-                    canvas.translate(left,0f)
+                    canvas.translate(left,top)
                     canvas.clipPath(clip)
                     val missing=unavailable[i]
                     val image=art[i].value
@@ -96,7 +100,7 @@ import kotlinx.coroutines.withContext
                     } else {
                         label.color=mark
                         label.textAlign=Paint.Align.CENTER
-                        canvas.drawText(ids[i].toString(),w/2,h*.55f,label)
+                        canvas.drawText(CruiseSinners.names.getOrNull(CruiseSinners.index(ids[i])?:-1)?.take(1)?:"…",w/2,h*.55f,label)
                     }
                     if(missing || levels[i]!=null)canvas.drawRect(bounds,shade)
                     if(missing) {
@@ -116,4 +120,11 @@ import kotlinx.coroutines.withContext
             }
         })
     }
+}
+
+internal fun rosterColumns(widthDp:Float,count:Int):Int {
+    if(count<=1)return 1
+    val available=((widthDp+6)/50).toInt().coerceIn(1,6)
+    val rows=(count+available-1)/available
+    return (count+rows-1)/rows
 }

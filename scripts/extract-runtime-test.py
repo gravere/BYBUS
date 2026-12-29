@@ -45,7 +45,9 @@ presenter_binding = source[start:end]
 # The earlier first-battle presenter fixture has no battle-stage enum dependency.
 presenter_binding = presenter_binding[:presenter_binding.index("            const void *tutorial_init =")]
 start = source.index("            g_start_tutorial.target = choice_field(")
-end = source.index("            const void *implicit_method =", start)
+# The following independent lyrics binding is not part of the tutorial presenter.
+end = source.index('            append_native_metadata("font-state.log", tutorial_bindings);', start)
+end = source.index("\n", end)
 (output / "runtime-start-tutorial-binding.inc").write_text(presenter_binding + source[start:end], encoding="utf-8")
 start = source.index("        if (!g_start_tutorial.owner_class)")
 end = source.index("        if (ui_text_data_class == nullptr)", start)

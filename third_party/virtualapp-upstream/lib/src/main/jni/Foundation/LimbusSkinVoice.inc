@@ -30,8 +30,8 @@ struct State {
     const Method position=method("FMOD.Studio.EventInstance","getTimelinePosition","System.Int32&","FMOD.RESULT");
     const Method once=method("FMOD.Studio.EventDescription","isOneshot","System.Boolean&","FMOD.RESULT");
     const bool available=a.bound()&&a.oneShot;
-    int64_t check=0,scan=0;
-    std::string version;
+    int64_t check=0,scan=0,lastScan=0;
+    std::string version,audioContent;
     std::vector<Event> events;
     size_t cursor=0;
     bool reportedBinding=false,reportedLive=false,reportedTail=false;
@@ -45,7 +45,7 @@ struct State {
         retireTails(now,true);
     }
     void suspend(int64_t now) {
-        clear(now);version.clear();events.clear();cursor=0;check=scan=0;
+        clear(now);version.clear();audioContent.clear();events.clear();cursor=0;check=scan=lastScan=0;
     }
     int32_t timeline(const Ref &item) {
         int32_t ms=-1; void *args[]={&ms};
@@ -93,10 +93,20 @@ struct State {
         check=now+950;
         const auto id=hot_portrait::ask("","skin-generation");
         if(id==version)return;
-        clear(now);version=id;events.clear();cursor=0;
+        const auto next=id.empty()?std::string{}:hot_portrait::ask(id,"skin-audio-content");
+        if(hot_portrait::ask("","skin-generation")!=id){check=0;return;}
+        if(!next.empty() && next==audioContent) {
+            // The same event-to-audio map is still live. Preserve both the
+            // channel and its exact stock-gain ticket through text/art edits.
+            version=id;
+            return;
+        }
+        clear(now);version=id;audioContent=next;events.clear();cursor=0;
         reportedBinding=reportedLive=reportedTail=false;
         if(id.empty())return;
-        for(int page=0;page<128;++page) {
+        // Eight exact event names per page. Never truncate a multi-skin
+        // library at the old, unrelated 1,024-name limit.
+        for(int page=0;page<512;++page) {
             const auto line=hot_portrait::ask(std::to_string(page),"skin-voices");
             if(line.empty())break;
             for(size_t i=0;i<line.size();) {
@@ -165,14 +175,15 @@ struct State {
         if(tails.size()>=kTailLimit)return;
         auto studio=limbus_managed::retain(api.gc,api.call(a.studio));
         if(!studio)return;
-        const auto size=std::min<size_t>(events.size(),count?20:5);
+        const auto size=limbus_voice_slots::scanBatch(events.size(),!!count,lastScan?now-lastScan:34);
+        lastScan=now;
         for(size_t i=0;i<size;++i) {
             Event &e=events[cursor++%events.size()];
             if(!e.descriptor) {
                 if(now<e.retry)continue;
                 // The title opens before the game loads its voice banks. A bank
                 // becoming available at the lobby should not miss the first line.
-                e.retry=now+3500;
+                e.retry=now+1200;
                 void *desc=nullptr;
                 Root path(api.string_new(("event:/"+e.name).c_str()));
                 if(!path.valid())continue;
@@ -219,9 +230,9 @@ struct State {
                 return tail.description==desc ||
                     handle(tail.instance,"FMOD.Studio.EventInstance")==current;
             }))continue;
-            e.seen=current;
             const auto file=hot_portrait::ask(e.name,"skin-voice");
             if(file.empty()||hot_portrait::ask("","skin-generation")!=version)return;
+            e.seen=current;
             auto &audio=lane->audio;
             audio.now=now;audio.file=file;audio.instance=item;audio.description=desc;
             audio.core=limbus_managed::retain(api.gc,api.call(a.core));
@@ -233,8 +244,8 @@ struct State {
     }
     void tick(int64_t now,bool muted) {
         if(!available||now<scan)return;
-        scan=now+(count?32:48);
         refresh(now);
+        scan=now+(events.size()>96?14:count?32:48);
         if(events.empty())return;
         bool ready=false,focused=false;
         if(muted||!api.value(a.focused,nullptr,focused)||!focused||!api.value(a.ready,nullptr,ready)||!ready){

@@ -1822,7 +1822,9 @@ std::string capture_models(const std::string &paths,const ThreadPickerView &thre
         auto *view=model_field(o,"scrollView","ElementListScrollView");Root hold(view);
         auto *ok=button_field(o,"btn_ok");
         if(!hold.valid()||!visible(view)||!owned_by(view,o)||!ok||!visible(ok)||!owned_by(ok,o))return;
-        s<<",\"root\":"<<path(o)<<",\"confirm\":"<<id_of(ok)<<",\"items\":"<<reward_receipt_items(view);
+        s<<",\"root\":"<<path(o)<<",\"confirm\":"<<id_of(ok)
+         <<",\"confirmReachable\":"<<(control_reachable(ok,true)?"true":"false")
+         <<",\"items\":"<<reward_receipt_items(view);
     });
     if(paths.find("Finished")!=std::string::npos||element_receipt) {
         visible_models(out,"MainUI.MirrorDungeonFinishedPanel",[](std::ostringstream &s,void *o){
@@ -1845,6 +1847,7 @@ std::string capture_models(const std::string &paths,const ThreadPickerView &thre
     if(paths.find("BattlePass")!=std::string::npos)visible_models(out,"MainUI.BattlePassUIPopup",[](std::ostringstream &s,void *o){
         add_active_object(s,o,"passMissionRoot","missionsVisible");add_active_object(s,o,"battlePassInfoRoot","passVisible");
         add_button(s,o,"btn_getAllReward","claim");add_button(s,o,"backButton","close");
+        s<<",\"passRoot\":"<<path(o);
         // A visible but disabled button is filtered out of CruiseFrame.controls.
         // Keep explicit proof separate from a missing, offscreen or covered control.
         bool claim_enabled=false;

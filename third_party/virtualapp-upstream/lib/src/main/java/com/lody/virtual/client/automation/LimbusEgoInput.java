@@ -593,6 +593,15 @@ public final class LimbusEgoInput {
         JSONArray rules=options.optJSONArray("egoRules");
         if(intent==null||ego==null||rules==null||!sameSlotOwner(intent,ego))return false;
         JSONObject rule=rules.optJSONObject(intent.optInt("rule",-1));if(rule==null)return false;
+        JSONObject freePick=task.optJSONObject("boughFreePick");
+        if(freePick!=null && freePick.optInt("index",-1)==intent.optInt("rule",-2) &&
+            ("battle_ego_open".equals(purpose)||"battle_ego_select".equals(purpose)||"battle_ego_confirm".equals(purpose))){
+            JSONObject sapling=battle.optJSONObject("sapling");
+            String scope=frame.optInt("pid")+"/"+battle.optInt("controllerId")+"/"+battle.optInt("round");
+            if(sapling==null||!Boolean.TRUE.equals(sapling.opt("free"))||!scope.equals(freePick.optString("scope"))||
+               rule.optInt("identity")!=freePick.optInt("who")||rule.optInt("ego")!=freePick.optInt("ego")||
+               !"Awakening".equals(rule.optString("mode"))||rule.optBoolean("allowFriendlyFire"))return false;
+        }
         if((rule.optBoolean("soloOnly")||rule.optBoolean("soloUnstable"))&&
            !purpose.equals("battle_ego_restore")&&!"restoring".equals(intent.optString("phase"))) {
             JSONObject current=single(ego.optJSONArray("slots"),"action",intent.optInt("action"));

@@ -25,6 +25,7 @@ import com.lody.virtual.helper.utils.ArrayUtils;
 import com.lody.virtual.helper.utils.ClassUtils;
 import com.lody.virtual.helper.utils.ComponentUtils;
 import com.lody.virtual.helper.utils.VLog;
+import com.lody.virtual.helper.compat.LimbusAppleAuthPolicy;
 import com.lody.virtual.remote.AppTaskInfo;
 import com.lody.virtual.remote.StubActivityRecord;
 
@@ -237,6 +238,30 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
                 + " resultTo=" + resultTo
                 + " requestCode=" + requestCode
                 + " intent=" + describeIntentForLimbus(intent));
+        if (LimbusAppleAuthPolicy.RETURN_OWNER.equals(resultWho)) {
+            // A private sign-in result is a continuation, not a task launch.
+            // Affinity is not unique and excluded tasks can be absent from recents.
+            // Reject a lost/stale owner instead of starting the game again.
+            ActivityRecord owner;
+            synchronized (mHistory) {
+                owner = findActivityByToken(userId, resultTo);
+                if (userId != 0 || requestCode != -1 || owner == null || owner.task == null ||
+                        owner.component == null || !owner.component.equals(intent.getComponent()) ||
+                        !LimbusAppleAuthPolicy.boundReturn(info.packageName, info.name, intent.getAction(),
+                                intent.getDataString(), owner.token == resultTo,
+                                !owner.marked && owner.process != null && owner.process.client != null &&
+                                        owner.process.client.asBinder().isBinderAlive(),
+                                owner.task.getTopActivityRecord() == owner)) {
+                    return ActivityManagerCompat.START_INTENT_NOT_RESOLVED;
+                }
+            }
+            if (!deliverNewIntentLocked(userId, null, owner, intent))
+                return ActivityManagerCompat.START_INTENT_NOT_RESOLVED;
+            // The private browser is about to finish. A denied move-to-front
+            // cannot invalidate a queued result and must never cause a second send.
+            try { mAM.moveTaskToFront(owner.task.taskId, 0); } catch (RuntimeException ignored) { }
+            return 0;
+        }
         synchronized (mHistory) {
             optimizeTasksLocked();
         }
@@ -660,7 +685,14 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
     Intent getStartStubActivityIntentInner(Intent intent, boolean is64bit, int vpid, int userId, ActivityRecord targetRecord, ActivityInfo info) {
         intent = new Intent(intent);
         Intent targetIntent = new Intent();
-        targetIntent.setClassName(StubManifest.getStubPackageName(is64bit), fetchStubActivity(vpid, info));
+        // On a cold Unity launch Android can stop showing the launcher before
+        // the guest even reaches onCreate. Keep it visible from task creation
+        // using the matching non-occluding slot. The guest still applies its
+        // own full-size game theme. Never change login, billing or full-screen.
+        final boolean ticket = com.lody.virtual.helper.compat.LimbusGameOrientation
+                .prepareHomeTransition(info, targetIntent);
+        targetIntent.setClassName(StubManifest.getStubPackageName(is64bit),
+                ticket ? StubManifest.getStubDialogName(vpid) : fetchStubActivity(vpid, info));
         ComponentName component = intent.getComponent();
         if (component == null) {
             component = ComponentUtils.toComponentName(info);

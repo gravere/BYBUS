@@ -58,18 +58,31 @@ void add_observation_panel(std::ostringstream &s,void *o) {
     }
     add_observation_number(s,o,"_currentStarlightText","starlight");add_observation_number(s,o,"_expectedStarlightText","remaining");
     add_observation_number(s,o,"_currentStarlightCostText","cost",true);
+    // The cached popup can refer to a hidden pooled instance. Resolve
+    // the one visible callback actually owned by this panel, once per read.
+    auto *button=button_field(o,"_confirmBtn");
     void *popup=model_field(o,"_askOkUIPopup","MainUI.TextOkUIPopup");
-    if(!popup) {
-        auto popups=objects(api.klass("MainUI.TextOkUIPopup"));Root hold(popups);
-        for(int i=0;i<std::min(length(popups),16);++i){void *p=element(popups,i);
-            if(p&&visible(p)&&observation_confirm_owned(p,o)){if(popup){popup=nullptr;break;}popup=p;}}
+    if(popup&&!visible(popup))popup=nullptr;
+    auto popups=objects(api.klass("MainUI.TextOkUIPopup"));Root holdPopups(popups);
+    const bool complete=holdPopups.valid()&&length(popups)<=16;
+    bool ambiguous=false;
+    if(complete)for(int i=0;i<length(popups);++i) {
+        void *candidate=element(popups,i);
+        if(!candidate||!visible(candidate))continue;
+        if(popup&&id_of(candidate)!=id_of(popup)){ambiguous=true;break;}
+        popup=candidate;
     }
-    if(popup&&visible(popup)&&observation_confirm_owned(popup,o)) {
-        add_button(s,popup,"btn_ok","purchaseConfirm");add_text(s,popup,"tmp_description","confirmText");
+    const bool freeToReview=complete&&!popup&&button&&visible(button)&&owned_by(button,o)&&
+        control_reachable(button,true);
+    s<<",\"reviewReachable\":"<<(freeToReview?"true":"false");
+    if(popup&&!ambiguous) {
+        auto *ok=button_field(popup,"btn_ok");
+        if(ok&&visible(ok)&&owned_by(ok,popup)&&control_reachable(ok,true)) {
+            if(observation_confirm_owned(popup,o)) {
+                add_button(s,popup,"btn_ok","purchaseConfirm");add_text(s,popup,"tmp_description","confirmText");
+            } else if(observation_confirm_owned(popup,o,"<OnClickGiveUpBtn>"))add_button(s,popup,"btn_ok","cancelConfirm");
+        }
     }
-    auto cancelPopups=objects(api.klass("MainUI.TextOkUIPopup"));Root cancelHold(cancelPopups);
-    for(int i=0;i<std::min(length(cancelPopups),16);++i){void *p=element(cancelPopups,i);
-        if(p&&visible(p)&&observation_confirm_owned(p,o,"<OnClickGiveUpBtn>"))add_button(s,p,"btn_ok","cancelConfirm");}
     add_observation_list(s,o,"_selectEgoGiftUIData","selected");
     void *list=model_field(o,"_egogiftList","ObservationEgoGiftList");
     add_button(s,list,"_filterResetBtn","resetFilter");

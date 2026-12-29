@@ -71,7 +71,7 @@ class AiLibraryUiTest {
         compose.onNodeWithText("选本页").performClick(); compose.onNodeWithText("翻译所选").performClick()
         compose.runOnIdle { assertEquals(rows.map { it.id }.toSet(), requested!!.ids) }
         compose.onNodeWithText("清空").performClick()
-        compose.onNodeWithText("已翻译的对白 1").performClick()
+        compose.onNodeWithText("已翻译的对白 1").performScrollTo().performClick()
         compose.onNodeWithText("重译此条").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(setOf(rows[0].id), requested!!.ids) }
         screenshot("entry-detail")

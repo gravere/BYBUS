@@ -33,7 +33,7 @@ internal class CruiseOverlayMods(
     private val ink = Color.rgb(30, 73, 60)
     private val muted = Color.rgb(82, 103, 94)
     private val warning = Color.rgb(162, 59, 52)
-    private val status = label("正在读取 Mod…", 12f, muted)
+    private val status = label("正在读取 Mod…", 13f, muted)
     private val rows = LinearLayout(context).apply { orientation = VERTICAL }
     private var busy = false
     private var refreshing = false
@@ -65,14 +65,15 @@ internal class CruiseOverlayMods(
                 ModStore.Kind.STYLE,ModStore.Kind.PORTRAIT -> "外观"
                 ModStore.Kind.OBJECT, ModStore.Kind.BUNDLE, ModStore.Kind.APPEARANCE -> "外观"
                 ModStore.Kind.BANK, ModStore.Kind.WAVE -> "音频"
-                ModStore.Kind.FONT -> "字体 · 下次启动游戏时生效"
+                ModStore.Kind.FONT -> "字体 · 重新排版时切换"
                 ModStore.Kind.PLUGIN -> "插件"
             }
         }.distinct().joinToString(" / ")
         return Row(p.id, p.name, categories, p.enabled,
             p.assets.isNotEmpty() && p.assets.none {
                 it.kind == ModStore.Kind.PLUGIN ||
-                    it.kind == ModStore.Kind.WAVE && !com.example.limbuszhcn.mods.VoiceSampleQaProfile.matches(it)
+                    it.kind == ModStore.Kind.WAVE && !com.example.limbuszhcn.mods.AudioModImport.playable(it.target) &&
+                        !com.example.limbuszhcn.mods.VoiceSampleQaProfile.matches(it)
             })
     }
 
@@ -87,10 +88,13 @@ internal class CruiseOverlayMods(
         toolbar.addView(label("Mod 与背景音乐", 15f).apply {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }, LayoutParams(0, -2, 1f))
+        toolbar.tutorial("mods")
         addView(toolbar, LayoutParams(-1, -2))
         val actions=LinearLayout(context).apply { orientation=HORIZONTAL }
         for(gate in ExtensionGate.entries) {
             val button=label("",13f).apply {
+                tag=if(gate==ExtensionGate.MODS)"tour/模组开关" else "tour/音乐开关"
+                OverlayPaper.feedback(this)
                 gravity=Gravity.CENTER
                 setOnClickListener {
                     if(!busy && gate.enabled(context.filesDir.toPath())) {
@@ -102,19 +106,16 @@ internal class CruiseOverlayMods(
                 }
             }
             buttons[gate]=button
-            actions.addView(button,LayoutParams(0,dp(46),1f).apply{setMargins(dp(4),0,dp(4),dp(6))})
+            actions.addView(button,LayoutParams(0,dp(48),1f).apply{setMargins(dp(4),0,dp(4),dp(6))})
         }
         addView(actions,LayoutParams(-1,-2))
-        val note = label("文件和选择会保留。已加载的资源重启游戏后完全还原。", 12f, muted).apply {
-            setPadding(dp(8), 0, dp(8), dp(8))
-        }
-        addView(note, LayoutParams(-1, -2))
         addView(status.apply {
+            tag="tour/模组状态"
             setPadding(dp(8), dp(6), dp(8), dp(6))
             maxLines = 3
             ellipsize = TextUtils.TruncateAt.END
         }, LayoutParams(-1, -2))
-        addView(ScrollView(context).apply {
+        addView(OverlayScroll(context).apply {
             isFillViewport = false
             isVerticalScrollBarEnabled = true
             addView(rows, ViewGroup.LayoutParams(-1, -2))
@@ -145,7 +146,7 @@ internal class CruiseOverlayMods(
                 button.isEnabled=enabled
                 button.text=if(enabled)"关闭 "+gate.label else gate.label+"已关闭"
                 button.setTextColor(if(enabled)ink else muted)
-                button.background=surface(if(enabled)0xFFDCEFE5.toInt() else 0xFFECEEEB.toInt())
+                button.background=surface(if(enabled)OverlayPaper.Mint else OverlayPaper.Tile)
             }
         }
         if(!ExtensionGate.MODS.enabled(context.filesDir.toPath())) {
@@ -202,9 +203,10 @@ internal class CruiseOverlayMods(
                 background = surface(0x0D1E493C)
             }
             val words = LinearLayout(context).apply { orientation = VERTICAL }
-            words.addView(label(item.title, 13f).apply {
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
+            words.addView(label(item.title, 14f).apply {
+                setSingleLine(false)
+                ellipsize = null
+                setHorizontallyScrolling(false)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             }, LayoutParams(-1, -2))
             val mode = when {

@@ -40,7 +40,7 @@ internal object CruiseBackgroundBattleReadback {
         val frames=raw.optLong("displayFrames")
         val rendered=raw.optLong("displayLastFrameElapsed")
         val current=CruiseFrame.current(raw,now) && at>after && !raw.optBoolean("touchActive") &&
-            !raw.optBoolean("displayTransition") && (raw.optBoolean("focused")||privateDisplay) &&
+            !raw.optBoolean("displayTransition") && CruiseFrameLoss.playable(raw) &&
             (!privateDisplay || frames>0 && rendered>after && now-rendered in 0..MAX_PAIR)
         val modal=CruisePopups.present(f)||b.optJSONObject("ego")?.optBoolean("open")==true||
             b.optInt("egoAnimation")!=0

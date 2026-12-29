@@ -519,7 +519,9 @@ class CruiseEgoTest {
         assertFalse(allowed())
     }
 
-    @Test fun focusedSoloCorrosionLinksTwoLiveSlotsAndRetriesOnceWithoutCastingAgain() {
+    @Test fun focusedSoloCorrosionLinksTwoLiveSlotsAndRetriesOnceWithoutCastingAgain()=focusedPair(false)
+    @Test fun cancelledFocusDragRepairsOnlyTheDetachedPairWithoutAPhantomReceipt()=focusedPair(true)
+    private fun focusedPair(cancelled:Boolean) {
         // Equipped with a generic form, resources already reserved. No enemy
         // action has been linked yet, despite a valid prediction and preview.
         val r=MirrorGuide.Rabbit.battle().egoRules.single()
@@ -571,7 +573,12 @@ class CruiseEgoTest {
         changed(cmd,"slotEnd",0);changed(enemy,"control",target+1)
         val delivered=JSONObject().put("id","drag").put("at",1350).put("attempted",true).put("delivered",true)
         s.put("pending",cmd)
-        CruiseEgo.receipt(s,delivered)
+        if(cancelled) {
+            cmd.put("generation",1180L).put("createdAt",1180L).put("displayEpoch",2L)
+            f.raw.put("displayEpoch",2L)
+            CruiseEgo.receipt(s,JSONObject(delivered.toString()).put("delivered",false).put("reason","skill_slot_changed"))
+            assertFalse(intent.has("linkedTap"));assertFalse(intent.has("targetSent"))
+        }else CruiseEgo.receipt(s,delivered)
         assertNull(step(1520))
         assertNull(step(1910))
         assertNull(step(2020,575.0)) // changed position starts a new observation
@@ -583,6 +590,14 @@ class CruiseEgoTest {
         slot.put("selected",20211).put("selectedSkill",2021121).put("mode","Unknown")
         b.put("selectedAll",true)
         assertNull(step(3220))
+        if(cancelled){
+            // A capture with a display epoch is a modern capture. Neither a
+            // physical UP nor selectedAll can substitute for the final chain.
+            assertTrue(s.has("egoIntent"))
+            b.put("slotCount",1).getJSONObject("ego").put("chain",JSONArray().put(
+                JSONObject().put("action",1).put("unit",888).put("selectedControl",source)))
+            assertNull(step(3370))
+        }
         assertEquals("selected",s.getJSONObject("egoLedger").getJSONObject("done").getString("0"))
         assertFalse(s.has("egoIntent"))
     }

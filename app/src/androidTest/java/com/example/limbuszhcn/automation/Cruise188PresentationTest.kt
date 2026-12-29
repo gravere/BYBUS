@@ -40,10 +40,10 @@ class Cruise188PresentationTest {
     @Test fun quickTasksHaveEditableControlsAndPreserveTeamStrategy() {
         emulatorOnly();var saved:CruisePlanSettings?=null
         val original=CruisePlanSettings(strategy=MirrorStrategy(system=MirrorSystem.Bleed))
-        compose.setContent{LimbusZhCNTheme{CruiseQuickSetup({}, {saved=it},original)}}
-        compose.onNodeWithText("快捷任务").assertIsDisplayed()
-        compose.onNodeWithText("普通镜牢").performClick()
-        compose.onNodeWithText("保存").performClick()
+        compose.setContent{LimbusZhCNTheme{CruiseQuickSetup({}, {saved=it},original,null)}}
+        compose.onNodeWithText("选择任务模板").assertIsDisplayed()
+        compose.onNodeWithText("普通镜像迷宫").performClick()
+        compose.onNodeWithText("应用到下次任务").performClick()
         compose.runOnIdle {assertTrue(requireNotNull(saved).mirror);assertFalse(saved!!.hard);assertEquals(MirrorSystem.Bleed,saved!!.strategy.system)}
         shot("quick-tasks")
     }

@@ -71,7 +71,7 @@ internal class TranslationUpdateManager(
         }
         logInfo("Downloading GitHub translation package version=${release.version}")
         onProgress("下载最新汉化文件")
-        val archive = TranslationPackageDownloader(boundedTransport).download(
+        val archive = TranslationPackageDownloader(transport, progress = onProgress).download(
             DownloadRequest(
                 url = release.assetUrl,
                 version = release.version.toString(),
@@ -215,7 +215,8 @@ internal class GitHubTranslationReleaseClient(
  */
 internal class TranslationPackageDownloader(
     private val transport: HttpTransport = UrlConnectionHttpTransport(),
-    private val maxAttempts: Int = 3
+    private val maxAttempts: Int = 3,
+    private val progress: (String) -> Unit = {}
 ) {
     /**
      * 下载或复用指定版本的汉化归档。
@@ -231,7 +232,9 @@ internal class TranslationPackageDownloader(
         }
 
         val tempFile = request.destinationDirectory.resolve("${finalFile.fileName}.${java.util.UUID.randomUUID()}.tmp")
-        val bounded = BudgetHttpTransport(transport, 90_000)
+        // The metadata budget must not also terminate a healthy slow asset transfer.
+        // Preserve the shorter socket idle timeout and one total deadline across retries.
+        val bounded = BudgetHttpTransport(transport, ARCHIVE_BUDGET_MS)
         var lastError: Exception? = null
         repeat(maxAttempts) { attempt ->
             try {
@@ -285,6 +288,7 @@ internal class TranslationPackageDownloader(
             if (response.contentLength > MAX_ARCHIVE_BYTES) throw DownloadValidationException("Archive exceeds download limit")
             BufferedOutputStream(destination.outputStream()).use { output ->
                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                var lastUpdate = 0L
                 while (true) {
                     val read = input.read(buffer)
                     if (read < 0) {
@@ -293,6 +297,13 @@ internal class TranslationPackageDownloader(
                     total += read
                     if (total > MAX_ARCHIVE_BYTES) throw DownloadValidationException("Archive exceeds download limit")
                     output.write(buffer, 0, read)
+                    val now = System.nanoTime()
+                    if (lastUpdate == 0L || now - lastUpdate >= 500_000_000L) {
+                        lastUpdate = now
+                        val size = response.contentLength
+                        progress(if (size > 0) "下载汉化包 · ${(100L * total / size).coerceAtMost(100)}%"
+                            else "下载汉化包 · ${total / 1024} KB")
+                    }
                 }
             }
         }
@@ -303,6 +314,7 @@ internal class TranslationPackageDownloader(
 
     companion object {
         private const val DEFAULT_BUFFER_SIZE = 64 * 1024
+        internal const val ARCHIVE_BUDGET_MS = 600_000L
         private const val MAX_ARCHIVE_BYTES = 64L * 1024 * 1024
     }
 }
@@ -339,7 +351,9 @@ internal class UrlConnectionHttpTransport(
     override fun execute(request: HttpRequest): HttpResponse {
         checkNetworkDeadline(request.deadlineNanos)
         val connection = URL(request.url).openConnection() as HttpURLConnection
-        val remaining = ((request.deadlineNanos - System.nanoTime()) / 1_000_000).coerceIn(1, 90_000)
+        val remaining = if (request.deadlineNanos == Long.MAX_VALUE) 90_000L
+            else ((request.deadlineNanos - System.nanoTime()) / 1_000_000)
+                .coerceIn(1, TranslationPackageDownloader.ARCHIVE_BUDGET_MS)
         val disconnect = timers.schedule({ connection.disconnect() }, remaining, TimeUnit.MILLISECONDS)
         try {
             connection.requestMethod = request.method

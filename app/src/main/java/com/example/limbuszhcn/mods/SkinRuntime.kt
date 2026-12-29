@@ -43,6 +43,26 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
         require(kind in SkinPack.kinds || kind==Kind.WAVE && AudioModImport.playable(row.getString("target")))
         (kind to row.getString("target")) to dir.resolve(row.getString("file"))
     }
+    // Keys are computed on the generation loader, never from Unity's
+    // render callback. A text-only change does not replace a playing voice
+    // or invalidate live battle renderers. Unverified rows never alias.
+    private val visuals=contentKey(rows,setOf(Kind.FRAME,Kind.STYLE,Kind.SPINE,Kind.FX))
+    private val audio=contentKey(rows,setOf(Kind.VOICE,Kind.WAVE))
+    private fun contentKey(rows:JSONArray,kinds:Set<Kind>):String? {
+        val keys=ArrayList<String>()
+        for(i in 0 until rows.length()){
+            val row=rows.getJSONObject(i)
+            val kind=Kind.valueOf(row.getString("kind"))
+            if(kind !in kinds)continue
+            val digest=row.optString("sha256")
+            if(digest.length!=64 || digest.any{it !in '0'..'9' && it !in 'a'..'f'})return null
+            val target=row.getString("target")
+            keys.add("${kind.name}:${target.length}:$target:$digest")
+        }
+        if(keys.isEmpty())return null
+        keys.sort()
+        return ModStore.sha256(keys.joinToString("\n").toByteArray(Charsets.UTF_8))
+    }
     private val locales=index.filterKeys { it.first==Kind.LOCALE || it.first==Kind.SHARED }
     val hasText get()=locales.isNotEmpty()
     // A voice line may come from a cached typed model rather than a new JSON
@@ -209,16 +229,24 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
             }
         }
     }
+    private fun pixels(name:String):String? {
+        prepared[name]?.let{return it}
+        val file=rawInputs[name]?:return null
+        if(!name.startsWith("skin-") || !name.endsWith(".png"))return rawFrame(name)
+        val (w,h)=SkinPixels.size(file,false)
+        if(w*h>2048*2048)return rawFrame(name)
+        return "$file|$w|$h"
+    }
     @Synchronized private fun rawFrame(name: String): String? {
         val source = rawInputs[name] ?: return null
         val (w,h) = SkinPixels.size(source,false)
-        if (w*h > 2048*2048) return null
-        val bytes = SkinPixels.rgba(source,portrait = false)
+        val pixels=SkinBattleFrames.decodeSource(source,w,h)
+        val bytes=pixels.data
         // Read synchronously on the same render thread immediately after request.
         val file = java.nio.file.Files.createTempFile(dir, ".frame-", ".rgba")
         return try {
             java.nio.file.Files.write(file,bytes)
-            listOf(file,w,h).joinToString("|")
+            listOf(file,pixels.w,pixels.h).joinToString("|")
         } catch (e:Exception) {
             java.nio.file.Files.deleteIfExists(file)
             throw e
@@ -226,15 +254,21 @@ internal class SkinRuntime(private val dir:Path,rows:JSONArray) {
     }
 
     fun request(kind:String,input:String):String? {
+        // A whole Android bundle can have no portable rows. Still publish the
+        // current generation so a previous frame set is retired exactly once.
+        if(kind=="skin-generation" && input.isEmpty())return dir.fileName.toString()
         if(index.isEmpty()||input.length>(if(kind=="skin-motion") 384 else 220))return null
         return when(kind) {
             "skin-dialogue" -> voiceLines[input]
             "skin-raw" -> prepared[input] ?: rawFrame(input)
-            "skin-generation" -> dir.fileName.toString()
+            "skin-pixels" -> pixels(input)
+            "skin-visual-content" -> visuals?.takeIf { input==dir.fileName.toString() }
+            "skin-audio-content" -> audio?.takeIf { input==dir.fileName.toString() }
             "skin-voices" -> input.toIntOrNull()?.let { voiceKeys.getOrNull(it) }
             "skin-voice" -> voices[input]?.toString()
             "skin-units" -> styles.keys.joinToString("|")
             "skin-poses" -> motions[input]?.poses?.joinToString("|")
+            "skin-clips" -> motions[input]?.clips?.joinToString("|")
             "skin-ahead" -> {
                 val id=input.substringBefore('/')
                 val fields=input.substringAfter('/').split('|',limit=2)

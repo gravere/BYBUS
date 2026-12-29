@@ -87,13 +87,17 @@ internal object SmartEncounter {
 
     /** One assistant per exposed enemy action and one action per assistant.
      * Match all eligible pairs jointly. Slots already in a clash never move. */
-    fun cover(all:List<JSONObject>,targets:List<JSONObject>,helpers:List<JSONObject>,threshold:Int):Map<Int,Choice> {
+    fun cover(all:List<JSONObject>,targets:List<JSONObject>,helpers:List<JSONObject>,threshold:Int,
+              reopened:Set<Int>?=null,keepIncoming:Set<Int> = emptySet()):Map<Int,Choice> {
         if(helpers.isEmpty()||helpers.size>12||all.size>24)return emptyMap()
         val covered=all.map{it.optInt("targetAction")}.toSet()
         val attacks=all.flatMap{owner->incoming(owner).map{owner to it}}
         val open=attacks.filter{(owner,t)->
             val id=t.optInt("action")
-            id!=0&&id !in covered&&health(owner)>0&&t.optBoolean("duel")&&clash.canClash(t)&&t.optBoolean("redirect")&&
+            val guard=owner.optJSONObject("guardCard")?.optString("kind")
+            id!=0&&(reopened?.contains(id) ?: (id !in covered))&&owner.optInt("action") !in keepIncoming&&
+                (!owner.optBoolean("selectedDefense")||guard=="GUARD")&&
+                health(owner)>0&&t.optBoolean("duel")&&clash.canClash(t)&&t.optBoolean("redirect")&&
                 !t.optBoolean("random")&&!t.optBoolean("clashing")&&t.has("speed")&&!clash.forbidden(t)&&
                 attacks.count{it.second.optInt("action")==id}==1&&
                 targets.singleOrNull{it.optInt("action")==id}?.optInt("control")?.let{it!=0}==true
@@ -106,12 +110,13 @@ internal object SmartEncounter {
             for(key in listOf("coins","grades","scales","power","scale","offense","red","sanity","hasSanity"))
                 if(s.has(key))put(key,s.get(key))
         }}
+        val protected=attacks.mapTo(mutableSetOf()){it.second.optInt("action")}
         val edges=helpers.map{helper->
             val id=helper.optInt("action")
             val card=SmartPlanner.rows(helper.optJSONArray("hand")).singleOrNull{it.optInt("id")==helper.optInt("picked")}
             if(card==null||!usable(card)||card.optBoolean("noDuel")||!helper.has("sanity")||helper.optInt("incoming",-1)!=0||
                 !helper.optBoolean("playable")||helper.optBoolean("selectedDefense")||health(helper)<=0||
-                helper.optInt("targetAction")==0||card.optInt("weight")>1||card.optBoolean("area"))return@map emptyList()
+                helper.optInt("targetAction")==0||helper.optInt("targetAction") in protected||card.optInt("weight")>1||card.optBoolean("area"))return@map emptyList()
             open.mapIndexedNotNull{index,(owner,t)->
                 val target=t.getInt("action")
                 val allowed=targets.single{it.optInt("action")==target}.optJSONArray("helpers")?:return@mapIndexedNotNull null

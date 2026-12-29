@@ -15,8 +15,8 @@ import com.example.limbuszhcn.BybusDialog
 import com.example.limbuszhcn.rememberLifecycleAtLeast
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -28,32 +28,46 @@ internal data class CruiseTeamChangePrompt(val id:String,val task:Boolean,val na
 /** One reminder per observed revision, shared by the home and cruise screens. */
 @Composable internal fun CruiseTeamChangeReminder(visible:Boolean,opening:Int,onChanged:()->Unit={}):Boolean {
     val context=LocalContext.current
-    val scope=rememberCoroutineScope()
+    val deferred=rememberDeferred()
     val foreground=rememberLifecycleAtLeast(androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle,
         androidx.lifecycle.Lifecycle.State.RESUMED).value
     var prompt by remember { mutableStateOf<CruiseTeamChangePrompt?>(null) }
     var dismissed by rememberSaveable(opening) { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(visible,opening,foreground) {
+    LaunchedEffect(visible,opening,foreground,deferred) {
+        prompt=null
         if(!visible||!foreground)return@LaunchedEffect
         while(true) {
+            val revision=CruiseUiSignal.revision
             val next=withContext(Dispatchers.IO) {runCatching {
                 if(!CruiseSettings(context).enabled)return@runCatching null
                 val task=CruiseService.snapshot(context)
-                val change=task?.optJSONObject(CruiseTeamChanges.TASK)
-                when {
-                    change!=null->CruiseTeamChangePrompt(task.getString("id"),true,task.optJSONObject("teamSnapshot")?.optString("profileName").orEmpty(),change)
-                    CruiseRecovery.unfinished(task)->null
-                    else->AutomationStore(File(context.filesDir,"automation")).profiles().firstOrNull{it.configuration.has(CruiseTeamChanges.SAVED)}
-                        ?.let {CruiseTeamChangePrompt(it.id,false,it.displayName,it.configuration.getJSONObject(CruiseTeamChanges.SAVED))}
-                }
+                if(CruiseRecovery.unfinished(task))task?.let(CruiseShelf::taskChange)
+                else AutomationStore(File(context.filesDir,"automation")).previewProfiles().asSequence()
+                    .mapNotNull(CruiseShelf::savedChange).firstOrNull{CruiseShelf.token(it) !in deferred}
             }.getOrNull()}
-            if(!busy&&next?.key!=prompt?.key){prompt=next;error=null}
-            delay(1200)
+            if(revision!=CruiseUiSignal.revision)continue
+            if(next?.key!=prompt?.key)prompt=next
+            CruiseUiSignal.awaitChange(revision)
         }
     }
-    val current=prompt?.takeIf{visible&&foreground&&it.key!=dismissed}?:return false
+    val current=prompt?.takeIf{visible&&foreground&&CruiseShelf.token(it) !in deferred&&it.key!=dismissed}?:return false
+    key(current.key) {
+        TeamChangeActions(current, {CruiseShelf.keep(context,CruiseShelf.token(current));dismissed=current.key}) {
+            dismissed=current.key
+            if(prompt?.key==current.key)prompt=null
+            onChanged()
+        }
+    }
+    return true
+}
+
+@Composable internal fun TeamChangeActions(current:CruiseTeamChangePrompt,later:()->Unit,gameAttached:Boolean=false,onChanged:()->Unit) {
+    val context=LocalContext.current
+    val owner=androidx.compose.ui.platform.LocalLifecycleOwner.current
+    val scope=owner.lifecycleScope
+    var busy by remember(current.key) { mutableStateOf(false) }
+    var error by remember(current.key) { mutableStateOf<String?>(null) }
+    val inGame=gameAttached||com.example.limbuszhcn.LocalGamePanel.current!=null
     fun choose(restore:Boolean) {if(!busy)scope.launch {
         busy=true;error=null
         runCatching {withContext(Dispatchers.IO) {
@@ -61,17 +75,16 @@ internal data class CruiseTeamChangePrompt(val id:String,val task:Boolean,val na
         }}.onSuccess { gameTask ->
             // The service may have left "waiting" before this coroutine runs.
             // Re-open this exact task's game, without issuing a cruise resume.
-            if(gameTask!=null)runCatching {
+            if(gameTask!=null&&!inGame&&owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))runCatching {
                 context.startActivity(CruiseLaunch.gameIntent(context,gameTask))
             }.onFailure {
                 android.widget.Toast.makeText(context,"未能打开游戏，请从首页返回游戏完成恢复",android.widget.Toast.LENGTH_LONG).show()
             }
-            dismissed=current.key;prompt=null;onChanged()
+            onChanged()
         }.onFailure {error=it.message?:"保存失败，请重试"}
         busy=false
     }}
-    CruiseTeamChangeDialog(current,busy,error,{dismissed=current.key},{choose(false)},{choose(true)})
-    return true
+    CruiseTeamChangeDialog(current,busy,error,later,{choose(false)},{choose(true)})
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -80,7 +93,7 @@ internal data class CruiseTeamChangePrompt(val id:String,val task:Boolean,val na
     val changes=CruiseTeamChanges.differences(prompt.change.getJSONObject("savedTeam"),prompt.change.getString("current"))
     val display=LocalConfiguration.current
     val compactLandscape=display.screenHeightDp<480&&display.screenWidthDp>=520
-    BybusDialog(onDismissRequest={if(!busy)dismiss()},title={Text("游戏编队有变动")},text={
+    BybusDialog(guide="team-edit", onDismissRequest={if(!busy)dismiss()},title={Text("游戏编队有变动")},text={
         Column(verticalArrangement=Arrangement.spacedBy(14.dp)) {
             Surface(shape=RoundedCornerShape(18.dp),color=C.AccentSoft) {
                 Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {

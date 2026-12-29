@@ -78,6 +78,17 @@ struct TmpLineSpacingBinding {
 TmpLineSpacingBinding g_tmp_line_spacing[2] = {
     {&spacing_get,&spacing_set,set_spacing}, {&adjustment_get,&adjustment_set,set_adjustment}
 };
+// Observe the additional soft-wrap reconciliation made by the inlined title check.
+int info_get, wrap_calls = 0;
+const void *g_tmp_get_text_info = &info_get;
+void *invoke_object_getter(const void *getter, void *instance) {
+    assert(getter == &info_get);
+    return instance;
+}
+void prepare_card_title_soft_wrap(void *instance, void *managed) {
+    assert(instance == managed);
+    ++wrap_calls;
+}
 #include "runtime-line-metrics-under-test.inc"
 
 float baseline(const Face &f,float size,float spacing,float reduction) {
@@ -128,8 +139,10 @@ int main() {
     g_original_title_size_check=inlined_checker;
     Text inline_text;replacement_title_size_check(nullptr,&inline_text,nullptr);
     check_lines(inline_text,compact,35,3);
+    assert(wrap_calls == 1);
     Text foreign;foreign.main=false;replacement_title_size_check(nullptr,&foreign,nullptr);
     assert(foreign.spacing==-40 && foreign.adjustment==-40 && foreign.writes==0);
+    assert(wrap_calls == 1);
     Text t;prepare_tmp_line_spacing(&t);
     replacement_tmp_line_spacing<0>(&t,0,&spacing_set);
     t.main=false;prepare_tmp_line_spacing(&t);

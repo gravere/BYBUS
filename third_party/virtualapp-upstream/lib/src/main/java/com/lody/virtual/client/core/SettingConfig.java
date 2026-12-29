@@ -29,6 +29,10 @@ public abstract class SettingConfig {
 
     public String getLimbusGameDisplayDirectory() { return null; }
     public int getLimbusGameFrameLimit() { return 0; }
+    public void setLimbusGameFrameLimit(int fps) { }
+    public void openLimbusViewer(android.app.Activity owner,android.os.ResultReceiver endpoint,int width,int height) {
+        throw new UnsupportedOperationException();
+    }
 
     public void onContainerRuntimeEvent(com.lody.virtual.helper.compat.ContainerRuntimeEvent event, int value) { }
 
@@ -52,6 +56,7 @@ public abstract class SettingConfig {
 
     public boolean isFreshLimbusSkillMerge(String scope, String merged, String released) { return false; }
 
+    public void refreshLimbusExtensions() { }
     public boolean hasLimbusModResources() { return false; }
     public boolean hasLimbusAppearances() { return false; }
     public String resolveLimbusModResource(String path, String kind) { return null; }

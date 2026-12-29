@@ -46,6 +46,7 @@ internal object CruiseInventory {
         if(list.length()>4096)return null
         return (0 until list.length()).map{list.optInt(it)}.takeIf{it.all{n->n>0}}?.toSet()
     }
+    fun ownedItems(inventory:JSONObject?,key:String)=ids(inventory,key)
     fun owned(inventory:JSONObject?,id:Int):Boolean?=ids(inventory,"identities")?.contains(id)
     fun missing(team:JSONObject,inventory:JSONObject?):List<FormationMember> {
         val own=ids(inventory,"identities")?:return emptyList()
@@ -87,17 +88,22 @@ internal object CruiseInventory {
     fun syncLocal(context:Context) {
         if(!com.example.limbuszhcn.BuildConfig.CRUISE_AVAILABLE||!CruiseSettings(context).enabled)return
         val runtime=AutomationStore(File(context.filesDir,"automation-runtime"))
-        val store=AutomationStore(File(context.filesDir,"automation"))
         val names=FormationNameCatalog.parse(runtime.read("formation-names.json")?.optJSONObject("catalog"))
+        syncWithNames(context,names)
+    }
+    internal fun syncWithNames(context:Context,names:FormationNameCatalog?) {
+        if(!com.example.limbuszhcn.BuildConfig.CRUISE_AVAILABLE||!CruiseSettings(context).enabled)return
+        val runtime=AutomationStore(File(context.filesDir,"automation-runtime"))
+        val store=AutomationStore(File(context.filesDir,"automation"))
         store.recoverNames(names)
         val document=runtime.read("formations.json")?:return
         val rows=document.optJSONArray("formations")?:return
         val settings=CruiseSettings(context).preferences
         val stamp=document.optLong("capturedAt")
         if(stamp<=0||stamp==settings.getLong("formations_synced_at",0)&&
-            settings.getInt("formations_sync_schema",0)==3)return
+            settings.getInt("formations_sync_schema",0)==4)return
         store.syncGameTeams(rows)
         store.recoverNames(names)
-        settings.edit().putLong("formations_synced_at",stamp).putInt("formations_sync_schema",3).apply()
+        settings.edit().putLong("formations_synced_at",stamp).putInt("formations_sync_schema",4).apply()
     }
 }

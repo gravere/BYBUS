@@ -33,7 +33,7 @@ struct Started {Occurrence *owner;int64_t at;};
 std::vector<Event *> current;
 std::vector<Started> started,cancelled;
 int64_t timeNow=0;
-std::string generation="qualified-generation";
+std::string generation="qualified-generation",audioContent;
 bool positiveFocus=true;
 
 namespace limbus_managed {
@@ -45,6 +45,7 @@ namespace limbus_mods { bool active(){return true;} }
 namespace hot_portrait {
 std::string ask(const std::string &s,const std::string &key) {
     if(key=="skin-generation")return generation;
+    if(key=="skin-audio-content" && s==generation)return audioContent;
     if(key=="skin-voices"&&s=="0"&&!generation.empty()){
         std::string all;
         for(auto *event:current){if(!all.empty())all+='|';all+=event->name;}
@@ -231,6 +232,29 @@ int main(int argc,char **argv) {
             std::cerr<<"expired unpause failed to release its channel and preserve the stock mixer write\n";return 1;
         }
 #ifndef BYBUS_AUDIO_LEGACY_FIXTURE
+    } else if(mode=="same-voice-different-art") {
+        audioContent="unchanged";
+        start(a,voice,995);step(1000);step(1032);
+        assert(started.size()==1 && a.gain==0);
+        generation="new-art";step(2000);
+        assert(started.size()==1 && cancelled.empty() && a.gain==0);
+        audioContent="changed";generation="new-voice";step(3000);
+        assert(a.gain==1);
+    } else if(mode=="many-voices") {
+        // The last event in a large selection used to be reached long after
+        // the allowed onset. Only its exact playing instance may be muted.
+        std::vector<Event> bank;
+        bank.reserve(612);
+        current.clear();
+        for(int i=0;i<612;++i) {
+            bank.emplace_back("Voice/battle_"+std::to_string(i));
+            current.push_back(&bank.back());
+        }
+        start(a,bank.back(),995);
+        for(int64_t now=1000;now<1295;now+=33)step(now);
+        assert(started.size()==1 && started[0].owner==&a && a.gain==0);
+        skin_voice::suspend(1300);
+        assert(a.gain==1);
     } else if(mode=="global-suspend") {
         start(a,voice,995);step(1000);step(1032);
         assert(a.gain==0);

@@ -50,6 +50,7 @@ internal class LauncherViewModel(application: Application) : AndroidViewModel(ap
     }
     val state: LauncherUiState get() = coordinator.state.withMigrationTask(com.example.limbuszhcn.migration.MigrationModel.currentState())
     fun launch() = coordinator.launch()
+    fun acknowledgeProblem(problem:LaunchProblem)=coordinator.acknowledgeProblem(problem)
     fun dismissRootImportOffer() = coordinator.dismissRootImportOffer()
     fun continueRootLaunch() = coordinator.continueRootLaunch()
     fun requestAiTask(cancelSession: String? = null, resumeTaskId: String? = null, cancelTaskId: String? = null) =
@@ -161,6 +162,8 @@ internal class LauncherViewModel(application: Application) : AndroidViewModel(ap
     fun downloadIndependentGame(offer: GameOffer) = coordinator.downloadIndependentGame(offer)
     fun cancelIndependentDownload() = coordinator.cancelIndependentDownload()
     fun prepareIndependent(uris: List<Uri>) = coordinator.preparePackageUpdate(uris, independent = true)
+    fun switchAccount(action:com.example.limbuszhcn.container.ProfileAction)=coordinator.switchAccount(action)
+    fun deleteIndependent(version:Long)=coordinator.deleteIndependent(version)
     fun switchGameSource(independent: Boolean) = coordinator.switchGameSource(independent)
     fun installPackageUpdate() = coordinator.installPackageUpdate()
     fun cancelPackageUpdate() = coordinator.cancelPackageUpdate()

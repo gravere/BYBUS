@@ -61,16 +61,17 @@ class BackgroundSettingsTest {
             phase = AiTaskPhase.Paused, error = "系统暂停了后台翻译，已保存的进度会保留", backgroundStopReason = 17,
             plan = AiTaskPlan(mapOf("x" to setOf("id")), emptyMap(), 1))
         val tools = mutableStateOf(false)
+        val section = mutableStateOf("tools")
         var opened = false
         compose.setContent { LimbusZhCNTheme {
             if (!tools.value) AiTaskCard(LauncherUiState(ai = AiUiState(task = task)), {}, {}, {})
-            else Column(Modifier.verticalScroll(rememberScrollState())) { LauncherDetails("tools", LauncherUiState(busy = true), onGameStore = {}, onAppUpdate = {},
+            else Column(Modifier.verticalScroll(rememberScrollState())) { LauncherDetails(section.value, LauncherUiState(busy = true), onSection = { section.value = it }, onGameStore = {}, onAppUpdate = {},
                 onTranslation = {}, onExport = {}, onSettings = { opened = true }, onMigration = {}, onRepair = {},
                 onClearData = {}, onGoogleSettings = {}, onRefresh = {}, onAbout = {}) }
         } }
         compose.onNodeWithText(task.error!!).assertIsDisplayed()
         compose.onNodeWithText("后台运行设置").assertIsEnabled().performClick()
-        compose.onNodeWithText("锁屏后继续翻译，无需开启自启动。").assertIsDisplayed()
+        compose.onNodeWithText("电池优化").assertIsDisplayed()
         compose.onNodeWithText("去设置").assertIsDisplayed()
         compose.onNodeWithText("已豁免").assertIsDisplayed()
         val folder = File(context.getExternalFilesDir(null), "source144").apply { mkdirs() }
@@ -79,6 +80,7 @@ class BackgroundSettingsTest {
         }
         compose.onNodeWithText("关闭").performClick()
         compose.runOnIdle { tools.value = true }
+        compose.onNodeWithText("账号与后台").performScrollTo().performClick()
         compose.onNodeWithText("后台运行").performScrollTo().assertIsEnabled().performClick()
         assertTrue(opened)
         } finally { if (!previous) exemption(false) }

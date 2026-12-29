@@ -13,6 +13,13 @@ struct Lane {
     void retire() {++restored; active=Owner();}
 };
 int main() {
+    using limbus_voice_slots::scanBatch;
+    assert(scanBatch(0,true,32)==0 && scanBatch(7,true,32)==7);
+    assert(scanBatch(1000000,true,64)<=160 && scanBatch(1000000,false,64)<=18);
+    for(const auto period:{16,17,32,33,40}) {
+        const auto n=scanBatch(600,true,period);
+        assert(n>0 && ((600+n-1)/n)*period<=200);
+    }
     int eventA,eventB,eventC,instanceA,instanceB,instanceC;
     const Owner a(&eventA,&instanceA),b(&eventB,&instanceB),c(&eventC,&instanceC);
     std::array<Lane,2> lanes;

@@ -15,6 +15,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -36,7 +38,7 @@ internal fun GameUpdatesPane(state: LauncherUiState, onCheck: () -> Unit,
     onImport: () -> Unit, onInstall: () -> Unit, onCancel: () -> Unit,
     onChangeMode: (Boolean) -> Unit = {}, onImportPrivate: () -> Unit = {},
     onCheckIndependent: () -> Unit = {}, onDownloadIndependent: (GameOffer) -> Unit = {},
-    onCancelIndependent: () -> Unit = {}) {
+    onCancelIndependent: () -> Unit = {}, onRemoveIndependent:(Long)->Unit={}) {
     val selected = state.preferredGameSource ?: GameStores.sourceFor(state.installSource) ?: GameUpdateSource.GooglePlay
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (state.busy) {
@@ -45,15 +47,16 @@ internal fun GameUpdatesPane(state: LauncherUiState, onCheck: () -> Unit,
                 Text("取消下载")
             }
         }
-        if (state.failed) Text(state.message, color = C.Error, style = MaterialTheme.typography.bodySmall)
+        if (state.failed) Text(state.message, color = C.Error, style = MaterialTheme.typography.bodyMedium)
         InstallConfirmation(state, onInstall, onCancel)
 
-        if (state.independent && state.gameInstallReview == null && !state.gameInstallPending) {
-            IndependentUpdateCard(state, onCheckIndependent, onDownloadIndependent)
+        GameSourceCard(state, onChangeMode, onImportPrivate,onRemoveIndependent) {
+            if (state.independent && state.gameInstallReview == null && !state.gameInstallPending) {
+                IndependentUpdateCard(state, onCheckIndependent, onDownloadIndependent)
+            }
         }
-        GameSourceCard(state, onChangeMode, onImportPrivate)
         if (state.nativeCompatibilityIssue != null) {
-            Text("当前游戏版本需要适配，账号与资源已保留。", color = C.Error, style = MaterialTheme.typography.bodySmall)
+            Text("当前游戏版本需要适配，账号与资源已保留。", color = C.Error, style = MaterialTheme.typography.bodyMedium)
         }
 
         DetailSection(if (state.independent) "桌面原版 · 商店版本" else "更新渠道", action = {
@@ -112,7 +115,7 @@ private fun GameBuildPicker(result: GameChannelCheck, current: Long, selected: G
                             RadioButton(selected = checked, onClick = null, enabled = enabled)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(title, style = MaterialTheme.typography.titleSmall)
-                                Text(detail, style = MaterialTheme.typography.bodySmall, color = C.Muted)
+                                Text(detail, style = MaterialTheme.typography.bodyMedium, color = C.Muted)
                             }
                         }
                     }
@@ -163,7 +166,7 @@ private fun IndependentUpdateCard(state: LauncherUiState, onCheck: () -> Unit, o
                 Column(Modifier.weight(1f)) {
                     Text(if (offer == null) "当前版本 $installed" else "$installed → ${offer.name}",
                         style = MaterialTheme.typography.titleMedium)
-                    Text(if (offer == null) IndependentChannel.NAME else "${offer.mirror} · ARM64", color = C.Muted, style = MaterialTheme.typography.bodySmall)
+                    Text(if (offer == null) IndependentChannel.NAME else "${offer.mirror} · ARM64", color = C.Muted, style = MaterialTheme.typography.bodyMedium)
                 }
                 if (offer != null && active) ActionIconButton(Glyph.Refresh, "重新检查本体", onCheck)
             }
@@ -184,7 +187,7 @@ private fun IndependentUpdateCard(state: LauncherUiState, onCheck: () -> Unit, o
                 }
             }
             result?.unavailable?.takeIf { it.isNotEmpty() }?.let {
-                Text("${it.joinToString("、")} 暂不可用，已显示其他来源的结果。", color = C.Muted, style = MaterialTheme.typography.bodySmall)
+                Text("${it.joinToString("、")} 暂不可用，已显示其他来源的结果。", color = C.Muted, style = MaterialTheme.typography.bodyMedium)
             }
             if (!state.onlineDownloading) {
                 val size = offer?.let { android.text.format.Formatter.formatFileSize(LocalContext.current, it.downloadBytes) }
@@ -231,9 +234,9 @@ private fun ChannelVersion(result: GameUpdateState, installed: String?) {
             result.issue != null -> if (checked != null) "上次记录 $checked · 可前往商店查看" else "查询失败，可前往商店查看"
             checked != null -> "检查于 $checked"
             else -> "可刷新版本或直接前往商店"
-        }, color = C.Muted, style = MaterialTheme.typography.bodySmall)
+        }, color = C.Muted, style = MaterialTheme.typography.bodyMedium)
         if (!result.loading && result.issue == null && comparison != null && comparison > 0) {
-            Text("新版本的兼容性仍需确认", color = C.Muted, style = MaterialTheme.typography.bodySmall)
+            Text("新版本的兼容性仍需确认", color = C.Muted, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -251,12 +254,12 @@ private fun InstallConfirmation(state: LauncherUiState, onInstall: () -> Unit, o
             }, style = MaterialTheme.typography.titleMedium)
             if (review != null) {
                 Text("${review.apkCount} 个文件 · ${android.text.format.Formatter.formatFileSize(LocalContext.current, review.bytes)}",
-                    color = C.Muted, style = MaterialTheme.typography.bodySmall)
+                    color = C.Muted, style = MaterialTheme.typography.bodyMedium)
                 Text(when {
                     !review.independent -> "系统会安装或更新桌面原版，保留账号和资源。"
                     state.canResumeGame -> "确认后会退出正在运行的游戏，请先保存进度并停止巡航。桌面原版保持不变。"
                     else -> "仅导入 BYBUS 并启用独立模式，桌面原版不变。"
-                }, color = C.Muted, style = MaterialTheme.typography.bodySmall)
+                }, color = C.Muted, style = MaterialTheme.typography.bodyMedium)
             }
             OutlinedButton(onClick = onInstall, enabled = !state.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 shape = RoundedCornerShape(14.dp)) {
@@ -273,7 +276,8 @@ private fun InstallConfirmation(state: LauncherUiState, onInstall: () -> Unit, o
 }
 
 @Composable
-private fun GameSourceCard(state: LauncherUiState, onChange: (Boolean) -> Unit, onImport: () -> Unit) {
+private fun GameSourceCard(state: LauncherUiState, onChange: (Boolean) -> Unit, onImport: () -> Unit,onRemove:(Long)->Unit,updates:@Composable ()->Unit) {
+    var removal by remember { mutableStateOf<Long?>(null) }
     val independent = state.independent
     val active = !state.busy && !state.gameInstallPending && state.gameInstallReview == null
     val request = remember { androidx.compose.runtime.mutableStateOf<Boolean?>(null) }
@@ -288,14 +292,21 @@ private fun GameSourceCard(state: LauncherUiState, onChange: (Boolean) -> Unit, 
             Text(if (independent) "独立副本可单独运行。重新安装同版或更高版本的桌面原版后，可切回「跟随系统」。"
                 else "启动时跟随桌面原版更新。切到独立副本可单独管理版本。", color = C.Muted,
                 style = MaterialTheme.typography.bodyMedium)
-            DetailRow("当前游戏", state.installedVersionName ?: "未导入")
-            DetailRow("桌面原版", desktop)
+            Row(Modifier.fillMaxWidth().guideTarget("游戏版本对比"),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+                listOf("当前游戏" to (state.installedVersionName ?: "未导入"), "桌面原版" to desktop).forEach { (title,build) ->
+                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                        Text(title,style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+                        Text(build,style=MaterialTheme.typography.titleMedium)
+                    }
+                }
+            }
             if (state.desktopVersion != null) DetailRow("桌面版来源", state.installSource.label)
             if (state.canResumeGame) Text("请先退出游戏再切换或导入。", color = C.Muted)
         }
     }
+    updates()
     DetailActionSection("独立游戏") {
-        SheetAction(Glyph.Refresh, if (independent) "从桌面同步" else "从桌面创建副本",
+        SheetAction(Glyph.Sync, if (independent) "从桌面同步" else "从桌面创建副本",
             active && canSync && !state.canResumeGame,
             subtitle = when {
                 state.desktopVersion == null -> "未检测到桌面原版，可从文件导入"
@@ -305,6 +316,19 @@ private fun GameSourceCard(state: LauncherUiState, onChange: (Boolean) -> Unit, 
         DetailActionDivider()
         SheetAction(Glyph.Folder, "导入独立安装包", active && !state.canResumeGame,
             subtitle = "完整 APK、分包或 XAPK / APKS", navigation = true, onClick = onImport)
+        if(independent) {
+            DetailActionDivider()
+            SheetAction(Glyph.Delete,"删除独立安装包",active && !state.canResumeGame && !state.onlineDownloading,
+                subtitle="保留账号、已下载资源和 BYBUS 配置",destructive=true) {removal=state.container?.importedVersionCode}
+        }
+    }
+    removal?.let { version->
+        BybusDialog(onDismissRequest={removal=null},title={Text("删除独立安装包？")},
+            text={Text("只移除 BYBUS 中的独立安装包，不卸载桌面游戏。账号、资源、汉化和编队都会保留。"+
+                if(canSync)"下次启动将跟随桌面版。" else "下次启动前请安装或更新桌面版，也可以重新导入独立安装包。")},
+            confirmButton={TextButton({removal=null;onRemove(version)},enabled=active && independent && !state.canResumeGame) {
+                Text("删除安装包",color=C.Error)
+            }},dismissButton={TextButton({removal=null}){Text("取消")}})
     }
     request.value?.let { useCopy ->
         val ready = canSync && !state.canResumeGame

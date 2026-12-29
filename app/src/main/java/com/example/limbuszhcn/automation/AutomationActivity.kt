@@ -4,7 +4,9 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
-import androidx.activity.viewModels
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
@@ -14,7 +16,11 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.staggeredgrid.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import androidx.compose.foundation.pager.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,15 +49,11 @@ import org.json.JSONObject
 import java.io.File
 
 class AutomationActivity : ComponentActivity() {
-    private val store by lazy { AutomationStore(File(filesDir,"automation")) }
     private val runtime by lazy { AutomationStore(File(filesDir,"automation-runtime")) }
-    private val settings by lazy { CruiseSettings(this) }
-    private val importer by lazy { AalcImport(JSONObject(assets.open("automation/aalc-v1.6.2-schema.json").bufferedReader().use { it.readText() })) }
-    private var resumed by mutableIntStateOf(0)
     private var requestedTab by mutableIntStateOf(0)
+    private var requestedLesson by mutableStateOf<String?>(null)
     private var tabRequestSerial by mutableIntStateOf(0)
     private var showPresets by mutableStateOf(false)
-    private val teamEdits by viewModels<CruiseTeamEdits>()
     override fun onStop() {
         super.onStop()
         if(!isChangingConfigurations) TeamArtwork.releaseMemory()
@@ -74,10 +76,24 @@ class AutomationActivity : ComponentActivity() {
                 }
             }
         }
-        setContent { LimbusZhCNTheme { Content() } }
+        setContent { LimbusZhCNTheme(firstVisits=true) {
+            Box(Modifier.fillMaxSize()) {
+            CompositionLocalProvider(LocalVisitVisible provides (requestedLesson==null && requestedEditProfile==null && !showPresets)){
+            CruiseWorkspace(requestedTab, tabRequestSerial, requestedEditProfile, showPresets,
+                consumeProfile={requestedEditProfile=null;intent.removeExtra("edit_profile")},
+                consumePresets={showPresets=false;intent.removeExtra("presets")}, close={finish()})
+            }
+            requestedLesson?.let { topic->
+                CruiseLessonPage(topic) {
+                    requestedLesson=null;intent.removeExtra("lesson")
+                }
+            }
+            CruiseShelfHost()
+            }
+        } }
     }
     override fun onResume() {
-        super.onResume();resumed++
+        super.onResume()
         if(!handleNotificationResume(intent)) lifecycleScope.launch {
             CruiseForeground.restore(this@AutomationActivity)
         }
@@ -123,28 +139,76 @@ class AutomationActivity : ComponentActivity() {
     }
     private fun readRoute(intent:Intent, defaultTab:Int) {
         requestedEditProfile=intent.getStringExtra("edit_profile")?.takeIf{it.isNotBlank()}
-        requestedTab=if(requestedEditProfile!=null)1 else intent.getIntExtra("tab",defaultTab).coerceIn(0,2)
+        requestedTab=if(requestedEditProfile!=null)1 else intent.getIntExtra("tab",defaultTab).coerceIn(0,3)
+        requestedLesson=intent.getStringExtra("lesson")?.takeIf { key->
+            com.example.limbuszhcn.GuideBook.entries.any{it.key==key && it.group in setOf("巡航与编队","镜像迷宫","战斗领航")}
+        }
         showPresets=requestedEditProfile==null&&intent.getBooleanExtra("presets",false)
     }
     private fun observe(minutes:Int)=runtime.write("observe.json",JSONObject().put("schema",1)
         .put("untilElapsed",if(minutes>0)SystemClock.elapsedRealtime()+minutes*60_000L else 0))
-    private val gameRuntime by lazy {com.example.limbuszhcn.container.AndroidContainerRuntimeFactory.create(applicationContext,filesDir.toPath().resolve("container-workspace"))}
-    private fun returnToGame() {lifecycleScope.launch {
-        val task=withContext(Dispatchers.IO){CruiseService.snapshot(this@AutomationActivity)}
+    companion object {const val ACTION="io.github.gravere.bybus.AUTOMATION"}
+}
+
+// One editor for the home rail, Settings, task notifications and the in-game controls.
+// The host only supplies its initial location and the way back.
+@OptIn(ExperimentalFoundationApi::class,ExperimentalLayoutApi::class)
+@Composable internal fun ComponentActivity.CruiseWorkspace(
+    requestedTab:Int, tabRequestSerial:Int=0, requestedEditProfile:String?=null, presetsRequested:Boolean=false,
+    consumeProfile:()->Unit={}, consumePresets:()->Unit={}, inlinePage:Boolean=false, front:Boolean=true, close:()->Unit
+) {
+        val inGame=LocalGamePanel.current!=null
+        val settings=remember(this){CruiseSettings(this)}
+        val store=remember(this){AutomationStore(File(filesDir,"automation"))}
+        val runtime=remember(this){AutomationStore(File(filesDir,"automation-runtime"))}
+        val importer by remember(this) { lazy { AalcImport(JSONObject(assets.open("automation/aalc-v1.6.2-schema.json").bufferedReader().use { it.readText() })) } }
+        val gameRuntime by remember(this){lazy{com.example.limbuszhcn.container.AndroidContainerRuntimeFactory.create(applicationContext,filesDir.toPath().resolve("container-workspace"))}}
+        val teamEdits=remember(this,inGame){
+            val provider=ViewModelProvider(this)
+            if(inGame)provider["embedded-team-edit",CruiseTeamEdits::class.java]
+            else provider[CruiseTeamEdits::class.java]
+        }
+        var showPresets by rememberSaveable {mutableStateOf(false)}
+        LaunchedEffect(tabRequestSerial,presetsRequested) {
+            if(presetsRequested){ showPresets=true;consumePresets() }
+        }
+        var resumed by remember {mutableIntStateOf(0)}
+        DisposableEffect(lifecycle) {
+            val observer=LifecycleEventObserver { _,event->
+                if(event==Lifecycle.Event.ON_RESUME)resumed++
+                if(inlinePage && event==Lifecycle.Event.ON_STOP && !isChangingConfigurations) TeamArtwork.releaseMemory()
+            }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
+    fun returnToGame() {
+        if(inGame){close();return}
+        lifecycleScope.launch {
+        val task=withContext(Dispatchers.IO){CruiseService.snapshot(this@CruiseWorkspace)}
         if(CruiseRecovery.unfinished(task)) {
-            startActivity(CruiseLaunch.gameIntent(this@AutomationActivity,requireNotNull(task).getString("id")))
-            finish()
+            startActivity(CruiseLaunch.gameIntent(this@CruiseWorkspace,requireNotNull(task).getString("id")))
+            close()
         }
     }}
 
-    @OptIn(ExperimentalFoundationApi::class,ExperimentalLayoutApi::class)
-    @Composable private fun Content() {
         val scope=rememberCoroutineScope()
-        val pager=rememberPagerState(initialPage=if(requestedTab==2)3 else requestedTab){4}
+        val pager=rememberPagerState(initialPage=CruisePaging.fromRoute(requestedTab)){4}
         val enabled=rememberCruiseEnabled()
-        var profiles by remember {mutableStateOf(emptyList<AutomationProfile>())}
+        var profiles by remember {mutableStateOf(emptyList<AutomationProfile>(),referentialEqualityPolicy())}
         var profilesLoaded by remember {mutableStateOf(false)}
-        var draft by remember {mutableStateOf(CruisePresetSelection.load(this@AutomationActivity))}
+        var localPlanReady by remember {mutableStateOf(false)}
+        var previewFinished by remember {mutableStateOf(false)}
+        // Decode formations once per roster generation. A user can move between all four
+        // pages without re-parsing dozens of codes or waiting for a thumbnail request.
+        val library by produceState(CruiseLibraryIndex.empty,profiles) {
+            val snapshot=profiles
+            value=withContext(Dispatchers.Default){CruiseLibraryIndex.build(snapshot)}
+        }
+        var draft by remember {mutableStateOf(CruisePresetSelection.Draft(null,"winrate",CruisePlanSettings()))}
+        var draftRevision by remember {mutableIntStateOf(0)}
+        LaunchedEffect(draftRevision) {
+            if(draftRevision!=0) draft=withContext(Dispatchers.IO){CruisePresetSelection.load(this@CruiseWorkspace)}
+        }
         val selected=draft.profile
         val policy=draft.policy
         val selectedTeam=profiles.firstOrNull{it.id==selected&&it.kind!=AalcImportKind.ThemeWeights}
@@ -161,13 +225,13 @@ class AutomationActivity : ComponentActivity() {
         var settlementLimit by remember(draft,nextPlan) { mutableIntStateOf(0) }
         DisposableEffect(settings) {
             val listener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
-                if(CruisePresetSelection.affectsDraft(key))draft=CruisePresetSelection.load(this@AutomationActivity)
+                if(CruisePresetSelection.affectsDraft(key))draftRevision++
             }
             settings.preferences.registerOnSharedPreferenceChangeListener(listener)
             onDispose { settings.preferences.unregisterOnSharedPreferenceChangeListener(listener) }
         }
         fun saveDraft(value:CruisePresetSelection.Draft) {
-            draft=CruisePresetSelection.saveDraft(this@AutomationActivity,value)
+            draft=CruisePresetSelection.saveDraft(this@CruiseWorkspace,value)
         }
         var preview by remember {mutableStateOf<AalcImportResult?>(null)}
         var benchReviewed by remember {mutableStateOf<AalcImportResult?>(null)}
@@ -184,12 +248,13 @@ class AutomationActivity : ComponentActivity() {
         val snackbar=remember {SnackbarHostState()}
         var nameCatalog by remember {mutableStateOf<FormationNameCatalog?>(null)}
         var pendingDelete by remember {mutableStateOf<AutomationProfile?>(null)}
-        val editor=teamEdits.current
+        val editor=if(front)teamEdits.current else null
         fun editTeam(profile:AutomationProfile) {
             teamEdits.open(profile,CruiseTeams.editorPlan(profile,selected,nextPlan))
         }
         var remarkProfile by remember {mutableStateOf<AutomationProfile?>(null)}
-        var pendingEnd by remember {mutableStateOf(false)}
+        var pendingEnd by remember {mutableStateOf<String?>(null)}
+        var review by remember {mutableStateOf<JSONObject?>(null)}
         var codeDialog by remember {mutableStateOf(false)}
         var code by rememberSaveable {mutableStateOf("")}
         var weights by remember {mutableStateOf(false)}
@@ -200,11 +265,11 @@ class AutomationActivity : ComponentActivity() {
         var risk by remember {mutableStateOf(false)}
         var query by rememberSaveable {mutableStateOf("")}
         var category by rememberSaveable {mutableStateOf("全部")}
-        var confirmPlan by remember(draft,nextPlan) {mutableStateOf(false)}
         var observationTask by remember {mutableStateOf<Pair<String,MirrorStrategy>?>(null)}
         var quickDraft by remember {mutableStateOf(runCatching {
             settings.preferences.getString("quick_setup_draft",null)?.let{CruisePlanSettings.parse(JSONObject(it))}
         }.getOrNull())}
+        var observations by rememberSaveable {mutableStateOf(false)}
         var quickSetup by rememberSaveable {mutableStateOf(quickDraft!=null)}
         var mirrorPage by rememberSaveable {mutableStateOf<MirrorPage?>(null)}
         var importedTasks by remember {mutableStateOf<CruisePresetSelection.Draft?>(null)}
@@ -257,21 +322,22 @@ class AutomationActivity : ComponentActivity() {
         fun selectProfile(profile:AutomationProfile) {
             runCatching{CruisePresetSelection.withTeam(draft,profile)}.onSuccess {
                 if(it!=draft)saveDraft(it)
-                error=null;notice=null
+                error=null;notice="已选择「${profile.displayName}」"
+                if(pager.currentPage==1)scope.launch{pager.animateScrollToPage(0)}
             }.onFailure {error=it.message?:"无法应用队伍配置"}
         }
         val active=task?.optString("status") in setOf("waiting","running","recovering","paused")
         val presets=remember{CruisePresets(store)}
-        if(showPresets)CruisePresetDialog(presets,profiles,active||busy,draft,{showPresets=false},{name->
+        if(front && showPresets)CruisePresetDialog(presets,profiles,active||busy,draft,{showPresets=false},{name->
             runCatching {
                 val team=profiles.firstOrNull{it.id==draft.profile&&CruiseTeamBinding.real(it)}
                 requireNotNull(team){"请先选择要绑定的队伍"}
                 CruiseTeams.resolve(team)
                 val saved=presets.save(name,team.id,draft.policy,nextPlan,System.currentTimeMillis())
-                draft=CruisePresetSelection.apply(this@AutomationActivity,saved,profiles)
+                draft=CruisePresetSelection.apply(this@CruiseWorkspace,saved,profiles)
             }.fold({showPresets=false;notice="任务配置已单独保存";null},{it.message?:"配置未保存，请检查任务设置"})
         },{preset->
-            if(!active&&!busy)runCatching{CruisePresetSelection.apply(this@AutomationActivity,preset,profiles)}.onSuccess {
+            if(!active&&!busy)runCatching{CruisePresetSelection.apply(this@CruiseWorkspace,preset,profiles)}.onSuccess {
                 draft=it;showPresets=false;notice="已载入下次任务，尚未开始巡航"
             }.onFailure {error=it.message?:"无法载入任务配置";showPresets=false}
         },{preset,team->
@@ -288,11 +354,12 @@ class AutomationActivity : ComponentActivity() {
             if(busy)return
             scope.launch {
             busy=true
-            runCatching {withContext(Dispatchers.IO){CruiseService.begin(this@AutomationActivity,frozenPolicy,frozen,exitAfter=exit)}}
+            runCatching {withContext(Dispatchers.IO){CruiseService.begin(this@CruiseWorkspace,frozenPolicy,frozen,exitAfter=exit)}}
                 .onSuccess {
-                    val id=CruiseService.snapshot(this@AutomationActivity)?.optString("id")
+                    val id=CruiseService.snapshot(this@CruiseWorkspace)?.optString("id")
                     if(!id.isNullOrBlank()) {
-                        startActivity(CruiseLaunch.intent(this@AutomationActivity,id));finish()
+                        if(!inGame)startActivity(CruiseLaunch.intent(this@CruiseWorkspace,id))
+                        close()
                     }
                 }.onFailure {error=it.message?:"无法开始巡航"}
             busy=false
@@ -315,15 +382,29 @@ class AutomationActivity : ComponentActivity() {
                 else beginCruise()
             }.onFailure{error=it.message?:"无法开始巡航"}
         }
-        suspend fun refresh() {
-            nameCatalog=withContext(Dispatchers.IO){FormationNameCatalog.parse(runtime.read("formation-names.json")?.optJSONObject("catalog"))}
-            withContext(Dispatchers.IO){store.recoverNames(nameCatalog)}
-            profiles=withContext(Dispatchers.IO){store.profiles()};profilesLoaded=true
-            draft=CruisePresetSelection.load(this@AutomationActivity)
-            if(draft.profile!=null&&profiles.none{it.id==draft.profile&&CruiseTeamBinding.real(it)}) {
-                saveDraft(draft.copy(profile=null))
+        suspend fun refresh(reconcile:Boolean=false) {
+            val revision=draftRevision
+            val base=draft
+            val result=withContext(Dispatchers.IO) {
+                val names=FormationNameCatalog.parse(runtime.read("formation-names.json")?.optJSONObject("catalog"))
+                if(reconcile) {
+                    runCatching{RetiredCruiseData.clear(filesDir)}
+                    runCatching{CruiseInventory.syncWithNames(this@CruiseWorkspace,names)}
+                } else store.recoverNames(names)
+                Triple(names,store.profiles(),runtime.read("daily-catalog.json")) to CruisePresetSelection.load(this@CruiseWorkspace)
             }
-            dailyCatalog=withContext(Dispatchers.IO){runtime.read("daily-catalog.json")}
+            nameCatalog=result.first.first
+            profiles=result.first.second
+            dailyCatalog=result.first.third
+            val loaded=result.second
+            if(revision==draftRevision && draft==base) {
+                draft=loaded
+                if(loaded.profile!=null&&profiles.none{it.id==loaded.profile&&CruiseTeamBinding.real(it)}) {
+                    saveDraft(loaded.copy(profile=null))
+                }
+            }
+            profilesLoaded=true
+            localPlanReady=true
         }
         var backupMenu by rememberSaveable {mutableStateOf(false)}
         LibraryBackupPicker(store,profiles.count{it.kind!=AalcImportKind.ThemeWeights},profilesLoaded&&!busy&&!active,backupMenu,
@@ -331,35 +412,62 @@ class AutomationActivity : ComponentActivity() {
         suspend fun syncSavedTeams():Int=withContext(Dispatchers.IO) {
             store.syncGameTeams(requireNotNull(runtime.savedGameTeams()) {"还没有保存的游戏编队"})
         }
-        CruiseTeamChangeReminder(editor==null && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),resumed) {
+        if(!inlinePage)CruiseTeamChangeReminder(front && editor==null && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),resumed) {
             scope.launch {refresh()}
         }
         LaunchedEffect(notice) {notice?.let{snackbar.showSnackbar(it,duration=SnackbarDuration.Short);notice=null}}
+        fun requestSync(daily:Boolean) {
+            if(!inGame) {
+                startActivity(if(daily)CruiseLaunch.catalogIntent(this) else CruiseLaunch.syncIntent(this))
+                return
+            }
+            if(busy)return
+            busy=true
+            scope.launch {
+                runCatching { withContext(Dispatchers.IO) { CruiseService.beginSync(this@CruiseWorkspace,catalog=daily) } }
+                    .onSuccess{notice=if(daily)"正在读取采光关卡" else "正在同步编队"}
+                    .onFailure{error=it.message?:"暂时无法同步"}
+                busy=false
+            }
+        }
         fun cancelDailyRead(){requestDailyRead=false;if(quickDraft!=null)quickSetup=true}
-        fun keepQuickDraft(plan:CruisePlanSettings){
-            quickDraft=plan;settings.preferences.edit().putString("quick_setup_draft",plan.json().toString()).apply()
-            quickSetup=false;requestDailyRead=true
-        }
         fun clearQuickDraft(){quickDraft=null;settings.preferences.edit().remove("quick_setup_draft").apply()}
-        if(requestDailyRead)BybusDialog(onDismissRequest=::cancelDailyRead,title={Text("读取采光关卡")},
+        if(front && requestDailyRead)BybusDialog(guide="daily", onDismissRequest=::cancelDailyRead,title={Text("读取采光关卡")},
             text={Text("进入游戏读取已解锁关卡、名称与连续运行上限，完成后自动返回。不会开始战斗或消耗模块。")},
-            confirmButton={TextButton({requestDailyRead=false;startActivity(CruiseLaunch.catalogIntent(this@AutomationActivity))}){Text("开始读取")}},
+            confirmButton={TextButton({requestDailyRead=false;requestSync(true)}){Text("开始读取")}},
             dismissButton={TextButton(::cancelDailyRead){Text("取消")}})
-        if(requestTeamRefresh) BybusDialog(onDismissRequest={requestTeamRefresh=false},
-            title={Text("读取游戏编队")},text={Text("读取游戏编队与名称后返回队伍页，游戏保留在后台。")},
-            confirmButton={TextButton({requestTeamRefresh=false;startActivity(CruiseLaunch.syncIntent(this@AutomationActivity))}){Text("开始同步")}},
+        if(front && requestTeamRefresh) BybusDialog(guide="teams", onDismissRequest={requestTeamRefresh=false},
+            title={Text("读取游戏编队")},text={Text(if(inGame)"从上方画面读取编队和名称，完成后更新队伍页。" else "读取游戏编队与名称后返回队伍页，游戏保留在后台。")},
+            confirmButton={TextButton({requestTeamRefresh=false;requestSync(false)}){Text("开始同步")}},
             dismissButton={TextButton({requestTeamRefresh=false}){Text("取消")}})
-        LaunchedEffect(resumed) {
-            withContext(Dispatchers.IO){runCatching{RetiredCruiseData.clear(filesDir)}}
-            withContext(Dispatchers.IO){runCatching{CruiseInventory.syncLocal(this@AutomationActivity)}}
-            runCatching {refresh()}.onFailure {error="保存的配置无法读取"}
-            // Only the running service can complete a manual sync. A saved file may
-            // predate the user's edit even when the activity has just resumed.
-
+        // A swipe must not cancel the read that is about to paint its target. A
+        // reconciled inventory or an edit always wins over the read-only preview.
+        // Paint and edit the saved next run independently of Unity, portrait
+        // decoding and roster reconciliation. Never write an empty placeholder.
+        LaunchedEffect(enabled,inlinePage,front || enabled) {
+            if(previewFinished || (!enabled && !front))return@LaunchedEffect
+            val revision=draftRevision
+            val result=withContext(Dispatchers.IO) {
+                runCatching {CruisePresetSelection.load(this@CruiseWorkspace) to store.previewProfiles()}.getOrNull()
+            }
+            if(result!=null && !profilesLoaded) {
+                profiles=result.second
+                if(revision==draftRevision)draft=result.first
+                localPlanReady=true
+            }
+            previewFinished=true
         }
-        LaunchedEffect(task?.optString("id"),task?.optString("status"),resumed) {
+        LaunchedEffect(front,resumed,enabled,previewFinished) {
+            if(!front || !previewFinished)return@LaunchedEffect
+            runCatching {refresh(reconcile=enabled)}.onFailure {
+                currentCoroutineContext().ensureActive()
+                error="保存的配置无法读取"
+            }
+        }
+        LaunchedEffect(front,task?.optString("id"),task?.optString("status"),resumed) {
+            if(!front)return@LaunchedEffect
             val completed=task?:return@LaunchedEffect
-            if(completed.optBoolean("syncOnly") && completed.optString("status")=="done" &&
+            if((completed.optBoolean("syncOnly") || inGame && completed.optBoolean("catalogOnly")) && completed.optString("status")=="done" &&
                 lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && teamEdits.current==null) {
                 val receipt=completed.optString("id")
                 if(receipt.isNotBlank() && receipt!=settings.preferences.getString("last_roster_receipt","")) {
@@ -370,15 +478,20 @@ class AutomationActivity : ComponentActivity() {
                 }
             }
         }
-        LaunchedEffect(tabRequestSerial) {if(tabRequestSerial>0)pager.animateScrollToPage(if(requestedTab==2)3 else requestedTab)}
-        LaunchedEffect(pager.currentPage){error=null;notice=null}
+        LaunchedEffect(tabRequestSerial) {if(tabRequestSerial>0)pager.animateScrollToPage(CruisePaging.fromRoute(requestedTab))}
+        LaunchedEffect(pager.settledPage){error=null}
+        androidx.activity.compose.BackHandler(front && inlinePage && editor==null &&
+            pager.currentPage!=CruisePaging.fromRoute(requestedTab)) {
+            scope.launch { pager.animateScrollToPage(CruisePaging.fromRoute(requestedTab)) }
+        }
         LaunchedEffect(requestedEditProfile,profilesLoaded,pager.currentPage) {
             val profileId=requestedEditProfile?:return@LaunchedEffect
             if(!profilesLoaded||pager.currentPage!=1)return@LaunchedEffect
-            requestedEditProfile=null
-            intent.removeExtra("edit_profile")
-            if(teamEdits.current!=null)return@LaunchedEffect
-            val unfinished=withContext(Dispatchers.IO){CruiseRecovery.unfinished(CruiseService.snapshot(this@AutomationActivity))}
+            if(teamEdits.current!=null){consumeProfile();return@LaunchedEffect}
+            val unfinished=withContext(Dispatchers.IO){CruiseRecovery.unfinished(CruiseService.snapshot(this@CruiseWorkspace))}
+            // Consuming this route changes the LaunchedEffect key. Do it
+            // after the last suspension so it cannot cancel its own editor.
+            consumeProfile()
             val profile=profiles.firstOrNull{it.id==profileId&&CruiseTeamBinding.real(it)}
             when {
                 unfinished -> error="当前巡航未结束，可以先查看队伍库"
@@ -386,27 +499,63 @@ class AutomationActivity : ComponentActivity() {
                 else -> editTeam(profile)
             }
         }
-        LaunchedEffect(pager.currentPage) {while(true) {
-            if(teamEdits.current==null && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !pager.isScrollInProgress) {
-                val previous=inventory
-                val update=withContext(Dispatchers.IO) {
-                    val latest=CruiseInventory.load(this@AutomationActivity)
-                    if(previous?.toString()==latest?.toString())null else latest to CruiseInventory.portraits(latest)
-                }
-                if(update!=null){inventory=update.first;portraits=update.second}
-                val previousTask=task
-                withContext(Dispatchers.IO) {runCatching {
-                    val run=CruiseService.snapshot(this@AutomationActivity)?.let(CruiseProgress::uiSnapshot)
-                    val today=if(pager.currentPage==3)CruiseHistory.today(runtime.read(CruiseHistory.FILE)) else history
-                    Triple(today,if(previousTask?.toString()==run?.toString())previousTask else run,if(run!=null)gameRuntime.hasRunningGame() else false)
-                }}.onSuccess {(today,run,running)->
-                    gameRunning=running
-                    if(history!=today)history=today
-                    if(task===previousTask&&previousTask!==run)task=run
+        // Keep the warm quick page's task state current without polling an
+        // off-screen page or waiting behind the game/portrait inventory query.
+        LaunchedEffect(front,enabled,pager.settledPage,resumed) {
+            if(!enabled){task=null;return@LaunchedEffect}
+            if(!front && !inlinePage)return@LaunchedEffect
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                val directory=filesDir.toPath().resolve("automation-runtime")
+                val reader=CruiseUiReader(directory.resolve("cruise.json"))
+                val records=CruiseUiReader(directory.resolve(CruiseHistory.FILE),trackTask=false)
+                while(true) {
+                    val revision=CruiseUiSignal.revision
+                    val previous=task
+                    val statusTab=front && pager.settledPage==3
+                    val update=withContext(Dispatchers.IO) {runCatching {
+                        val run=reader.current(previous) {
+                            val raw=if(front)CruiseService.snapshot(this@CruiseWorkspace) else runtime.read("cruise.json")
+                            val compact=raw?.let(CruiseProgress::uiSnapshot)
+                            if(previous?.toString()==compact?.toString())previous else compact
+                        }
+                        // The day can change even if the history file does not.
+                        val today=if(statusTab)CruiseHistory.today(records.current{runtime.read(CruiseHistory.FILE)}) else null
+                        run to today
+                    }.getOrNull()}
+                    if(CruiseUiSignal.revision!=revision)continue
+                    if(update!=null){
+                        if(task===previous && previous!==update.first)task=update.first
+                        update.second?.let{if(history!=it)history=it}
+                    }
+                    CruiseUiSignal.awaitChange(revision,if(front)1200L else 0L)
                 }
             }
-            delay(1400)
-        }}
+        }
+        LaunchedEffect(front,pager.settledPage,resumed,enabled,previewFinished) {
+            if(!front || !previewFinished)return@LaunchedEffect
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                val inventoryReader=CruiseUiReader(filesDir.toPath().resolve("automation-runtime/inventory.json"),trackTask=false)
+                while(true) {
+                    if(teamEdits.current==null && !pager.isScrollInProgress) {
+                        val previous=inventory
+                        val runningTask=task!=null
+                        val update=withContext(Dispatchers.IO) {runCatching {
+                            val running=inGame || (runningTask && gameRuntime.hasRunningGame())
+                            val latest=inventoryReader.current(previous) {
+                                val fresh=CruiseInventory.load(this@CruiseWorkspace)
+                                if(previous?.toString()==fresh?.toString())previous else fresh
+                            }
+                            running to (if(previous===latest)null else latest to CruiseInventory.portraits(latest))
+                        }.getOrNull()}
+                        if(update!=null) {
+                            gameRunning=update.first
+                            update.second?.let{inventory=it.first;portraits=it.second}
+                        }
+                    }
+                    delay(1800)
+                }
+            }
+        }
         val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri->
             if(uri!=null)scope.launch {busy=true;error=null
                 runCatching {withContext(Dispatchers.IO) {
@@ -419,36 +568,73 @@ class AutomationActivity : ComponentActivity() {
                 }}.onSuccess {preview=it}.onFailure {error=it.message};busy=false
             }
         }
-        CompositionLocalProvider(LocalCruiseInventory provides inventory,LocalTeamPortraits provides portraits) {
-        observationTask?.let{edit->CruiseObservationPicker(edit.second,{observationTask=null}){value->
-            scope.launch {runCatching{withContext(Dispatchers.IO){CruiseService.updateObservation(this@AutomationActivity,edit.first,value)}}
+        val currentTask:@Composable (JSONObject)->Unit={ current ->
+            val step=remember(current){current.optJSONObject("plan")?.let{
+                runCatching{AutomationPlan.parse(it).steps.getOrNull(current.optInt("planStep"))}.getOrNull()
+            }}
+            val id=current.optString("id")
+            CruiseTicketCard(current,gameRunning,busy,
+                onPause={CruiseService.pause(this@CruiseWorkspace,"已暂停",expectedId=id)},
+                onGame=::returnToGame,onEnd={pendingEnd=id},
+                review={scope.launch {
+                    val now=withContext(Dispatchers.IO){CruiseService.snapshot(this@CruiseWorkspace)}
+                    if(now!=null&&now.optString("id")==id&&now.optString("status")=="paused"&&
+                        (now.has(CruiseTeamChanges.TASK)||now.has("teamDuplicate")))review=now
+                    else error="任务已变化，请核对当前状态"
+                }},
+                onExit=if(!CruiseCompletion.editable(current))null else {value->
+                    scope.launch {
+                        val updated=withContext(Dispatchers.IO){CruiseService.setExitAfter(this@CruiseWorkspace,id,value)}
+                        if(!updated)error="任务已变化，请核对当前状态"
+                    }
+                },
+                onObserve=if(current.optString("status")=="paused"&&step?.job==AutomationJob.Mirror)
+                    {{observationTask=id to MirrorStrategy.parse(step.options.optJSONObject("strategy"))}} else null)
+        }
+        CompositionLocalProvider(LocalCruiseInventory provides inventory,LocalTeamPortraits provides portraits,LocalDeckFront provides front) {
+        if(front)observationTask?.let{edit->CruiseObservationPicker(edit.second,{observationTask=null}){value->
+            scope.launch {runCatching{withContext(Dispatchers.IO){CruiseService.updateObservation(this@CruiseWorkspace,edit.first,value)}}
                 .onSuccess{notice="观测设置已更新"}.onFailure{error=it.message}}
         }}
-        Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
-            BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
+        Surface(Modifier.fillMaxSize().quickPageBoundary(pager,front && inlinePage && !inGame && editor==null),color=C.Background,contentColor=C.Ink) {
+            BoxWithConstraints(Modifier.fillMaxSize().then(if(inlinePage)Modifier else Modifier.safeDrawingPadding()),contentAlignment=Alignment.TopCenter) {
                 val wide=maxWidth>=840.dp && maxWidth>maxHeight && LocalDensity.current.fontScale<=1.3f
-                val gutter=if(maxWidth<400.dp)16.dp else 24.dp
-                Column(Modifier.fillMaxSize()) {
+                val gutter=if(inlinePage)0.dp else if(maxWidth<400.dp)16.dp else 24.dp
+                val compactTitle=maxWidth<340.dp || LocalDensity.current.fontScale>1.2f
+                Column(Modifier.widthIn(max=if(wide)1040.dp else 700.dp).fillMaxSize()) {
                     Column(Modifier.fillMaxWidth().padding(horizontal=gutter)) {
-                    CruiseHeader("巡航",{finish()}) {Switch(enabled,{on->
-                        if(on&&!settings.acknowledged)risk=true
-                        else {settings.enabled=on;if(!on)CruiseService.end(this@AutomationActivity)}
-                    })}
-                    CruiseTabs(listOf("任务" to CruiseIcon.Plans,"队伍" to CruiseIcon.Crew,"状态" to CruiseIcon.Signal),
-                        if(pager.currentPage==3)2 else minOf(pager.currentPage,1)){scope.launch {pager.animateScrollToPage(if(it==2)3 else it)}}
-                    if(task?.has("teamDuplicate")==true&&dismissedDuplicate!=null)FilledTonalButton({dismissedDuplicate=null},Modifier.fillMaxWidth()){Text("处理重复编队")}
+                    val master:@Composable RowScope.()->Unit={
+                        if(!compactTitle)
+                            Text("总开关",style=MaterialTheme.typography.bodyMedium,color=C.Muted,modifier=Modifier.padding(end=8.dp))
+                        Switch(enabled,{on->
+                            if(on && !settings.acknowledged)risk=true else settings.enabled=on
+                        },modifier=Modifier.semantics{contentDescription="巡航总开关"})
+                    }
+                    val lesson=when(pager.currentPage){1->"teams";2->"helm";3->"run";else->"cruise"}
+                    val guideReady=front && !pager.isScrollInProgress && pager.currentPage==pager.settledPage &&
+                        !busy && !showPresets && editor==null && !backupMenu && !requestDailyRead && !requestTeamRefresh
+                    if(inGame)CruiseHeader("巡航与领航",close,lesson,autoGuide=guideReady)
+                    else if(inlinePage)Row(Modifier.fillMaxWidth().heightIn(min=50.dp),verticalAlignment=Alignment.CenterVertically) {
+                        ControlText("巡航与领航",Modifier.weight(1f),style=if(compactTitle)MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
+                        com.example.limbuszhcn.GuideButton(lesson,automatic=guideReady)
+                        master()
+                    } else CruiseHeader("巡航与领航",close,lesson,autoGuide=guideReady,actions=master)
+                    DeckTabs(listOf("任务","队伍","领航","状态"),pager.currentPage,
+                        position={pager.currentPage+pager.currentPageOffsetFraction}) { index ->
+                        scope.launch { pager.animateScrollToPage(index,animationSpec=tween(230,easing=com.example.limbuszhcn.ui.theme.CraftEase)) }
+                    }
                     if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp))
                     error?.let {Text(it,color=C.Error,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(vertical=10.dp))}
                     }
-                    if(pager.currentPage in 1..2)CruiseLibraryTabs(
-                        position={pager.currentPage-1+pager.currentPageOffsetFraction},
-                        onTab={scope.launch{pager.animateScrollToPage(it+1)}})
                     HorizontalPager(pager,Modifier.weight(1f).fillMaxWidth(),verticalAlignment=Alignment.Top,
-                        pageSpacing=0.dp,beyondBoundsPageCount=0,
+                        pageSpacing=10.dp,beyondBoundsPageCount=0,userScrollEnabled=front,
                         flingBehavior=PagerDefaults.flingBehavior(state=pager,snapPositionalThreshold=.25f)) { page->
+                        CompositionLocalProvider(LocalVisitVisible provides (LocalVisitVisible.current && front &&
+                            pager.settledPage==page && !pager.isScrollInProgress)) {
                         Box(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter) {
-                        if(page==1||page==2)CruiseLibraryPage(profiles,selected,!active&&!busy,wide,
-                            selectedTab=page-1,onBackup={backupMenu=true},
+                        if(page==1)CruiseLibraryPage(library,selected,profilesLoaded && (library.source===profiles || (library.source.isEmpty() && profiles.isEmpty())) && !active&&!busy,wide,
+                            inset=gutter,inFront=front && pager.settledPage==1,onBackup={backupMenu=true},
+                            onCreate={if(!active && !busy)teamEdits.open(CruiseLoadouts.fresh(),CruisePlanSettings())},
                             onSelect={profile->
                                 if(profile.kind==AalcImportKind.ThemeWeights) {
                                     val chosen=profiles.firstOrNull{it.id==selected&&it.kind!=AalcImportKind.ThemeWeights}
@@ -464,7 +650,7 @@ class AutomationActivity : ComponentActivity() {
                                         busy=false
                                     }
                                 } else selectProfile(profile)
-                            } ,onDelete={pendingDelete=it},canImport=!busy,importing=importingPost,onImport=::importPost,onFile={picker.launch(arrayOf("*/*"))},onCode={weights=it;code="";codeError=null;codeDialog=true},
+                            } ,onDelete={pendingDelete=it},canImport=profilesLoaded && !busy,importing=importingPost,onImport=::importPost,onFile={picker.launch(arrayOf("*/*"))},onCode={weights=it;code="";codeError=null;codeDialog=true},
                             onExport={exportProfile=it},onEdit=::editTeam,onRemark={remarkProfile=it},onGameSync={scope.launch {
                                     if(enabled && gameRunning==true){requestTeamRefresh=true;return@launch}
                                     busy=true
@@ -472,96 +658,57 @@ class AutomationActivity : ComponentActivity() {
                                         .onFailure{if(enabled)requestTeamRefresh=true else error="还没有保存的编队，请启用巡航后读取"}
                                     busy=false
                                 }},onGameRefresh={if(enabled)requestTeamRefresh=true else error="请先启用巡航"},onClear={clearTeams=true})
-                        else LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Fixed(if(wide)2 else 1),modifier=Modifier.fillMaxSize(),
-                             contentPadding=PaddingValues(16.dp,16.dp,16.dp,28.dp),verticalItemSpacing=14.dp,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+                        else LazyVerticalGrid(columns=GridCells.Fixed(if(wide)2 else 1),modifier=Modifier.fillMaxSize(),
+                             contentPadding=PaddingValues(gutter,12.dp,gutter,24.dp),verticalArrangement=Arrangement.spacedBy(12.dp),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
                             when(page) {
                                 0->{
-                                    item("hero",span=StaggeredGridItemSpan.FullLine) {CruiseHero(enabled,active,task)}
-                                    item("presets",span=StaggeredGridItemSpan.FullLine) {
-                                        FilledTonalButton({showPresets=true},Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),contentPadding=PaddingValues(16.dp)) {
-                                            CruiseGlyph(CruiseIcon.Plans,C.Accent,Modifier.size(22.dp));Spacer(Modifier.width(12.dp))
-                                            Text("我的任务配置",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
-                                            Text("保存 / 切换",style=MaterialTheme.typography.labelLarge)
-                                        }
-                                    }
-                                    if(!active)item("setup",span=StaggeredGridItemSpan.FullLine) {
-                                        CruiseStartSteps(profiles.any{it.id==selected&&CruiseTeamBinding.real(it)},!busy,
-                                            {scope.launch{pager.animateScrollToPage(1)}},{quickSetup=true},{
-                                                runCatching {CruiseTeams.resolve(profiles.firstOrNull{it.id==selected});nextPlan.plan(selected)}
-                                                    .onSuccess{if(enabled)confirmPlan=true else error="请先启用巡航"}.onFailure{error=it.message}
+                                    if(active)item("current",span={GridItemSpan(maxLineSpan)}) {task?.let{currentTask(it)}}
+                                    if(!active)item("team",span={GridItemSpan(maxLineSpan)}) {
+                                        TaskTeamStrip(selectedTeam, localPlanReady && !busy, choose = { scope.launch { pager.animateScrollToPage(1) } },
+                                            configure = { quickSetup = true }, presets = { showPresets = true }, edit = { selectedTeam?.let { editTeam(it) } },
+                                            save = { chooseTaskTeam = true }, load = {
+                                                importPrompt=false;reuseTeam=false
+                                                selectedTeam?.let { importedTasks=CruiseTeams.attachedTask(it,policy) }
                                             })
                                     }
-                                    cruiseTaskOptions(nextPlan,!active&&!busy,wide,dailyCatalog,{if(enabled)requestDailyRead=true else error="请先启用巡航"},
+                                    if(!active)cruiseTaskOptions(nextPlan,localPlanReady && !busy,dailyCatalog,{if(enabled)requestDailyRead=true else error="请先启用巡航"},
                                         settlementLimit,{settlementLimit=it},{launchDraft(true)},
-                                        members,teamHelm,selectedTeam?.let{team->{editTeam(team)}},teamSkips,{mirrorPage=it}) {
+                                        members,teamHelm,teamSkips,{mirrorPage=it}, {observations=true}) {
                                         saveDraft(draft.copy(plan=it))
                                     }
-                                    item("run"){CruisePanel {
-                                        SectionTitle(CruiseIcon.Compass,"本次巡航")
-                                        val frozen=if(active)task?.optJSONObject("plan")?.let{runCatching{AutomationPlan.parse(it)}.getOrNull()} else null
-                                        if(frozen!=null)CruisePlanSummary(frozen) else CruisePlanSummary(nextPlan)
-                                        SourceTabs(listOf("winrate","damage"),if(active)task?.optString("policy",policy)?:policy else policy,{if(it=="winrate")"胜率优先" else "伤害优先"},"战斗方式",{if(!active)saveDraft(draft.copy(policy=it))})
-                                        if(active) {
-                                            Text(task?.optString("label").orEmpty(),color=C.Muted,style=MaterialTheme.typography.bodyMedium)
-                                            CruiseContinueButton(task)
-                                            CruiseActionPair({sizing->FilledTonalButton({returnToGame()},sizing,enabled=gameRunning!=null){Text(CruiseRecovery.gameAction(gameRunning))}},
-                                                {sizing->OutlinedButton({pendingEnd=true},sizing){Text("结束",color=C.Error)}})
-                                        } else Button(onClick={
-                                            runCatching {CruiseTeams.resolve(profiles.firstOrNull{it.id==selected});nextPlan.plan(selected)}.onSuccess {confirmPlan=true}.onFailure {error=it.message}
-                                        },enabled=enabled&&!busy&&profiles.any{it.id==selected&&it.kind!=AalcImportKind.ThemeWeights},modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) {
-                                            CruiseGlyph(CruiseIcon.Start,C.OnPrimary,Modifier.size(18.dp));Spacer(Modifier.width(10.dp));Text(if(profiles.none{it.id==selected&&it.kind!=AalcImportKind.ThemeWeights})"请先选择队伍" else "开始巡航")
+                                    if(!active)item("plan-summary",span={GridItemSpan(maxLineSpan)}){
+                                        var show by rememberSaveable {mutableStateOf(false)}
+                                        DeckGroup {
+                                            DeckRow(CruiseIcon.Plans,"执行顺序",expanded=show){show=!show}
+                                            DeckDetail(show){CruisePlanSummary(nextPlan)}
                                         }
                                     }
-                                    }
-                                    val chosen=profiles.firstOrNull {it.id==selected}
-                                    item("team"){CruisePanel {
-                                        SectionTitle(CruiseIcon.Crew,"队伍与策略")
-                                        if(chosen!=null) {
-                                            TeamArtStrip(chosen)
-                                            CruiseTeamHeading(chosen)
-                                            CruiseTeamActions(chosen,!active&&!busy,edit={editTeam(chosen)},
-                                                manage={scope.launch{pager.animateScrollToPage(1)}},save={chooseTaskTeam=true},
-                                                load={
-                                                    importPrompt=false;reuseTeam=false
-                                                    importedTasks=CruiseTeams.attachedTask(chosen,policy)
-                                                })
-                                        } else {
-                                            Text("尚未选择队伍",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
-                                            FilledTonalButton({scope.launch {pager.animateScrollToPage(1)}},Modifier.fillMaxWidth().heightIn(min=48.dp)) {
-                                                Text("选择队伍",style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium)
+                                    if(active && task?.has("plan")==true)item("run",span={GridItemSpan(maxLineSpan)}){
+                                        val frozen=remember(task){task?.optJSONObject("plan")?.let{runCatching{AutomationPlan.parse(it)}.getOrNull()}}
+                                        if(frozen!=null){
+                                            var show by rememberSaveable {mutableStateOf(false)}
+                                            DeckGroup {
+                                                DeckRow(CruiseIcon.Plans,"执行顺序",expanded=show){show=!show}
+                                                DeckDetail(show){CruisePlanSummary(frozen)}
                                             }
                                         }
                                     }
+                                }
+                                2 -> {
+                                    item("helm",span={GridItemSpan(maxLineSpan)}) {
+                                        GlobalHelm(nextPlan.battleOptions,teamHelm,members,
+                                            localPlanReady && !active && !busy,
+                                            policy,{saveDraft(draft.copy(policy=it))},selectedTeam?.displayName, selectedTeam?.let { team -> { directEgo:Boolean ->
+                                                editTeam(team)
+                                                teamEdits.current?.apply { this.page=2;this.openEgo=directEgo }
+                                            } },detected=CruiseProgress.currentScene(task)) {
+                                            saveDraft(draft.copy(plan=nextPlan.copy(battleOptions=it)))
+                                        }
                                     }
                                 }
                                 3->{
-                                    item("hero",span=StaggeredGridItemSpan.FullLine) {CruiseHero(enabled,active,task)}
-                                    if(active)item("current-task"){CruisePanel {
-                                        SectionTitle(CruiseIcon.Signal,"当前任务")
-                                        Text(task?.optString("label").orEmpty(),style=MaterialTheme.typography.titleMedium)
-                                        if(task?.optString("status")=="paused"&&task?.optBoolean("popupPaused")==true)
-                                            task?.optJSONObject("popupLast")?.optString("description")?.takeIf{it.isNotBlank()}?.let {
-                                                Text(it.replace(Regex("<[^>]*>"),""),style=MaterialTheme.typography.bodyMedium,color=C.Muted)
-                                            }
-                                        Text(task?.let{CruisePlanRunner.progress(it)}?:"已进行 "+(task?.optInt("turns")?:0)+" 个回合",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
-                                        if(task?.has("plan")==true)Text("已用模块 ${task?.optInt("modulesUsed")?:0} · 狂气 ${task?.optInt("lunacyUsed")?:0}",style=MaterialTheme.typography.bodySmall,color=C.Muted)
-                                        CruiseContinueButton(task)
-                                        task?.takeIf(CruiseCompletion::editable)?.let { current->
-                                            ToggleOption("本次完成后关闭 BYBUS",current.optBoolean(CruiseCompletion.EXIT),!busy){value->
-                                                scope.launch {
-                                                    val updated=withContext(Dispatchers.IO) {
-                                                        CruiseService.setExitAfter(this@AutomationActivity,current.getString("id"),value)
-                                                    }
-                                                    if(!updated)error="任务已变化，请核对当前状态"
-                                                }
-                                            }
-                                        }
-                                        CruiseTaskControls(task?.optString("status")=="paused",
-                                            {CruiseService.pause(this@AutomationActivity,"已暂停")},::returnToGame,{pendingEnd=true},gameRunning)
-                                        val step=task?.optJSONObject("plan")?.let{runCatching{AutomationPlan.parse(it).steps.getOrNull(task!!.optInt("planStep"))}.getOrNull()}
-                                        if(task?.optString("status")=="paused"&&step?.job==AutomationJob.Mirror)
-                                            OutlinedButton({observationTask=task!!.getString("id") to MirrorStrategy.parse(step.options.optJSONObject("strategy"))},Modifier.fillMaxWidth()) {Text("调整饰品观测")}
-                                    }
+                                    item("current-task",span={GridItemSpan(maxLineSpan)}) {
+                                        if(active)task?.let{currentTask(it)} else CruiseHero(enabled,false,task)
                                     }
                                     item("floating_controls") {CruiseDisplaySettings()}
                                     if(task?.has("plan")==true)item("earnings"){CruisePanel {
@@ -585,6 +732,7 @@ class AutomationActivity : ComponentActivity() {
                             }
                         }
                         }
+                        }
                     }
                 }
                 SnackbarHost(snackbar,Modifier.align(Alignment.BottomCenter).widthIn(max=480.dp).padding(16.dp)) {data->
@@ -592,6 +740,7 @@ class AutomationActivity : ComponentActivity() {
                 }
             }
         }
+        if(!front)return@CompositionLocalProvider
         if(risk)CruiseRiskDialog({risk=false}){settings.acknowledged=true;settings.enabled=true;risk=false}
         remarkProfile?.let {profile->CruiseRemarkDialog(profile,busy,{remarkProfile=null}){value->scope.launch {
             busy=true
@@ -606,11 +755,18 @@ class AutomationActivity : ComponentActivity() {
                     busy=true
                     scope.launch {
                         val id=editing.profile.id
-                        runCatching {withContext(Dispatchers.IO){store.update(id,name,team,plan,nameCatalog)}}.onSuccess {
+                        runCatching {withContext(Dispatchers.IO){
+                            if(editing.creating)store.createTeam(team,plan)
+                            else store.update(id,name,team,plan,nameCatalog,
+                                editing.startingCode.takeIf { it!=CruiseTeams.displayCode(team) })
+                        }}.onSuccess {
                             if(draft.profile==id)saveDraft(draft.copy(plan=plan))
                             teamEdits.close(editing)
                             refresh()
-                            notice=if(it.configuration.has("_pendingGameNameParts"))"已保存，下次启动游戏时同步名称" else "队伍配置已保存"
+                            if(editing.creating)selectProfile(it)
+                            notice=if(editing.creating)"队伍已创建，下一次同步时核对空位"
+                                else if(it.configuration.has(CruiseTeamChanges.RESTORE))"修改已保存，同步时核对原编队"
+                                else if(it.configuration.has("_pendingGameNameParts"))"已保存，下次启动游戏时同步名称" else "队伍配置已保存"
                         }.onFailure{editing.error.value=it.message?:"无法保存配置"}
                         busy=false
                     }
@@ -618,9 +774,11 @@ class AutomationActivity : ComponentActivity() {
             }
         }
         MirrorEditorPage(mirrorPage,nextPlan,teamSkips,{mirrorPage=null}){saveDraft(draft.copy(plan=it))}
-        if(quickSetup)CruiseQuickSetup(onDismiss={quickSetup=false;clearQuickDraft()},initial=quickDraft?:nextPlan,catalog=dailyCatalog,
-            restored=quickDraft!=null||CruisePresetSelection.hasSaved(this@AutomationActivity),
-            members=members,teamHelm=teamHelm,teamSkips=teamSkips,onReadCatalog=::keepQuickDraft,onApply={plan->
+        if(!active && !busy && observations) CruiseObservationPicker(nextPlan.strategy,{observations=false}) {
+            saveDraft(draft.copy(plan=nextPlan.copy(strategy=it)))
+        }
+        if(!active && !busy && quickSetup)CruiseQuickSetup(onDismiss={quickSetup=false;clearQuickDraft()},initial=nextPlan,
+            recovered=quickDraft,onApply={plan->
             saveDraft(draft.copy(plan=CruiseTeams.effective(selectedTeam,plan)))
             quickSetup=false;clearQuickDraft();error=null;notice="已保存到下次任务"
         })
@@ -680,7 +838,7 @@ class AutomationActivity : ComponentActivity() {
             }
             fun export(aalc:Boolean):CruiseExport {
                 val source=CruiseTeams.share(profile,selected,nextPlan,policy,
-                    HelmDefaults.read(this@AutomationActivity),hasChoice && useCurrent)
+                    HelmDefaults.read(this@CruiseWorkspace),hasChoice && useCurrent)
                 return CruiseConfigExport.build(profile,source.plan,source.policy,aalc)
             }
             var shortCode by remember(profile.id){mutableStateOf<String?>(null)}
@@ -709,7 +867,7 @@ class AutomationActivity : ComponentActivity() {
             }
             val uploaded=shortCode
             if(uploaded!=null)ShortCodeReady(uploaded){exportProfile=null}
-            else BybusDialog(onDismissRequest={if(!copying)exportProfile=null},title={Text("导出")},
+            else BybusDialog(guide="team-share", onDismissRequest={if(!copying)exportProfile=null},title={Text("导出")},
             text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text(profile.displayName,style=MaterialTheme.typography.titleSmall)
                 ShareMethod(online,!copying){online=it;shareError=null}
@@ -747,26 +905,14 @@ class AutomationActivity : ComponentActivity() {
                         .onFailure{error=it.message;exportProfile=null}
                 }}
             }},confirmButton={TextButton({exportProfile=null},Modifier.bybusTrailingAction(),enabled=!copying){Text("取消")}})}
-        if(exportWarnings)BybusDialog(onDismissRequest={exportWarnings=false;preparedExport=null;exportDraft.clear()},title={Text("导出前请留意")},
+        if(exportWarnings)BybusDialog(guide="team-share", onDismissRequest={exportWarnings=false;preparedExport=null;exportDraft.clear()},title={Text("导出前请留意")},
             text={Column(verticalArrangement=Arrangement.spacedBy(10.dp)){preparedExport?.warnings?.forEach{Text(it,style=MaterialTheme.typography.bodyMedium)}}},
             confirmButton={TextButton({exportWarnings=false;preparedExport?.let{exportPicker.launch(it.name)}}){Text("继续导出")}},
             dismissButton={TextButton({exportWarnings=false;preparedExport=null;exportDraft.clear()}){Text("取消")}})
-        if(confirmPlan) {
-            var openingWarning by remember {mutableStateOf<String?>(null)}
-            LaunchedEffect(nextPlan,selected) {
-                openingWarning=if(nextPlan.mirror&&!nextPlan.strategy.spendStartStarlight)withContext(Dispatchers.IO) {
-                    val frame=CruiseFrame.read(runtime.read("snapshot.json"),SystemClock.elapsedRealtime())
-                    CruiseStartBuffs.startupWarning(frame,nextPlan.strategy)
-                } else null
-            }
-            CruiseStartDialog(nextPlan,profiles.firstOrNull{it.id==selected},inventory,
-                dismiss={settlementLimit=0;confirmPlan=false},start={exit->confirmPlan=false;launchDraft(false,exit)},
-                openingWarning=openingWarning,settlementLimit=settlementLimit,onLimit={settlementLimit=it})
-        }
-        if(pendingEnd)BybusDialog(onDismissRequest={pendingEnd=false},title={Text("结束本次巡航？")},
+        if(pendingEnd!=null)BybusDialog(onDismissRequest={pendingEnd=null},title={Text("结束本次巡航？")},
             text={Text("游戏会保持当前页面，队伍和配置仍会保留。")},
-            confirmButton={TextButton({CruiseService.end(this@AutomationActivity);pendingEnd=false}){Text("结束巡航",color=C.Error)}},
-            dismissButton={TextButton({pendingEnd=false}){Text("取消")}})
+            confirmButton={TextButton({CruiseService.endDisplayed(this@CruiseWorkspace,pendingEnd);pendingEnd=null}){Text("结束巡航",Modifier.guideTarget("结束巡航"),color=C.Error)}},
+            dismissButton={TextButton({pendingEnd=null}){Text("取消")}})
         preview?.let previewBlock@{ result->
             val checked=remember(result,profiles){runCatching {
                 if(result.data.has(CruiseBench.KEY))CruiseBench.validate(result.data)
@@ -774,7 +920,7 @@ class AutomationActivity : ComponentActivity() {
                 model to if(model.template==null)AutomationImportIdentity.duplicate(profiles,result) else null
             }}
             checked.exceptionOrNull()?.let { failure ->
-                BybusDialog(onDismissRequest={preview=null},title={Text("无法导入")},
+                BybusDialog(guide="team-import", onDismissRequest={preview=null},title={Text("无法导入")},
                     text={Text(failure.message?:"请检查编队码和出战顺序")},
                     confirmButton={TextButton({preview=null}){Text("知道了")}})
                 return@previewBlock
@@ -791,7 +937,7 @@ class AutomationActivity : ComponentActivity() {
             // A paused transfer still owns its slot. Let the user inspect the
             // actual import (including bench eligibility) without re-binding it.
             if(active) {
-                BybusDialog(onDismissRequest={preview=null},title={Text("预览导入配置")},text={
+                BybusDialog(guide="team-import", onDismissRequest={preview=null},title={Text("预览导入配置")},text={
                     Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
                         Text("当前巡航任务已保留。结束任务后可保存这份配置。",color=C.Muted)
                         val count=CruiseBench.ids(result.data).size
@@ -848,25 +994,16 @@ class AutomationActivity : ComponentActivity() {
                 busy=false
             }}
             if(duplicate!=null)CruiseDuplicateDialog(duplicate.displayName,busy=busy,dismiss={if(!busy)preview=null},reuse={saveImport(false)},create={saveImport(true)})
-            else BybusDialog(onDismissRequest={preview=null},title={Text("确认导入")},text={CruiseImportPreview(result,model)},
+            else BybusDialog(guide="team-import", onDismissRequest={preview=null},title={Text("确认导入",Modifier.guideTarget("确认导入"))},text={CruiseImportPreview(result,model)},
                 confirmButton={TextButton({saveImport(false)},enabled=!busy){Text("导入")}},dismissButton={TextButton({preview=null}){Text("取消")}})
         }
-        task?.takeIf{it.optString("status")=="paused"}?.optJSONObject("teamDuplicate")?.let { question->
-            val token=task!!.optString("id")+":"+question.optString("request",question.optString("profile"))
-            if(dismissedDuplicate!=token) {
-                val rows=question.getJSONArray("matches")
-                fun choose(slot:Int?) {if(busy)return;busy=true;scope.launch {
-                    runCatching{withContext(Dispatchers.IO){CruiseService.chooseDuplicate(this@AutomationActivity,task!!.getString("id"),question.getString("profile"),slot)}}
-                        .onSuccess{dismissedDuplicate=token;returnToGame()}.onFailure{error=it.message}
-                    busy=false
-                }}
-                CruiseDuplicateDialog(question.optString("name"),true,(0 until rows.length()).map{rows.getJSONObject(it).let{r->r.getInt("id") to r.optString("name")}},
-                    busy=busy,dismiss={if(!busy)dismissedDuplicate=token},reuse={choose(it)},create={choose(null)})
-            }
+        when {
+            review!=null->CruiseReview(CruiseShelf.taskChange(review!!),review,{review=null},error={error=it})
+            !busy->PendingTeamChoice(task,dismissedDuplicate,{dismissedDuplicate=it},::returnToGame,{error=it})
         }
-        if(codeDialog)BybusDialog(onDismissRequest={if(!busy)codeDialog=false},title={Text(if(weights)"主题包分享码" else "导入编队")},
+        if(codeDialog)BybusDialog(guide="team-import", onDismissRequest={if(!busy)codeDialog=false},title={Text(if(weights)"主题包分享码" else "导入编队")},
             text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(code,{if(it.length<=AalcImport.MAX_BYTES){code=it;codeError=null}},Modifier.fillMaxWidth(),minLines=2,maxLines=4,
+                OutlinedTextField(code,{if(it.length<=AalcImport.MAX_BYTES){code=it;codeError=null}},Modifier.fillMaxWidth().guideTarget("粘贴编队码"),minLines=2,maxLines=4,
                     enabled=!busy,isError=codeError!=null,textStyle=MaterialTheme.typography.bodyMedium,shape=RoundedCornerShape(16.dp),
                     placeholder={Text(if(weights)"粘贴主题权重码或 BB- 短码" else "粘贴编队码、BYBUS 码或 BB- 短码",style=MaterialTheme.typography.bodyMedium)})
                 if(CruiseOnlineShare.isOnline(code))Text("继续后从 bybus.org 读取配置，确认前不会保存。",color=C.Muted)
@@ -883,13 +1020,11 @@ class AutomationActivity : ComponentActivity() {
             dismissButton={TextButton({pendingDelete=null}){Text("取消")}})}
     }
     }
-    companion object {const val ACTION="io.github.gravere.bybus.AUTOMATION"}
-}
 
 @Composable internal fun CruisePanel(modifier:Modifier=Modifier,content:@Composable ColumnScope.()->Unit) {
-    Surface(modifier.fillMaxWidth(),color=C.Panel,shape=RoundedCornerShape(24.dp)) {
-        androidx.compose.runtime.CompositionLocalProvider(com.example.limbuszhcn.ui.theme.LocalPanelInset provides 20.dp) {
-            Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp),content=content)
+    Surface(modifier.fillMaxWidth(),color=C.Panel,shape=RoundedCornerShape(18.dp)) {
+        androidx.compose.runtime.CompositionLocalProvider(com.example.limbuszhcn.ui.theme.LocalPanelInset provides 16.dp) {
+            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp),content=content)
         }
     }
 }
@@ -906,11 +1041,11 @@ class AutomationActivity : ComponentActivity() {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun CruiseTaskControls(paused:Boolean,onPause:()->Unit,onReturn:()->Unit,onEnd:()->Unit,gameRunning:Boolean?=null) {
     CruiseActionPair({sizing->FilledTonalButton(if(paused)onReturn else onPause,sizing.heightIn(min=48.dp),enabled=!paused||gameRunning!=null){
-        Text(if(paused)CruiseRecovery.gameAction(gameRunning) else "暂停",modifier=Modifier.fillMaxWidth().basicMarquee(iterations=Int.MAX_VALUE),textAlign=androidx.compose.ui.text.style.TextAlign.Center,style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium,maxLines=1,softWrap=false)
+        Text(if(paused)CruiseRecovery.gameAction(gameRunning) else "暂停",modifier=Modifier.fillMaxWidth(),textAlign=androidx.compose.ui.text.style.TextAlign.Center,style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium,maxLines=1,softWrap=false)
     }},{sizing->OutlinedButton(onEnd,sizing.heightIn(min=48.dp)){Text("结束",modifier=Modifier.fillMaxWidth(),textAlign=androidx.compose.ui.text.style.TextAlign.Center,style=MaterialTheme.typography.bodyMedium,color=C.Error,maxLines=1)}})
 }
 @Composable internal fun SectionTitle(icon:CruiseIcon,title:String,subtitle:String?=null) {
-    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.guideTarget(title),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
         CruiseIconTile(icon)
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
             Text(title,style=MaterialTheme.typography.titleMedium)

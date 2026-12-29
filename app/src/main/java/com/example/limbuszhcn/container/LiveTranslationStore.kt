@@ -168,7 +168,7 @@ internal class LiveTranslationStore(private val cache: Path) {
     companion object {
         // Covers typed model proof semantics as well as the wire shape. Existing
         // release files otherwise legitimately reuse a catalogue with old proofs.
-        private const val SCHEMA = 32 // Include combat odds when rebuilding a cached event-only catalogue.
+        private const val SCHEMA = 33 // Include the two formation-name UI tables in the typed catalogue.
         private const val OLDEST_COMPATIBLE_SCHEMA = 10
         const val MAX_JSON_BYTES = 16L * 1024 * 1024
         private val SHA = Regex("[0-9a-f]{64}")
@@ -219,6 +219,8 @@ internal class ReleasedModelFields {
                 else -> false
             }) "@mirror-confirm:$rawId" else if (row.field=="content" && !rawId.startsWith('@') &&
                 (file=="ChoiceEventUI.json" || file=="EventVerificationUIText.json" ||
+                    ((file=="FormationNameEtcFilter.json" || file=="FormationNameFilterUI.json") &&
+                        (rawId.startsWith("formation_name_") || rawId=="change_formation_name_title")) ||
                     (file=="SuccessRate.json" && rawId in SUCCESS_RATE_FIELDS) ||
                     file=="MirrorDungeonUI.json" || file.startsWith("MirrorDungeonUI_") ||
                     file=="MirrorDungeonRentalUI.json")) "@ui:$rawId" else rawId

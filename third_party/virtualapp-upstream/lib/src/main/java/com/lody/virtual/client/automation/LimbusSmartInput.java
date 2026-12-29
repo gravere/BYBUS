@@ -355,6 +355,86 @@ public final class LimbusSmartInput {
         return id!=0 && unique(battle,"defenseTargets","action",id)==enemy ? id : 0;
     }
 
+    // An arrow is not a duel. Only the edited, non-clashing block may
+    // retain an arrow to this enemy. Unknown defenses and other links own it.
+    // Used both when matching a new gap and on the actual input frame.
+    public static boolean uncovered(JSONObject battle, JSONObject proof) {
+        if (battle==null || proof==null || !battle.optBoolean("selectedAll") ||
+                !battle.optBoolean("focused") || !battle.optBoolean("defenseComplete") ||
+                !battle.optBoolean("tacticsDetail") || battle.optInt("controllerId")!=proof.optInt("controller") ||
+                battle.optInt("round")!=proof.optInt("round")) return false;
+        JSONArray slots=battle.optJSONArray("defenseSlots");
+        if (slots==null || slots.length()!=battle.optInt("slotCount") || slots.length()>24) return false;
+        int target=proof.optInt("target"), changed=proof.optInt("changed");
+        JSONObject owner=unique(battle,"defenseSlots","action",proof.optInt("owner"));
+        JSONObject edited=unique(battle,"defenseSlots","action",changed);
+        if (owner==null || edited==null || edited.optInt("unit")!=proof.optInt("changedUnit") ||
+                edited.optInt("identity")!=proof.optInt("changedIdentity") ||
+                owner.optInt("unit")!=proof.optInt("unit") || owner.optInt("identity")!=proof.optInt("identity")) return false;
+        JSONObject enemy=unique(owner,"threats","action",target);
+        if (enemy==null || enemy.optInt("actor")!=proof.optInt("actor") || enemy.optInt("skill")!=proof.optInt("skill") ||
+                !Boolean.FALSE.equals(enemy.opt("clashing")) || !enemy.optBoolean("redirect") ||
+                !enemy.optBoolean("duel") || !Boolean.FALSE.equals(enemy.opt("random")) ||
+                !Boolean.FALSE.equals(enemy.opt("multi")) || enemy.optBoolean("area") || enemy.optInt("weight")>1) return false;
+        for (int i=0;i<slots.length();i++) {
+            JSONObject slot=slots.optJSONObject(i);
+            if (slot==null || slot.optInt("action")==0) return false;
+            boolean points=slot.optInt("targetAction")==target;
+            if (points && (slot!=edited || !slot.optBoolean("selectedDefense"))) return false;
+            if (slot.optBoolean("selectedDefense") && (slot==edited || slot==owner)) {
+                JSONObject defense=slot.optJSONObject("guardCard");
+                if (slot.optBoolean("evade") || defense==null || !"GUARD".equals(defense.optString("kind"))) return false;
+            }
+            if (slot.optBoolean("unableToAct")) continue;
+            JSONArray threats=slot.optJSONArray("threats");
+            if (threats==null || threats.length()!=slot.optInt("incoming",-1)) return false;
+            for (int j=0;j<threats.length();j++) {
+                JSONObject t=threats.optJSONObject(j);
+                if (t==null || t.optInt("action")==target && t!=enemy) return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean canAssist(JSONObject frame, JSONObject b, JSONObject input, JSONObject row, JSONObject target) {
+        JSONObject proof=input.optJSONObject("assist");
+        int action=row.optInt("action");
+        if (!b.optBoolean("selectedAll") || !b.optBoolean("tacticsDetail") ||
+                row.optInt("unit")==0 || row.optInt("unit")!=input.optInt("unit") ||
+                row.optInt("incoming",-1)!=0 || row.optInt("picked")!=input.optInt("control") ||
+                row.optInt("targetAction")!=input.optInt("fromTarget") || !row.optBoolean("playable")) return false;
+        if (input.has("assist")) {
+            if (proof==null || !uncovered(b,proof) || proof.optInt("target")!=input.optInt("target") ||
+                    proof.optLong("epoch")!=frame.optLong("displayEpoch",-1) || row.optInt("unit")==proof.optInt("unit")) return false;
+            JSONObject touch=frame.optJSONObject("lastUserInput");
+            if (touch!=null && touch.optLong("at")>=proof.optLong("since")) return false;
+        }
+        // Changing the source must not break a duel that was created
+        // between planning and DOWN. Even an unchanged arrow can now clash.
+        JSONArray slots=b.optJSONArray("defenseSlots");
+        if (slots==null || slots.length()!=b.optInt("slotCount")) return false;
+        int seen=0;
+        for (int i=0;i<slots.length();i++) {
+            JSONObject slot=slots.optJSONObject(i);
+            if (slot==null || proof==null && slot.optInt("targetAction")==input.optInt("target")) return false;
+            JSONArray attacks=slot.optJSONArray("threats");
+            if (attacks==null) continue;
+            for (int j=0;j<attacks.length();j++) {
+                JSONObject attack=attacks.optJSONObject(j);
+                if (attack==null || attack.optInt("action")==input.optInt("fromTarget")) return false;
+                if (attack.optInt("action")!=input.optInt("target")) continue;
+                if (++seen!=1 || attack.optBoolean("clashing") || !attack.optBoolean("duel") ||
+                        !attack.optBoolean("redirect") || attack.optBoolean("random") || slot.optInt("unit")==row.optInt("unit") ||
+                        !attack.has("speed") || row.optInt("speed")<=attack.optInt("speed")) return false;
+            }
+        }
+        if (seen!=1) return false;
+        JSONArray helpers=target.optJSONArray("helpers");
+        if (helpers==null || helpers.length()>24) return false;
+        for (int i=0;i<helpers.length();i++) if (helpers.optInt(i)==action) return true;
+        return false;
+    }
+
     public static boolean canLink(JSONObject frame, JSONObject input) {
         JSONObject b=frame.optJSONObject("battle");
         if (b==null || input==null || !b.optBoolean("active") || !b.optBoolean("turnKnown") ||
@@ -362,6 +442,10 @@ public final class LimbusSmartInput {
                 frame.optBoolean("truncated") || frame.optBoolean("touchActive") || frame.optBoolean("displayTransition") ||
                 !"card".equals(input.optString("stage")) || input.optBoolean("quick")) return false;
         boolean repair=input.optBoolean("repairLink");
+        boolean vacant=input.optBoolean("vacantAttack");
+        if (vacant && (!repair || input.optInt("skill")<=0 || input.optInt("unit")==0 ||
+                input.optInt("picked",-1)!=0 || input.optBoolean("rearm") || input.optBoolean("guardPair")
+                || b.optInt("egoAnimation")!=0 || (b.optJSONObject("ego")!=null && b.optJSONObject("ego").optBoolean("open")))) return false;
         boolean guardPair=input.optBoolean("guardPair");
         if (guardPair && (repair || input.optBoolean("rearm") || input.optInt("skill",-1)!=0)) return false;
         boolean guard=(repair || guardPair) && input.optInt("skill",-1)==0;
@@ -373,9 +457,25 @@ public final class LimbusSmartInput {
                 row.optBoolean("selectedDefense") || row.optInt("identity")!=input.optInt("identity") ||
                 row.optInt("picked",-1)!=input.optInt("picked",-2) ||
                 target==null || unique(b,"defenseTargets","control",end)!=target) return false;
+        if (input.optBoolean("focusSwap")) {
+            // Replace a single ordinary card on its existing enemy action. This
+            // proof is checked again on the guest's actual hit-test frame.
+            if (guardPair || repair || input.optBoolean("cover") || input.has("assist") ||
+                    !b.optBoolean("selectedAll") || !Boolean.FALSE.equals(b.opt("guardDrawing")) ||
+                    row.optInt("unit")!=input.optInt("unit") || row.optInt("targetAction")!=input.optInt("target") ||
+                    row.optInt("picked")==start || input.optInt("previousSkill")<=0 ||
+                    pickedOrdinarySkill(row)!=input.optInt("previousSkill") ||
+                    !input.optString("peerLinks").equals(LimbusBattleSlots.focusedPeers(b,row.optInt("action")))) return false;
+            JSONObject previous=unique(row,"hand","id",row.optInt("picked"));
+            if (previous==null || previous.optBoolean("allyRisk") || previous.optBoolean("support")) return false;
+        }
+        if ((input.optBoolean("cover") || input.has("assist")) && (guard || repair || !canAssist(frame,b,input,row,target))) return false;
         JSONObject source=unique(frame,"controls","id",start), dest=unique(frame,"controls","id",end);
         if (source==null || dest==null || !"battle_defense_target".equals(dest.optString("role"))) return false;
         if (repair) {
+            if (vacant && (row.optInt("unit")!=input.optInt("unit") ||
+                    !Boolean.FALSE.equals(row.opt("equipped")) || row.optBoolean("erodedThisTurn") ||
+                    LimbusBattleSlots.selectedEgo(b,row)!=null)) return false;
             // Recheck at DOWN: a recovered link or an open picker owns the pointer.
             JSONArray slots=b.optJSONArray("defenseSlots");
             if (!Boolean.FALSE.equals(b.opt("guardDrawing")) || b.optBoolean("selectedAll",true) ||
@@ -383,7 +483,9 @@ public final class LimbusSmartInput {
             for (int i=0; i<slots.length(); i++) {
                 JSONObject other=slots.optJSONObject(i);
                 if (other==null || unique(b,"defenseSlots","action",other.optInt("action"))!=other ||
-                        other.optBoolean("selectedDefense") && other.optInt("targetAction")==0) return false;
+                        other.optBoolean("selectedDefense") && other.optInt("targetAction")==0 ||
+                        vacant && other!=row && other.optBoolean("playable") &&
+                            (other.optInt("picked")==0 || other.optInt("targetAction")==0)) return false;
             }
         }
         if (guard) {
@@ -404,7 +506,8 @@ public final class LimbusSmartInput {
         } else {
             JSONObject card=unique(row,"hand","id",start);
             if (card==null || card.optInt("skill")!=input.optInt("skill") ||
-                    repair && row.optInt("picked")!=start ||
+                    repair && !vacant && row.optInt("picked")!=start ||
+                    (vacant || input.optBoolean("focusSwap")) && (card.optBoolean("allyRisk") || card.optBoolean("support")) ||
                     !("battle_smart_skill".equals(source.optString("role")) || "battle_ego_slot".equals(source.optString("role")))) return false;
         }
         for (JSONObject slot : new JSONObject[]{source,dest}) {
@@ -544,6 +647,71 @@ public final class LimbusSmartInput {
         return new float[]{(float)x,(float)end};
     }
 
+    /** A paired drag may stop at the game's target picker. A later enemy tap
+     * has to belong to that same skill, not just the same screen position. */
+    public static boolean openPair(JSONObject frame,JSONObject proof,int destination) {
+        if(frame==null||proof==null||destination==0||frame.optBoolean("touchActive")||
+            frame.optBoolean("truncated")||frame.optBoolean("displayTransition")||
+            proof.optLong("epoch",-1)!=frame.optLong("displayEpoch",-2)||
+            proof.optInt("pid")<=0||proof.optInt("pid")!=frame.optInt("pid"))return false;
+        JSONObject battle=frame.optJSONObject("battle"),user=frame.optJSONObject("lastUserInput");
+        if(battle==null||!battle.optBoolean("active")||!battle.optBoolean("turnKnown")||
+            battle.optInt("controllerId")==0||proof.optInt("controller")!=battle.optInt("controllerId")||
+            proof.optInt("round")<=0||proof.optInt("round")!=battle.optInt("round")||
+            !battle.optBoolean("focused")||!battle.optBoolean("tactics")||!battle.optBoolean("defenseComplete")||
+            !battle.optBoolean("guardDrawing")||battle.optBoolean("selectedAll",true)||
+            battle.optInt("egoAnimation")!=0||battle.optJSONObject("ego")!=null&&battle.optJSONObject("ego").optBoolean("open")||
+            proof.optLong("created")<=0||user!=null&&user.optLong("at")>=proof.optLong("created")||
+            proof.optLong("at")<proof.optLong("created")||frame.optLong("capturedElapsed")<=proof.optLong("at")||
+            frame.optLong("generation")<=proof.optLong("generation"))return false;
+        int action=proof.optInt("action"), unit=proof.optInt("unit"), skill=proof.optInt("skill");
+        int control=proof.optInt("source"), target=proof.optInt("target");
+        if(action==0||unit==0||control==0||skill<=0||target==0||control==destination)return false;
+        JSONObject row=unique(battle,"defenseSlots","action",action);
+        if(row==null||!row.optBoolean("playable")||row.optBoolean("selectedDefense")||
+            row.optInt("identity")!=proof.optInt("identity")||row.optInt("unit")!=unit||
+            row.optInt("targetAction",-1)!=0||row.optInt("picked",-1)!=0&&row.optInt("picked")!=control)return false;
+        JSONObject card=unique(row,"hand","id",control);
+        if(card==null||card.optInt("skill")!=skill||card.optBoolean("allyRisk")||card.optBoolean("support"))return false;
+        JSONObject line=battle.optJSONObject("drawingFrom");
+        if(line!=null){
+            if(line.optInt("control")!=control||line.optInt("action")!=action||
+                line.optInt("unit")!=unit||line.optInt("identity")!=proof.optInt("identity")||
+                line.optInt("skill")!=skill)return false;
+        } else if(battle.has("drawingFrom") || row.optBoolean("equipped") ||
+                !proof.optBoolean("previouslyLinked") && !proof.optBoolean("reopenedVacancy") &&
+                !proof.optBoolean("focusSwap"))return false;
+        if(proof.optBoolean("focusSwap") && !proof.optString("peerLinks")
+                .equals(LimbusBattleSlots.focusedPeers(battle,action)))return false;
+        if(proof.optBoolean("reopenedVacancy") && (!Boolean.FALSE.equals(row.opt("equipped")) ||
+                row.optBoolean("erodedThisTurn") || row.optBoolean("unableToAct") ||
+                LimbusBattleSlots.selectedEgo(battle,row)!=null))return false;
+        JSONArray slots=battle.optJSONArray("defenseSlots");
+        if(slots==null||slots.length()!=battle.optInt("slotCount")||slots.length()>64)return false;
+        for(int i=0;i<slots.length();i++){
+            JSONObject peer=slots.optJSONObject(i);
+            if(peer==null)return false;
+            if(peer==row||!peer.optBoolean("playable")||peer.optBoolean("unableToAct"))continue;
+            if(peer.optInt("picked")==0||peer.optInt("targetAction")==0)return false;
+        }
+        JSONObject enemy=unique(battle,"defenseTargets","action",target);
+        return enemy!=null&&enemy.optInt("control")==destination&&
+            unique(battle,"defenseTargets","control",destination)==enemy;
+    }
+
+    /** A missing native line is only recoverable after our delivered gesture
+     * opened a single empty attack. The owner, destination and all other
+     * selections must still match. Called at planning AND on the DOWN frame. */
+    public static String pickerWitness(JSONObject frame, JSONObject proof, int destination) {
+        if (proof==null || !(proof.optBoolean("reopenedVacancy") || proof.optBoolean("focusSwap")) ||
+                !openPair(frame,proof,destination)) return null;
+        JSONObject board=frame.optJSONObject("battle");
+        JSONObject row=unique(board,"defenseSlots","action",proof.optInt("action"));
+        if (row==null || row.optInt("picked",-1)!=0 || row.optInt("targetAction",-1)!=0) return null;
+        String peers=LimbusBattleSlots.focusedPeers(board,proof.optInt("action"));
+        return peers==null ? null : destination+"|"+peers;
+    }
+
     static boolean matches(JSONObject task, JSONObject frame, JSONObject request, JSONObject hit) {
         JSONObject opts=task.optJSONObject("battleOptions");
         JSONObject smart=opts==null?null:opts.optJSONObject("smart");
@@ -574,8 +742,25 @@ public final class LimbusSmartInput {
         if(!LimbusOrdinaryGuardEvidence.same(desired.optJSONObject("ordinaryGuardReopen"),input.optJSONObject("ordinaryGuardReopen"))||
                 !LimbusOrdinaryGuardEvidence.same(desired.optJSONObject("ordinaryGuardCommit"),input.optJSONObject("ordinaryGuardCommit"))||
                 !LimbusOrdinaryGuardEvidence.matches(frame,input))return false;
+        if (desired.optBoolean("cover")!=input.optBoolean("cover") || input.optBoolean("cover") &&
+                (input.optInt("slotEnd")==0 || desired.optInt("unit")!=input.optInt("unit") ||
+                 desired.optInt("fromTarget")!=input.optInt("fromTarget"))) return false;
+        if (desired.has("assist") || input.has("assist")) {
+            JSONObject a=desired.optJSONObject("assist"), b=input.optJSONObject("assist");
+            if (a==null || b==null || !input.optBoolean("cover")) return false;
+            for (String key : new String[]{"owner","unit","identity","target","actor","skill","changed",
+                    "changedUnit","changedIdentity","round","controller","epoch","since"})
+                if (!a.has(key) || !b.has(key) || a.optLong(key)!=b.optLong(key)) return false;
+        }
+        if (desired.optBoolean("focusSwap")!=input.optBoolean("focusSwap") ||
+                input.optBoolean("focusSwap") && (input.optInt("slotEnd")==0 ||
+                    input.optInt("unit")!=desired.optInt("unit") ||
+                    input.optInt("previousSkill")!=desired.optInt("previousSkill") ||
+                    !input.optString("peerLinks").equals(desired.optString("peerLinks")))) return false;
         if (desired.optBoolean("rearm")!=input.optBoolean("rearm") ||
                 desired.optBoolean("repairLink")!=input.optBoolean("repairLink") ||
+                desired.optBoolean("vacantAttack")!=input.optBoolean("vacantAttack") ||
+                input.optBoolean("vacantAttack") && desired.optInt("unit")!=input.optInt("unit") ||
                 desired.optBoolean("guardPair")!=input.optBoolean("guardPair") ||
                 (input.optBoolean("repairLink") || input.optBoolean("guardPair")) && input.optInt("slotEnd")==0 ||
                 input.optBoolean("guardPair") && (desired.optInt("fromTarget")!=input.optInt("fromTarget") ||
@@ -604,6 +789,33 @@ public final class LimbusSmartInput {
                     !desired.has("fromSkill") || desired.optInt("fromSkill")!=sourceSkill ||
                     source==null || source.optInt("skill")!=sourceSkill) return false;
         }
+        if(desired.optBoolean("pairPicker")!=input.optBoolean("pairPicker"))return false;
+        if(input.optBoolean("pairPicker")){
+            JSONObject hand=task.optJSONObject("smartHand");
+            JSONObject proof=hand==null?null:hand.optJSONObject("openPair");
+            if(proof==null||!"target".equals(stage)||!role.equals("battle_defense_target")||
+                input.optInt("sourceControl")!=desired.optInt("sourceControl")||
+                input.optInt("sourceControl")!=proof.optInt("source")||proof.optInt("action")!=input.optInt("action")||
+                input.optInt("skill")!=proof.optInt("skill")||input.optInt("target")!=proof.optInt("target")||
+                input.optInt("unit")!=desired.optInt("unit")||input.optInt("unit")!=proof.optInt("unit")||
+                !openPair(frame,proof,id))return false;
+            if (proof.has("targetDelivered")) {
+                long sent=proof.optLong("targetDelivered");
+                if (proof.optInt("attempts")!=2 || sent<=0 || frame.optLong("capturedElapsed")<=sent ||
+                        frame.optLong("generation")<=proof.optLong("targetGeneration") ||
+                        frame.optLong("capturedElapsed")-sent>3500) return false;
+                if (input.optBoolean("witnessRetry")!=desired.optBoolean("witnessRetry") ||
+                        (!battle.has("drawingFrom") || input.optBoolean("witnessRetry")) &&
+                            (!input.optBoolean("witnessRetry") || !proof.optString("pickerWitness")
+                                .equals(pickerWitness(frame,proof,id)))) return false;
+            } else if(input.optBoolean("witnessRetry"))return false;
+        }
+        if (desired.optBoolean("vacantPicker")!=input.optBoolean("vacantPicker")) return false;
+        if (input.optBoolean("vacantPicker") && (!stage.equals("target") ||
+                input.optInt("sourceControl")==0 || input.optInt("unit")==0 ||
+                input.optInt("unit")!=desired.optInt("unit") || row.optInt("unit")!=input.optInt("unit") ||
+                !Boolean.TRUE.equals(battle.opt("guardDrawing")) || frame.optBoolean("displayTransition") ||
+                frame.optBoolean("truncated") || row.optBoolean("equipped")))return false;
         if (stage.equals("target")) {
             // A late target tap must not redirect a newly confirmed defense.
             if (input.optInt("skill")==0 && (!row.optBoolean("equipped") ||

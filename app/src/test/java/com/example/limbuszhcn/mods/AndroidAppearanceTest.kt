@@ -61,29 +61,51 @@ class AndroidAppearanceTest {
         val cache=files.resolve("UnityCache/Shared")
         val store=ModStore(root.resolve("mods"))
         val item=archive.inputStream().use { store.import(it,archive.name).item }
-        val visual=item.assets.single { it.kind==ModStore.Kind.APPEARANCE }
-        assertTrue(item.assets.none { it.kind==ModStore.Kind.BUNDLE })
-        assertEquals(4,item.assets.count { it.kind==ModStore.Kind.PORTRAIT })
-        val (id,group,version)=AndroidAppearance.parse(visual.target)
-        assertEquals("10110",id)
-        val original=cache.resolve(group).resolve(version).resolve("__data")
-        Files.createDirectories(original.parent)
-        ZipFile(archive).use { zip ->
+        val visuals=item.assets.filter{it.kind==ModStore.Kind.APPEARANCE}
+        assertTrue(item.assets.none{it.kind==ModStore.Kind.BUNDLE})
+        // Legacy packs hold four individual portraits. The current Android
+        // importer retains the complete second CAB instead, including its
+        // references and the full original particle graph.
+        val separateArt=visuals.size==2
+        if(separateArt)assertEquals(2,item.assets.size) else {
+            assertEquals(1,visuals.size)
+            assertEquals(4,item.assets.count {it.kind==ModStore.Kind.PORTRAIT})
+        }
+        val requests=ZipFile(archive).use { zip -> visuals.mapIndexed { index,visual ->
+            val (id,group,version)=AndroidAppearance.parse(visual.target)
+            assertEquals("10110",id)
+            val original=cache.resolve(group).resolve(version).resolve("__data")
+            Files.createDirectories(original.parent)
             val source=zip.entries().asSequence().single { it.name.endsWith("/original/$group/$version/__data") }
             zip.getInputStream(source).use { Files.copy(it,original) }
             val patched=zip.entries().asSequence().single { it.name.endsWith("/patched/$group/$version/__data") }
-            val copy=zip.getInputStream(patched).use { Files.copy(it,root.resolve("author")) }
+            val author=root.resolve("author-$index")
+            val copy=zip.getInputStream(patched).use { Files.copy(it,author) }
             assertEquals(visual.bytes,copy)
-            assertEquals(visual.sha256,ModStore.digest(root.resolve("author")))
-        }
+            assertEquals(visual.sha256,ModStore.digest(author))
+            assertEquals(visual.sha256,ModStore.digest(store.assetPath(item,visual)))
+            original to visual.sha256
+        }}
         store.select(item.id,true)
         val runtime=ModActivation(store)
         val roots=mapOf("game" to files)
         runtime.prepare(roots,"511")
-        val live=requireNotNull(ModRuntime.open(store.root))
-        val path=original.toString().replace('\\','/')
-        assertEquals(visual.sha256,ModStore.digest(Paths.get(requireNotNull(live.appearanceRead(path)))))
-        Files.write(original,byteArrayOf(0))
+        val state=ModLiveGeneration(store.root).refresh()
+        val off=ModLiveGeneration.Selection("off",null,true)
+        val live=ModReadRoutes(off,false)
+        assertEquals(visuals.size,requireNotNull(state.runtime).appearanceCount)
+        repeat(2) {
+            live.publish(state)
+            for((original,sha) in requests){
+                val path=original.toString().replace('\\','/')
+                assertEquals(sha,ModStore.digest(Paths.get(requireNotNull(live.appearance(path)))))
+            }
+            live.publish(off)
+            for((original,_) in requests)assertNull(live.appearance(original.toString().replace('\\','/')))
+        }
+        Files.write(requests.first().first,byteArrayOf(0))
+        live.publish(state)
+        for((original,_) in requests)assertNull(live.appearance(original.toString().replace('\\','/')))
         assertFalse(runtime.prepareForLaunch(roots,"511"))
         assertNull(ModRuntime.open(store.root))
     }

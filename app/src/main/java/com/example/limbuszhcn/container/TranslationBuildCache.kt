@@ -17,6 +17,7 @@ internal class TranslationBuildCache(private val receipt: Path) {
     fun fingerprint(identity: String, inputs: List<Input>, storage: GameStorage,
                     fileDigest: (Path) -> String = { it.sha256() },
                     readOriginal: (String, Int) -> ByteArray? = storage::readAtMost,
+                    sourceHash: ((String,Int)->String?)? = null,
                     progress: (Int, Int) -> Unit = { _, _ -> }): String {
         val digest = MessageDigest.getInstance("SHA-256")
         fun field(value: String) { digest.update(value.toByteArray(Charsets.UTF_8)); digest.update(0) }
@@ -24,6 +25,7 @@ internal class TranslationBuildCache(private val receipt: Path) {
         field(TRANSLATION_COMPILER_REVISION); field(identity)
         val translationHashes = mutableMapOf<Path, String>()
         fun originalHash(input:Input):String {
+            if(sourceHash!=null)return sourceHash(input.originalPath,LiveTranslationStore.MAX_JSON_BYTES.toInt())?:"missing"
             val original = readOriginal(input.originalPath, LiveTranslationStore.MAX_JSON_BYTES.toInt())
             return if (original == null) "missing" else MessageDigest.getInstance("SHA-256").digest(original).toLowerHex()
         }

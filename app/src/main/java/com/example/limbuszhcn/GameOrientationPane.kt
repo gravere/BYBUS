@@ -1,13 +1,13 @@
 package com.example.limbuszhcn
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.limbuszhcn.container.GameFrameRateStore
 import com.example.limbuszhcn.container.GameOrientationStore
@@ -27,62 +27,75 @@ internal fun GameOrientationPane() {
     val frameStore = remember(context) { GameFrameRateStore(context.filesDir.toPath()) }
     var frameRate by remember(frameStore) { mutableIntStateOf(GameFrameRateStore.read(context)) }
     var frameRateError by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        DetailActionSection("游戏分辨率 · 随时调节") {
-            listOf(100 to "原始",75 to "均衡",50 to "低分辨率").forEachIndexed {index,(percent,label)->
-                if(index>0)DetailActionDivider()
-                Row(Modifier.fillMaxWidth().selectable(resolution.percent==percent,role=Role.RadioButton){
-                    val next=resolution.copy(percent=percent)
-                    resolutionError=runCatching{resolutionStore.write(next);resolution=next}.isFailure
-                }.heightIn(min=56.dp).padding(horizontal=16.dp,vertical=8.dp),
-                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                    Text(label,Modifier.weight(1f),color=C.Ink,style=MaterialTheme.typography.titleSmall)
-                    Text("$percent%",color=C.Muted,style=MaterialTheme.typography.labelLarge)
-                    RadioButton(resolution.percent==percent,onClick=null)
-                }
+    val windows = remember(context) { com.example.limbuszhcn.container.GameWindowStore(context.filesDir.toPath()) }
+    var windowMode by remember { mutableIntStateOf(windows.read()) }
+    var windowError by remember { mutableStateOf(false) }
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, windows) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                windowMode = windows.read()
+                frameRate = GameFrameRateStore.read(context)
+                selected = store.read()
+                resolution = resolutionStore.read()
             }
-            DetailActionDivider()
-            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
-                Text("后台巡航自动降至 50%",Modifier.weight(1f),color=C.Ink,style=MaterialTheme.typography.titleSmall)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val home=LocalHomeFx.current
+    fun window(mode: Int) {
+        windowError = runCatching {
+            windows.write(mode)
+            windowMode = mode
+            if(mode==2)home?.choosePortrait(false)
+        }.isFailure
+    }
+    Column(verticalArrangement=Arrangement.spacedBy(16.dp)) {
+        DetailCard {
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                IconTile(Glyph.Gamepad,true)
+                Text("游戏内缩放", Modifier.weight(1f), style=MaterialTheme.typography.titleMedium)
+                Switch(windowMode!=0, {window(if(it)1 else 0)},
+                    modifier=Modifier.semantics{contentDescription="游戏内缩放开关"})
+            }
+            if(windowMode!=0)SourceTabs(listOf(1,2),windowMode,{if(it==1)"全屏" else "应用内分栏"},"显示方式",::window)
+            Text(when {
+                windowError -> "未能保存显示方式，请重试"
+                windowMode==0 -> "需要在首页玩时，拉下车票的窗口纸条再启动。"
+                windowMode==2 -> "下次横屏启动时，左侧操作游戏，右侧切换功能。"
+                else -> "在悬浮窗的「游戏画面」里可切换系统支持的窗口。"
+            },color=if(windowError)C.Error else C.Muted,style=MaterialTheme.typography.bodyMedium)
+        }
+        DetailCard {
+            Text("渲染分辨率",Modifier.guideTarget("渲染分辨率"),style=MaterialTheme.typography.titleMedium)
+            SourceTabs(listOf(100,75,50),resolution.percent,{ "$it%" },"分辨率",{ percent ->
+                val next=resolution.copy(percent=percent)
+                resolutionError=runCatching{resolutionStore.write(next);resolution=next}.isFailure
+            })
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                Text("后台巡航自动降至 50%",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
                 Switch(resolution.backgroundPercent==50,onCheckedChange={checked->
                     val next=resolution.copy(backgroundPercent=if(checked)50 else 0)
                     resolutionError=runCatching{resolutionStore.write(next);resolution=next}.isFailure
                 })
             }
-        }
-        Text(if(resolutionError)"保存失败，请重试" else "降低渲染分辨率；返回游戏时恢复所选档位。",color=if(resolutionError)C.Error else C.Muted,
-            style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(horizontal=16.dp))
-        DetailActionSection("游戏帧率上限 · 随时调节") {
-            GameFrameRateStore.choices.forEachIndexed { index, rate ->
-                if (index > 0) DetailActionDivider()
-                Row(Modifier.fillMaxWidth().selectable(frameRate == rate, role = Role.RadioButton) {
-                    frameRateError = runCatching { frameStore.write(rate); frameRate = rate }.isFailure
-                }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(if (rate == 0) "跟随游戏" else "$rate FPS", Modifier.weight(1f),
-                        color = C.Ink, style = MaterialTheme.typography.titleSmall)
-                    RadioButton(selected = frameRate == rate, onClick = null)
-                }
+            if(resolutionError)Text("保存失败，请重试",color=C.Error)
+            HorizontalDivider(color=C.Line)
+            Text("帧率上限",Modifier.guideTarget("帧率上限"),style=MaterialTheme.typography.titleMedium)
+            WorkspaceChoices(GameFrameRateStore.choices,frameRate,3,{if(it==0)"跟随游戏" else "$it FPS"}) { rate->
+                frameRateError=runCatching{frameStore.write(rate);frameRate=rate}.isFailure
             }
+            if(frameRateError)Text("保存失败，请重试",color=C.Error)
         }
-        Text(if (frameRateError) "保存失败，请重试" else "无需重启。实际帧率仍受屏幕刷新率和设备性能限制。",
-            color = if (frameRateError) C.Error else C.Muted,
-            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
-        DetailActionSection("游戏方向") {
-            GameScreenOrientation.entries.forEachIndexed { index, value ->
-                if (index > 0) DetailActionDivider()
-                Row(Modifier.fillMaxWidth().selectable(selected == value, role = Role.RadioButton) {
-                    error = runCatching { store.write(value); selected = value }.isFailure
-                }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(value.title, Modifier.weight(1f), color = C.Ink, style = MaterialTheme.typography.titleSmall)
-                    RadioButton(selected = selected == value, onClick = null)
-                }
+        DetailCard {
+            Text("游戏方向",Modifier.guideTarget("游戏方向"),style=MaterialTheme.typography.titleMedium)
+            WorkspaceChoices(GameScreenOrientation.entries,selected,2,{it.title}) { value->
+                error=runCatching{store.write(value);selected=value}.isFailure
             }
+            Text(if(error)"保存失败，请重试" else "重新启动游戏后生效",color=if(error)C.Error else C.Muted,
+                style=MaterialTheme.typography.bodyMedium)
         }
-        Text(if (error) "保存失败，请重试" else "重新启动游戏后生效", color = if (error) C.Error else C.Muted,
-            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
     }
 }

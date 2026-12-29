@@ -1,46 +1,51 @@
 package com.example.limbuszhcn.automation
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
+import android.graphics.RectF
 import android.view.View
 
-/** Vector controls with full 48 dp targets; no font-dependent symbol glyphs. */
-internal class CruiseOverlayButton(context:Context,action:String,description:String,click:()->Unit):View(context) {
+/** A compact symbol inside a full 48 dp target. */
+internal class CruiseOverlayButton(
+    context:Context,action:String,description:String,click:()->Unit
+):View(context) {
+    private val scale=resources.displayMetrics.density
+    private val brush=Paint(Paint.ANTI_ALIAS_FLAG)
+    private var vector=icon(action)
+    private val rect=RectF()
     var action:String=action
-        set(value){if(field!=value){field=value;invalidate()}}
-    private val scale=context.resources.displayMetrics.density
-    private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
-    private val path=Path()
+        set(value){
+            if(field!=value){field=value;vector=icon(value);invalidate()}
+        }
+
+    private fun icon(code:String)=OverlayVector(context,code,when(code){
+        "stop"->OverlayPaper.Clay
+        "pause","play"->OverlayPaper.Paper
+        else->OverlayPaper.Ink
+    },if(code=="stop")18 else 21)
     init {
         contentDescription=description
-        isClickable=true;isFocusable=true
-        minimumWidth=(48*scale).toInt();minimumHeight=(48*scale).toInt()
-        foreground=RippleDrawable(ColorStateList.valueOf(0x22506459),null,
-            GradientDrawable().apply {setColor(-1);cornerRadius=16*scale})
+        minimumWidth=(48*scale).toInt()
+        minimumHeight=minimumWidth
         setOnClickListener{click()}
+        OverlayPaper.feedback(this,23,action=="pause"||action=="play")
     }
+
     override fun onDraw(canvas:Canvas) {
         super.onDraw(canvas)
-        canvas.save();canvas.translate(width/2f,height/2f);canvas.scale(scale,scale)
-        paint.style=Paint.Style.FILL
-        paint.color=when(action){"stop"->0xFFF7E7E2.toInt();"pause","play"->0xFFE0EBE3.toInt();else->0xFFECEFE9.toInt()}
-        canvas.drawRoundRect(-20f,-20f,20f,20f,14f,14f,paint)
-        paint.color=if(action=="stop")0xFFA1493A.toInt() else 0xFF285744.toInt()
-        paint.strokeWidth=1.8f;paint.strokeCap=Paint.Cap.ROUND;paint.strokeJoin=Paint.Join.ROUND
-        when(action) {
-            "pause"->{canvas.drawRoundRect(-6f,-7f,-2f,7f,1.2f,1.2f,paint);canvas.drawRoundRect(2f,-7f,6f,7f,1.2f,1.2f,paint)}
-            "play"->{path.reset();path.moveTo(-4f,-7f);path.lineTo(7f,0f);path.lineTo(-4f,7f);path.close();canvas.drawPath(path,paint)}
-            "stop"->canvas.drawRoundRect(-6f,-6f,6f,6f,2f,2f,paint)
-            else->{paint.style=Paint.Style.STROKE
-                canvas.rotate(when(action){"left"->180f;"up"->270f;"down"->90f;else->0f})
-                path.reset();path.moveTo(-5f,-5f);path.lineTo(0f,0f);path.lineTo(-5f,5f)
-                path.moveTo(1f,-5f);path.lineTo(6f,0f);path.lineTo(1f,5f);canvas.drawPath(path,paint)}
+        val cx=width*.5f;val cy=height*.5f
+        val rad=(if(action=="pause" || action=="play")19.5f else 18f)*scale
+        brush.color=when(action){
+            "play","pause"->OverlayPaper.PineLight
+            "stop"->OverlayPaper.Rose
+            "more"->0xF5F8F9F4.toInt()
+            else->0x1515372D
         }
-        canvas.restore()
+        rect.set(cx-rad,cy-rad,cx+rad,cy+rad)
+        canvas.drawOval(rect,brush)
+        val half=vector.intrinsicWidth/2
+        vector.setBounds(cx.toInt()-half,cy.toInt()-half,cx.toInt()+half,cy.toInt()+half)
+        vector.draw(canvas)
     }
 }

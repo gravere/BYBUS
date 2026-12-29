@@ -122,6 +122,21 @@ internal object CruiseFormation {
         if(selected.any{!it.has("order")}||selected.map{it.optInt("order")}.distinct().size!=selected.size)return null
         return selected.sortedBy{it.optInt("order")}
     }
+    // In a chain battle, reserves have no opening action slots. Use the same
+    // verified front-line cap and deployment order as the Start decision.
+    fun dailyFront(f:CruiseFrame):List<Int>? {
+        val panel=f.models("MainUI.FormationUIPanel").singleOrNull()?:return null
+        if(!daily(panel)||panel.opt("battle")!=true||panel.optBoolean("mirrorFormation"))return null
+        val items=portraits(f)
+        val count=verifiedCount(panel,items)?.takeIf{it in 1..12}?:return null
+        val active=panel.optInt("activeMaximum",-1)
+        val front=if(hasDailyBench(panel))minOf(count,active) else count
+        if(front<1 || active in 1 until front)return null
+        val selected=items.filter{it.optBoolean("selected")}
+        val first=if(front==count)selected else ordered(selected)?.take(front)?:return null
+        return first.map{it.optInt("identity")}.takeIf{ids->ids.all{it>0} && ids.distinct().size==front}
+    }
+
     fun ready(s:JSONObject,f:CruiseFrame,m:JSONObject):Boolean {
         if(s.optString("status")=="paused"||!CruiseTeamApply.matches(s,f))return false
         val target=runCatching{target(s,f,m)}.getOrNull()?:return false

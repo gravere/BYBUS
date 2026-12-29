@@ -36,8 +36,8 @@ class CruiseTaskAndRuleDialogTest {
                     enabled = prompt != 3, dismiss = { dismissed++ }, load = { loaded++ })
             }
         }
-        val left = ui.onNodeWithText("取消").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val right = ui.onNodeWithText("载入任务").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val right = ui.onNodeWithText("取消").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val left = ui.onNodeWithText("载入任务").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue(left.right < right.left)
         assertEquals(left.width, right.width, 1f)
         assertEquals(left.height, right.height, 1f)
@@ -48,7 +48,7 @@ class CruiseTaskAndRuleDialogTest {
         ui.runOnIdle { prompt = 2 }
         val cancel = ui.onNodeWithText("取消").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val replace = ui.onNodeWithText("覆盖并载入").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        assertTrue(cancel.right < replace.left || cancel.bottom < replace.top)
+        assertTrue(replace.right < cancel.left || replace.bottom < cancel.top)
         assertEquals(cancel.width, replace.width, 1f)
         capture("task-large")
         ui.runOnIdle { prompt = 3 }

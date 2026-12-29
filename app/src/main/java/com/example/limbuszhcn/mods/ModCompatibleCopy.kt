@@ -114,7 +114,8 @@ internal object ModCompatibleCopy {
             String(header,stream+16,len,Charsets.UTF_8).let { it.startsWith("archive:/") && it.endsWith(".resS") }
     }
 
-    private fun frameCopy(store:ModStore,pack:ModStore.Package,roots:Collection<Path>,stage:Path,missing:MutableSet<String>,
+    private fun frameCopy(pack:ModStore.Package,roots:Collection<Path>,stage:Path,missing:MutableSet<String>,
+                          assetPath:(ModStore.Asset)->Path,automatic:Boolean,
                           add:(Kind,String,Path)->Unit):Boolean {
         // A path id is local to one serialized file, even in a multi-bundle mod.
         val groups=pack.assets.groupBy { it.target.substringBeforeLast('/') }
@@ -123,7 +124,7 @@ internal object ModCompatibleCopy {
             val delta=Delta()
             for(entry in entries) {
                 val id=entry.target.substringAfterLast('/').substringBefore('.').toLongOrNull() ?: continue
-                val path=store.assetPath(pack,entry)
+                val path=assetPath(entry)
                 require(delta.files.put(id,path)==null) { "同一个资源中存在重复的对象编号" }
                 if(entry.bytes !in 12..2_097_152L)continue
                 val bytes=ByteArray(minOf(entry.bytes,224L).toInt())
@@ -137,7 +138,7 @@ internal object ModCompatibleCopy {
             }
             delta
         }.filter { it.names.size>=3 }
-        if(deltas.isEmpty())return false
+        if(deltas.isEmpty() || automatic && deltas.size!=groups.size)return false
         val matched=linkedMapOf<Delta,PortableSkin.MotionOwner>()
         val visited=hashSetOf<Path>()
         for(root in roots.distinct().filter { Files.isDirectory(it) }) {
@@ -153,6 +154,7 @@ internal object ModCompatibleCopy {
                 }
             }
         }
+        if(automatic && matched.size!=deltas.size)return false
         var total=0L
         for((delta,owner) in matched) {
             val mapped=PortableSkin.motionUses(owner,delta.files)
@@ -210,57 +212,83 @@ internal object ModCompatibleCopy {
         require(option(current) != null)
         val stage = Files.createTempDirectory(store.root, "compatible-")
         try {
-            val images = current.kinds == setOf(Kind.OBJECT)
-            val archive = stage.resolve("copy.zip")
-            val rows = JSONArray()
-            val suffix = if (images) " · 画面兼容" else " · 仅文本"
-            val missing=linkedSetOf<String>()
-            ZipOutputStream(Files.newOutputStream(archive)).use { out ->
-                fun add(kind: Kind, target: String, from: Path) {
-                    val path = "data/" + rows.length()
-                    rows.put(JSONObject().put("kind",kind.name).put("target",target).put("file",path))
-                    out.putNextEntry(ZipEntry(path))
-                    Files.copy(from,out)
-                    out.closeEntry()
-                }
-                if (images) {
-                    val saved = linkedMapOf<String,Path>()
-                    val ambiguous = mutableSetOf<String>()
-                    var total = 0L
-                    for (a in current.assets) {
-                        if (a.bytes !in 128L..9L*1024*1024) continue
-                        val (target, bytes) = portrait(Files.readAllBytes(store.assetPath(current,a))) ?: continue
-                        if (target in ambiguous) continue
-                        val prev = saved[target]
-                        if (prev != null) {
-                            if (!Files.readAllBytes(prev).contentEquals(bytes)) {
-                                saved.remove(target)
-                                ambiguous.add(target)
-                            }
-                            continue
-                        }
-                        total += bytes.size
-                        require(total <= 96L*1024*1024 && saved.size < 128) { "可提取的立绘过多，请分批处理" }
-                        saved[target] = Files.write(stage.resolve("$target.png"),bytes)
-                    }
-                    val motion=frameCopy(store,current,roots,stage,missing,::add)
-                    require(motion || saved.isNotEmpty()) { "原包缺少独立的动作索引，无法定位图集中每帧的位置。已保留原包。" }
-                    saved.forEach { (target, file) -> add(Kind.PORTRAIT,target,file) }
-                } else {
-                    for (a in current.assets) if (a.kind == Kind.LOCALE || a.kind == Kind.TEXT)
-                        add(a.kind,a.target,store.assetPath(current,a))
-                }
-                val label=if(missing.isEmpty())suffix else " · 缺 ${missing.size} 段动作"
-                val name=current.name.take(120-label.length)+label
-                val manifest = JSONObject().put("schema",1).put("name",name)
-                    .put("assets",rows).put("artworkOnly",images)
-                out.putNextEntry(ZipEntry("bybus-mod.json"))
-                out.write(manifest.toString().toByteArray())
-                out.closeEntry()
-            }
+            val archive=write(current,roots,stage,automatic=false) {store.assetPath(current,it)}
             Files.newInputStream(archive).use { store.import(it,"copy.zip") }
         } finally {
             AtomicFiles.deleteOwnedTree(store.root,stage)
         }
+    }
+
+    /** File picker only. Use the original route when its exact version is
+     * installed. Never auto-select a partial clip set or mix dependencies. */
+    internal fun forPicker(pack:ModStore.Package,output:Path,stage:Path,
+                           gameRoots:()->Collection<Path>):Path? {
+        if(pack.dependencies.isNotEmpty() || pack.kinds!=setOf(Kind.OBJECT) || pack.assets.size<3)return null
+        val roots=gameRoots().distinct().filter { Files.isDirectory(it) }
+        if(roots.isEmpty())return null
+        val versions=pack.assets.mapTo(hashSetOf()){it.target.substringBeforeLast('/').substringAfterLast('/')}
+        // If one of several exact resources is available, do not silently
+        // mix the original graph and a cross-version visual projection.
+        if(roots.any { root -> Files.walk(root,16).use { paths ->
+            paths.anyMatch { path -> path.fileName.toString()=="__data" &&
+                path.parent.fileName.toString() in versions && Files.isRegularFile(path) }
+        } })return null
+        return write(pack,roots,stage,automatic=true) { asset -> output.resolve(asset.file) }
+    }
+
+    private fun write(current:ModStore.Package,roots:Collection<Path>,stage:Path,automatic:Boolean,
+                      assetPath:(ModStore.Asset)->Path):Path {
+        val images = current.kinds == setOf(Kind.OBJECT)
+        val archive = stage.resolve("copy.zip")
+        val rows = JSONArray()
+        val suffix = if (images) " · 画面兼容" else " · 仅文本"
+        val missing=linkedSetOf<String>()
+        ZipOutputStream(Files.newOutputStream(archive)).use { out ->
+            fun add(kind: Kind, target: String, from: Path) {
+                val path = "data/" + rows.length()
+                rows.put(JSONObject().put("kind",kind.name).put("target",target).put("file",path))
+                out.putNextEntry(ZipEntry(path))
+                Files.copy(from,out)
+                out.closeEntry()
+            }
+            if (images) {
+                val saved = linkedMapOf<String,Path>()
+                val ambiguous = mutableSetOf<String>()
+                var total = 0L
+                for (a in current.assets) {
+                    if (a.bytes !in 128L..9L*1024*1024) continue
+                    val (target, bytes) = portrait(Files.readAllBytes(assetPath(a))) ?: continue
+                    if (target in ambiguous) continue
+                    val prev = saved[target]
+                    if (prev != null) {
+                        if (!Files.readAllBytes(prev).contentEquals(bytes)) {
+                            saved.remove(target)
+                            ambiguous.add(target)
+                        }
+                        continue
+                    }
+                    total += bytes.size
+                    require(total <= 96L*1024*1024 && saved.size < 128) { "可提取的立绘过多，请分批处理" }
+                    saved[target] = Files.write(stage.resolve("$target.png"),bytes)
+                }
+                val motion=frameCopy(current,roots,stage,missing,assetPath,automatic,::add)
+                if(automatic)require(motion && missing.isEmpty() && ambiguous.isEmpty()) {
+                    "旧版动作或立绘无法完整对应，请检查兼容范围"
+                }
+                require(motion || saved.isNotEmpty()) { "原包缺少独立的动作索引，无法定位图集中每帧的位置。已保留原包。" }
+                saved.forEach { (target, file) -> add(Kind.PORTRAIT,target,file) }
+            } else {
+                for (a in current.assets) if (a.kind == Kind.LOCALE || a.kind == Kind.TEXT)
+                    add(a.kind,a.target,assetPath(a))
+            }
+            val label=if(missing.isEmpty())suffix else " · 缺 ${missing.size} 段动作"
+            val name=ModName.withNote(current.name,label)
+            val manifest = JSONObject().put("schema",1).put("name",name)
+                .put("assets",rows).put("artworkOnly",images)
+            out.putNextEntry(ZipEntry("bybus-mod.json"))
+            out.write(manifest.toString().toByteArray())
+            out.closeEntry()
+        }
+        return archive
     }
 }

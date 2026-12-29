@@ -30,11 +30,11 @@ internal fun ClearDataPane(state: LauncherUiState, onClear: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             IconTile(Glyph.Delete)
-            Text("游戏资源与缓存", style = MaterialTheme.typography.titleMedium)
+            Text("游戏资源与缓存",Modifier.guideTarget("游戏资源与缓存"), style = MaterialTheme.typography.titleMedium)
         }
         DetailCard {
             Text("清除 BYBUS 内下载的游戏资源与缓存，释放存储空间。", style = MaterialTheme.typography.bodyMedium)
-            Text("账号、Google 服务和系统原版游戏会保留。下次进入游戏需要重新下载资源。",
+            Text("账号、Google 服务和系统原版游戏会保留。下次进入游戏需要重新下载资源。",Modifier.guideTarget("账号与资源说明"),
                 style = MaterialTheme.typography.bodyMedium)
         }
         clear.message?.let {
@@ -42,7 +42,7 @@ internal fun ClearDataPane(state: LauncherUiState, onClear: () -> Unit) {
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
         OutlinedButton(onClick = onClear, enabled = !state.busy && state.container?.available == true,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            modifier = Modifier.fillMaxWidth().guideTarget("清除游戏资源").heightIn(min = 52.dp),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = C.Error)) {
             if (clear.running) {
                 LauncherSpinner(Modifier.size(18.dp), strokeWidth = 2.dp, color = C.Error)

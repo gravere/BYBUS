@@ -44,6 +44,15 @@ class GameFaultDiagnosticsTest {
             nativeModuleSummary(maps))
     }
 
+    @Test fun olderNativeTraceKeepsNumericEventsButDiscardsFreeText() {
+        val file=File.createTempFile("old-native", ".log")
+        try {
+            val event="seq=1 unixMs=1795512936987 pid=902 event=1 value=9 target=902 caller=123 disposition=0"
+            file.writeText("ignored sample\n"+event+" sensitive-text\n"+event.replace("pid=902","pid=name"))
+            assertEquals(event+"\n",nativeTerminationTrace(file))
+        }finally{file.delete()}
+    }
+
     @Test fun sparseNativeTraceRetainsFirstAndLastSlotsWithoutPaddingOrPayload() {
         val file = File.createTempFile("native-evidence", ".log")
         try {

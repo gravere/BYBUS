@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -45,7 +47,7 @@ internal enum class MirrorPage { Packs, Shop, Events }
         }
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
             Text(preview.source,style=MaterialTheme.typography.labelMedium,color=C.Accent)
-            Text(preview.summary,style=MaterialTheme.typography.bodyMedium,color=C.Ink)
+            Text(preview.summary,Modifier.guideTarget("本层预览"),style=MaterialTheme.typography.bodyMedium,color=C.Ink)
         }
     }
 }
@@ -71,7 +73,7 @@ internal enum class MirrorPage { Packs, Shop, Events }
                 Text("分层商店",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,color=C.Ink)
                 if(editable) {
                     CruiseGlyph(CruiseIcon.Edit,C.Accent,Modifier.size(18.dp))
-                    Text("编辑",style=MaterialTheme.typography.labelLarge,color=C.Accent)
+                    Text("编辑",Modifier.guideTarget("编辑"),style=MaterialTheme.typography.labelLarge,color=C.Accent)
                 }
             }
             groups.forEach{(range,preview)->
@@ -124,7 +126,7 @@ internal enum class MirrorPage { Packs, Shop, Events }
                         verticalArrangement=Arrangement.spacedBy(12.dp)) {
                         CruisePanel {
                             Row(verticalAlignment=Alignment.CenterVertically) {
-                                Text("选择楼层",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+                                Text("选择楼层",Modifier.weight(1f).guideTarget("选择楼层"),style=MaterialTheme.typography.titleSmall)
                                 TextButton({store(picks.copy(shops=picks.shops.filterKeys{it>maxFloor}));targets=intArrayOf()},
                                     enabled=picks.shops.keys.any{it<=maxFloor}){Text("全部跟随")}
                             }
@@ -141,7 +143,7 @@ internal enum class MirrorPage { Packs, Shop, Events }
                                     style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                             } else {
                                 val mask=picks.shops[floor]
-                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                Row(Modifier.fillMaxWidth().guideTarget("商店模式"),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                                     listOf("跟随","自定义","跳过").forEachIndexed{i,label->
                                         val active=when(i){0->mask==null;1->mask!=null&&mask!=0;else->mask==0}
                                         Surface(selected=active,onClick={

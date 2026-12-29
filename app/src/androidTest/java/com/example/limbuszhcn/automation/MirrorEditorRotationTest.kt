@@ -28,7 +28,7 @@ class MirrorEditorRotationTest {
         try {
             CruisePresetSelection.saveDraft(context,CruisePresetSelection.Draft(null,"winrate",plan))
             ActivityScenario.launch(AutomationActivity::class.java).use{scenario->
-                compose.waitUntil(15000){compose.onAllNodesWithText("我的任务配置").fetchSemanticsNodes().isNotEmpty()}
+                compose.waitUntil(15000){compose.onAllNodesWithText("我的任务").fetchSemanticsNodes().isNotEmpty()}
                 block(scenario)
             }
         } finally {
@@ -55,7 +55,7 @@ class MirrorEditorRotationTest {
     }
 
     @Test fun packTabFloorAndFilterSurviveBothOrientations()=screen {scenario->
-        open("逐层卡包与通用备选")
+        open("卡包")
         compose.onNodeWithText("第 2 层").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("123")
         for(landscape in listOf(true,false)) {
@@ -67,13 +67,15 @@ class MirrorEditorRotationTest {
     }
 
     @Test fun quickSetupKeepsItsOwnPackPicker()=screen {scenario->
-        open("快捷任务")
-        open("逐层卡包与通用备选",dialog=true)
+        open("套用模板")
+        compose.onNodeWithText("困难镜像迷宫").performClick()
+        compose.onNodeWithText("应用到下次任务").performClick()
+        open("卡包")
         compose.onNodeWithText("第 2 层").performClick()
         rotate(scenario,true)
         compose.onNodeWithText("第 2 层").assertIsSelected()
         compose.onNodeWithText("完成").performClick()
-        compose.onNode(hasText("快捷任务") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onNodeWithText("套用模板").assertIsDisplayed()
     }
 
     @Test fun teamDraftKeepsReorderedPacksAndHighlight()=screen {scenario->
@@ -86,6 +88,7 @@ class MirrorEditorRotationTest {
         scenario.onActivity {
             editor=androidx.lifecycle.ViewModelProvider(it)[CruiseTeamEdits::class.java]
             editor.open(profile,plan)
+            editor.current!!.page=1
         }
         open("逐层卡包与通用备选",dialog=true)
         compose.onNodeWithText("第 2 层").performClick()
@@ -104,7 +107,7 @@ class MirrorEditorRotationTest {
     }
 
     @Test fun fifthFloorAndUnsavedShopChoiceSurviveRotation()=screen {scenario->
-        open("分层商店")
+        open("商店")
         compose.onAllNodesWithContentDescription("第 5 层")[0].performClick()
         compose.onNodeWithText("购买").performScrollTo().performClick()
         compose.onAllNodesWithText("强化").assertCountEquals(2)

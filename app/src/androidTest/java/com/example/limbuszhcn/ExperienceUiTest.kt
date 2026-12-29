@@ -63,7 +63,7 @@ class ExperienceUiTest {
         compose.setContent { LimbusZhCNTheme { Panel("translation") {
             TranslationSourcesPane(state,TranslationActions(select={selected=it}),onProject={project=true},onAi={})
         } } }
-        compose.onNodeWithText("首次启动游戏后可检查").assertExists()
+        compose.onNodeWithText("进入游戏后可检查").assertExists()
         compose.onNodeWithText("本次检查未完成").assertDoesNotExist()
         compose.onNodeWithText("AI 版本 · 1").performScrollTo().performClick()
         compose.onAllNodesWithText(ai.name).onLast().performScrollTo().assertIsDisplayed()
@@ -79,7 +79,7 @@ class ExperienceUiTest {
         compose.setContent { LimbusZhCNTheme { CoverageSummary(state,{},{}) } }
         compose.onNodeWithText("本次检查未完成").assertIsDisplayed()
         compose.onNodeWithText("游戏文本读取失败").assertIsDisplayed()
-        compose.onNodeWithText("首次启动游戏后可检查").assertDoesNotExist()
+        compose.onNodeWithText("进入游戏后可检查").assertDoesNotExist()
     }
     @Test fun initialProjectLoadingHasCompactContentAndClearStatus() {
         compose.setContent { LimbusZhCNTheme { Panel("project",true) {

@@ -2,6 +2,8 @@
 
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
@@ -34,10 +36,10 @@ import com.example.limbuszhcn.BybusDialog
     }
 }
 
-@Composable internal fun CruiseRemarkField(value:String,onChange:(String)->Unit) {
+@Composable internal fun CruiseRemarkField(value:String,label:String="BYBUS 备注",onChange:(String)->Unit) {
     OutlinedTextField(value,{if(it.codePointCount(0,it.length)<=CruiseTeamLabels.MAX_LENGTH)onChange(it)},
         modifier=Modifier.fillMaxWidth(),singleLine=true,shape=RoundedCornerShape(14.dp),
-        label={Text("BYBUS 备注")},placeholder={Text("例如：十五层挑战")},
+        label={Text(label)},placeholder={Text("例如，十五层挑战")},
         textStyle=MaterialTheme.typography.bodyLarge,
         trailingIcon=if(value.isNotEmpty()){{TextButton({onChange("")}){Text("清除",style=MaterialTheme.typography.labelMedium)}}}else null,
         colors=OutlinedTextFieldDefaults.colors(focusedBorderColor=C.Accent,unfocusedBorderColor=C.Line))
@@ -45,7 +47,7 @@ import com.example.limbuszhcn.BybusDialog
 
 @Composable internal fun CruiseRemarkDialog(profile:AutomationProfile,busy:Boolean,onDismiss:()->Unit,onSave:(String)->Unit) {
     var value by rememberSaveable(profile.id){mutableStateOf(profile.remark)}
-    BybusDialog(onDismissRequest={if(!busy)onDismiss()},title={Text("队伍备注")},
+    BybusDialog(guide="team-edit", onDismissRequest={if(!busy)onDismiss()},title={Text("队伍备注")},
         text={CruiseRemarkField(value){value=it}},
         confirmButton={TextButton({onSave(value)},enabled=!busy){Text("保存")}},
         dismissButton={TextButton(onDismiss,enabled=!busy){Text("取消")}})
@@ -81,7 +83,7 @@ import com.example.limbuszhcn.BybusDialog
     CruisePanel {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Text("三步开始",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f))
-            TextButton(onTasks,enabled=enabled){Text("快捷任务")}
+            TextButton(onTasks,enabled=enabled){Text("快捷任务",Modifier.guideTarget("快捷任务"))}
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val steps=listOf("选择队伍" to onTeam,"配置任务" to onTasks,"开始巡航" to onStart)
@@ -104,7 +106,7 @@ import com.example.limbuszhcn.BybusDialog
         if(index==0&&teamReady)CruiseGlyph(CruiseIcon.Check,C.Accent,Modifier.size(20.dp))
         else Text("${index+1}",style=MaterialTheme.typography.labelLarge,color=if(allowed)C.Accent else C.Muted)
     }
-    val label:@Composable (Modifier)->Unit={m->Text(title,m.basicMarquee(iterations=Int.MAX_VALUE),style=MaterialTheme.typography.labelLarge,
+    val label:@Composable (Modifier)->Unit={m->Text(title,m,style=MaterialTheme.typography.labelLarge,
         color=if(allowed)C.Ink else C.Muted,textAlign=TextAlign.Center,maxLines=1,softWrap=false)}
     FilledTonalButton(onClick=action,enabled=allowed,modifier=modifier,
         shape=RoundedCornerShape(16.dp),contentPadding=PaddingValues(horizontal=16.dp,vertical=12.dp),

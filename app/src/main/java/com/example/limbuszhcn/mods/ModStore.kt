@@ -35,10 +35,10 @@ internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> 
         val portraitHint by lazy {
             val names=assets.filter { it.kind==Kind.PORTRAIT }.map { it.target }
             when {
-                Kind.APPEARANCE in kinds -> "保留原包的战斗模型、移动与特效。需匹配游戏资源，重启游戏后生效。"
+                Kind.APPEARANCE in kinds -> "保留原包的战斗模型、移动与特效。匹配成功后，游戏下次读取时切换。"
                 missingRanges>0 -> "缺少 $missingRanges 张连续动作图。请重新导入原包并启用完整版本。"
                 format == ARTWORK -> artworkNote
-                ExactSceneProfile.identified(id,format)!=null -> "已保留作者的骨骼与战斗动作。启用或停用后，请重启游戏再查看效果。"
+                ExactSceneProfile.identified(id,format)!=null -> "骨骼和动作随场景一起加载。已缓存的场景会在重新读取时切换。"
                 format == "Unity · 战斗动作" -> "已转换战斗动作，兼容的粒子参数会随对应特效生效。"
                 format == "Unity · 外观转换" -> "已转换立绘和战斗帧。桌面脚本和专用着色器不会加载。"
                 names.isEmpty() -> null
@@ -179,6 +179,7 @@ internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> 
         // have been compiled successfully. Existing guest generations own copies.
         changeSelection({ select(id, false) }, activate)
         saveSelection(items.filterNot { it.id == id }); AtomicFiles.deleteOwnedTree(root, packages.resolve(id))
+        ExtensionRefresh.notify(root.parent)
     }
     private fun saveSelection(items: List<Package>) = writeJson(orderFile, JSONObject().put("schema", 1).put("packages", JSONArray().apply {
         items.forEach { put(JSONObject().put("id", it.id).put("enabled", it.enabled).put("shared",it.shared).apply { if(it.font!=null)put("fontRoles",it.fontRoles) }) }
@@ -192,8 +193,14 @@ internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> 
     fun importLibrary(input: InputStream, displayName: String, audioConverter: ((Path, Path) -> Unit)? = null): LibraryImport =
         importPackage(input, displayName, audioConverter, ImportBudget(), true)
 
+    /** When a desktop-only cache key no longer exists, a complete named
+     * motion match can still produce one clearly labelled portable entry. */
+    fun importForGame(input: InputStream,displayName:String,roots:()->Collection<Path>,
+                      audioConverter:((Path,Path)->Unit)?=null):LibraryImport =
+        importPackage(input,displayName,audioConverter,ImportBudget(),true,roots)
+
     private fun importPackage(input: InputStream, displayName: String, audioConverter: ((Path, Path) -> Unit)?,
-                              budget: ImportBudget?, allowGroup: Boolean): LibraryImport = synchronized(lock) {
+                              budget: ImportBudget?, allowGroup: Boolean, gameRoots:(()->Collection<Path>)?=null): LibraryImport = synchronized(lock) {
         Files.createDirectories(packages)
         val stage = root.resolve("import-${UUID.randomUUID()}"); Files.createDirectory(stage)
         try {
@@ -223,7 +230,7 @@ internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> 
                         val name = file.substringAfterLast('/')
                         try {
                             Files.newInputStream(raw.resolve(file)).use {
-                                items += importPackage(it, name, audioConverter, budget, false).items
+                                items += importPackage(it, name, audioConverter, budget, false,gameRoots).items
                             }
                         } catch (e: CancellationException) {
                             throw e
@@ -335,7 +342,9 @@ internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> 
                 add(Kind.BUNDLE,exactScene.androidKey,raw.resolve(legacyInstall.single().path))
             } else if (legacyInstall.isNotEmpty()) {
                 val appearances=legacyInstall.mapNotNull { entry ->
-                    AndroidAppearance.detect(raw,entry)?.let{entry to it}
+                    val scene=if(entry.reference!=null)AndroidAppearance.detect(raw,entry)
+                        else AndroidAppearance.fromInstalled(raw.resolve(entry.path),UnityBundleTarget.cache(entry.path),gameRoots)
+                    scene?.let{entry to it}
                 }.toMap()
                 for(group in appearances.values.groupBy{it.proof.unit}.values) {
                     require(group.size<=4 && group.count{!it.proof.portraitCompanion}<=1 &&
@@ -392,9 +401,15 @@ internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> 
                     (displayName.endsWith(".carra", true) || path in legacyPaths) && hashes.size == 2 &&
                         name.matches(Regex("-?\\d+")) -> add(Kind.OBJECT, "${hashes.joinToString("/")}/$name".lowercase(java.util.Locale.ROOT), raw.resolve(path), true)
                     objectMatch != null && hashes.isNotEmpty() -> add(Kind.OBJECT, "${hashes.last()}/$name", raw.resolve(path), true)
-                    name.equals("__data",true) -> add(Kind.BUNDLE, requireNotNull(UnityBundleTarget.cache(path)) {
-                        "单独的 __data 没有目标编号。请保留上一层版本目录和缓存目录一起压缩后导入。"
-                    },raw.resolve(path))
+                    name.equals("__data",true) -> {
+                        val file=raw.resolve(path)
+                        val target=UnityBundleTarget.cache(path)
+                        val scene=AndroidAppearance.fromInstalled(file,target,gameRoots)
+                        if(scene!=null)add(Kind.APPEARANCE,scene.target,file)
+                        else add(Kind.BUNDLE,requireNotNull(target) {
+                            "无法确认 __data 对应的原版。请下载对应游戏资源，或连同原目录和备份一起压缩导入。"
+                        },file)
+                    }
                     lower.endsWith(".bank") -> add(Kind.BANK, name, raw.resolve(path))
                     AudioModImport.isAudioFile(name) -> {
                         val target = AudioModImport.eventTarget(path)
@@ -438,7 +453,7 @@ internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> 
             require(deps.size <= 64 && deps.all { it.matches(Regex("[a-f0-9]{64}")) }) { "依赖需要完整的 Mod 指纹" }
             if(assets.any { it.kind==Kind.FONT })require(assets.size==1 && deps.isEmpty()) { "请将字体和其他 Mod 分开导入" }
             val name = skin?.name ?: manifest?.optString("name")?.takeIf { it.isNotBlank() } ?: displayName.substringBeforeLast('.', displayName)
-            require(name.length in 1..120 && name.none { it.isISOControl() })
+            ModName.checked(name)
             // Keep an explicit visual projection separate from a complete scene with similar assets.
             val id = exactScene?.archiveId ?: sha256(((if (artwork) "artwork-only-v1\n" else "") + assets.sortedWith(compareBy({it.kind.name}, {it.target})).joinToString("\n") { "${it.kind}|${it.target}|${it.sha256}" } + "\n" + deps.sorted().joinToString()).toByteArray())
             val format = when {
@@ -454,11 +469,29 @@ internal class ModStore(val root: Path, private val unpackRar5: (Path, Path) -> 
             }
             val note=if(artwork) artworkSummary(assets.filter { it.kind==Kind.STYLE }.map { output.resolve(it.file) }) else ""
             val item = Package(id, name, assets, dependencies = deps, format = format, note=note)
+            if(gameRoots!=null && item.kinds==setOf(Kind.OBJECT)) {
+                val portable=try {ModCompatibleCopy.forPicker(item,output,stage,gameRoots)}
+                    catch(e:CancellationException){throw e}
+                    catch(_:Exception){null}
+                // The generated ZIP has its own schema and already bounded
+                // assets. Do not recurse back into cross-version detection.
+                if(portable!=null) {
+                    val result=Files.newInputStream(portable).use { import(it,displayName) }
+                    return@synchronized LibraryImport(listOf(result.copy(convertedArchives=converted.size)))
+                }
+            }
             val destination = packages.resolve(id)
             if (Files.isDirectory(destination)) {
                 val existing = list().single { it.id == id }
                 if(exactScene?.retainsAuthorOriginal==true) LeiHengLowHeapTransport.requireVerifiedOriginal(destination)
-                return@synchronized LibraryImport(listOf(Imported(existing, true, converted.size, convertedAudio)))
+                val display=if(skin!=null && existing.format=="Mod Spec 2" && ModName.restoresLegacyCut(existing.name,name)){
+                    val meta=destination.resolve("package.json")
+                    require(!Files.isSymbolicLink(meta) && meta.toRealPath().startsWith(destination.toRealPath()))
+                    // Do not recompile, reorder or enable any resource to restore the name.
+                    writeJson(meta,readObject(meta).put("name",name))
+                    existing.copy(name=name)
+                }else existing
+                return@synchronized LibraryImport(listOf(Imported(display, true, converted.size, convertedAudio)))
             }
             if(exactScene?.retainsAuthorOriginal==true) LeiHengLowHeapTransport.retainOriginal(raw,output)
             writeJson(output.resolve("package.json"), serialize(item)); AtomicFiles.move(output, destination)

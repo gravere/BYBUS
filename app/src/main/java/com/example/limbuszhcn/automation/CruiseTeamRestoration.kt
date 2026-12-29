@@ -62,13 +62,25 @@ internal object CruiseTeamRestoration {
             CruisePlanRunner.button(f,popup,"input")?.role=="formation_code_input"
     }
 
+    // Embedded Unity deliberately has no Android focus. A real frame delivered
+    // into the live BYBUS surface is different from the parked background reader.
+    private fun embedded(f:CruiseFrame,request:JSONObject):Boolean {
+        val raw=f.raw
+        val rendered=raw.optLong("displayLastFrameElapsed",-1)
+        return raw.opt("privateDisplay")==true && raw.optString("displayState")=="embedded" &&
+            raw.optInt("pid")==f.pid && f.pid>0 && raw.optLong("displayEpoch")>0 &&
+            raw.optLong("displayFrames")>0 && rendered>request.optLong("at") &&
+            f.elapsed-rendered in 0..1500L && f.elapsed-raw.optLong("capturedElapsed",-1) in 0..2500L
+    }
+
     fun ready(s:JSONObject,f:CruiseFrame):Boolean {
         val request=s.optJSONObject(KEY)?:return !s.has(KEY)
         val captured=f.raw.optLong("capturedElapsed",-1)
         return captured>request.optLong("at") && captured<=f.elapsed &&
-            !f.raw.optBoolean("privateDisplay") && !f.raw.optBoolean("truncated") &&
-            !f.raw.optBoolean("displayTransition") && !f.raw.optBoolean("touchActive") &&
-            (f.raw.optBoolean("focused") || ownsEditor(s,f,request))
+            !f.raw.optBoolean("truncated") && !f.raw.optBoolean("displayTransition") &&
+            !f.raw.optBoolean("touchActive") &&
+            (if(f.raw.optBoolean("privateDisplay"))embedded(f,request)
+             else f.raw.optBoolean("focused") || ownsEditor(s,f,request))
     }
 
     fun next(s:JSONObject,f:CruiseFrame,now:Long,store:AutomationStore):CruiseBattle.Action? {
@@ -123,7 +135,7 @@ internal object CruiseTeamRestoration {
                     s.getJSONObject("transferTeamSnapshot").getString("team_code"),actual.getString("code")))
                 store.bind(target,actual,expected).also{verified=true}
             },id)
-        if(!f.raw.optBoolean("focused")&&action?.purpose!="plan_team_input")return null
+        if(!f.raw.optBoolean("focused")&&!embedded(f,request)&&action?.purpose!="plan_team_input")return null
         if(verified) {
             listOf(KEY,"prepareTeams","planWait","takeoverRequested","failureReason","checkTeamChange").forEach(s::remove)
             if(s.optBoolean("teamSyncOnly"))s.put("status","done").put("label","编队已同步到游戏")

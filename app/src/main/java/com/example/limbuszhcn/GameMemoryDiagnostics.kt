@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Suppress redundant expensive work while a game process is in the background.
- * Keep the first minute of startup and all foreground error collection unchanged. */
+ * Preserve the startup samples and the numeric heartbeat under load. */
 internal object GameDiagnosticCadence {
     fun lightMemory(cause: String, age: Long, interval: Long, importance: Int): Boolean {
         if (cause == "periodic" && age < 5_000) return true
@@ -27,8 +27,16 @@ internal object GameDiagnosticCadence {
             else cause == "periodic" && interval in 0 until 120_000L
     }
 
-    fun faultIntervalSeconds(age: Long, importance: Int) =
-        if (age >= 90_000 && importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED) 30 else 5
+    fun heavyInterval(cpuMs:Long,wallMs:Long)=wallMs in 4000L..120000L && cpuMs>=wallMs*2
+
+    fun deferFullSample(age:Long,interval:Long,pressure:Boolean,trim:Boolean)=
+        pressure && age>=60_000 && interval in 0L until (if(trim)15_000L else 90_000L)
+
+    fun faultIntervalSeconds(age:Long,importance:Int,pressure:Boolean=false)=when {
+        age>=90_000 && importance>=ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED -> 30
+        age>=60_000 && pressure -> 15
+        else -> 5
+    }
 }
 
 /** Numeric, own-process observations only. No foreground service or wake lock. */
@@ -49,6 +57,8 @@ internal object GameMemoryDiagnostics {
         val trimLevel = AtomicInteger()
         var lastNetwork = ""
         var lastFullSample = since
+        // Never change a player's frame limit or pause the guest to run diagnostics.
+        val underLoad=AtomicBoolean()
         var lastCpu = Process.getElapsedCpuTime()
         var lastWall = since
         fun sample(cause: String) {
@@ -60,8 +70,10 @@ internal object GameMemoryDiagnostics {
                 val importance=ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState).importance
                 // Do not walk all of Unity's memory maps while its first Activity is binding.
                 // Keep immediate RSS/pressure, then full PSS from the five-second sample or trim.
-                val light = GameDiagnosticCadence.lightMemory(cause, now - since, now - lastFullSample, importance)
                 val cpu = Process.getElapsedCpuTime()
+                if(now-lastWall>=4000)underLoad.set(GameDiagnosticCadence.heavyInterval(cpu-lastCpu,now-lastWall))
+                val light = GameDiagnosticCadence.lightMemory(cause,now-since,now-lastFullSample,importance) ||
+                    GameDiagnosticCadence.deferFullSample(now-since,now-lastFullSample,underLoad.get(),cause.startsWith("trim_"))
                 val cost = "cpuDeltaMs=${cpu - lastCpu} wallDeltaMs=${now - lastWall}"
                 lastCpu = cpu
                 lastWall = now
@@ -122,7 +134,7 @@ internal object GameMemoryDiagnostics {
                 runCatching {
                     val now = SystemClock.elapsedRealtime()
                     val importance = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState).importance
-                    val interval = GameDiagnosticCadence.faultIntervalSeconds(now - since, importance)
+                    val interval = GameDiagnosticCadence.faultIntervalSeconds(now - since, importance,underLoad.get())
                     if (interval == 5 || now - lastFaultAt >= interval * 1000L) {
                         lastFaultAt = now
                         faults.sample(interval)

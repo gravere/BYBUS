@@ -12,7 +12,7 @@ internal object CruiseResume {
     private val battleJobs = setOf(AutomationJob.Mirror, AutomationJob.Experience, AutomationJob.Thread, AutomationJob.Battle)
     private val navigationPurposes = setOf("recover", LimbusMirrorDirectoryEvidence.PURPOSE, LimbusMirrorDirectoryEvidence.REFRESH, "plan_navigate", "plan_team_select", "plan_scroll_formation", "plan_notice", "plan_login", "plan_counter", "plan_level_notice", "plan_scroll_fusion", "plan_scroll_observation", "plan_scroll_shop", "plan_scroll_theme", "plan_scroll_opening_category", "plan_scroll_daily", "plan_scroll_thread", CruisePopups.ACK, CruisePopups.RECONNECT)
     private val transient = listOf("planNavigation", "navigationRetry", "recoveryFrom", "resumeNavigation",
-        "resumeScene", "jobScene", "jobSceneSince", "jobGeneration", "jobFrameAt", "eventState", "eventSince",
+        "resumeScene", "resumeLocation", "driveDirectoryRead", "jobScene", "jobSceneSince", "jobGeneration", "jobFrameAt", "eventState", "eventSince",
         "eventGeneration", "dailyCounterState", "dailyScrollState", "teamReveal", "teamCodeInput",
         "priceWaitAt", "descriptionSignature", "descriptionSent", "manualScene", "manualSince",
         "levelNotice", "levelNoticeAt", "planWait", "unknownBattlePopup", "unknownBattlePopupAt", "openingCategoryScroll")
@@ -132,7 +132,7 @@ internal object CruiseResume {
             val pending = s.getJSONObject("pending")
             val purpose = pending.optString("purpose")
             val expired = pending.optInt("pid") != f.pid || com.lody.virtual.client.automation.LimbusGestureFrames.receiptExpired(
-                pending.optLong("createdAt"),pending.optLong("expires",pending.optLong("createdAt")+2500),now,pending.has("dragY")||pending.has("dragX"),pending.optString("purpose"))
+                pending.optLong("createdAt"),pending.optLong("expires",pending.optLong("createdAt")+2500),now,CruiseReceipts.dragging(pending),pending.optString("purpose"))
             // Resource operations have their own before/after journal. Hand them back to
             // its reconciler, never fabricate an input receipt or remove that journal.
             val journal = when (purpose) {
@@ -175,7 +175,11 @@ internal object CruiseResume {
             if(rejoin==null)CruiseMirrorEntry.resume(s,f,now)
         }
         rejoin?.remove("sample")
-        if(rejoin!=null)CruiseReopenedHand.arm(s,rejoin,f,explicitParkedResume && launch==null)
+        if(rejoin!=null) {
+            val direct=explicitParkedResume && launch==null
+            CruiseReopenedHand.arm(s,rejoin,f,direct)
+            CruiseBattleRejoin.arm(s,rejoin,f,direct,now)
+        }
         // Keep the import confirmation journal. Its result is reconciled against the
         // same saved slot; resuming is not permission to submit a second import.
         s.optJSONObject("teamApplyWait")?.let {
@@ -236,7 +240,12 @@ internal object CruiseResume {
                 tx.optLong("at") in 0L..now)continue
             tx.put("at",now)
         }
-        if (CruiseLogin.present(f)) s.remove("loginSentAt")
+        if (CruiseLogin.present(f)) {
+            s.remove("loginSentAt")
+            s.remove("titleConnectingSince")
+            s.remove("titleNetworkFrame")
+            s.remove("titleConnectBudget")
+        }
         if(!automatic) {
             CruiseLateColdSavedTitle.resetForExplicitContinue(s)
             CruiseColdSavedTitle.arm(s,f,now)
@@ -283,7 +292,8 @@ internal object CruiseResume {
     /** No unverified new process can become the provenance for a later Continue. */
     fun rememberCheckpoint(s:JSONObject,f:CruiseFrame) {
         if(!mismatchedMapProcess(s,f)&&!CruiseParkedMirrorRecovery.inProgress(s)&&
-            !CruiseInactiveMirrorMigration.inProgress(s))s.put("checkpoint",f.checkpoint())
+            !CruiseInactiveMirrorMigration.inProgress(s) && !CruisePlanRunner.entryHandoff(s,f))
+            s.put("checkpoint",f.checkpoint(s.optJSONObject("checkpoint")))
     }
 
     fun next(s: JSONObject, f: CruiseFrame, now: Long, routes: JSONArray = JSONArray()): CruiseBattle.Action? {
@@ -312,11 +322,15 @@ internal object CruiseResume {
         else stop(s,"未能确认原探索")
         // Generation is a UI epoch, not a frame sequence. An unchanged page is still
         // observable in distinct captures; don't wait forever for its controls to change.
-        if (s.optString("resumeScene") != f.scene) {
-            s.put("resumeScene", f.scene).put("resumeSceneAt", now).put("resumeFrameAt", f.elapsed)
+        // Tabs and game panels are pooled. An unchanged transform path does
+        // not make a newly selected tab the page that received the last tap.
+        val location=CruiseLocation.stamp(f)
+        if (s.optString("resumeScene") != f.scene || (s.has("resumeLocation")&&s.optString("resumeLocation")!=location)) {
+            s.put("resumeLocation",location).put("resumeScene", f.scene).put("resumeSceneAt", now).put("resumeFrameAt", f.elapsed)
             s.remove("resumeNavigation")
             return null
         }
+        if(!s.has("resumeLocation"))s.put("resumeLocation",location)
         if (now - s.optLong("resumeSceneAt") < 1000 || f.elapsed <= s.optLong("resumeFrameAt")) return null
         val sent = s.optJSONObject("resumeNavigation")
         if (sent != null && sent.optString("scene") == f.scene) {
@@ -341,7 +355,15 @@ internal object CruiseResume {
         // The task owner must reconcile protected windows. A generic interface
         // search must neither close those windows nor reach through them.
         if (typed) {
-            if (job==AutomationJob.Mirror && !activeShop && !ownResolution)
+            // A pass remains visible behind its item receipt. Navigating Back
+            // here would discard the only proof and reopen it in a loop.
+            if (!battle && (job==AutomationJob.ClaimPass || job==AutomationJob.ClaimMissions) &&
+                f.models("MainUI.BattlePassUIPopup").size==1 &&
+                (!CruiseEntranceSafety.protectedSurface(f) ||
+                    s.optBoolean("claimSent") && f.models("ElementListUIPopup").size==1))
+                return ready(s,f)
+            if ((job==AutomationJob.Mirror || CruiseRewards.needsLobby(job) && !s.optBoolean("claimSent")) &&
+                !activeShop && !ownResolution)
                 CruiseEntranceSafety.dailyExitForMirror(s,f,now)?.let { return navigate(s,f,it,now) }
             if (!CruiseEntranceSafety.protectedSurface(f)) {
                 val exit = CruiseEntranceSafety.verifiedClose(f)
@@ -349,6 +371,8 @@ internal object CruiseResume {
                     return navigate(s,f,exit,now)
             }
             if (ownResolution || activeShop) return ready(s,f)
+            if(!preflight && !battle && step!=null && CruiseEnergy.completedPanel(s,f)!=null)
+                return ready(s,f,"上一步已完成，正在返回任务")
             if (CruiseEntranceSafety.protectedSurface(f) && !battle &&
                 !taskPage(f,job) && !CruiseSupply.pending(s) && !s.has("existingMirrorTx"))
                 return wait(s,"当前窗口需要保留，等待可确认的巡航入口")
@@ -399,7 +423,8 @@ internal object CruiseResume {
         if(!typed&&!taskPage&&!formation)close(f)?.let{return navigate(s,f,it,now)}
         val driving = job in setOf(AutomationJob.Mirror,AutomationJob.Experience,AutomationJob.Thread)
         val mainNavigation = if (typed) !CruiseEntranceSafety.protectedSurface(f) &&
-            (CruiseRewards.atLobby(f,job) || CruiseEntranceTargets.bottomTab(f,"Lobby")!=null || driving &&
+            (CruiseRewards.atLobby(f,job) || CruiseEnergy.atEntry(s,f,job) ||
+                CruiseEntranceTargets.bottomTab(f,"Lobby")!=null || driving &&
                 (CruiseEntranceTargets.bottomTab(f,"Stage")!=null ||
                     CruiseEntranceTargets.stageMapBack(f)!=null ||
                     CruiseEntranceTargets.stageEntry(f,job==AutomationJob.Mirror)!=null))
@@ -438,7 +463,7 @@ internal object CruiseResume {
         val manual=f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L
         if(s.has("pending")||captured<=s.optLong("resumeStartedAt")||now-captured !in 0..2000||
             f.raw.optBoolean("truncated")||f.raw.optBoolean("displayTransition")||f.raw.optBoolean("touchActive")||
-            !(f.raw.optBoolean("focused")||f.raw.optBoolean("privateDisplay"))||CruisePopups.present(f)) {
+            !CruiseFrameLoss.playable(f.raw)||CruisePopups.present(f)) {
             anchor.remove("sample")
             return wait(s,"等待重连后的实时画面")
         }
@@ -504,11 +529,25 @@ internal object CruiseResume {
         val sameProcess=f.pid==anchor.optInt("pid")
         val b=f.raw.optJSONObject("battle")
         if(CruiseEntranceSafety.activeBattle(f)) {
-            val controller=b?.optInt("controllerId")?:0
+            val active=b?:return wait(s,"正在识别原战斗")
+            val controller=active.optInt("controllerId")
             if(controller==0){anchor.remove("sample");return wait(s,"正在识别原战斗")}
+            if(CruiseBattleRejoin.conflicts(s,anchor,f))return stop(s,"关卡与原任务不符，进度已保留")
             if(!sameProcess||controller!=anchor.optInt("battle")) {
-                if(!CruiseReopenedHand.armed(s,anchor,f))return stop(s,"当前不是原战斗，未操作")
-                val order=CruiseReopenedHand.freshRoster(s,b?:return wait(s,"正在识别原战斗"))
+                if(CruiseBattleRejoin.armed(s,anchor,f,now)) {
+                    val hand=CruiseBattleRejoin.match(s,anchor,active)
+                    if(hand==null) {
+                        anchor.remove("sample")
+                        if(now-s.optLong("resumeStartedAt")>8_000)return stop(s,"请核对出战队伍和选招，未操作")
+                        return wait(s,"核对关卡和出战队伍")
+                    }
+                    if(!stable("rejoin:$controller:$hand"))return wait(s,"核对当前回合")
+                    CruiseBattleRejoin.adopt(s,anchor,f)
+                    return ready(s,f,"已接回战斗，继续原任务")
+                }
+                if(anchor.has("battleStage")||!CruiseReopenedHand.armed(s,anchor,f))
+                    return stop(s,"当前不是原战斗，未操作")
+                val order=CruiseReopenedHand.freshRoster(s,active)
                 if(order==null) {
                     anchor.remove("sample")
                     if(now-s.optLong("resumeStartedAt")>8_000)return stop(s,"未确认原出战队伍和空手牌，已保留进度")
@@ -523,7 +562,7 @@ internal object CruiseResume {
             val menu=f.controls.filter{CruiseNavigation.battleMenuResume(it.path)}
             if(menu.isNotEmpty())return menu.singleOrNull()?.let{navigateOnce(it)}?:wait(s,"等待原战斗继续按钮")
             if(f.controls.any{it.path.contains("OptionPopUp",true)}){anchor.remove("sample");return wait(s,"等待战斗菜单恢复")}
-            if(b?.opt("turnKnown")!=true){anchor.remove("sample");return wait(s,"正在核对原战斗回合")}
+            if(b.opt("turnKnown")!=true){anchor.remove("sample");return wait(s,"正在核对原战斗回合")}
             val round=b.optInt("round",-1)
             val check=anchor.optJSONObject("startCheck")
             val uncertain=anchor.optJSONObject("uncertain")
@@ -551,6 +590,10 @@ internal object CruiseResume {
             result.optInt("stage")==stage&&result.opt("victory") is Boolean&&result.opt("defeat") is Boolean&&
             result.optBoolean("victory")!=result.optBoolean("defeat")&&CruisePlanRunner.button(f,result,"confirm")!=null) {
             return if(stable("result:$stage:${result.optBoolean("victory")}"))done(true) else wait(s,"正在核对原战斗结果")
+        }
+        if(!sameProcess && result==null && CruiseBattleRejoin.atLobby(s,f)) {
+            if(!stable("daily-lobby"))return wait(s,"正在确认原采光是否恢复")
+            return stop(s,"原采光已中断，请手动进入同一关，首回合点继续")
         }
         if(step(s)?.job!=AutomationJob.Mirror||anchor.optString("mirrorRun").isBlank()) {
             anchor.remove("sample");return wait(s,"等待原战斗恢复，未开始新战斗")
@@ -739,11 +782,12 @@ internal object CruiseResume {
             .put("recoverySteps", s.optInt("recoverySteps") + 1).put("label", "正在返回任务位置")
         return CruiseBattle.Action(c, "recover")
     }
-    private fun ready(s: JSONObject, f: CruiseFrame): CruiseBattle.Action? {
+    private fun ready(s: JSONObject, f: CruiseFrame, label: String = "继续当前任务"): CruiseBattle.Action? {
         if (f.raw.optJSONObject("battle")?.optBoolean("active") != true) {
             s.remove("battlePhase"); s.remove("selected")
         }
-        s.put("status", "running").put("label", "继续当前任务").put("checkpoint", f.checkpoint())
+        s.put("status", "running").put("label", label)
+        rememberCheckpoint(s,f)
         s.remove("jobScene"); s.remove("jobSceneSince"); s.remove("planNavigation"); s.remove("resumeNavigation")
         return null
     }

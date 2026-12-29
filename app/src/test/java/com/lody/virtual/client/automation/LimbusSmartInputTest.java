@@ -12,6 +12,67 @@ public class LimbusSmartInputTest {
             .put("centered",true).put("located",true).put("enabled",true).put("hittable",true);
     }
 
+    @Test public void missingLineRetryIsRevalidatedOnTheActualTouchFrame() throws Exception {
+        JSONObject source=slot(12,"battle_smart_skill",120);
+        JSONObject target=slot(402,"battle_defense_target",570);
+        JSONObject actor=new JSONObject().put("action",1).put("unit",41).put("identity",10316)
+            .put("playable",true).put("equipped",false).put("selectedDefense",false)
+            .put("picked",0).put("targetAction",0).put("hand",new JSONArray()
+                .put(new JSONObject().put("id",12).put("skill",1031602)));
+        JSONObject other=new JSONObject().put("action",2).put("unit",42).put("identity",10115)
+            .put("playable",true).put("equipped",false).put("selectedDefense",false)
+            .put("picked",21).put("targetAction",52).put("hand",new JSONArray()
+                .put(new JSONObject().put("id",21).put("skill",1011501))
+                .put(new JSONObject().put("id",22).put("skill",1011502)));
+        JSONObject b=new JSONObject().put("active",true).put("supported",true).put("turnKnown",true)
+            .put("controllerId",54).put("round",6).put("tactics",true).put("defenseComplete",true)
+            .put("focused",true).put("selectedAll",false).put("guardDrawing",true).put("slotCount",2)
+            .put("defenseSlots",new JSONArray().put(actor).put(other))
+            .put("defenseTargets",new JSONArray().put(new JSONObject().put("action",51).put("control",402)));
+        JSONObject frame=new JSONObject().put("battle",b).put("displayEpoch",5).put("pid",12)
+            .put("generation",762).put("capturedElapsed",5400)
+            .put("controls",new JSONArray().put(source).put(target));
+        JSONObject proof=new JSONObject().put("reopenedVacancy",true).put("source",12).put("action",1)
+            .put("unit",41).put("identity",10316).put("skill",1031602).put("target",51)
+            .put("controller",54).put("round",6).put("pid",12).put("generation",753).put("epoch",5)
+            .put("created",3150).put("at",3270).put("targetDelivered",3733).put("targetGeneration",756)
+            .put("attempts",2);
+        proof.put("pickerWitness",LimbusSmartInput.pickerWitness(frame,proof,402));
+        assertTrue(proof.has("pickerWitness"));
+        assertNull(LimbusBattleSlots.selections(b));
+        JSONObject input=new JSONObject().put("action",1).put("unit",41).put("identity",10316)
+            .put("skill",1031602).put("target",51).put("control",402).put("stage","target")
+            .put("picked",0).put("sourceControl",12).put("pairPicker",true).put("witnessRetry",true);
+        JSONObject request=new JSONObject().put("purpose","battle_smart").put("control",402)
+            .put("battleController",54).put("battleRound",6).put("smartInput",input);
+        JSONObject task=new JSONObject().put("smartInput",new JSONObject(input.toString()))
+            .put("smartHand",new JSONObject().put("openPair",proof))
+            .put("battleOptions",new JSONObject().put("smart",new JSONObject().put("enabled",true)));
+        assertTrue(LimbusSmartInput.matches(task,frame,request,target));
+        other.put("picked",22);
+        assertFalse(LimbusSmartInput.matches(task,frame,request,target));
+        other.put("picked",21).put("targetAction",51);
+        assertFalse(LimbusSmartInput.matches(task,frame,request,target));
+        other.put("targetAction",52);
+        actor.put("targetAction",51);
+        assertFalse(LimbusSmartInput.matches(task,frame,request,target));
+        actor.put("targetAction",0);
+        frame.put("lastUserInput",new JSONObject().put("at",4000));
+        assertFalse(LimbusSmartInput.matches(task,frame,request,target));
+        frame.remove("lastUserInput");
+        frame.put("capturedElapsed",3733);
+        assertFalse(LimbusSmartInput.matches(task,frame,request,target));
+        frame.put("capturedElapsed",8000);
+        assertFalse(LimbusSmartInput.matches(task,frame,request,target));
+        frame.put("capturedElapsed",5400);
+        proof.put("attempts",3);
+        assertFalse(LimbusSmartInput.matches(task,frame,request,target));
+        proof.put("attempts",2);
+        assertTrue(LimbusSmartInput.matches(task,frame,request,target));
+        input.remove("witnessRetry");
+        assertFalse(LimbusSmartInput.matches(task,frame,request,target));
+    }
+
     @Test public void ordinaryOrderedCardMustStillReplaceTheSameSelectedSkillAtDown() throws Exception {
         JSONObject old=new JSONObject().put("id",11).put("skill",1011501);
         JSONObject next=new JSONObject().put("id",12).put("skill",1011502);

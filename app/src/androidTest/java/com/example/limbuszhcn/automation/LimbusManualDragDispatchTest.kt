@@ -62,6 +62,17 @@ class LimbusManualDragDispatchTest {
                         MotionEvent.ACTION_UP to 350f,
                     ),events)
                     assertFalse(ownership.manualActive())
+                    // A cancelled, older stream cannot release the new gesture. Both UP
+                    // and CANCEL must still release while the game observer is detached.
+                    val next=manualDown+1
+                    send(window,next,MotionEvent.ACTION_DOWN,140f)
+                    send(window,manualDown,MotionEvent.ACTION_CANCEL,120f)
+                    org.junit.Assert.assertTrue(ownership.manualActive())
+                    send(window,next,MotionEvent.ACTION_CANCEL,140f)
+                    assertFalse(ownership.manualActive())
+                    send(window,next+1,MotionEvent.ACTION_DOWN,170f)
+                    LimbusAutomationGuest.paused(activity)
+                    assertFalse(ownership.manualActive())
                 } finally {
                     ownership.endAutomatic(cancel)
                     ownership.endManual()

@@ -17,7 +17,7 @@ private const val MAX_PORTRAIT_ROWS = 512
 private const val PORTRAIT_COMPILER = 9
 private const val RAW_PORTRAIT_BUDGET = 128L * 1024 * 1024
 private const val MAX_APPEARANCE_BASE_CANDIDATES = 4
-private const val APPEARANCE_COMPILER = 3
+private const val APPEARANCE_COMPILER = 4
 private const val BANK_COMPILER = 3
 
 private fun sameAppearanceCache(source:Path,dependency:Path):Boolean {
@@ -36,7 +36,7 @@ internal class ModActivation(
         IllegalArgumentException(message)
     enum class Category { MISSING_DEPENDENCY, MISSING_GAME_RESOURCE, UNVERIFIED_TARGET, ENGINE_MISMATCH, UNSUPPORTED_RUNTIME, MEMORY_BUDGET, INCOMPATIBLE_DATA }
 
-    data class Conflict(val target: String, val packages: List<String>)
+    data class Conflict(val target: String, val packages: List<String>, val ownerIds:Set<String> = emptySet())
     data class Result(val packages: Int, val files: Int, val conflicts: List<Conflict>, val generation: String?)
     private fun bindingKey(asset: ModStore.Asset): String =
         AudioModImport.runtimeEvent(asset.kind, asset.target)?.let { "WAVE:" + it.lowercase(java.util.Locale.ROOT) }
@@ -44,9 +44,10 @@ internal class ModActivation(
                 UnityBundleTarget.normalize(asset.target) ?: asset.target else asset.target)
 
     fun conflicts(items: List<ModStore.Package> = store.list()): List<Conflict> = items.filter { it.enabled && it.font==null }.flatMap { p ->
-        p.assets.filter { it.kind!=ModStore.Kind.SHARED || p.shared }.map { bindingKey(it) to p.name }
+        p.assets.filter { it.kind!=ModStore.Kind.SHARED || p.shared }.map { bindingKey(it) to p }
+    }.groupBy({ it.first }, { it.second }).filterValues { it.size > 1 }.map { (key,owners) ->
+        Conflict(key,owners.map{it.name},owners.mapTo(linkedSetOf()){it.id})
     }
-        .groupBy({ it.first }, { it.second }).filterValues { it.size > 1 }.map { Conflict(it.key, it.value) }
 
     private data class SourceBinding(val path: Path, val size: Long, val modified: Long, val sha256: String) {
         fun metadataStillMatches(): Boolean = Files.isRegularFile(path, NOFOLLOW_LINKS) &&
@@ -87,7 +88,9 @@ internal class ModActivation(
             if (!workspace.gameImported || (workspace.importedVersionCode ?: 0) <= 0 || workspace.requiresInstalledGameResync)
                 throw Blocked(Category.MISSING_GAME_RESOURCE, "请先在首页完成游戏导入或更新，再重新检测。")
             resourceRoots()
-        }, workspace.importedVersionCode?.toString() ?: "unknown", candidate)
+        }, workspace.importedVersionCode?.toString() ?: "unknown", candidate).also {
+            if(candidate==null)ExtensionRefresh.notify(store.root.parent)
+        }
     }
 
     /** A resource-only subset does not satisfy a package's declared code dependency. */
@@ -140,7 +143,7 @@ internal class ModActivation(
         val selected = activePackages.filterNot { it.id in skipped }
         if (skipped.isNotEmpty() && selected.isEmpty())
             throw Blocked(Category.MISSING_GAME_RESOURCE, "没有可独立启用的 Mod")
-        require(selected.none { ModStore.Kind.FONT in it.kinds }) { "字体由游戏启动时单独载入" }
+        require(selected.none { ModStore.Kind.FONT in it.kinds }) { "字体需要单独设置标题或正文" }
         val conflicts = if (candidate == null) conflicts(selected) else emptyList()
         if (selected.isEmpty()) {
             val active = store.root.resolve("active.json")
@@ -176,8 +179,8 @@ internal class ModActivation(
         }
         for((owner,asset,_) in entries){
             val profile=ExactSceneProfile.reserved(asset) ?: continue
-            if(gameVersion!="511" || !profile.owns(owner,asset))
-                throw Blocked(Category.UNVERIFIED_TARGET,"此场景只支持已核对的完整来源与游戏 b511；未更改任何内容")
+            if(!ExactSceneProfile.supportsBuild(gameVersion) || !profile.owns(owner,asset))
+                throw Blocked(Category.UNVERIFIED_TARGET,"请核对此场景的游戏版本和原始文件",setOf(owner.id))
             if(LeiHengLowHeapTransport.ownsIdentity(owner.id,owner.format)) {
                 // Do not reuse a prepared generation after its immutable source
                 // archive has been removed/replaced. This is separate from the
@@ -189,9 +192,9 @@ internal class ModActivation(
             }
         }
         val banks = entries.filter { it.second.kind == ModStore.Kind.BANK }
-        banks.forEach { (_, asset, path) ->
+        banks.forEach { (owner, asset, path) ->
             // Revalidate old imports before reusing an already compiled generation.
-            ModStore.bankFormatIssue(path, asset.target)?.let { throw Blocked(Category.INCOMPATIBLE_DATA, it) }
+            ModStore.bankFormatIssue(path, asset.target)?.let { throw Blocked(Category.INCOMPATIBLE_DATA, it, setOf(owner.id)) }
         }
         val voices = entries.filter { VoiceSampleQaProfile.matches(it.second) }
         if (voices.size > 1) throw Blocked(Category.UNSUPPORTED_RUNTIME, "同一语音只允许一个试验替换")
@@ -231,7 +234,34 @@ internal class ModActivation(
             ModStore.Kind.OBJECT, ModStore.Kind.BUNDLE, ModStore.Kind.BANK, ModStore.Kind.APPEARANCE -> true
             else -> false
         } }
-        val rootPaths = if (needsBase) resourceRoots().values.map { it.toAbsolutePath().normalize() }.distinct() else emptyList()
+        val effectFiles=skins.filter{it.second.kind==ModStore.Kind.FX}
+            .associate{(owner,asset,file)-> (owner.id to asset.target) to (file to asset.sha256)}
+        val sheetRequests=if(effectFiles.isEmpty())emptyList() else skins
+            .filter{it.second.kind==ModStore.Kind.STYLE}.flatMap { (owner,asset,file)->
+                val unit=asset.target.substringBefore('/')
+                ParticleSpriteBundle.requests(unit,ModStore.readObject(file)) { name ->
+                    effectFiles[owner.id to "$unit/$name"]
+                }
+            }
+        // A frame pack stays usable on a fresh installation without a game cache.
+        // Only the optional shared node projection requires the Android base.
+        // Status icons are live UI elements. Leave the original Buf cache
+        // intact so an already-loaded tooltip can also be restored on disable.
+        val statusArt=EffectStatusIcons.select(sheetRequests)
+        val roots=when {
+            needsBase->resourceRoots()
+            sheetRequests.isEmpty()||gameVersion=="unknown"->emptyMap()
+            else->runCatching{resourceRoots()}.getOrDefault(emptyMap())
+        }
+        val rootPaths=roots.values.map { it.toAbsolutePath().normalize() }.distinct()
+        val sheets=runCatching{ParticleSpriteBundle.locate(sheetRequests,rootPaths)}.getOrDefault(emptyList())
+        // Failed optional bindings must be retried after an in-place cache
+        // repair too. Only stat the handful of assets selected by the hints.
+        val sheetKeys=JSONArray(sheets.map { plan ->
+            val path=plan.original
+            val attrs=Files.readAttributes(path,java.nio.file.attribute.BasicFileAttributes::class.java,NOFOLLOW_LINKS)
+            "$path|"+attrs.size()+"|"+attrs.lastModifiedTime().toMillis()
+        }.sorted())
         val sourceRoots = JSONArray(rootPaths.map(Path::toString).sorted())
         val exactOwners=entries.mapNotNull { (owner,asset,_) ->
             ExactSceneProfile.reserved(asset)?.let { it to owner }
@@ -275,6 +305,7 @@ internal class ModActivation(
             val resources=saved?.optJSONArray("resources")
             if (current.optInt("launchOmitted")==skipped.size && saved?.optInt("portraitCompiler")==PORTRAIT_COMPILER && (skins.isEmpty() || saved.optInt("skinCompiler")==SkinBattleFrames.VERSION) && saved.optBoolean("detailHotQa") == com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD && saved.optString("gameVersion") == gameVersion && ids == selectedIds && (saved.optJSONArray("shared") ?: JSONArray()).toString()==sharedIds.toString() && resources != null &&
                 saved.optJSONArray("sourceRoots")?.toString() == sourceRoots.toString() &&
+                (saved.optJSONArray("sheetSources")?.toString()?:"[]")==sheetKeys.toString() &&
                 (appearances.isEmpty() || saved.optInt("appearanceCompiler")==APPEARANCE_COMPILER) &&
                 (banks.isEmpty() || saved.optInt("bankCompiler")==BANK_COMPILER) &&
                 runCatching { validExactIndex(saved) }.getOrDefault(false) &&
@@ -300,7 +331,7 @@ internal class ModActivation(
             }
         }
         val inventory = mutableListOf<Path>()
-        rootPaths.filter { sourceRoots.length() != 0 && Files.isDirectory(it) }.forEach { root ->
+        rootPaths.filter { needsBase && Files.isDirectory(it) }.forEach { root ->
             Files.walk(root,16).use { paths -> paths.forEach { file ->
                 if (Files.isRegularFile(file) && !Files.isSymbolicLink(file)) { require(inventory.size < 200000) { "游戏资源数量超过检查上限" }; inventory.add(file) }
             } }
@@ -318,23 +349,37 @@ internal class ModActivation(
             return found.single()
         }
         fun target(hash: String, outer: String? = null): Path = oneTarget(hash, targetCandidates(hash, outer))
+        val cacheHash=Regex("[a-f0-9]{32}")
         fun appearanceSuffix(cache: String, version: String) = "/UnityCache/Shared/$cache/$version/__data"
         fun appearanceTarget(key: String): Path {
-            val (_, cache, version, baseDigest) = AndroidAppearance.parse(key)
+            val (unit, cache, version, baseDigest) = AndroidAppearance.parse(key)
             val suffix = "/files" + appearanceSuffix(cache, version)
             // Version names can repeat across the asset/Unity cache trees. The
             // Android appearance loader uses only the exact /files cache path.
             // Within that context the declared original identifies its contents,
             // not a path priority. Two equally verified locations stay ambiguous.
-            val eligible = targetCandidates(version, cache).filter {
+            val declared = targetCandidates(version, cache).filter {
                 it.toString().replace('\\', '/').endsWith(suffix)
             }.distinct()
-            if (eligible.size !in 2..MAX_APPEARANCE_BASE_CANDIDATES) return oneTarget(version, eligible)
+            if(declared.size==1)return declared.single()
+            // A catalog update can rename the version directory without
+            // changing an asset. Require an unambiguous, identical reference
+            // in the same cache group, never search by filename alone.
+            val eligible=if(declared.isNotEmpty())declared else inventory.filter { file ->
+                val current=file.parent?.fileName?.toString().orEmpty()
+                file.fileName.toString()=="__data" && cacheHash.matches(current) &&
+                    file.toString().replace('\\','/').endsWith("/files"+appearanceSuffix(cache,current)) &&
+                    !Files.isSymbolicLink(file.parent) && !Files.isSymbolicLink(file.parent.parent)
+            }.distinct()
+            if(eligible.isEmpty() || eligible.size>MAX_APPEARANCE_BASE_CANDIDATES)return oneTarget(version,eligible)
             val exact = eligible.filter { path ->
                 try {
-                    Files.isRegularFile(path, NOFOLLOW_LINKS) && UnityArchive.entryContentDigest(path) == baseDigest
+                    Files.isRegularFile(path, NOFOLLOW_LINKS) &&
+                        (UnityArchive.entryContentDigest(path) == baseDigest || AndroidRebuiltScene.signature(path,unit)==baseDigest)
                 } catch (_: java.io.IOException) { false }
                   catch (_: IllegalArgumentException) { false }
+                  catch (_: NoSuchElementException) { false }
+                  catch (_: IndexOutOfBoundsException) { false }
             }
             if (exact.isEmpty()) throw Blocked(Category.UNVERIFIED_TARGET, "战斗外观与本机原版资源不一致，未替换")
             return oneTarget(version, exact)
@@ -344,7 +389,7 @@ internal class ModActivation(
             if (asset.kind == ModStore.Kind.OBJECT) objectBundle(asset.target) else asset.target
         val sourceFiles = linkedMapOf<String,Path>()
         val appearanceDeps=linkedMapOf<String,List<AndroidRetainedVisualGraph.InstalledDependency>>()
-        val appearanceProofs=mutableMapOf<String,AndroidAppearance.Qualification>()
+        val appearanceProofs=mutableMapOf<String,AndroidAppearance.Checked>()
         // Collect every absent/ambiguous cache target in one pass. Never attribute an
         // arbitrary compilation error to a package or retry each package separately.
         val missing = mutableSetOf<String>()
@@ -360,11 +405,15 @@ internal class ModActivation(
                         val original=appearanceTarget(a.target)
                         val (unit,cache,_,baseDigest)=AndroidAppearance.parse(a.target)
                         val deps=try {
-                            require(UnityArchive.entryContentDigest(original)==baseDigest) { "战斗外观与本机原版资源不一致" }
-                            val proof=AndroidAppearance.inspect(original,path,cache)
+                            val verified=AndroidAppearance.forActivation(original,path,cache,a.sha256)
+                            val proof=verified.proof
                             require(proof.unit==unit) { "战斗外观与本机角色不匹配" }
-                            AndroidRetainedVisualGraph.installedDependencies(original,proof.dependencies,inventory)
-                                .also{appearanceProofs[a.target]=proof}
+                            require(verified.targetDigest==baseDigest) {
+                                "战斗外观与本机原版资源不一致"
+                            }
+                            appearanceProofs[a.target]=verified
+                            if(proof.rebuilt!=null)AndroidRebuiltScene.verify(original,path,proof.rebuilt,inventory)
+                            else AndroidRetainedVisualGraph.installedDependencies(original,proof.dependencies,inventory,proof.shaders)
                         } catch (error:Exception) {
                             throw Blocked(Category.UNVERIFIED_TARGET,error.message ?: "战斗外观的完整原版资源未通过核对")
                         }
@@ -394,12 +443,19 @@ internal class ModActivation(
         }
         targetFailure?.let { throw Blocked(it.category, it.message.orEmpty(), missing) }
         skins.filter { it.second.kind==ModStore.Kind.PORTRAIT }.forEach { (_,a,path)->sourceFiles["png:"+a.target]=path }
+        statusArt.forEach{(key,icon)->sourceFiles["status:$key"]=icon.file}
         val modifiedSources=sourceFiles.values.toSet()
         for((target,deps) in appearanceDeps) deps.forEachIndexed { i,dep ->
             require(dep.path !in modifiedSources) { "战斗外观所需的安卓原版依赖同时被另一个 Mod 替换" }
             sourceFiles["appearance-dependency:$target:$i"]=dep.path
         }
+        // Never supersede a complete Android replacement or one of its dependencies.
+        val candidates=sheets.filter { it.original !in sourceFiles.values }
+        candidates.forEachIndexed { i,plan -> sourceFiles["particle-sheet:$i"]=plan.original }
         val bindings = sourceFiles.mapValues { (_, path) -> SourceBinding.capture(path) }
+        for((target,check) in appearanceProofs)require(bindings.getValue(target).sha256==check.originalSha) {
+            "检查战斗外观期间原版资源已变化，请重试"
+        }
         for((target,deps) in appearanceDeps) deps.forEachIndexed { i,dep ->
             require(bindings.getValue("appearance-dependency:$target:$i").sha256==dep.digest) {
                 "核对过程中安卓资源已更新"
@@ -441,7 +497,7 @@ internal class ModActivation(
         val jointAppearanceDeps=mutableMapOf<String,List<SourceBinding>>()
         for(group in appearanceGroups.values) {
             val targets=group.map{it.second.target}
-            require(targets.count{!appearanceProofs.getValue(it).portraitCompanion}<=1) {
+            require(targets.count{!appearanceProofs.getValue(it).proof.portraitCompanion}<=1) {
                 "同一人格不能同时替换两份战斗外观"
             }
             val all=targets.flatMap { target ->
@@ -462,6 +518,7 @@ internal class ModActivation(
         val signature = ModStore.sha256(JSONObject().put("shared",sharedIds).put("skinCompiler",SkinBattleFrames.VERSION).put("gameVersion", gameVersion).put("packages", JSONArray(selectedIds))
             .put("sourceRoots", sourceRoots).put("sources", sourceIdentity).put("portraitCompiler",PORTRAIT_COMPILER).put("detailHotQa",com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD).apply {
                 if(appearances.isNotEmpty())put("appearanceCompiler",APPEARANCE_COMPILER)
+                if(sheets.isNotEmpty())put("sheetSources",sheetKeys)
                 if(banks.isNotEmpty())put("bankCompiler",BANK_COMPILER)
                 if(exactSources.isNotEmpty())put("exactSceneCompiler",ExactSceneCacheBinding.VERSION)
                 if (completeQaActive) put("completeBundleQa", true)
@@ -481,10 +538,10 @@ internal class ModActivation(
                     val original = binding.path
                     if(group.any{it.second.kind==ModStore.Kind.APPEARANCE}) {
                         val (owner,asset,path)=requireNotNull(group.singleOrNull()){"同一战斗外观存在多个资源修改，请只启用一份"}
-                        val (unit,cache,version,baseDigest)=AndroidAppearance.parse(asset.target)
-                        val suffix=appearanceSuffix(cache,version)
+                        val (unit,cache,_,baseDigest)=AndroidAppearance.parse(asset.target)
+                        val suffix=appearanceSuffix(cache,original.parent.fileName.toString())
                         if(!original.toString().replace('\\','/').endsWith("/files$suffix") ||
-                            UnityArchive.entryContentDigest(original)!=baseDigest)
+                            appearanceProofs.getValue(asset.target).targetDigest!=baseDigest)
                             throw Blocked(Category.UNVERIFIED_TARGET,"战斗外观与本机原版资源不一致，未替换", setOf(owner.id))
                         val fileName="resource-${resources.length()}"
                         val file=stage.resolve(fileName)
@@ -494,7 +551,7 @@ internal class ModActivation(
                         }
                         val proofs=JSONArray(jointAppearanceDeps.getValue(asset.target).map{it.json()})
                         resources.put(binding.json().put("kind","bundle").put("appearanceUnit",unit)
-                            .put("portraitCompanion",appearanceProofs.getValue(asset.target).portraitCompanion)
+                            .put("portraitCompanion",appearanceProofs.getValue(asset.target).proof.portraitCompanion)
                             .put("suffix",suffix).put("sceneRestart",true).put("file",fileName).put("sha256",asset.sha256)
                             .put("appearanceDependencies",proofs))
                         continue
@@ -522,7 +579,11 @@ internal class ModActivation(
                         val profile=requireNotNull(ExactSceneProfile.reserved(item.second))
                         val filename="resource-"+resources.length()
                         val destination=stage.resolve(filename)
-                        profile.adapt(gameVersion,original,item.third,destination)
+                        try {
+                            profile.adapt(gameVersion,original,item.third,destination)
+                        } catch(error:IllegalArgumentException) {
+                            throw Blocked(Category.UNVERIFIED_TARGET,error.message ?: "原版场景资源不匹配",setOf(item.first.id))
+                        }
                         resources.put(binding.json().put("kind","bundle").put("suffix",profile.suffix)
                             .put("file",filename).put("sha256",ModStore.digest(destination)).put("sceneRestart",true)
                             .put(ExactSceneCacheBinding.FIELD,profile.name))
@@ -666,6 +727,38 @@ internal class ModActivation(
                         skinIndex.put(JSONObject().put("kind",a.kind.name).put("target",a.target).put("file",file).put("sha256",a.sha256))
                     }
                 }
+                for((key,icon) in statusArt) {
+                    if(portraits.length()>=MAX_PORTRAIT_ROWS)break
+                    val edge=EffectStatusIcons.EDGE
+                    val raw=EffectStatusIcons.pixels(key,icon.file)
+                    val name="status-"+portraits.length()
+                    val png=stage.resolve("$name.png")
+                    val rgba=stage.resolve("$name.rgba")
+                    Files.write(png,ModPortraitImage.png(raw,0,edge,edge))
+                    Files.write(rgba,raw)
+                    val binding=bindings.getValue("status:$key")
+                    require(icon.digest==binding.sha256)
+                    portraits.put(binding.json().put("name",key).put("statusIcon",true)
+                        .put("width",edge).put("height",edge).put("file","$name.png")
+                        .put("sha256",ModStore.digest(png)).put("raw","$name.rgba").put("rawSha",ModStore.digest(rgba)))
+                }
+                for((i,plan) in candidates.withIndex()) {
+                    val binding=bindings.getValue("particle-sheet:$i")
+                    val name="resource-${resources.length()}"
+                    val output=stage.resolve(name)
+                    val proof=try { ParticleSpriteBundle.prepare(plan,output) }
+                        catch(_:Exception) {
+                            // An unproved slot may still use the live renderer. Do
+                            // not disable unrelated voice, text or body resources.
+                            Files.deleteIfExists(output)
+                            continue
+                        }
+                    val key=plan.original.parent
+                    resources.put(binding.json().put("kind","bundle")
+                        .put("suffix","/UnityCache/Shared/${key.parent.fileName}/${key.fileName}/__data")
+                        .put("sceneRestart",true).put("file",name).put("sha256",ModStore.digest(output))
+                        .put("particleSheet",true).put("spriteCount",proof.sprites).put("nodeCount",proof.nodes))
+                }
                 SkinBattleFrames.compile(stage,skinIndex)
                 SkinIdle.compile(stage,skinIndex)
                 SkinBattleFrames.compileLoops(stage,skinIndex)
@@ -692,6 +785,7 @@ internal class ModActivation(
                     .put("resources",resources).put("texts",texts).put("portraits",portraits).put("portraitCompiler",PORTRAIT_COMPILER).put("skinCompiler",SkinBattleFrames.VERSION)
                     .put("detailHotQa",com.example.limbuszhcn.BuildConfig.QUALIFIED_DETAIL_RELOAD).put("detailPortrait",detailPortrait)
                     .put("appearanceCompiler",APPEARANCE_COMPILER).put("bankCompiler",BANK_COMPILER)
+                    .put("sheetSources",sheetKeys).put("requestedSheetNodes",sheetRequests.size)
                     .apply { if(exactSources.isNotEmpty())put("exactSceneCompiler",ExactSceneCacheBinding.VERSION) }
                     .put("packages",JSONArray(selectedIds)).put("shared",sharedIds).put("skins",skinIndex).put("sourceRoots",sourceRoots).put("voiceSampleQa",voiceSample)
                     .put("battleSidecarQa", sidecar))
@@ -720,12 +814,18 @@ internal class ModActivation(
     /** Cold launch only: bypass unavailable Mods without deselecting or deleting them. */
     fun prepareForLaunch(roots: Map<String, Path>, gameVersion: String): Boolean = synchronized(lock) {
         try {
-            val ready = try {
-                prepare(roots, gameVersion)
-            } catch (error: Blocked) {
-                if (error.unavailable.isEmpty()) throw error
-                // A single bounded cold-start retry. Manual toggles stay transactional.
-                compile({ roots }, gameVersion, null, exclude = error.unavailable)
+            val rejected=linkedSetOf<String>()
+            var ready:Result
+            while(true) {
+                try {
+                    ready=compile({roots},gameVersion,null,exclude=rejected)
+                    break
+                } catch(error:Blocked) {
+                    // A plugin can mask an independent missing bank, then a
+                    // scene dependency. Only skip identified packages. Never
+                    // retry an unknown failure or change the user's switches.
+                    if(!rejected.addAll(error.unavailable) || rejected.size>64)throw error
+                }
             }
             val omitted = launchOmitted()
             runCatching { com.example.limbuszhcn.PersistentDiagnosticLog.info("LimbusMods",
@@ -798,11 +898,62 @@ internal class ModRuntime private constructor(private val directory: Path, priva
     private val sceneBundles = resources.filter {
         it.optString("kind") == "bundle" && it.optBoolean("sceneRestart") && !it.optBoolean("preparedWholeQa")
     }
-    private val appearancePaths=sceneBundles.filter{it.has("appearanceUnit")}
+    private val sheetPaths=sceneBundles.filter{it.optBoolean("particleSheet")}
+        .map{it.getString("source").replace('\\','/')}.toSet()
+    private val appearancePaths=sceneBundles.filter{it.has("appearanceUnit")||it.optBoolean("particleSheet")}
         .map{it.getString("source").replace('\\','/')}.toSet()
     internal val hasAppearances get()=appearancePaths.isNotEmpty()
-    internal fun appearanceRead(path:String):String? =
-        if(path in appearancePaths) resolveCacheRead(path,allowCompleteQa=false) else null
+    private fun appearanceSource(path:String):String? {
+        if(path in appearancePaths)return path
+        // Managed Unity loads can use a file URI, and an already-opened cache
+        // may arrive through the app's alternate mount. Require file identity,
+        // never the suffix alone. Do not accept a different version or target.
+        if(appearancePaths.isEmpty() || path.length>4096 || !path.endsWith("/__data") ||
+            path.contains("..") || path.contains('\\'))return null
+        val absolute=if(path.startsWith("file:///")) {
+            val uri=runCatching{java.net.URI(path)}.getOrNull() ?: return null
+            if(uri.rawAuthority!=null || uri.rawQuery!=null || uri.rawFragment!=null || uri.path==null ||
+                uri.path.contains("..") || uri.path.contains('\\'))return null
+            runCatching{Paths.get(uri).toString().replace('\\','/')}.getOrNull() ?: return null
+        } else path
+        if(absolute in appearancePaths)return absolute
+        if(!absolute.startsWith('/'))return null
+        val marker="/files/UnityCache/Shared/"
+        val offset=absolute.lastIndexOf(marker)
+        if(offset<0)return null
+        val tail=absolute.substring(offset)
+        return runCatching {
+            val actual=Paths.get(absolute)
+            if(!actual.isAbsolute || actual.normalize()!=actual ||
+                !Files.isRegularFile(actual,NOFOLLOW_LINKS) || Files.isSymbolicLink(actual.parent) ||
+                Files.isSymbolicLink(actual.parent.parent))return null
+            appearancePaths.singleOrNull { it.endsWith(tail) && Files.isSameFile(actual,Paths.get(it)) }
+        }.getOrNull()
+    }
+    internal fun hasAppearanceAt(path:String)=appearanceSource(path)!=null
+    private val pairedBanks=voicePairs(directory,resources)
+    internal fun voicePair(family:String)=pairedBanks.singleOrNull {family.endsWith(it.suffix)}
+    internal val bankCount get()=voiceBankIdentity.size
+    internal val bundleCount get()=resources.count{it.optString("kind")=="bundle" && !it.optBoolean("preparedWholeQa")}
+    // This is a resource request receipt, not a frame-rendered assertion.
+    // Record only exact, validated mappings and never log filenames.
+    private val provided=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    internal val requestedAppearanceCount get()=provided.count{it !in sheetPaths}
+    internal val appearanceCount get()=appearancePaths.size-sheetPaths.size
+    internal val sheetCount get()=sheetPaths.size
+    internal val sheetReads get()=provided.count{it in sheetPaths}
+    internal val sheetNodes get()=sceneBundles.sumOf{it.optInt("nodeCount",0)}
+    internal val requestedSheetNodes get()=manifest.optInt("requestedSheetNodes",0)
+    internal fun appearanceRead(path:String):String? {
+        val source=appearanceSource(path)?:return null
+        val file=resolveCacheRead(source,allowCompleteQa=false)
+        if(file!=null) {
+            if(provided.add(source)&&source in sheetPaths)runCatching {
+                android.util.Log.i("BybusMods","shared particle bundle requested: "+sheetReads+"/"+sheetCount)
+            }
+        } else provided.remove(source)
+        return file
+    }
     internal val sceneBundleIdentity: Set<Triple<String,String,String>> = sceneBundles.map {
         Triple(it.getString("source"), it.getString("sourceHash"), it.getString("sha256"))
     }.toSet()
@@ -835,7 +986,7 @@ internal class ModRuntime private constructor(private val directory: Path, priva
     fun portraitTargetShapes(allowSource: (String) -> Boolean = { true }):String =
         portraitLookup.entries.mapNotNull { (key, rows) ->
             val row = rows.singleOrNull { allowSource(it.getString("source")) } ?: return@mapNotNull null
-            key + ":" + row.getInt("width") + "x" + row.getInt("height")
+            (if(row.optBoolean("statusIcon"))"@" else "") + key + ":" + row.getInt("width") + "x" + row.getInt("height")
         }.joinToString(";")
     private val reportedPortraitFailures=mutableSetOf<String>()
     private fun missingPortrait(name:String,detail:String):String? {
@@ -844,8 +995,11 @@ internal class ModRuntime private constructor(private val directory: Path, priva
         return null
     }
     @Synchronized fun portrait(name:String,width:Int,height:Int,raw:Boolean=false,cachedOnly:Boolean=false,allowSource: (String) -> Boolean = { true }):String? {
-        if(!ModPortraitImage.validName.matches(name))return null
-        val named=portraitLookup[name].orEmpty().filter { allowSource(it.getString("source")) }
+        val status=EffectStatusIcons.recognizes(name)
+        if(!status && !ModPortraitImage.validName.matches(name))return null
+        val named=portraitLookup[name].orEmpty().filter {
+            it.optBoolean("statusIcon")==status && allowSource(it.getString("source"))
+        }
         if(named.isEmpty())return null
         val row=named.singleOrNull{it.getInt("width")==width&&it.getInt("height")==height}
             ?:return missingPortrait(name,"shape ${width}x${height}, available ${named.map{it.getInt("width") to it.getInt("height")}}")
@@ -900,7 +1054,7 @@ internal class ModRuntime private constructor(private val directory: Path, priva
         val row = matches.singleOrNull() ?: return null
         if(ExactSceneCacheBinding.requiresCanonical(row)) {
             if(kind!="bundle" || manifest.optInt("exactSceneCompiler")!=ExactSceneCacheBinding.VERSION ||
-                manifest.optString("gameVersion")!="511")return null
+                !ExactSceneProfile.supportsBuild(manifest.optString("gameVersion")))return null
             val registered=runCatching {
                 val roots=manifest.getJSONArray("sourceRoots")
                 (0 until roots.length()).map{Paths.get(roots.getString(it))}
@@ -919,7 +1073,7 @@ internal class ModRuntime private constructor(private val directory: Path, priva
                 else directory.resolve(row.getString("file")).toString()
             }.getOrNull()
         }
-        if(row.has("appearanceUnit"))return appearanceRead(path)
+        if(row.has("appearanceUnit")||row.optBoolean("particleSheet"))return appearanceRead(path)
         val original = java.nio.file.Paths.get(row.getString("source"))
         if (!Files.isRegularFile(original) || Files.size(original) != row.getLong("sourceSize") || Files.getLastModifiedTime(original).toMillis() != row.getLong("sourceModified")) return null
         val key = row.getString("suffix")
@@ -997,6 +1151,11 @@ internal class ModRuntime private constructor(private val directory: Path, priva
                     if(kind=="skins") {
                         if (row.has("sheet")) SkinIdle.verify(directory,row)
                         SkinBattleFrames.verify(directory,row)
+                    }
+                    if(kind=="portraits" && row.optBoolean("statusIcon")) {
+                        require(!row.optBoolean("wardrobe") && EffectStatusIcons.recognizes(row.getString("name")))
+                        require(row.getInt("width")==EffectStatusIcons.EDGE && row.getInt("height")==EffectStatusIcons.EDGE)
+                        require(row.has("raw") && SkinPixels.size(file,true)==(EffectStatusIcons.EDGE to EffectStatusIcons.EDGE))
                     }
                     if(kind=="portraits" && row.optBoolean("wardrobe")) {
                         require(ModPortraitImage.validName.matches(row.getString("name")))

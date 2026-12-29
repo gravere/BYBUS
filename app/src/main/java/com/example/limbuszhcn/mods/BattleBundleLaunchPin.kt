@@ -1,12 +1,7 @@
 package com.example.limbuszhcn.mods
 
-/**
- * Complete battle bundles supply related Unity objects together. Once Unity has cached
- * one, changing the file underneath it cannot refresh the objects already in a scene,
- * and later reads can create a mixture of two incompatible resource generations.
- * Pin only the prequalified complete-bundle fixture to the guest launch selection.
- * Preserve live behavior of independent object patches, portraits, texts and banks.
- */
+/** Immutable read lease for one validated generation. ModReadRoutes
+ * publishes a new lease on user selection and does not mutate an old one. */
 internal class BattleBundleLaunchPin(
     private val startup: ModRuntime?,
     private val allowed: Boolean,
@@ -21,7 +16,7 @@ internal class BattleBundleLaunchPin(
         if (!allowed) return current?.resolveCacheRead(path, allowCompleteQa = false)
         // If booted with a complete version, only the original exact bound path
         // may keep serving it. If enabled since boot, do not intercept it until
-        // restart. Either case falls back to stock on failed source validation.
+        // the next lease. Either case falls back to stock on failed source validation.
         if (launch?.hasBattleBundleAt(path) == true)
             return launch.resolveCacheRead(path, allowCompleteQa = true)
         if (current?.hasBattleBundleAt(path) == true)

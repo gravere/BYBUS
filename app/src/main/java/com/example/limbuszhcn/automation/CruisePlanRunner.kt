@@ -26,12 +26,15 @@ internal object CruisePlanRunner {
         // that exact task; this is not authority to close or spend on it.
         if(step.job==AutomationJob.ClaimMail && data(f,"MainUI.MailUIPopup").size==1)return true
         if(step.job==AutomationJob.Mirror && CruiseMirrorRewards.present(s,f))return true
+        if(CruiseRewards.needsLobby(step.job) && !s.optBoolean("claimSent") &&
+            CruiseEntranceSafety.dailyExitForMirror(s,f,f.elapsed)!=null)return true
         if(CruiseEntranceSafety.protectedSurface(f))return false
         if(step.job==AutomationJob.Battle)return false
         if(CruiseEntranceSafety.knownInspection(f))return CruiseEntranceSafety.verifiedClose(f)!=null
         val preflight = CruiseExistingMirror.pending(s)
         val driving = preflight || step.job in setOf(AutomationJob.Mirror,AutomationJob.Experience,AutomationJob.Thread)
-        return (!preflight && CruiseRewards.atLobby(f,step.job)) || CruiseEntranceTargets.bottomTab(f,"Lobby")!=null ||
+        return (!preflight && (CruiseRewards.atLobby(f,step.job) || CruiseEnergy.atEntry(s,f,step.job))) ||
+            CruiseEntranceTargets.bottomTab(f,"Lobby")!=null ||
             driving && (CruiseEntranceTargets.bottomTab(f,"Stage")!=null ||
                 CruiseEntranceTargets.stageMapBack(f)!=null ||
                 CruiseEntranceTargets.stageEntry(f,step.job==AutomationJob.Mirror||preflight)!=null) ||
@@ -48,14 +51,21 @@ internal object CruisePlanRunner {
     // frame and the loss dialog. Keep provenance separate from the live
     // checkpoint. It must never confer control over another playable turn.
     private const val OUTRO_ORIGIN="defeatOrigin"
+    internal fun entryHandoff(s:JSONObject,f:CruiseFrame)=s.has("expectedBattleEntry") &&
+        CruiseEntranceTargets.hasTypedTabs(f) && CruiseEntranceSafety.activeBattle(f)
+
     internal fun observeCheckpoint(s:JSONObject,f:CruiseFrame) {
         if(CruiseMirrorLink.ownsRetry(s,f)) {
             CruiseMirrorLink.adoptRetry(s,f)
             return
         }
         if(!navigationBattleReady(s,f))return
-        val next=f.checkpoint()
+        // begin() was delivered on the formation screen. Keep that proof
+        // until next() accepts the hand. Replacing it here makes a second
+        // ownership check in this very tick see an unrelated active fight.
+        if(entryHandoff(s,f))return
         val prev=s.optJSONObject("checkpoint")
+        val next=f.checkpoint(prev)
         if(prev!=null && s.optBoolean("seenBattle") && prev.optInt("pid")==f.pid &&
             prev.optLong("lastInputAt")==next.optLong("lastInputAt") && !s.has("expectedBattleEntry")) {
             if(next.opt("battleActive")==false || prev.optInt("battle")==next.optInt("battle") &&
@@ -203,7 +213,8 @@ internal object CruisePlanRunner {
             ?:s.optJSONObject("expectedBattleEntry")?.takeIf{it.optInt("pid")==f.pid}?:return false
         return checkpoint.optInt("pid")==f.pid &&
             f.raw.optJSONObject("battle")?.optBoolean("active")==true &&
-            (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0)<=tx.optLong("at")
+            ((f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0)<=tx.optLong("at") ||
+                CruiseMirrorEntry.verifiedLoadingTouch(s,f,tx,checkpoint))
     }
     fun expectedBattleResult(s:JSONObject,f:CruiseFrame):Boolean {
         val checkpoint=s.optJSONObject("checkpoint")?:return false
@@ -264,7 +275,7 @@ internal object CruisePlanRunner {
             if(s.optJSONObject("checkpoint")?.optBoolean("battleActive")==true)s.remove("checkpoint")
             for(key in listOf("fusionStarsSpent","packSpent","packPaidThrough","packDraw","packFallback",CruisePackObservation.KEY,
                 "themeRefreshClosed","battleRetry","battleRetries","openingSelection","openingCheck","battlePhase",
-                "seenBattle","selectedStage","shopTransaction","targetFusion","guideChoice","guideRoute","guideReward","floorRewardChoice","expectedBattleEntry","egoLedger","egoIntent"))s.remove(key)
+                "seenBattle","selectedStage","shopTransaction","targetFusion","guideChoice","guideRoute","guideReward","floorRewardChoice","expectedBattleEntry","egoLedger","egoIntent","boughTurn",HelmBough.INTENT,"driveDirectoryRead","driveDirectoryRetry"))s.remove(key)
             s.remove("startBuffConfirm");s.remove("startBuffSelection");s.remove("openingStarlightReceipt")
             for(k in listOf("observationFilterReset","observationSelection","observationScroll"))s.remove(k)
             for(k in listOf("mirrorRewardTx","mirrorBonusSelection","verifiedConstraintScore","mirrorEarlyExit"))s.remove(k)
@@ -299,6 +310,7 @@ internal object CruisePlanRunner {
             // Unity can reuse the same controller, including after a one-turn fight.
             // Only an observed result/map resets per-battle E.G.O limits, never an animation.
             SmartBattle.finished(s);s.remove("egoLedger");s.remove("egoIntent")
+            s.remove("boughTurn");s.remove(HelmBough.INTENT)
         }
         if(CruiseMirrorScenes.giftNoticePresent(f))return CruiseMirrorScenes.giftNotice(s,f,now)
         s.remove("giftNoticeState")
@@ -318,8 +330,9 @@ internal object CruisePlanRunner {
             CruiseBattle.outro(f)!=null)return CruiseBattle.next(s,f,now)
         val battle=f.raw.optJSONObject("battle")?.let{it.optBoolean("active")||it.optInt("egoAnimation")!=0}==true
         if(CruiseEntranceTargets.hasTypedTabs(f) && CruiseMirrorScenes.eventPresent(f) &&
-            step.job !in setOf(AutomationJob.Mirror,AutomationJob.Battle))
-            return waitOrPause(s,now,"当前镜牢事件不属于这项巡航任务，未代选")
+            step.job !in setOf(AutomationJob.Mirror,AutomationJob.Battle) &&
+            !CruiseMirrorScenes.combatEvent(f,step.job,ownsNavigationBattle(s,f)))
+            return waitOrPause(s,now,"当前事件不属于这项巡航任务，未代选")
         if(CruiseMirrorScenes.eventPresent(f) && step.job in setOf(AutomationJob.Experience,AutomationJob.Thread,AutomationJob.Mirror,AutomationJob.Battle))
             return CruiseMirrorScenes.event(s,f,now,if(step.job==AutomationJob.Mirror)
                 CruiseTreatment.strategy(step.options.optJSONObject("strategy"),s.optJSONObject("teamSnapshot")).eventChoices
@@ -337,6 +350,8 @@ internal object CruisePlanRunner {
                 s.remove(CruiseBattleWait.KEY);s.remove("battlePhase");s.remove("roundUnreadSince")
                 SmartBattle.clear(s)
             }
+            if(s.has("expectedBattleEntry") && CruiseEntranceTargets.hasTypedTabs(f))
+                s.put("checkpoint",f.checkpoint())
             s.put("seenBattle",true)
             s.remove("expectedBattleEntry");s.remove("entryRepair")
             s.remove("formationRefresh")
@@ -381,8 +396,11 @@ internal object CruisePlanRunner {
         }
         if(f.elapsed<=s.optLong("jobFrameAt")||!CruisePacing.settled(f,s.optLong("jobGeneration"),s.optLong("jobSceneSince"),now))return null
         if(step.job !in setOf(AutomationJob.RefillEnergy,AutomationJob.MakeModules) &&
-            (models(f,"MainUI.ChargeEnkephalinByLunacyPanel").isNotEmpty()||models(f,"MainUI.PurchaseEnkephalinModulePanel").isNotEmpty())) {
-            val close=f.controls.singleOrNull{it.path.contains("PurchaseEnkephalinUIPopup")&&it.path.endsWith("/[Button]Cancel")}
+            (models(f,"MainUI.ChargeEnkephalinByLunacyPanel").isNotEmpty()||
+                models(f,"MainUI.PurchaseEnkephalinModulePanel").isNotEmpty()||
+                models(f,"MainUI.ChargeEnkephalinByEnkephalinBoxPanel").isNotEmpty())) {
+            val close=CruiseEnergy.completedPanel(s,f)
+                ?:return waitOrPause(s,now,"正在核对脑啡肽窗口")
             return action(s,f,close,"返回任务",now)
         }
         if(step.job!=AutomationJob.ClaimMail) models(f,"MainUI.MailUIPopup").singleOrNull()?.let {m->
@@ -415,9 +433,22 @@ internal object CruisePlanRunner {
         val panel=models(f,"MainUI.PurchaseEnkephalinModulePanel").singleOrNull()
         val resources=models(f,"Cruise.UserResources").singleOrNull()
         val outstanding=s.optJSONObject("planTransaction")
-        if(outstanding?.optString("kind")=="module" && resources?.optInt("modules",-1)==outstanding.optInt("before")+1 &&
-            resources.optInt("energy",-1) in 0..(outstanding.optInt("energy")-outstanding.optInt("cost"))) {
+        fun converted(tx:JSONObject,owned:Int,energy:Int):Boolean {
+            val count=tx.optInt("quantity",1)
+            // Natural energy regeneration can tick during the confirmation.
+            return tx.optString("kind")=="module" && count>0 && tx.optInt("cost")>0 &&
+                tx.optInt("before",-1)>=0 && owned.toLong()==tx.optLong("before")+count &&
+                energy>=0 && energy.toLong()<=tx.optLong("energy")-tx.optLong("cost")+1
+        }
+        if(outstanding!=null && resources!=null &&
+            converted(outstanding,resources.optInt("modules",-1),resources.optInt("energy",-1))) {
             complete(s,step,keepScene=true);return null
+        }
+        if(outstanding?.optBoolean("makeAll")==true){
+            if(CruiseWaitClock.expired(s,outstanding.optLong("at"),now))
+                return pause(s,"模块数量尚未核对，不会重复兑换")
+            s.put("label","正在核对模块与体力余额")
+            return null
         }
         if(panel==null)return energyPage(s,f,true,now)
         val m=JSONObject(panel.toString())
@@ -426,13 +457,33 @@ internal object CruisePlanRunner {
         if(!listOf("owned","quantity","energy","unitEnergy").all(m::has))return pause(s,"无法核对模块制作数量，未消耗体力")
         val tx=s.optJSONObject("planTransaction")
         if(tx!=null) {
-            if(m.getInt("owned")==tx.getInt("before")+1 && m.getInt("energy")<=tx.getInt("energy")-tx.getInt("cost")) {complete(s,step,keepScene=true);return null}
+            if(converted(tx,m.getInt("owned"),m.getInt("energy"))) {complete(s,step,keepScene=true);return null}
             if(!CruiseWaitClock.expired(s,tx.optLong("at"),now))return null
             when(CruiseModuleRecovery.check(s,tx,f,now,panel,resources)) {
                 CruiseModuleRecovery.Result.STOP -> return pause(s,"模块制作结果未确认，不会重复操作")
                 CruiseModuleRecovery.Result.OBSERVE -> { s.put("label","正在核对模块与脑啡肽余额");return null }
                 CruiseModuleRecovery.Result.REPLAN -> s.remove("planNavigation")
             }
+        }
+        if(step.options.optBoolean("makeAll")) {
+            val max=m.optInt("maximum",-1)
+            val energy=m.getInt("energy")
+            val unit=m.getInt("unitEnergy")
+            if(resources==null || resources.optInt("energy",-1)!=energy || resources.optInt("modules",-1)!=m.getInt("owned") ||
+                energy<0 || m.getInt("owned")<0 || unit<=0 || max<0 || max>energy/unit)
+                return waitOrPause(s,now,"核对可制作的模块数量")
+            if(max==0){
+                if(energy>=unit)return waitOrPause(s,now,"等待模块制作上限刷新")
+                complete(s,step);s.put("label","当前体力不足以制作模块，已跳过");return null
+            }
+            if(m.getInt("quantity")!=max)
+                return action(s,f,control(f,m,"maximumButton"),"选择全部 $max 个模块",now,"plan_counter")
+            val request=action(s,f,control(f,m,"confirm"),"制作 $max 个模块",now,"plan_module")?:return null
+            CruiseModuleRecovery.clearOrphan(s)
+            s.put("planTransaction",JSONObject().put("kind","module").put("makeAll",true)
+                .put("before",m.getInt("owned")).put("quantity",max).put("energy",energy)
+                .put("cost",max*unit).put("at",now))
+            return request
         }
         val target=step.options.optInt("targetStock",0)
         if(target>0 && m.getInt("owned")>=target) {complete(s,step.copy(count=1));return null}
@@ -457,7 +508,7 @@ internal object CruisePlanRunner {
         val tab=f.controls.filter {it.path.contains("PurchaseEnkephalinUIPopup") &&
             it.path.endsWith(if(modules)"/[Button]ChargeModule" else "/[Button]ChargeAsLunacy")}.singleOrNull()
         if(tab!=null)return action(s,f,tab,if(modules)"打开模块制作" else "打开体力兑换",now)
-        val open=f.controls.filter {it.path.contains("LowerControlUIPanelLeftMenuView") && it.path.endsWith("/[Button]Stamina")}.singleOrNull()
+        val open=CruiseEnergy.stamina(f)
         return if(open!=null)action(s,f,open,"打开脑啡肽",now) else goHome(s,f,now)
     }
     private fun daily(s:JSONObject,f:CruiseFrame,step:AutomationStep,budget:AutomationBudget,now:Long):CruiseBattle.Action? {
@@ -495,6 +546,7 @@ internal object CruisePlanRunner {
             if(s.optJSONObject("planTransaction")!=null)return waitOrPause(s,now,"等待进入采光战斗")
             if(start==null)return waitOrPause(s,now,"等待编队确认")
             val request=action(s,f,start,"开始${step.job.title}",now,"plan_daily_entry")?:return null
+            CruiseBattleRejoin.rememberRoster(s,f)
             s.put("planTransaction",JSONObject().put("kind","daily_entry").put("cost",cost).put("at",now))
             return request
         }
@@ -560,6 +612,10 @@ internal object CruisePlanRunner {
         return true
     }
     internal fun goHome(s:JSONObject,f:CruiseFrame,now:Long):CruiseBattle.Action? {
+        if(CruiseRewards.needsLobby(currentStep(s)?.job) && !s.optBoolean("claimSent"))
+            CruiseEntranceSafety.dailyExitForMirror(s,f,now)?.let {
+                return action(s,f,it,"退出采光选关，返回首页",now)
+            }
         if(navigationBlocked(s,f,now))return null
         if(CruiseEntranceSafety.knownInspection(f))
             return action(s,f,CruiseEntranceSafety.verifiedClose(f),"关闭查看页面",now)
@@ -580,11 +636,19 @@ internal object CruisePlanRunner {
         val entry=if(typed)CruiseEntranceTargets.stageEntry(f,mirror) else f.controls.singleOrNull{
             it.path.contains(if(mirror)"EnterMirrorDungeon" else "EnterRewardDungeon")
         }
-        if(entry!=null)return action(s,f,entry,"打开${if(mirror)"镜像迷宫" else "采光"}",now)
+        if(entry!=null){
+            CruiseLocation.reached(s)
+            return action(s,f,entry,"打开${if(mirror)"镜像迷宫" else "采光"}",now)
+        }
         if(typed) {
             val back=CruiseEntranceTargets.stageMapBack(f)
             if(back!=null)return action(s,f,back,"返回驶入章节列表",now)
-            if(CruiseEntranceTargets.selected(f,"Stage"))return waitOrPause(s,now,"等待驶入任务入口")
+            if(CruiseEntranceTargets.selected(f,"Stage")){
+                val home=CruiseLocation.resetTab(s,f,target,now)
+                if(home!=null)return action(s,f,home,"重新打开驶入目录",now)
+                return waitOrPause(s,now,"等待驶入任务入口")
+            }
+            CruiseLocation.clearRead(s)
             val stage=CruiseEntranceTargets.bottomTab(f,"Stage")
             if(stage!=null)return action(s,f,stage,"打开驶入",now)
         } else {

@@ -3,6 +3,7 @@ package com.example.limbuszhcn
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -52,7 +53,7 @@ internal fun ZeroProjectSummary(tracking: ProjectTrackingState) {
             NetworkCheckStatus(github.loading, github.issue != null, github.checkedAtMillis, github.snapshot != null)
         } else if (snapshot != null) {
             Row(verticalAlignment = Alignment.Bottom) {
-                Text(percent(snapshot.translatedFraction), style = MaterialTheme.typography.headlineSmall,
+                Text(PassModel.percent(snapshot.translated,snapshot.total), style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Medium)
                 Text("已翻译", color = C.Muted, style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(start = 10.dp, bottom = 5.dp))
@@ -84,7 +85,8 @@ internal fun ZeroProjectSummary(tracking: ProjectTrackingState) {
 
 @Composable
 internal fun ProjectDetails(tracking: ProjectTrackingState, onRefresh: () -> Unit,
-                           onSelectSource: (ProjectSource) -> Unit, onOpenLink: (String) -> Unit) {
+                           onSelectSource: (ProjectSource) -> Unit, onOpenLink: (String) -> Unit,
+                           launcher:LauncherUiState?=null,onUpdate:()->Unit={},onManage:()->Unit={},onCoverage:()->Unit={}) {
     val retryAt = if (tracking.source == ProjectSource.GitHub) tracking.github.retryAtMillis
         else tracking.paratranz.retryAtMillis
     // One UI wake-up to re-enable the control; this does not schedule any network request.
@@ -98,7 +100,7 @@ internal fun ProjectDetails(tracking: ProjectTrackingState, onRefresh: () -> Uni
     else tracking.paratranz.loading && tracking.paratranz.snapshot == null
     if (initialLoading) {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            SourceTabs(ProjectSource.entries, tracking.source, { it.title }, "项目来源", onSelectSource)
+            SourceTabs(ProjectSource.entries, tracking.source, { if(it==ProjectSource.GitHub)"GitHub" else "ParaTranz" }, "项目来源", onSelectSource)
             Text(if (tracking.source == ProjectSource.GitHub) "正在读取发布记录" else "正在读取翻译进度",
                 style = MaterialTheme.typography.bodyMedium)
             LinearProgressIndicator(Modifier.fillMaxWidth(), color = C.Accent, trackColor = C.AccentSoft)
@@ -113,11 +115,16 @@ internal fun ProjectDetails(tracking: ProjectTrackingState, onRefresh: () -> Uni
             }
             ActionIconButton(Glyph.Refresh, "刷新项目状态", onRefresh, enabled = !waiting, busy = tracking.loading)
         }
-        SourceTabs(ProjectSource.entries, tracking.source, { it.title }, "项目来源", onSelectSource)
+        SourceTabs(ProjectSource.entries, tracking.source, { if(it==ProjectSource.GitHub)"GitHub" else "ParaTranz" }, "项目来源", onSelectSource)
         Crossfade(tracking.source, animationSpec = tween(180), label = "project source") { source ->
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (source == ProjectSource.GitHub) GitHubDetails(tracking.github, onOpenLink)
+                if (source == ProjectSource.GitHub) GitHubDetails(tracking.github, onOpenLink,launcher,onUpdate,!waiting)
                 else ParaTranzDetails(tracking.paratranz, onOpenLink)
+                if (launcher!=null) DetailActionSection("管理") {
+                    SheetAction(Glyph.Sync,"切换汉化源",navigation=true,onClick=onManage)
+                    DetailActionDivider()
+                    SheetAction(Glyph.Search,"汉化覆盖明细",navigation=true,onClick=onCoverage)
+                }
             }
         }
     }
@@ -131,11 +138,18 @@ private fun ParaTranzDetails(state: ProjectTrackerState, onOpenLink: (String) ->
     }
     state.snapshot?.let { snapshot ->
         DetailCard {
-            Text(percent(snapshot.translatedFraction), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
-            Text("词条已翻译", color = C.Muted, style = MaterialTheme.typography.bodySmall)
-            snapshot.translatedFraction?.let {
-                LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth().padding(top = 18.dp)
-                    .height(5.dp).clip(RoundedCornerShape(4.dp)), color = C.Accent, trackColor = C.Line)
+            Text(PassModel.percent(snapshot.translated,snapshot.total), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
+            Text("已翻译 ${snapshot.translated ?: "—"} / ${snapshot.total ?: "—"}",color=C.Accent,
+                style=MaterialTheme.typography.labelMedium,modifier=Modifier.padding(top=8.dp)
+                    .background(C.AccentSoft,RoundedCornerShape(20.dp)).padding(horizontal=10.dp,vertical=5.dp))
+            val total=snapshot.total?:0L
+            if(total>0L) Box(Modifier.padding(vertical=14.dp).fillMaxWidth().height(10.dp)
+                .clip(RoundedCornerShape(5.dp)).background(C.Line)){
+                listOf(snapshot.translated to .34f,snapshot.checked to .64f,snapshot.reviewed to 1f).forEach { (count,alpha) ->
+                    val scale=((count?:0L).toFloat()/total).coerceIn(0f,1f)
+                    val width by animateFloatAsState(scale,tween(340),label="project coverage")
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(width).background(C.Accent.copy(alpha)))
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 ProjectMetric("总词条", snapshot.total, Modifier.weight(1f))
@@ -174,24 +188,27 @@ private fun ParaTranzDetails(state: ProjectTrackerState, onOpenLink: (String) ->
             onOpenLink(ZeroProject.SNAPSHOT_URL)
         }
     }
-    DetailDisclosure("这些统计代表什么？") {
-        Text("总词条是项目收录的文本条目数，一条可能是名称，也可能是一整段对白。", style = MaterialTheme.typography.bodyMedium)
-        Text("已翻译、已校对、已审核表示逐步检查的阶段，数量不能相加。", style = MaterialTheme.typography.bodyMedium)
-        Text("游戏里能用到的内容以 GitHub 已发布的汉化包为准。", style = MaterialTheme.typography.bodyMedium)
-    }
+
 }
 
 @Composable
-private fun GitHubDetails(state: GitHubTrackerState, onOpenLink: (String) -> Unit) {
+private fun GitHubDetails(state: GitHubTrackerState, onOpenLink: (String) -> Unit, launcher:LauncherUiState?, update:()->Unit, canCheck:Boolean) {
     if (state.loading && state.snapshot == null) {
         DetailCard { Text("正在读取发布记录", style = MaterialTheme.typography.titleSmall); LinearProgressIndicator(Modifier.fillMaxWidth()) }
         return
     }
     state.snapshot?.let { release ->
         DetailCard {
-            Text(if (state.issue == null) "最新正式发布" else "上次同步的正式发布", color = C.Muted, style = MaterialTheme.typography.labelMedium)
-            Text(release.tag, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Medium)
-            Text(time(release.publishedAtMillis, full = true), color = C.Muted, style = MaterialTheme.typography.bodyMedium)
+            val current=launcher?.sources?.selected?.isOfficial==true
+            val local=launcher?.translation?.version?.takeIf{current}
+            VersionRoute(PassModel.date(local),"远端",PassModel.date(release.tag),
+                PassModel.sync(local,release.tag,current,state.loading,state.issue!=null))
+            HorizontalDivider(color=C.Line)
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                PassMetric("版本号",release.tag,Alignment.Start)
+                PassMetric("通道","正式版",Alignment.CenterHorizontally)
+                PassMetric("发布于",PassModel.time(release.publishedAtMillis),Alignment.End)
+            }
         }
     }
     NetworkCheckStatus(state.loading, state.issue != null, state.checkedAtMillis, state.snapshot != null)
@@ -212,9 +229,14 @@ private fun GitHubDetails(state: GitHubTrackerState, onOpenLink: (String) -> Uni
                 style = MaterialTheme.typography.bodySmall)
         }
     }
-    DetailActionSection("项目链接") {
-        SheetAction(Glyph.Globe, "查看 GitHub 发布", external = true) { onOpenLink(ZeroGitHub.RELEASES) }
-    }
+    val newer=(state.snapshot?.tag?.toLongOrNull() ?: 0L) > (launcher?.translation?.version?.toLongOrNull() ?: Long.MAX_VALUE)
+    com.example.limbuszhcn.automation.CruiseActionPair({m->
+        OutlinedButton({ onOpenLink(ZeroGitHub.RELEASES) },m){Text("前往 GitHub")}
+    },{m->
+        Button(update,m,enabled=canCheck && !state.loading && launcher?.busy==false){
+            Text(when{launcher?.sources?.selected?.isOfficial==false->"管理汉化源";newer&&state.issue==null->"立即更新";else->"检查更新"})
+        }
+    })
 
 }
 
@@ -223,15 +245,13 @@ private fun ProjectMetric(label: String, count: Long?, modifier: Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(count?.let { NumberFormat.getIntegerInstance(Locale.CHINA).format(it) } ?: "—",
             style = MaterialTheme.typography.titleLarge)
-        Text(label, color = C.Muted, style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            val alpha=when(label){"已翻译"->.34f;"已校对"->.64f;"已审核"->1f;else->0f}
+            if (alpha>0) Box(Modifier.size(7.dp).background(C.Accent.copy(alpha),RoundedCornerShape(10.dp)))
+            Text(label, color = C.Muted, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
-
-private fun percent(value: Float?): String = value?.let {
-    NumberFormat.getPercentInstance(Locale.CHINA).apply {
-        minimumFractionDigits = 1; maximumFractionDigits = 1
-    }.format(it.toDouble())
-} ?: "—"
 
 private fun time(millis: Long, full: Boolean = false): String =
     DateTimeFormatter.ofPattern(if (full) "yyyy/MM/dd HH:mm" else "MM/dd HH:mm")

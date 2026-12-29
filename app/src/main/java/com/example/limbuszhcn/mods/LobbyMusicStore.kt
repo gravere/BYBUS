@@ -48,7 +48,7 @@ internal class LobbyMusicStore(private val root: Path) {
 
     private fun save(q:Library,previous:Properties) {
         val chosen=q.selected
-        if(chosen==null){require(q.tracks.isEmpty());Files.deleteIfExists(current);return}
+        if(chosen==null){require(q.tracks.isEmpty());Files.deleteIfExists(current);ExtensionRefresh.notify(root.parent);return}
         require(chosen in q.tracks && q.tracks.size<=MAX)
         val out=Properties()
         fun record(track:Track,prefix:String) {
@@ -65,6 +65,7 @@ internal class LobbyMusicStore(private val root: Path) {
             previous.getProperty(key)?.let { out.setProperty(key,it) }
         }
         AtomicFiles.properties(current,out)
+        ExtensionRefresh.notify(root.parent)
     }
     private fun change(t:Track,transform:(Library,Int)->Library):Boolean=synchronized(lock) {
         val props=read()
@@ -135,6 +136,7 @@ internal class LobbyMusicStore(private val root: Path) {
     fun remove()=synchronized(lock) {
         val tracks=list().tracks
         Files.deleteIfExists(current)
+        ExtensionRefresh.notify(root.parent)
         tracks.forEach {Files.deleteIfExists(it.file)}
     }
     private companion object {

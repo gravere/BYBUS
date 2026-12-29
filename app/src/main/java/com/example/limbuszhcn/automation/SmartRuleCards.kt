@@ -1,6 +1,7 @@
 package com.example.limbuszhcn.automation
 
 import com.example.limbuszhcn.ui.theme.rowPress
+import com.example.limbuszhcn.ControlText
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -19,11 +20,11 @@ internal fun SmartOverview(p: SmartPolicy, team: Boolean, toggle: (Boolean) -> U
             CruiseGlyph(CruiseIcon.Compass, modifier = Modifier.padding(10.dp).size(24.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("自动选招并开战", style = MaterialTheme.typography.titleSmall)
-            Text(when {
+            ControlText("自动选招并开战", style = MaterialTheme.typography.titleMedium)
+            ControlText(when {
                 !p.enabled -> "仅保存配置，开启后生效"
                 p.scripted -> p.guardLabel()
-                team -> "调整当前选招规则"
+                team -> "使用本队规则"
                 else -> "已启用 ${p.rules.count { it.enabled }} 条选招规则"
             }, style = MaterialTheme.typography.bodyMedium, color = C.Muted)
         }
@@ -39,7 +40,7 @@ internal fun SmartOverrideNotice(p: SmartPolicy, opts: CruiseBattleOptions, clea
     ).joinToString("和")
     Surface(shape = MaterialTheme.shapes.medium, color = C.AccentSoft) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Text(if (p.guardTurns != 0) "已设置$active。守备计划启用时不执行下方选招规则，计划外按游戏默认方式选招。"
+            Text(if (p.guardTurns != 0) "${active}优先，计划外按游戏默认选招。"
                 else "已设置$active。固定防御回合不执行选招规则。",
                 style = MaterialTheme.typography.bodyMedium, color = C.OnAccentSoft)
             TextButton(clear, Modifier.align(Alignment.End)) { Text("关闭$active") }
@@ -53,61 +54,32 @@ internal fun RuleDisclosure(icon: CruiseIcon, title: String, hint: String, open:
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         CruiseGlyph(icon, modifier = Modifier.size(21.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            if (hint.isNotEmpty()) Text(hint, color = C.Muted, style = MaterialTheme.typography.bodyMedium)
+            ControlText(title, style = MaterialTheme.typography.titleSmall)
+            if (hint.isNotEmpty()) ControlText(hint, color = C.Muted, style = MaterialTheme.typography.bodyMedium)
         }
         Text(if (open) "收起" else "展开", color = C.Accent, style = MaterialTheme.typography.labelLarge)
     }
 }
 
-@Composable
-internal fun SmartTemplates(actors: List<Int>, p: SmartPolicy, book: SmartSkillBook.Book,
-                           use: (SmartRule) -> Unit, edit: (Int, SmartRule) -> Unit) {
-    val id = when {
-        actors.isEmpty() || SmartRuleGuide.NOIR_DON in actors -> SmartRuleGuide.NOIR_DON
-        else -> actors.first()
-    }
-    val rule = SmartRuleGuide.opener(id)
-    val old = SmartRuleGuide.indexOf(p, rule)
-    val active = old == 0 && p.rules[old].enabled
-    val space = p.rules.size < 64
-    Surface(color = C.AccentSoft, shape = RoundedCornerShape(18.dp)) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                TeamPortrait(id, Modifier.size(48.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(SmartRuleGuide.scope(id, book), style = MaterialTheme.typography.titleSmall, color = C.OnAccentSoft)
-                    Text("首回合无三技能就守备", style = MaterialTheme.typography.bodyMedium, color = C.OnAccentSoft)
-                }
-            }
-            Text("有三技能时，按后续规则选招。", color = C.Muted,
-                style = MaterialTheme.typography.bodyMedium)
-            CruiseActionPair({ m ->
-                OutlinedButton({ edit(-1, rule) }, m.heightIn(min = 46.dp), enabled = space,
-                    contentPadding = PaddingValues(horizontal = 8.dp), shape = RoundedCornerShape(14.dp)) { Text("换人格") }
-            }, { m ->
-                Button({ use(rule) }, m.heightIn(min = 46.dp), enabled = !active && (space || old >= 0),
-                    contentPadding = PaddingValues(horizontal = 8.dp), shape = RoundedCornerShape(14.dp)) {
-                    Text(when {
-                        active -> "已添加"
-                        SmartRuleGuide.starter(p) -> "套用并开启"
-                        old >= 0 -> "启用并置顶"
-                        else -> "一键套用"
-                    })
-                }
-            })
-        }
-    }
-    val who = actors.firstOrNull() ?: 0
-    CruiseActionPair({ m ->
-        FilledTonalButton({ edit(-1, SmartRule(identity = who, move = SmartMove.Defense, to = 2)) },
-            m.heightIn(min = 46.dp), enabled = space, shape = RoundedCornerShape(14.dp),
-            contentPadding = PaddingValues(horizontal = 6.dp)) { Text("前两回合守备") }
-    }, { m ->
-        FilledTonalButton({ edit(-1, SmartRule(identity = who, move = SmartMove.Third)) },
-            m.heightIn(min = 46.dp), enabled = space, shape = RoundedCornerShape(14.dp),
-            contentPadding = PaddingValues(horizontal = 6.dp)) { Text("优先三技能") }
-    })
+// The editor keeps the full explanation and controls. In the ordered list
+// each rule has one title and one line for its action.
+private fun shortTip(r:SmartRule)=when(r.family) {
+    SmartFamily.Response->if(r.recoveryEgo)"接招 · 映射恢复" else "硬币判定与接招"
+    SmartFamily.Rabbit->"按战况使用空洞"
+    SmartFamily.Shield->"低血量时反击"
+    SmartFamily.Middle->"嫉妒共鸣与反击"
+    SmartFamily.Solo->"优先闪避并保留残"
+    SmartFamily.Spider->"残像步会攻击队友"
+    SmartFamily.Index->"兼顾拼点与指令"
+    SmartFamily.Hunt->"乘骑与反击"
+    SmartFamily.Reload->"缺弹时装填"
+    SmartFamily.Rescue->"保护受击队友"
+    SmartFamily.Shift->"变身与强化技"
+    SmartFamily.Allies->"队伍联携与转技"
+    SmartFamily.Clash->"比较拼点与伤害"
+    SmartFamily.Color->"凑指定罪孽"
+    SmartFamily.Power->"比较预估威力"
+    else->r.family.tip
 }
 
 @Composable
@@ -118,63 +90,75 @@ internal fun SmartRuleCard(index: Int, r: SmartRule, p: SmartPolicy, book: Smart
     val title = if (base == null) SmartRuleGuide.scope(r.identity, book) else r.family.title
     val summary = when {
         base == null -> SmartRuleGuide.sentence(r, book)
-        base.copy(enabled = r.enabled) == r -> r.family.tip
+        base.copy(enabled = r.enabled) == r -> shortTip(r)
+        base.copy(enabled=r.enabled,recoveryEgo=r.recoveryEgo)==r ->shortTip(r)
         else -> if (r.effect.isBlank()) ruleSummary(r)
             else ruleSummary(r) + " · " + SmartStatusIndex.label(r, book.statuses)
     }
     var menu by remember(index, r) { mutableStateOf(false) }
     fun replace(next: SmartRule) = change(p.rules.toMutableList().apply { set(index, next) })
     fun move(to: Int) = change(p.rules.toMutableList().apply { add(to, removeAt(index)) })
-    Surface(shape = RoundedCornerShape(20.dp), color = C.Panel) {
-        Column(Modifier.fillMaxWidth().rowPress(onClickLabel = "编辑规则") { edit(index, r) }
-            .padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).heightIn(min = 48.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Surface(color = C.AccentSoft, shape = MaterialTheme.shapes.small) {
-                        Text((index + 1).toString().padStart(2, '0'), Modifier.padding(7.dp), color = C.OnAccentSoft,
-                            style = MaterialTheme.typography.labelLarge)
-                    }
-                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                }
-                Switch(r.enabled, { replace(r.copy(enabled = it)) },
-                    Modifier.semantics { contentDescription = "启用$title" })
+    val earlier=remember(index,p.rules) {
+        if(!r.enabled || base!=null) -1 else (0 until index).firstOrNull { j ->
+            val rule=p.rules[j]
+            rule.enabled && SmartRuleGuide.sameConditions(rule,r)
+        }?:-1
+    }
+    var deleting by remember(index,r){mutableStateOf(false)}
+    Surface(color=C.Panel,shape=RoundedCornerShape(18.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=6.dp)) {
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 Box {
-                    IconButton({ menu = true }, Modifier.semantics { contentDescription = "规则排序与管理" }) {
-                        CruiseGlyph(CruiseIcon.More)
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        @Composable fun option(label: String, action: () -> Unit) {
-                            DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; action() })
+                    Surface(onClick={menu=true},shape=RoundedCornerShape(14.dp),
+                        modifier=Modifier.size(48.dp).semantics{contentDescription="第 ${index+1} 条，排序与管理"},
+                        color=if(r.enabled)C.AccentSoft else C.Background) {
+                        Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                            Text((index+1).toString().padStart(2,'0'),style=MaterialTheme.typography.titleMedium,
+                                color=if(r.enabled)C.OnAccentSoft else C.Muted)
+                            CruiseGlyph(CruiseIcon.More,C.Muted,Modifier.size(14.dp))
                         }
-                        option("编辑规则") { edit(index, r) }
-                        if (index > 1) option("置顶") { move(0) }
-                        if (index > 0) option("上移") { move(index - 1) }
-                        if (index < p.rules.lastIndex) option("下移") { move(index + 1) }
-                        if (base == null) {
-                            if (p.rules.size < 64) option("复制后修改") { edit(-1, r.copy(enabled = true)) }
-                            option("删除规则") { change(p.rules.filterIndexed { i, _ -> i != index }) }
-                        } else if (base != r) option("恢复默认") { replace(base) }
+                    }
+                    CruiseMenu(menu,{menu=false}) {
+                        @Composable fun option(label:String,action:()->Unit) {
+                            DropdownMenuItem(text={Text(label)},onClick={menu=false;action()})
+                        }
+                        option("修改规则"){edit(index,r)}
+                        if(index>1)option("置顶"){move(0)}
+                        if(index>0)option("上移"){move(index-1)}
+                        if(index<p.rules.lastIndex)option("下移"){move(index+1)}
+                        if(index<p.rules.lastIndex-1)option("移到底部"){move(p.rules.lastIndex)}
+                        if(base==null) {
+                            if(p.rules.size<64)option("复制后修改"){edit(-1,r.copy(enabled=true))}
+                            option("删除规则"){deleting=true}
+                        } else if(base!=r)option("恢复默认"){replace(base)}
                     }
                 }
+                Column(Modifier.weight(1f).rowPress(onClickLabel="修改规则"){edit(index,r)}
+                    .heightIn(min=58.dp).padding(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                        if(r.identity!=0 && base==null)TeamPortrait(r.identity,Modifier.size(34.dp),trainingOverlay=false)
+                        ControlText(title,Modifier.weight(1f),style=MaterialTheme.typography.titleSmall,color=if(r.enabled)C.Ink else C.Muted)
+                    }
+                    ControlText(summary,style=MaterialTheme.typography.bodyMedium,
+                        color=if(r.enabled&&base==null)C.Accent else C.Muted)
+                }
+                Switch(r.enabled,{replace(r.copy(enabled=it))},Modifier.semantics{contentDescription="启用$title"})
             }
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (r.identity != 0 && base == null) TeamPortrait(r.identity, Modifier.size(42.dp))
-                Text(summary, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                    color = if (base == null && r.enabled) C.Accent else C.Muted)
-                CruiseGlyph(CruiseIcon.Edit, C.Muted, Modifier.size(17.dp))
-            }
-            if (r.enabled && base == null) {
-                val message = when {
-                    SmartRuleGuide.contradictory(r) -> "所选招式与缺牌条件相同，请修改一项"
-                    actors.isNotEmpty() && r.identity != 0 && r.identity !in actors -> "当前队伍没有这个人格"
-                    opts.egoRules.any { (r.identity == 0 || r.identity == it.identity) &&
-                        it.fromTurn <= r.to && r.from <= it.toTurn } -> "同一行动槽可用指定 E.G.O 时，先执行 E.G.O"
+            if(r.enabled && base==null) {
+                val warning=when {
+                    SmartRuleGuide.contradictory(r)->"缺少的技能无法使用，请修改条件"
+                    actors.isNotEmpty() && r.identity!=0 && r.identity !in actors->"当前队伍未携带这个人格"
+                    earlier>=0 -> "与第 ${earlier+1} 条条件相同，先判断前一条"
+                    opts.egoRules.any{(r.identity==0 || r.identity==it.identity)&&it.fromTurn<=r.to&&r.from<=it.toTurn}->
+                        "同一行动槽有可用的指定 E.G.O 时，先用 E.G.O"
                     else -> null
                 }
-                if (message != null) Text(message, color = C.Muted, style = MaterialTheme.typography.bodySmall)
+                if(warning!=null)Text(warning,Modifier.padding(start=10.dp,bottom=6.dp),color=C.Error,style=MaterialTheme.typography.bodyMedium)
             }
         }
     }
+    if(deleting)com.example.limbuszhcn.BybusDialog({deleting=false},
+        title={Text("删除第 ${index+1} 条规则？")},text={Text("$title\n$summary")},
+        confirmButton={TextButton({deleting=false;change(p.rules.filterIndexed { i,_->i!=index })}){Text("删除",color=C.Error)}},
+        dismissButton={TextButton({deleting=false}){Text("取消")}})
 }

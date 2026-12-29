@@ -11,6 +11,7 @@ internal fun cruiseResourceReview(plan:CruisePlanSettings,openingWarning:String?
         row("今日兑换上限", "${plan.refillTarget} 次")
     }
     if(plan.boxes)row("启动时使用盒子","${plan.boxCount} 个",true)
+    if(plan.modules && plan.makeAllModules)row("制作模块","用完当前可兑换的体力",true)
     if (plan.daily || plan.mirror) row(if(plan.automaticModules)"预计消耗模块" else "模块使用上限",
         if (plan.unlimitedMirror() && plan.automaticModules) "补给不足即停" else if(plan.automaticModules)"最多 ${plan.moduleBudget()} 个" else "${plan.moduleBudget()} 个")
     if(plan.mirror&&!plan.saveRewards) {

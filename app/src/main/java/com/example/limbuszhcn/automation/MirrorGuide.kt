@@ -145,7 +145,7 @@ internal enum class MirrorGuide(val title:String) {
             SmartBattle.finished(s)
             HelmHollow.clear(s)
             s.remove("guideHelm")
-            s.remove("helmBase");s.remove("helmFloor");s.remove("floorReadAt");s.remove("smartNext")
+            HelmFloor.forget(s);s.remove("smartNext")
             if(s.has("mirrorGuide")){
                 s.put("battleOptions",s.remove("beforeGuideBattle"))
                 s.put("teamSnapshot",s.remove("beforeGuideTeam"))

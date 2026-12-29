@@ -19,10 +19,10 @@ internal object CruiseNotificationResume {
         }
         companion object {
             internal fun take(state:JSONObject,frame:CruiseFrame,window:JSONObject?,now:Long):Launch? {
-                if(window==null||CruiseNotificationResume.decision(state,frame,window,now)!=Decision.READY)return null
+                if(CruiseNotificationResume.decision(state,frame,window,now)!=Decision.READY)return null
                 val opened=state.getLong(KEY)
                 state.remove(KEY)
-                return Launch(opened,JSONObject(window.toString()),state.optString("id"),state.optString("hostSession"))
+                return Launch(opened,if(frame.raw.optBoolean("privateDisplay"))JSONObject() else JSONObject(requireNotNull(window).toString()),state.optString("id"),state.optString("hostSession"))
             }
         }
     }
@@ -37,17 +37,41 @@ internal object CruiseNotificationResume {
         return true
     }
 
+    // In embedded mode Unity is on a private display, so its window is deliberately
+    // not foreground. Only the visible home TextureView can attest its own frames.
+    private data class VisibleFrame(val ticket:Long,val elapsed:Long)
+    @Volatile private var visible:VisibleFrame?=null
+    fun seen(ticket:Long,elapsed:Long){if(ticket>0)visible=VisibleFrame(ticket,elapsed)}
+    fun hidden(ticket:Long){if(visible?.ticket==ticket)visible=null}
+    internal fun visibleAt(raw:JSONObject,since:Long,now:Long):Long? {
+        val current=visible?:return null
+        val draw=raw.optLong("displayLastFrameElapsed",-1)
+        if(raw.opt("privateDisplay")!=true || raw.optString("displayState")!="embedded" ||
+            raw.optLong("previewTicket")!=current.ticket || current.elapsed !in since..now ||
+            now-current.elapsed>900 || raw.optLong("displayFrames")<=0 ||
+            draw !in since..now || now-draw>1500)return null
+        return current.elapsed
+    }
     fun decision(state:JSONObject,frame:CruiseFrame?,window:JSONObject?,now:Long):Decision {
         if(state.optString("status")!="paused"||!state.has(KEY))return Decision.NONE
         val requestedAt=state.optLong(KEY,-1)
         if(requestedAt<=0||now-requestedAt !in 0 until LIMIT)return Decision.EXPIRED
-        if(frame==null||window==null||!window.optBoolean("foreground")||!window.optBoolean("focused")||
-            frame.pid!=window.optInt("pid")||!frame.raw.optBoolean("focused")||frame.raw.optBoolean("privateDisplay")||
-            frame.raw.optBoolean("displayTransition")||frame.raw.optBoolean("touchActive")||
+        if(frame==null || frame.pid<=0 || frame.raw.optBoolean("displayTransition")||frame.raw.optBoolean("touchActive")||
             frame.raw.optLong("capturedElapsed",-1) !in requestedAt..now ||
             now-frame.raw.optLong("capturedElapsed",-1)>2_500L)return Decision.WAIT
-        val observedAt=window.optLong("observedElapsed",-1)
-        if(observedAt !in requestedAt..now || now-observedAt>WINDOW_FRESH)return Decision.WAIT
+        if(frame.raw.optBoolean("privateDisplay")){
+            if(visibleAt(frame.raw,requestedAt,now)==null || frame.raw.opt("displayTransition")!=false ||
+                frame.raw.opt("touchActive")!=false || frame.raw.optInt("pid")!=frame.pid)return Decision.WAIT
+            // Keep the explicit intent alive during a cold boot. Never click through a
+            // login chooser, terms dialog, resource prompt or an incomplete title.
+            if(CruiseColdSavedTitle.needed(state,frame) && CruiseLogin.present(frame) &&
+                !CruiseLogin.choosingAccount(frame) && CruiseColdSavedTitle.exactTitle(frame,now)==null)return Decision.WAIT
+        }else{
+            if(window==null||!window.optBoolean("foreground")||!window.optBoolean("focused")||
+                frame.pid!=window.optInt("pid")||!frame.raw.optBoolean("focused"))return Decision.WAIT
+            val observedAt=window.optLong("observedElapsed",-1)
+            if(observedAt !in requestedAt..now || now-observedAt>WINDOW_FRESH)return Decision.WAIT
+        }
         // A new Unity process can be rendering a valid surface before it has
         // any scene at all. Leave the original foreground request pending.
         // An empty frame never counts as title, window or guest input proof.

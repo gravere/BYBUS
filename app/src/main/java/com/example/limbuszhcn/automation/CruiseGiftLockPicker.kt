@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -66,7 +68,7 @@ internal fun CruiseGiftLockPicker(locked:Set<Int>,onDismiss:()->Unit,trigger:Boo
                 Column(Modifier.widthIn(max=1040.dp).fillMaxSize().align(Alignment.TopCenter)) {
                     Box(Modifier.padding(horizontal=20.dp)) {
                         CruiseHeader(if(trigger)"守备触发饰品" else "E.G.O 饰品锁定",onDismiss) {
-                            TextButton({onSave(chosen)}){Text("保存")}
+                            TextButton({onSave(chosen)},Modifier.guideTarget("保存")){Text("保存")}
                         }
                     }
                     Box(Modifier.padding(horizontal=20.dp)){GiftCatalogToolbar(busy){reload++}}
@@ -75,12 +77,12 @@ internal fun CruiseGiftLockPicker(locked:Set<Int>,onDismiss:()->Unit,trigger:Boo
                             CruisePanel {
                                 Text(if(trigger)"选择一件饰品，持有期间才守备。再次点选可取消。" else "下次启动该队伍的巡航时生效。已锁定的饰品不会被用作合成材料或出售，仍可强化。",
                                     style = MaterialTheme.typography.bodyMedium)
-                                FilterChip(onlyLocked, { onlyLocked = !onlyLocked },
+                                FilterChip(onlyLocked, { onlyLocked = !onlyLocked },modifier=Modifier.guideTarget("只看已选"),
                                     label = { Text(if(trigger)"只看已选" else "只看已锁定 · ${chosen.size}") })
                             }
                         }
                         item("search", span = { GridItemSpan(maxLineSpan) }) {
-                            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().testTag("gift-lock-search"),
+                            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().guideTarget("搜索名称或编号").testTag("gift-lock-search"),
                                 singleLine = true, label = { Text("搜索名称或编号") }, shape = RoundedCornerShape(16.dp))
                         }
                         item("tier", span = { GridItemSpan(maxLineSpan) }) {

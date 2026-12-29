@@ -22,16 +22,14 @@ class Cruise192PresentationTest {
         File(dir,"$name.png").outputStream().use{i.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG,100,it)}
     }
     @Test fun fullPlanKeepsFifteenFloorsAndZeroRoundsOnNarrowScreen() {
-        emulatorOnly();var saved:CruisePlanSettings?=null
-        val initial=CruisePlanSettings(mirror=true,saveRewards=false,mirrorRuns=0,endFloor=15)
-        compose.setContent{LimbusZhCNTheme{CruiseQuickSetup({}, {saved=it},initial,imported=true)}}
-        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("运行轮次"))
-        compose.onNodeWithText("运行轮次").assertIsDisplayed()
-        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("无法领奖时停止"))
-        compose.onNodeWithText("无法领奖时停止").assertIsDisplayed()
-        shot("mirror-settings")
-        compose.onNodeWithText("保存").performClick()
-        compose.runOnIdle{assertEquals(15,saved!!.endFloor);assertEquals(0,saved!!.mirrorRuns)}
+        emulatorOnly()
+        var state by mutableStateOf(CruisePlanSettings(mirror=true,saveRewards=false,mirrorRuns=0,endFloor=15))
+        compose.setContent{LimbusZhCNTheme{TaskEditorFixture(state){state=it}}}
+        compose.onNodeWithText("镜像迷宫").performClick()
+        compose.onNodeWithText("运行轮次").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("无法领奖时停止").performScrollTo().assertIsDisplayed()
+        shot("fifteen-floors")
+        compose.runOnIdle{assertEquals(15,state.endFloor);assertEquals(0,state.mirrorRuns)}
     }
     @Test fun finalShopChipIsReachableAndPersisted() {
         emulatorOnly();var saved:JSONObject?=null
@@ -40,6 +38,7 @@ class Cruise192PresentationTest {
         val profile=AutomationProfile("ui","破裂",AalcImportKind.Team,1,team,emptyList())
         val draft=CruiseTeamDraft(profile,CruisePlanSettings(hard=true))
         compose.setContent{LimbusZhCNTheme{CruiseTeamEditor(draft,false,{}){_,value,_->saved=value}}}
+        compose.onNodeWithText("迷宫").performClick()
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("分层商店"))
         compose.onNodeWithText("分层商店").performScrollTo().performClick()
         compose.onAllNodesWithContentDescription("第 15 层")[0].performScrollTo().performClick()
@@ -52,7 +51,7 @@ class Cruise192PresentationTest {
     @Test fun missingIdentityIsMarkedInsidePortrait() {
         emulatorOnly()
         val inventory=JSONObject().put("ready",true).put("complete",true).put("identities",JSONArray().put(10101))
-        compose.setContent{LimbusZhCNTheme{CompositionLocalProvider(LocalCruiseInventory provides inventory){
+        compose.setContent{LimbusZhCNTheme{CompositionLocalProvider(LocalCruiseInventory provides inventory,LocalTeamPortraits provides CruiseInventory.portraits(inventory)){
             TeamArtGallery(listOf(10101,10102,10201))
         }}}
         compose.onAllNodesWithText("未拥有").assertCountEquals(2)

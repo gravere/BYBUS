@@ -56,6 +56,7 @@ internal class AalcTeamTemplate private constructor(
             keywordRefreshLimit=if(source.has("max_keyword_refresh"))read.shop.keywordRefreshLimit else base.shop.keywordRefreshLimit,
             skillExchange=if(source.has("skill_replacement"))read.shop.skillExchange else base.shop.skillExchange,
             skillSinnerCount=if(source.has("skill_replacement_select"))read.shop.skillSinnerCount else base.shop.skillSinnerCount,
+            skillOverrides=if(source.optBoolean("skill_replacement"))emptyMap() else base.shop.skillOverrides,
             skillPersonalities=if(source.optBoolean("skill_replacement"))null else base.shop.skillPersonalities)
         val themes=source.has("use_custom_theme_pack_weight")
         val systems=source.has("team_system")||source.keys().asSequence().any{it.startsWith("system_")}

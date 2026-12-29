@@ -37,6 +37,41 @@ internal object CruiseObservation {
         val wanted=tx.optJSONArray("ids")?:return false
         return wanted.length() in 1..16&&(0 until wanted.length()).all{wanted.optInt(it,-1) in owned}
     }
+    private fun agrees(f:CruiseFrame,p:JSONObject,tx:JSONObject):Boolean {
+        val wanted=tx.getJSONArray("ids")
+        return ids(p,"selected")== (0 until wanted.length()).map{wanted.getInt(it)}.toSet() &&
+            quotedBalance(p)==tx.getInt("before") && available(f)==tx.getInt("before") &&
+            CruiseStarlight.fresh(f) && p.optInt("cost",-1)==tx.getInt("cost") &&
+            p.optInt("remaining",-1)==tx.getInt("before")-tx.getInt("cost") && p.optBoolean("canObserve")
+    }
+
+    // Only the initial, non-paying review button can be retried. A delivered
+    // tap can be swallowed by the last frame of the selection animation.
+    private fun reopen(s:JSONObject,f:CruiseFrame,p:JSONObject,tx:JSONObject,now:Long):CruiseBattle.Action? {
+        val last=s.optJSONObject("lastInput")?:return null
+        val ledger=f.models("Cruise.MirrorSave").singleOrNull()
+        val button=CruisePlanRunner.button(f,p,"confirm")
+        val stamp=last.optLong("at")
+        if(button==null || tx.optBoolean("acquired") || tx.optBoolean("retried") || s.has("pending") ||
+            tx.optInt("panel")==0 || tx.optInt("panel")!=p.optInt("instance") || button.id!=tx.optInt("button") ||
+            last.optString("purpose")!="plan_observation_review" || last.optInt("pid")!=f.pid ||
+            last.opt("delivered")!=true || stamp<tx.optLong("at") || f.elapsed-stamp !in 1800L..12_000L ||
+            (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0)>tx.optLong("at") ||
+            f.raw.optBoolean("touchActive") || f.raw.optBoolean("displayTransition") || f.raw.optBoolean("truncated") ||
+            p.opt("reviewReachable")!=true || p.has("purchaseConfirm") || p.has("cancelConfirm") ||
+            ledger?.opt("running")!=true || !ledger.has("observationConsumed") || !tx.has("ledgerBefore") ||
+            ledger.optInt("observationConsumed",-1)!=tx.optInt("ledgerBefore") || !agrees(f,p,tx)) {
+            tx.remove("stillAt")
+            return null
+        }
+        val since=tx.optLong("stillAt")
+        if(since==0L || f.elapsed-since>2500) {tx.put("stillAt",f.elapsed);return null}
+        if(f.elapsed-since<240)return null
+        tx.put("retried",true)
+        s.remove("planNavigation")
+        return CruisePlanRunner.send(s,f,button,"重新打开观测费用核对",now,"plan_observation_review")
+    }
+
     fun next(s:JSONObject,f:CruiseFrame,strategy:MirrorStrategy,now:Long):CruiseBattle.Action? {
         val p=CruisePlanRunner.data(f,PANEL).singleOrNull()
         val tx=s.optJSONObject("observationTx")
@@ -54,15 +89,13 @@ internal object CruiseObservation {
             if(tx.optString("phase")=="review"&&p!=null) {
                 val confirm=CruisePlanRunner.button(f,p,"purchaseConfirm")
                 if(confirm!=null) {
-                    if(ids(p,"selected")!=tx.getJSONArray("ids").let{a->(0 until a.length()).map{a.getInt(it)}.toSet()}||
-                        quotedBalance(p)!=tx.getInt("before")||available(f)!=tx.getInt("before")||
-                        !CruiseStarlight.fresh(f)||p.optInt("cost",-1)!=tx.getInt("cost")||
-                        p.optInt("remaining",-1)!=tx.getInt("before")-tx.getInt("cost")||!p.optBoolean("canObserve"))
+                    if(!agrees(f,p,tx))
                         return CruisePlanRunner.stop(s,"观测报价或选择发生变化，未确认扣费")
                     return CruisePlanRunner.send(s,f,confirm,"确认饰品观测",now,"plan_observation_confirm")?.also{tx.put("phase","sent")}
                 }
+                reopen(s,f,p,tx,now)?.let{return it}
             }
-            s.put("label","等待饰品观测结果");return null
+            s.put("label",if(tx.optString("phase")=="review")"等待观测费用确认窗口" else "等待饰品到账");return null
         }
         if(p==null)return CruisePlanRunner.waitOrPause(s,now,"等待饰品观测页面")
         val inv=f.raw.optJSONObject("inventory")
@@ -134,7 +167,8 @@ internal object CruiseObservation {
         return CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,p,"confirm"),"核对饰品观测费用",now,"plan_observation_review")?.also {
             s.put("observationTx",JSONObject().put("phase","review").put("pid",f.pid).put("at",now)
                 .put("before",balance).put("cost",cost).put("ids",JSONArray(wanted.toList()))
-                .put("ledgerBefore",CruisePlanRunner.data(f,"Cruise.MirrorSave").singleOrNull()?.optInt("observationConsumed",0)?:0))
+                .put("panel",p.optInt("instance")).put("button",p.optInt("confirm"))
+                .put("ledgerBefore",CruisePlanRunner.data(f,"Cruise.MirrorSave").singleOrNull()?.opt("observationConsumed")))
         }
     }
     private fun scroll(s:JSONObject,f:CruiseFrame,p:JSONObject,gift:JSONObject,now:Long):CruiseFusionScroll.Step? {

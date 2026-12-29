@@ -24,9 +24,10 @@ import java.util.zip.ZipOutputStream
 internal class DebugLogExporter(private val context: Context) {
     fun export(
         containerStatus: ContainerStatus,
-        activeTranslation: PatchInstallSummary?
+        activeTranslation: PatchInstallSummary?,
+        privateOutput: File? = null
     ): File {
-        val outputDirectory = File(context.filesDir, "diagnostics").apply {
+        val outputDirectory = privateOutput ?: File(context.filesDir, "diagnostics").apply {
             require(isDirectory || mkdirs()) { "无法创建诊断目录" }
             listFiles()?.filter { DiagnosticArchiveName.accepts(it.name) }?.forEach(File::delete)
         }
@@ -790,7 +791,7 @@ internal fun gameReportedExitCode(line: String, pid: Int, started: Long, until: 
 private val URL_CREDENTIAL = Regex("(https?://)[^\\s/@:]+(?::[^\\s/@]*)?@", RegexOption.IGNORE_CASE)
 private val API_KEY_VALUE = Regex("(?<![A-Za-z0-9_-])sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}")
 private val CREDENTIAL_FIELD = Regex(
-    "([\\\"']?(?:authorization|access[_-]?token|refresh[_-]?token|token|api[_-]?key|secret|password)[\\\"']?\\s*[:=]\\s*)(?:bearer\\s+)?(?:\\\"[^\\\"]*\\\"|'[^']*'|[^\\s,;&]+)",
+    "([\\\"']?(?:authorization|bybus_sid|email[_-]?code|access[_-]?token|refresh[_-]?token|token|api[_-]?key|secret|password)[\\\"']?\\s*[:=]\\s*)(?:bearer\\s+)?(?:\\\"[^\\\"]*\\\"|'[^']*'|[^\\s,;&]+)",
     RegexOption.IGNORE_CASE
 )
 private val JWT_VALUE = Regex("(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])")

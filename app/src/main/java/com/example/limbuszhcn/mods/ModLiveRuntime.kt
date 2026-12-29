@@ -144,7 +144,7 @@ internal fun modReceiptPendingState(receipt: JSONObject?, pointer: ModLivePointe
     if (!pointer.valid) return ModLiveState(false, "无法读取已保存的 Mod 选择，尚未确认当前游戏资源")
     if (!recentModReceiptForGame(receipt, now, gamePid))
         return ModLiveState(false, if (pointer.generation == null) "当前游戏进程尚未确认停用，不代表已还原"
-            else "已保存选择，当前游戏进程尚未确认；可重启游戏后检查")
+            else "已保存选择，等待当前游戏进程确认")
     if (!isCurrentModReceipt(receipt, pointer, now, gamePid)) return ModLiveState(true, "等待游戏同步…")
     val current = requireNotNull(receipt)
     if (!current.optBoolean("accepted"))
@@ -162,28 +162,22 @@ internal fun modReceiptPendingState(receipt: JSONObject?, pointer: ModLivePointe
 internal fun modSavedSelectionMessage(item: ModStore.Package, on: Boolean): String {
     val choice = if (on) "已保存选用「${item.name}」" else "已保存停用「${item.name}」"
     return if (item.kinds.any { it in setOf(ModStore.Kind.APPEARANCE, ModStore.Kind.BUNDLE, ModStore.Kind.BANK) })
-        "$choice。整包或音频需重启游戏后核对，仅重进战斗不会切换。"
+        "$choice。下次读取使用新资源，正在播放的内容会保留到结束。"
     else "$choice。游戏加载状态可在悬浮窗查看。"
 }
 
 internal class ModLiveGuest(private val root: Path, private val pid: Int) {
     private val loader = ModLiveGeneration(root)
     private val battleQa = com.example.limbuszhcn.BuildConfig.LOCAL_COMPLETE_BUNDLE_QA
-    private val startup = loader.refresh().runtime
-    private val battle = BattleBundleLaunchPin(startup, battleQa)
-    private val voice = VoiceBankLaunchPin(startup)
-    fun resolveVoiceBank(path:String):String? = voice.read(path)
-    private val scenes = SceneBundleLaunchPin(startup)
-    val hasAppearances get()=startup?.hasAppearances==true
-    fun resolveAppearance(path:String):String? = startup?.appearanceRead(path)
-    fun resolveCacheRead(path:String):String? {
-        val current = loader.selection.runtime
-        return scenes.read(path, current) { battle.cacheRead(path, current) }
-    }
-    val current: ModRuntime? get() = loader.selection.runtime
-    fun resolveBundle(path: String): String? = scenes.managedRead(path, current)
+    private val routes = ModReadRoutes(loader.refresh(),battleQa)
+    fun resolveVoiceBank(path:String):String? = routes.voice(path)
+    val hasAppearances get()=current?.hasAppearances==true
+    fun resolveAppearance(path:String):String? = routes.appearance(path)
+    fun resolveCacheRead(path:String):String? = routes.cached(path)
+    val current: ModRuntime? get() = routes.active.runtime
+    fun resolveBundle(path:String):String? = routes.bundle(path)
     private fun allowPortraitSource(path: String, active: ModRuntime?): Boolean =
-        !scenes.protects(path.replace('\\','/'), active)
+        active?.hasSceneBundleAt(path.replace('\\','/'))!=true
 
     private var targetOwner:ModRuntime? = null
     private var cachedTargets:String? = null
@@ -195,7 +189,7 @@ internal class ModLiveGuest(private val root: Path, private val pid: Int) {
         return cachedTargets
     }
 
-    val portraitKey: String? get() = loader.selection.let {
+    val portraitKey: String? get() = routes.active.state.let {
         if (!portraitTargets(it.runtime).isNullOrEmpty()) it.key else null
     }
     fun portraitTargets(): String? = portraitTargets(current)
@@ -209,16 +203,16 @@ internal class ModLiveGuest(private val root: Path, private val pid: Int) {
     private var sentVoiceReport = ""
     private var sentSidecarReport = ""
     private val sidecarReceipt = ModBattleSidecarReceipt()
-    fun battleSidecarSelection(): String = loader.selection.let {
+    fun battleSidecarSelection(): String = routes.active.state.let {
         it.portraitReceiptToken + "|" + it.runtime?.battleSidecarQa().orEmpty()
     }
     fun reportBattleSidecarQa(wire: String) = sidecarReceipt.record(wire, portraitReceiptToken())
-    fun voiceQaSelection(): String = loader.selection.let { state ->
+    fun voiceQaSelection(): String = routes.active.state.let { state ->
         state.portraitReceiptToken + "|" + state.runtime?.voiceSampleQa().orEmpty()
     }
     fun reportVoiceQa(wire: String) = voiceReceipt.record(wire, portraitReceiptToken())
     fun detailPortrait(): String? = current?.detailPortrait()
-    fun portraitReceiptToken(): String = loader.selection.portraitReceiptToken
+    fun portraitReceiptToken(): String = routes.active.state.portraitReceiptToken
     fun reportPortrait(wire: String) = portraitReceipt.record(wire, portraitReceiptToken())
     // Fixed numeric counters travel with the existing generation receipt. Never
     // access external storage or enqueue an I/O job from the render callback.
@@ -236,20 +230,37 @@ internal class ModLiveGuest(private val root: Path, private val pid: Int) {
     }
     private var reported: ModLiveGeneration.Selection? = null
     private var lastReceipt = 0L
+    private var sentAppearanceCount = -1
+    private var sentVoiceCount = -1
+    private var sentBundleCount = -1
 
     private fun tick() {
         val state = loader.refresh()
+        if(closed.get())return
+        val old=routes.active
+        val route=routes.publish(state)
+        if(state!=reported && (route.runtime?.requestedSheetNodes?:0)>0) runCatching {
+            val rt=requireNotNull(route.runtime)
+            android.util.Log.i("BybusMods","particle sheet prepared nodes="+rt.sheetNodes+"/"+rt.requestedSheetNodes+
+                " bundles="+rt.sheetCount)
+        }
+        if(old.runtime?.hasAppearances!=route.runtime?.hasAppearances)onRoutesChanged?.invoke()
         val now = SystemClock.elapsedRealtime()
+        val count=route.appearanceReads
+        val banks=route.voiceReads
+        val bundles=route.bundleReads
         val report = portraitReceipt.statusFor(state.portraitReceiptToken)
         val voiceQa = if (LocalModQaFlags.voice)
             voiceReceipt.statusFor(state.portraitReceiptToken) else ""
         val sidecar = if (LocalModQaFlags.battleSidecar)
             sidecarReceipt.statusFor(state.portraitReceiptToken) else ""
-        if (reported != state || report!=sentPortraitReport || voiceQa!=sentVoiceReport ||
+        if (reported != state || banks!=sentVoiceCount || bundles!=sentBundleCount || count!=sentAppearanceCount || report!=sentPortraitReport || voiceQa!=sentVoiceReport ||
             sidecar!=sentSidecarReport || now - lastReceipt >= 4_000L) {
             ModStore.writeJson(root.resolve(RECEIPT), JSONObject().put("schema", 2)
                 .put("pid", pid).put("key", state.key).put("revision", state.revision)
                 .put("accepted", state.accepted).put("portrait",report)
+                .put("appearanceRequests",count).put("appearanceResources",route.runtime?.appearanceCount?:0)
+                .put("particleSheetReads",route.runtime?.sheetReads?:0).put("particleSheets",route.runtime?.sheetCount?:0)
                 .put("frames",frameStats?.takeIf { it.first==state.portraitReceiptToken }?.second)
                 .put("effects",effects?.takeIf { it.first == state.portraitReceiptToken }?.second)
                 .apply { if (LocalModQaFlags.voice) {
@@ -260,9 +271,12 @@ internal class ModLiveGuest(private val root: Path, private val pid: Int) {
                     put("sidecarSelected", state.runtime?.battleSidecarQa() != null)
                     put("sidecarQa", sidecar)
                 } }
-                .put("battleRestartRequired", battle.needsRestart(state.runtime))
-                .put("sceneRestartRequired", scenes.needsRestart(state.runtime))
-                .put("voiceRestartRequired", voice.needsRestart(state.runtime)).put("elapsed", now))
+                .put("voiceFiles",route.runtime?.bankCount?:0).put("voiceReads",banks)
+                .put("bundleFiles",route.runtime?.bundleCount?:0).put("bundleReads",bundles)
+                .put("elapsed", now))
+            sentAppearanceCount=count
+            sentVoiceCount=banks
+            sentBundleCount=bundles
             sentPortraitReport=report
             sentVoiceReport=voiceQa
             sentSidecarReport=sidecar
@@ -273,20 +287,35 @@ internal class ModLiveGuest(private val root: Path, private val pid: Int) {
         }
     }
 
-    fun start(onClosed:()->Unit) {
-        val worker=Executors.newSingleThreadScheduledExecutor { fn ->
-            Thread(fn, "BYBUS-Mod-Reload").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+    private val closed=java.util.concurrent.atomic.AtomicBoolean()
+    val isClosed get()=closed.get()
+    private val pending=java.util.concurrent.atomic.AtomicBoolean()
+    private var onRoutesChanged:(()->Unit)?=null
+    private var onClosed:(()->Unit)?=null
+    private val worker=Executors.newSingleThreadScheduledExecutor { fn ->
+        Thread(fn,"BYBUS-Mod-Reload").apply { isDaemon=true;priority=Thread.MIN_PRIORITY }
+    }
+    fun close() {
+        if(closed.compareAndSet(false,true))worker.shutdown()
+    }
+    private fun checkGate() {
+        if(closed.get())return
+        if(!ExtensionGate.MODS.enabled(root.parent)) {
+            close()
+            onClosed?.invoke()
+            return
         }
-        fun checkGate() {
-            if(!ExtensionGate.MODS.enabled(root.parent)) {
-                onClosed()
-                worker.shutdown()
-                return
-            }
-            runCatching { tick() }
-        }
-        checkGate()
-        if (!worker.isShutdown) worker.scheduleWithFixedDelay(::checkGate, 900L, 900L, TimeUnit.MILLISECONDS)
+        runCatching { tick() }
+    }
+    fun invalidate() {
+        if(!closed.get() && pending.compareAndSet(false,true))try {
+            worker.execute { pending.set(false);checkGate() }
+        }catch(_:java.util.concurrent.RejectedExecutionException){pending.set(false)}
+    }
+    fun start(onChanged:()->Unit={},onClosed:()->Unit) {
+        this.onRoutesChanged=onChanged
+        this.onClosed=onClosed
+        worker.scheduleWithFixedDelay(::checkGate,0L,900L,TimeUnit.MILLISECONDS)
     }
     companion object { const val RECEIPT = "live-receipt.json" }
 }
@@ -317,6 +346,25 @@ internal fun lastSkinFrameReport(root: Path): String? = runCatching {
     }
 }.getOrNull()
 
+internal fun appearanceReadHint(receipt:JSONObject):String? {
+    val resources=receipt.optInt("appearanceResources")
+    val requested=receipt.optInt("appearanceRequests",-1)
+    if(resources !in 1..4096 || requested !in 0..resources)return null
+    return if(requested==0)"等待游戏读取 $resources 份外观资源"
+        else "已向游戏提供 $requested / $resources 份外观资源"
+}
+
+internal fun resourceReadSummary(receipt:JSONObject):String? {
+    fun summary(title:String,total:Int,count:Int):String? {
+        if(total !in 1..4096 || count !in 0..total)return null
+        return if(count==0)"$title · 等待游戏读取" else "$title · 已提供 $count / $total"
+    }
+    return listOfNotNull(
+        summary("资源包",receipt.optInt("bundleFiles"),receipt.optInt("bundleReads",-1)),
+        summary("语音",receipt.optInt("voiceFiles"),receipt.optInt("voiceReads",-1))
+    ).joinToString("　").ifBlank{null}
+}
+
 internal data class ModLiveState(val syncing: Boolean, val message: String)
 
 /** The launcher and overlay publish through the same transactional compiler. */
@@ -330,7 +378,7 @@ internal class ModLiveControls(context: Context) {
     fun setEnabled(id: String, enabled: Boolean): ModActivation.Result {
         check(ExtensionGate.MODS.enabled(store.root.parent)) { "Mod 已关闭" }
         if(store.list().any { it.id==id && it.font!=null }) {
-            store.select(id,enabled)
+            store.changeSelection({store.select(id,enabled)}) { GameFonts.stageLive(store) }
             return ModActivation.Result(0,0,emptyList(),null)
         }
         var result: ModActivation.Result? = null
@@ -375,6 +423,9 @@ internal class ModLiveControls(context: Context) {
         ModEffectsReceipt.exactStatus(fx)?.let { return ModLiveState(false,it) }
         val info=acknowledged.optString("portrait")
         if(key!="off"&&info.startsWith("diag:"))return ModLiveState(false,"立绘诊断："+info.removePrefix("diag:"))
+        if(key!="off" && acknowledged.optInt("voiceFiles")==0 && info in setOf("","waiting","restored")) {
+            appearanceReadHint(acknowledged)?.let { return ModLiveState(false,it) }
+        }
         val description=when(info) {
             // The receipt is a component readback, not confirmation of pixels
             // drawn by the current view (notably the animated detail portrait).
@@ -389,6 +440,6 @@ internal class ModLiveControls(context: Context) {
             "busy" -> "游戏已同步；离开战斗后再刷新立绘"
             else -> if(key=="off") "游戏已同步关闭；已加载内容不会强制卸载" else "选择已同步；等待游戏实际读取，尚未确认生效"
         }
-        return ModLiveState(false,description)
+        return ModLiveState(false,resourceReadSummary(acknowledged) ?: description)
     }
 }

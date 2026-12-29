@@ -15,7 +15,7 @@ import kotlin.math.roundToInt
 internal object SkinIdle {
     private const val SIDE=4
     private const val COUNT=SIDE*SIDE
-    private const val LIMIT=320
+    private const val LIMIT=512
 
     fun target(stems:List<String>,declared:JSONObject?,frames:List<String>):Pair<String,String>? {
         val selected=if(declared!=null && declared.length()>0)

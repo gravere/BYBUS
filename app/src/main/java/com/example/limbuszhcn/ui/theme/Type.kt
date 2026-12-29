@@ -21,8 +21,8 @@ val Typography = Typography(
     titleLarge = text(20, 28, FontWeight.SemiBold),
     titleMedium = text(16, 24, FontWeight.Medium),
     titleSmall = text(14, 20, FontWeight.Medium),
-    bodyLarge = text(16, 26), bodyMedium = text(14, 22), bodySmall = text(12, 18),
+    bodyLarge = text(16, 26), bodyMedium = text(14, 22), bodySmall = text(14, 21),
     labelLarge = text(16, 24, FontWeight.Medium),
-    labelMedium = text(12, 18, FontWeight.Medium),
-    labelSmall = text(11, 16, FontWeight.Medium)
+    labelMedium = text(14, 20, FontWeight.Medium),
+    labelSmall = text(14, 20, FontWeight.Medium)
 )

@@ -56,6 +56,10 @@ internal object CruiseBattle {
             return null
         }
         if(CruiseDefeat.present(frame))return CruiseDefeat.next(state,frame,now)
+        if(state.optBoolean("smartOnly") && CruiseMirrorScenes.eventPresent(frame)){
+            if(!CruiseMirrorScenes.combatEvent(frame,AutomationJob.Battle,true))return null
+            return CruiseMirrorScenes.event(state,frame,now)
+        }
         if (finishedSingle(state,frame))return null
         val battle = frame.raw.optJSONObject("battle")
         val active = battle?.optBoolean("active") == true
@@ -173,6 +177,8 @@ internal object CruiseBattle {
         }
         if(phase=="selecting"&&(CruiseSelectAnimation.defer(state,frame,now)||
                 CruiseBackgroundBattleReadback.defer(state,frame,now))) return null
+        if(phase=="ready"&&active&&battle!=null)
+            HelmBough.begin(state,frame,battle,now)?.let{return it}
         val decision=HelmBattle.turn(state,frame,now,battle,phase)
         if(decision.handled)return decision.action
         val manual = manualStep(frame)

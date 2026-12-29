@@ -36,7 +36,7 @@ public final class LimbusMirrorSavedBattleEntry {
                 pid <= 0 || integer(scope, "pid", 0) != pid || display < 0 || dungeon <= 0 || floor < 0 ||
                 integer(frame, "navigationSchema", 0) != 1 || frame.optBoolean("truncated") ||
                 frame.optBoolean("touchActive") || frame.optBoolean("displayTransition") ||
-                !(frame.optBoolean("focused") || frame.optBoolean("privateDisplay"))) return null;
+                !LimbusPlayWindow.playable(frame)) return null;
         JSONObject battle = frame.optJSONObject("battle");
         if (battle != null && (battle.optBoolean("active") || battle.optInt("egoAnimation") != 0 ||
                 battle.optBoolean("outroPlaying") || battle.optBoolean("outroTouch"))) return null;

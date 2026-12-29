@@ -1,6 +1,8 @@
 @file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -44,7 +46,7 @@ import kotlinx.coroutines.withContext
             Box(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
                 Column(Modifier.widthIn(max=1040.dp).fillMaxSize()) {
                     Box(Modifier.padding(horizontal=20.dp)){CruiseHeader(if(purchaseMode)"购买优先级" else "逐件强化",onDismiss){
-                        TextButton({onChange(value.copy(enhancements=rules));onDismiss()}){Text("完成")}
+                        TextButton({onChange(value.copy(enhancements=rules));onDismiss()},Modifier.guideTarget("完成")){Text("完成")}
                     }}
                     Box(Modifier.padding(horizontal=20.dp)){GiftCatalogToolbar(busy){reload++}}
                     LazyVerticalGrid(GridCells.Adaptive(144.dp),Modifier.weight(1f),contentPadding=PaddingValues(20.dp),
@@ -65,11 +67,11 @@ import kotlinx.coroutines.withContext
                             }
                         }
                         item("search",span={GridItemSpan(maxLineSpan)}) {
-                            OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,textStyle=MaterialTheme.typography.bodyMedium,
+                            OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().guideTarget("查找饰品"),singleLine=true,textStyle=MaterialTheme.typography.bodyMedium,
                                 placeholder={Text("搜索饰品名称或编号")},shape=RoundedCornerShape(16.dp))
                         }
                         item("categories",span={GridItemSpan(maxLineSpan)}) {
-                            LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                            LazyRow(Modifier.guideTarget("筛选体系"),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                 item{FilterChip(category.isBlank(),{category=""},label={Text("全部")})}
                                 item{FilterChip(category=="None",{category="None"},label={Text("无关键词")})}
                                 items(MirrorSystem.entries.filter{it!=MirrorSystem.Any}){c->FilterChip(category==c.keyword,{category=c.keyword},label={Text(c.title)})}
@@ -89,7 +91,7 @@ import kotlinx.coroutines.withContext
                                     CruiseGiftPicture(gift,Modifier.fillMaxWidth().height(80.dp))
                                     Text(gift.name,Modifier.fillMaxWidth().basicMarquee(),style=MaterialTheme.typography.labelLarge,maxLines=1,softWrap=false)
                                     Text("${gift.tierLabel} · #${gift.id}",style=MaterialTheme.typography.labelSmall,color=C.Muted)
-                                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.fillMaxWidth().then(if(gift==visible.firstOrNull())Modifier.guideTarget("饰品目标") else Modifier),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                         (if(purchaseMode)listOf(1) else listOf(1,2)).forEach{target->FilterChip(selected==target,{level(gift.id,if(selected==target)0 else target)},
                                             modifier=Modifier.weight(1f),enabled=selected>0||rules.size<200,
                                             label={Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){Text(if(purchaseMode)"优先购买" else if(target==1)"+" else "++")}})}

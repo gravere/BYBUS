@@ -21,7 +21,7 @@ class CruiseGiftLockPresentationTest {
     @Test fun illustratedCardShowsArtworkAndReflectsSelection() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val id = 99000123
-        val cached = File(File(context.cacheDir, "cruise-art").apply { mkdirs() }, "gift-$id.webp")
+        val cached = File(File(context.cacheDir, "cruise-art").apply { mkdirs() }, TeamArtwork.giftKey(id,"fixture")+".webp")
         check(cached.createNewFile())
         try {
             val art = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)

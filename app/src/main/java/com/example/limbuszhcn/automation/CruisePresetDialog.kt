@@ -29,7 +29,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     var name by remember{mutableStateOf("")}
     var deleting by remember{mutableStateOf<CruisePreset?>(null)}
     var error by remember{mutableStateOf<String?>(null)}
-    BybusDialog(onDismissRequest=onDismiss,title={Text(if(saving)"保存任务配置" else "我的任务配置")},text={
+    BybusDialog(guide="preset", onDismissRequest=onDismiss,title={Text(if(saving)"保存任务配置" else "我的任务配置")},text={
         if(saving)OutlinedTextField(name,{name=it.take(40);error=null},Modifier.fillMaxWidth(),singleLine=true,label={Text("配置名称")},placeholder={Text("例如：每日采光、五层速通")},isError=error!=null,supportingText={error?.let{Text(it)}})
         else if(rows.isEmpty())Text("还没有保存的配置",style=MaterialTheme.typography.bodyLarge)
         else LazyColumn(Modifier.fillMaxWidth().heightIn(max=420.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -43,7 +43,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     },confirmButton={TextButton({if(saving)error=onSave(name) else saving=true},enabled=!active&&(!saving||name.isNotBlank())){Text(if(saving)"保存" else "保存当前配置")}},
         dismissButton={TextButton({if(saving)saving=false else onDismiss()}){Text(if(saving)"返回" else "关闭")}})
     binding?.let { p ->
-        BybusDialog(onDismissRequest={binding=null},title={Text("为「${p.name}」绑定队伍")},text={
+        BybusDialog(guide="team-task", onDismissRequest={binding=null},title={Text("为「${p.name}」绑定队伍")},text={
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("更换队伍时使用新队伍的策略，保留任务项目、次数和消耗设置。")
                 bindError?.let{Text(it,color=C.Error)}

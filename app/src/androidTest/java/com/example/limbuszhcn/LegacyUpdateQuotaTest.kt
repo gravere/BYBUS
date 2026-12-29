@@ -19,7 +19,8 @@ class LegacyUpdateQuotaTest {
         val controller = AppUpdateController(app)
         try {
             assertNull(controller.state.retryAtElapsed)
-            assertTrue(controller.nextNoticeDelay() <= 1_000)
+            if(controller.state.publicChannel)assertTrue(controller.nextNoticeDelay() <= 1_000)
+            else assertEquals(86_400_000L,controller.nextNoticeDelay())
             assertFalse(preferences.contains("retryAt"))
             assertFalse(preferences.contains("rateRetryAt"))
             assertFalse(preferences.contains("rateRecordedAt"))

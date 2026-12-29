@@ -16,5 +16,7 @@ internal enum class ExtensionGate(val label:String, private val marker:String) {
             if (!enabled(files)) Files.createFile(files.resolve(marker))
         } else Files.deleteIfExists(files.resolve(marker))
         check(enabled(files)==on)
+        if (this==MODS && !on)runCatching { GameFonts.clearOverride(files.resolve("translation-cache/runtime-font")) }
+        ExtensionRefresh.notify(files)
     }
 }

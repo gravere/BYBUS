@@ -1,6 +1,8 @@
 @file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -41,7 +43,8 @@ import kotlinx.coroutines.withContext
 
 @Composable private fun GiftPicker(value:MirrorStrategy,priority:Boolean,onDismiss:()->Unit,onChange:(MirrorStrategy)->Unit) {
     val context=LocalContext.current
-    var mode by rememberSaveable {mutableIntStateOf(if(value.skipGiftObservation)1 else if(value.observedGifts.isNotEmpty())2 else 0)}
+    val inGame=com.example.limbuszhcn.LocalGamePanel.current!=null
+    var setting by rememberSaveable {mutableIntStateOf(if(value.skipGiftObservation)1 else if(value.observedGifts.isNotEmpty())2 else 0)}
     var selected by rememberSaveable {mutableStateOf(if(priority)value.possibilityGifts else value.observedGifts)}
     var budget by rememberSaveable {mutableIntStateOf(value.observationBudget)}
     var category by rememberSaveable {mutableStateOf("")}
@@ -89,15 +92,17 @@ import kotlinx.coroutines.withContext
     val visible=remember(catalog,category,query,onlySelected,selected,activeTier){
         CruiseGiftCatalog.visibleGifts(catalog,category,query,activeTier).filter{!onlySelected||it.id in selected}
     }
-    val canSave=priority||mode!=2||CruiseObservationSelection.canSave(selected,inventory,knownMaximum,unavailable)
     CruiseFullScreenDialog(onDismiss) {
+        val tutorial=com.example.limbuszhcn.guideStep("observation")
+        val mode=if(tutorial>0)2 else setting
+        val canSave=priority||mode!=2||CruiseObservationSelection.canSave(selected,inventory,knownMaximum,unavailable)
         Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
             Box(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
                 Column(Modifier.widthIn(max=1040.dp).fillMaxSize()) {
                     Box(Modifier.padding(horizontal=20.dp)){CruiseHeader(if(priority)"饰品优先级" else "饰品观测",onDismiss) {
-                        TextButton({onChange(if(priority)value.copy(possibilityGifts=selected) else value.copy(skipGiftObservation=mode==1,observedGifts=if(mode==2)selected else emptyList(),observationBudget=if(mode==2)cost?:budget else budget));onDismiss()},enabled=canSave){Text("完成")}
+                        TextButton({onChange(if(priority)value.copy(possibilityGifts=selected) else value.copy(skipGiftObservation=mode==1,observedGifts=if(mode==2)selected else emptyList(),observationBudget=if(mode==2)cost?:budget else budget));onDismiss()},enabled=canSave,modifier=Modifier.guideTarget("完成")){Text("完成")}
                     }}
-                    if(!priority)Box(Modifier.padding(horizontal=20.dp)){SourceTabs(listOf(0,1,2),mode,{listOf("沿用游戏","关闭","指定饰品")[it]},"饰品观测方式",{mode=it})}
+                    if(!priority)Box(Modifier.guideTarget("饰品观测方式").padding(horizontal=20.dp)){SourceTabs(listOf(0,1,2),mode,{listOf("沿用游戏","关闭","指定饰品")[it]},"饰品观测方式",{setting=it})}
                     if(!priority&&mode!=2) {
                         Text(if(mode==1)"本队巡航会关闭开局饰品观测。" else "保留游戏中的观测开关；观测选择由你完成。",
                             Modifier.padding(24.dp),style=MaterialTheme.typography.bodyMedium,color=C.Muted)
@@ -110,8 +115,8 @@ import kotlinx.coroutines.withContext
                                         Text("全面的可能性 · 按顺序选取",style=MaterialTheme.typography.titleSmall,color=C.Accent)
                                         Text("优先选择第一层刷出的三级饰品。没刷到就沿用本轮饰品规则，不额外消耗星芒。",style=MaterialTheme.typography.bodyMedium)
                                         Row(verticalAlignment=Alignment.CenterVertically) {
-                                            Text("已排 ${selected.size} / $maximum",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
-                                            TextButton({onlySelected=!onlySelected},enabled=onlySelected||selected.isNotEmpty()){Text(if(onlySelected)"返回图鉴" else "调整顺序")}
+                                            Text("已排 ${selected.size} / $maximum",Modifier.weight(1f).guideTarget("已排顺序"),style=MaterialTheme.typography.labelLarge)
+                                            TextButton({onlySelected=!onlySelected},Modifier.guideTarget("调整顺序"),enabled=onlySelected||selected.isNotEmpty()){Text(if(onlySelected)"返回图鉴" else "调整顺序")}
                                             TextButton({selected=emptyList();onlySelected=false},enabled=selected.isNotEmpty()){Text("清空")}
                                         }
                                     }
@@ -139,11 +144,11 @@ import kotlinx.coroutines.withContext
                                 Row(verticalAlignment=Alignment.CenterVertically) {
                                     Text("已选 ${selected.size} / ${knownMaximum?:"—"}",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall,
                                         color=if(selected.size>maximum)C.Error else C.Ink)
-                                    TextButton({onlySelected=!onlySelected}){Text(if(onlySelected)"查看全部" else "查看已选")}
+                                    TextButton({onlySelected=!onlySelected},Modifier.guideTarget("查看已选")){Text(if(onlySelected)"查看全部" else "查看已选")}
                                     TextButton({selected=emptyList()},enabled=selected.isNotEmpty()){Text("清空")}
                                 }
                                 if(knownMaximum!=null&&selected.size>=maximum)Text(if(selected.size>maximum)"已超过游戏上限，请移除多余饰品。" else "已达到观测上限",style=MaterialTheme.typography.bodyMedium,color=C.Accent)
-                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                                Row(Modifier.fillMaxWidth().guideTarget("观测报价"),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                                     StarAmount(if(synchronized)"持有星芒" else "上次读取",balance,Modifier.weight(1f))
                                     StarAmount("观测消耗",cost,Modifier.weight(1f))
                                     StarAmount("选择后剩余",remaining,Modifier.weight(1f))
@@ -152,13 +157,16 @@ import kotlinx.coroutines.withContext
                                 else if(balance==null||cost==null) {
                                     Text("尚未读取星芒与价格",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                                     FilledTonalButton({
-                                        runCatching{context.startActivity(CruiseLaunch.inventoryIntent(context))}
+                                        runCatching{
+                                            if(inGame)CruiseService.beginSync(context,inventory=true)
+                                            else context.startActivity(CruiseLaunch.inventoryIntent(context))
+                                        }
                                             .onFailure{error=it.message?:"暂时无法开始读取"}
                                     },Modifier.fillMaxWidth()){Text("读取游戏数据",style=MaterialTheme.typography.bodyMedium)}
                                 } else if(knownMaximum==null)Text("可先选择饰品；进入观测页后核对数量上限，超出时暂停。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
                             }}
                             item("search",span={GridItemSpan(maxLineSpan)}) {
-                                OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,textStyle=MaterialTheme.typography.bodyMedium,
+                                OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().guideTarget("查找饰品"),singleLine=true,textStyle=MaterialTheme.typography.bodyMedium,
                                     placeholder={Text("搜索饰品名称或编号")},shape=RoundedCornerShape(16.dp))
                             }
                             item("categories",span={GridItemSpan(maxLineSpan)}) {

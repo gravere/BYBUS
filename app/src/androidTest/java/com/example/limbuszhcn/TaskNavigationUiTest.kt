@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.dp
 import com.example.limbuszhcn.selfupdate.AppUpdateState
 import com.example.limbuszhcn.tracking.ProjectTrackingState
 import com.example.limbuszhcn.translation.*
+import com.example.limbuszhcn.gamefs.GameTextLanguage
 import com.example.limbuszhcn.ui.theme.LimbusZhCNTheme
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -34,12 +35,13 @@ class TaskNavigationUiTest {
             ui = ui.copy(ai = ui.ai.copy(config = AiConfig(other.endpoint, other.model), activeKeyId = id))
         }, saveKey = { _, _, value, _ ->
             saved = value
-            ui = ui.copy(ai = ui.ai.copy(message = "保存未完成", failed = true))
+            ui = ui.copy(ai = ui.ai.copy(settingsMessage = "保存未完成", settingsFailed = true))
         })
         compose.setContent { Screen(ui, actions) }
         compose.onNodeWithContentDescription("设置与工具").performClick()
-        compose.onNodeWithText("汉化源与更新").performScrollTo().performClick()
+        compose.onNodeWithText("汉化中心").performScrollTo().performClick()
         compose.onNodeWithText("AI 翻译").performScrollTo().performClick()
+        compose.onNodeWithText("展开").performScrollTo().performClick()
         compose.onNodeWithText("切换密钥（2）").performScrollTo().performClick()
         compose.onNodeWithText("备用账号").performClick()
         compose.runOnIdle { assertEquals(other.id, selected) }
@@ -76,7 +78,7 @@ class TaskNavigationUiTest {
 
     @Test fun runningTranslationReopensAfterLeavingAndPauseResumeCancelRemainReachable() {
         val task = task()
-        var state by mutableStateOf(LauncherUiState(busy = true, taskPage = "ai-translation", canResumeGame = true,
+        var state by mutableStateOf(LauncherUiState(busy = true, taskPage = "ai-translation", stage="正在翻译", canResumeGame = true,
             ai = AiUiState(hasKey = true, running = true, task = task, progress = task.progress)))
         var resumed = 0; var cancelled = 0
         val actions = TranslationActions(pauseAi = {
@@ -84,43 +86,45 @@ class TaskNavigationUiTest {
         }, resumeAi = { resumed++; state = state.copy(busy = true, ai = state.ai.copy(running = true)) },
             cancelAi = { cancelled++; state = state.copy(busy = false, ai = state.ai.copy(running = false, task = null)) })
         compose.setContent { Screen(state, actions) }
-        compose.onNodeWithText("正在处理").assertIsEnabled().performClick()
-        compose.onNodeWithText("已完成 8 / 10 条").assertIsDisplayed()
+        compose.onNodeWithText("正在翻译").assertIsEnabled().performClick()
+        compose.onNodeWithText("8").assertIsDisplayed()
+        compose.onNodeWithText("/ 10 条").assertIsDisplayed()
         capture("task-running")
         compose.onNodeWithContentDescription("关闭面板").performClick()
-        compose.onNodeWithText("正在处理").performClick()
+        compose.onNodeWithText("正在翻译").performClick()
         compose.onNodeWithText("暂停").performClick()
-        compose.onNodeWithText("继续翻译").assertIsEnabled()
+        compose.onNodeWithText("继续").assertIsEnabled()
         capture("task-paused")
         compose.onNodeWithContentDescription("关闭面板").performClick()
         compose.onNodeWithText("翻译已暂停 · 查看任务").performClick()
-        compose.onNodeWithText("继续翻译").performClick()
+        compose.onNodeWithText("继续").performClick()
         compose.onNodeWithText("取消任务").performClick()
         compose.runOnIdle { assertEquals(0, cancelled) }
-        compose.onNodeWithText("取消并删除").performClick()
+        compose.onNodeWithText("删除任务").performClick()
         compose.runOnIdle { assertEquals(1, resumed); assertEquals(1, cancelled) }
     }
 
     @Test fun repairAndMigrationOpenTheirOwnDetailsWhileWorkIsLocked() {
-        var state by mutableStateOf(LauncherUiState(busy = true, taskPage = "repair",
+        var state by mutableStateOf(LauncherUiState(busy = true, taskPage = "repair", stage="正在校验中文字体",
             repair = RepairState(RepairPhase.Running, 1, "正在校验中文字体")))
         var openedMigration = 0
         compose.setContent { Screen(state, migration = { openedMigration++ }) }
-        compose.onNodeWithText("正在处理").performClick()
+        compose.onNodeWithText("正在校验中文字体").performClick()
         compose.onNodeWithText("修复汉化与启动文件").assertIsDisplayed()
         compose.onNodeWithContentDescription("关闭面板").performClick()
         compose.runOnIdle { state = state.copy(taskPage = "migration") }
-        compose.onNodeWithText("正在处理").performClick()
+        compose.onNodeWithText("正在校验中文字体").performClick()
         compose.runOnIdle { assertEquals(1, openedMigration) }
     }
 
     @Test fun initialCoverageCheckStaysInlineAndStaleResultsRemainReadable() {
-        var state by mutableStateOf(LauncherUiState())
+        var state by mutableStateOf(LauncherUiState(container=com.example.limbuszhcn.container.ContainerStatus(true,true,""),
+            coverage=CoverageState(language=GameTextLanguage.Japanese)))
         var scans = 0
         val actions = TranslationActions(inspectCoverage = { scans++; state = state.copy(coverage = CoverageState(loading = true)) })
         compose.setContent { Screen(state, actions) }
         compose.onNodeWithContentDescription("设置与工具").performClick()
-        compose.onNodeWithText("汉化源与更新").performScrollTo().performClick()
+        compose.onNodeWithText("汉化中心").performScrollTo().performClick()
         compose.onNodeWithText("检查").performClick()
         compose.onNodeWithText("检查中").assertExists()
         compose.onNodeWithText("导入汉化包").assertExists()
@@ -149,18 +153,18 @@ class TaskNavigationUiTest {
 
     @Test fun savedCoverageAndRefreshHaveSeparateTouchTargetsEvenWhenTheReportIsComplete() {
         val previous = CoverageReport("都市零协会", 1789000000000L, 12, 100, 99, 1, 0, 1, 0, emptyList())
-        var state by mutableStateOf(LauncherUiState(coverage = CoverageState(report = previous, stale = true)))
+        var state by mutableStateOf(LauncherUiState(container=com.example.limbuszhcn.container.ContainerStatus(true,true,""), coverage = CoverageState(report = previous, stale = true,language=previous.language)))
         var scans = 0
         val actions = TranslationActions(inspectCoverage = {
             scans++; state = state.copy(coverage = state.coverage.copy(loading = true))
         })
         compose.setContent { Screen(state, actions) }
         compose.onNodeWithContentDescription("设置与工具").performClick()
-        compose.onNodeWithText("汉化源与更新").performScrollTo().performClick()
+        compose.onNodeWithText("汉化中心").performScrollTo().performClick()
         val history = compose.onNodeWithText("上次结果")
         history.performScrollTo().assertIsDisplayed()
         capture("coverage-summary-history")
-        val refresh = compose.onNodeWithContentDescription("重新检查")
+        val refresh = compose.onNodeWithContentDescription("检查内容变化")
         history.assertHeightIsAtLeast(48.dp)
         refresh.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
         assertTrue(history.getUnclippedBoundsInRoot().right <= refresh.getUnclippedBoundsInRoot().left)
@@ -184,6 +188,7 @@ class TaskNavigationUiTest {
         val generated = TranslationSource("ai-" + "2".repeat(32), "我的补译", "ai", updatedAtMillis = 1789100000000L)
         compose.runOnIdle { state = state.copy(sources = SourceState(listOf(TranslationSources.OFFICIAL, imported, generated))) }
         compose.onNodeWithText(state.packageTimeLabel(imported)!!).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("AI 版本 · 1").performScrollTo().performClick()
         compose.onNodeWithText(state.packageTimeLabel(generated)!!).performScrollTo().assertIsDisplayed()
         capture("source-times")
     }
@@ -210,7 +215,7 @@ class TaskNavigationUiTest {
         })
         compose.setContent { Screen(LauncherUiState(coverage = CoverageState(report = report, fingerprint = "saved")), actions) }
         compose.onNodeWithContentDescription("设置与工具").performClick()
-        compose.onNodeWithText("汉化源与更新").performScrollTo().performClick()
+        compose.onNodeWithText("汉化中心").performScrollTo().performClick()
         compose.onNodeWithText("查看结果").performClick()
         fun waitForText(text: String) {
             compose.waitUntil(5500) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
@@ -277,23 +282,27 @@ class TaskNavigationUiTest {
     }
 
     @Test fun newTranslationRequiresCoverageAndCannotUseAStaleConfirmation() {
-        var state by mutableStateOf(LauncherUiState(ai = AiUiState(hasKey = true)))
+        val ref=CoverageIndexRef("1".repeat(64),"12345678-1234-1234-1234-123456789abc")
+        var state by mutableStateOf(LauncherUiState(ai = AiUiState(hasKey = true),
+            container=com.example.limbuszhcn.container.ContainerStatus(true,true,""),coverage=CoverageState(language=GameTextLanguage.Japanese)))
         var scans = 0; var generations = 0
         val actions = TranslationActions(inspectCoverage = { scans++; state = state.copy(coverage = CoverageState(loading = true)) },
+            coverageCount={index,filter,_,_->check(index==ref);if(filter.kind==CoverageKind.Review)2 else 0},
             generateAi = { _, _ -> generations++ })
         compose.setContent { Screen(state, actions) }
         compose.onNodeWithContentDescription("设置与工具").performClick()
-        compose.onNodeWithText("汉化源与更新").performScrollTo().performClick()
+        compose.onNodeWithText("汉化中心").performScrollTo().performClick()
         compose.onNodeWithText("AI 翻译").performScrollTo().performClick()
         compose.onNodeWithText("生成并使用").assertDoesNotExist()
         compose.onNodeWithText("先检查汉化覆盖").performScrollTo().performClick()
         compose.runOnIdle {
             assertEquals(1, scans)
             state = state.copy(coverage = CoverageState(report = CoverageReport("source", 1, 1, 10, 10, 0, 2, 0, 0,
-                emptyList(), reviewEligible = 2), fingerprint = "current"))
+                emptyList(), reviewEligible = 2,entryIndex=ref), fingerprint = "current",language=GameTextLanguage.Japanese))
         }
         compose.onNodeWithText("所选范围已无需补译").assertIsNotEnabled()
         compose.onNodeWithText("待核对").performScrollTo().performClick()
+        compose.waitUntil(5000) { compose.onAllNodes(hasText("生成并使用") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("生成并使用").performScrollTo().performClick()
         compose.onNodeWithText("开始翻译").assertIsEnabled()
         compose.runOnIdle { state = state.copy(coverage = state.coverage.copy(stale = true)) }

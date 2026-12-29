@@ -53,4 +53,19 @@ class VirtualGameTaskTest {
             )
         )
     }
+
+    @Test fun ticketHandOffRecognizesOnlyTheGameRootInItsOwnDialogSlot() {
+        val game="com.ProjectMoon.LimbusCompany"
+        val stub="com.lody.virtual.client.stub.ShadowDialogActivity\$P"
+        val type="$game/$game.LimbusCompanyActivity"
+        assertTrue(isVirtualGameTask(game,type,stub+"1",null))
+        assertTrue(isVirtualGameTask(game,"$game/com.unity3d.player.UnityPlayerActivity",stub+"99",null))
+        assertFalse(isVirtualGameTask(game,type,null,stub+"1"))
+        assertFalse(isVirtualGameTask(game,type,stub+"100",null))
+        assertFalse(isVirtualGameTask(game,type,stub+"01",null))
+        assertFalse(isVirtualGameTask(game,"$game/$game.LoginActivity",stub+"1",null))
+        assertFalse(isVirtualGameTask(game,"com.google.android.gms/.LoginActivity",stub+"1",null))
+        assertFalse(isVirtualGameTask(game,"$game/.BillingActivity",stub+"1",null))
+        assertFalse(isVirtualGameTask(game,null,stub+"1",null))
+    }
 }

@@ -15,7 +15,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 internal fun ImportCoverageDialog(review: ImportCoverageReview, choose: (ImportFillChoice) -> Unit) {
     val report = review.report
     val canFill = report != null && report.missing > 0
-    BybusDialog(onDismissRequest = { choose(ImportFillChoice.Keep) }, title = { Text("导入包覆盖") }, text = {
+    BybusDialog(guide="local-source", onDismissRequest = { choose(ImportFillChoice.Keep) }, title = { Text("导入包覆盖") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(review.name, style = MaterialTheme.typography.bodyMedium)
             if (report != null) {
@@ -49,7 +49,7 @@ internal fun SourceUpdateLinkDialog(source: TranslationSource, enabled: Boolean,
         title = { Text("移除更新链接？") }, text = { Text("不再从此链接检查更新，已导入的汉化包会保留。") },
         confirmButton = { TextButton({ save("", false) }, enabled = enabled) { Text("移除") } },
         dismissButton = { TextButton({ remove = false }) { Text("取消") } })
-    else BybusDialog(onDismissRequest = dismiss, title = { Text("更新链接") }, text = {
+    else BybusDialog(guide="local-source", onDismissRequest = dismiss, title = { Text("更新链接") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(url, { if (it.length <= 4096) { url = it; error = null } }, Modifier.fillMaxWidth(),
                 label = { Text("汉化包下载链接") }, placeholder = { Text("https://…/汉化包.zip") },

@@ -1,5 +1,8 @@
 package com.example.limbuszhcn
 
+import com.example.limbuszhcn.ui.theme.PressKind
+import com.example.limbuszhcn.ui.theme.craftPress
+
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -61,7 +64,7 @@ internal fun ActionIconButton(glyph: Glyph, description: String, onClick: () -> 
         else -> C.Muted
     }, tween(140), label = "icon action tint")
     IconButton(onClick = onClick, enabled = enabled && !busy, interactionSource = interaction,
-        modifier = modifier.size(48.dp).semantics {
+        modifier = modifier.size(48.dp).guideTarget(description).craftPress(PressKind.Icon,enabled && !busy).semantics {
             contentDescription = description
             if (busy) stateDescription = "正在处理"
         }) {

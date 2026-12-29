@@ -9,7 +9,8 @@ internal enum class SmartMove(val title:String) {
 }
 internal enum class SmartTarget(val title:String) { Game("沿用目标"), Mark("指令目标"), Weak("低生命"), Fast("高速敌人") }
 internal enum class SmartVenue(val title:String) {
-    Any("全部关卡"), Mirror("镜像迷宫"), Outside("迷宫外"), Story("主线"), Daily("采光"), Railway("折射轨道");
+    Any("全部关卡"), Mirror("镜像迷宫"), Outside("迷宫外"), Story("主线"), Daily("采光"), Railway("折射轨道"),
+    Mapping("映射战斗"), Event("活动战斗");
     fun accepts(b:JSONObject):Boolean {
         val type=b.optString("stageType")
         return when(this) {
@@ -18,18 +19,35 @@ internal enum class SmartVenue(val title:String) {
             Story->type in setOf("NORMAL_BATTLE","STORY_DUNGEON","STORY_MIRROR_DUNGEON")
             Daily->type=="EXP_DUNGEON"||type=="THREAD_DUNGEON"
             Railway->type=="RAILWAY_DUNGEON"
-            Outside->Story.accepts(b)||Daily.accepts(b)||Railway.accepts(b)||
-                type in setOf("BOSS_RAID","EVENT_DAWN_OF_GREEN","PROJECT_GS")
+            Mapping->type=="BOSS_RAID"
+            Event->type=="EVENT_DAWN_OF_GREEN"||type=="PROJECT_GS"
+            Outside->Story.accepts(b)||Daily.accepts(b)||Railway.accepts(b)||Mapping.accepts(b)||Event.accepts(b)
         }
     }
 }
+internal object HelmScene {
+    val choices=listOf(SmartVenue.Railway,SmartVenue.Mapping,SmartVenue.Mirror,SmartVenue.Story,SmartVenue.Daily,SmartVenue.Event)
+    fun of(battle:JSONObject)=choices.firstOrNull{it.accepts(battle)}
+}
+
+internal enum class SmartWave(val title:String) {
+    Any("不限"), First("首波"), Later("第二波起"), Final("最后一波");
+    fun accepts(battle:JSONObject):Boolean {
+        if(this==Any)return true
+        val index=battle.optInt("waveIndex",-1)
+        val count=battle.optInt("waves")
+        if(index !in 0 until count)return false
+        return when(this){First->index==0;Later->index>0;Final->index==count-1;Any->true}
+    }
+}
+
 internal enum class SmartFamily(val title:String,val tip:String) {
     Personal("自定义","按下方条件选招"),
-    Response("通用 · 临战应对","先防危险来招。识别红绿硬币、群攻、不可拼点和集火，集中战斗可替队友接招"),
+    Response("通用 · 临战应对","识别红绿硬币、群攻、不可拼点和集火。集中战开启替队友接招后，改招漏掉的拼点也会检查一次"),
     Rabbit("卯魁首 · 兔子洞","卯魁首装备空洞时，按敌人数、伤害、波次和理智决定是否清场。迷宫外更优先留资源"),
     Shield("奥提斯 · 护盾","血量较低时用低阶槽反击"),
-    Middle("中指 · 嫉妒共鸣","有真实来袭时计算连续三格以上的嫉妒，保留嫉妒三技能"),
-    Solo("小指良 · 单通","闪避开局和高风险来袭，保留空间斩·残"),
+    Middle("中指 · 嫉妒共鸣","按连续三格以上的嫉妒安排共鸣，优先用受击槽反击，保留嫉妒三技能"),
+    Solo("小指良 · 单通","用低阶槽闪避开局和高风险来袭，已有闪避时不重复安排，保留空间斩·残"),
     Spider("蜘蛛巢 · 天杀","小指良使用残像步，天杀会攻击场上的蜘蛛巢队友"),
     Index("食指 · 指令","优先使用带指令的牌，兼顾接招"),
     Hunt("荒猎 · 乘骑","未乘骑时上马，乘骑后按理智和三技能决定反击"),
@@ -42,7 +60,8 @@ internal enum class SmartFamily(val title:String,val tip:String) {
     Power("通用 · 威力","用当前理智与硬币数估计基础威力")
 }
 internal enum class SmartThreat(val title:String) { Any("不限"), Attacked("有来袭"), Free("无来袭"), Red("红硬币"), Green("绿硬币"), Area("群攻"), Unclashable("不可拼点"),
-    Fixed("不可改目标"), Counter("目标反击"), Staggered("目标混乱"), Outnumbered("来袭多于槽位") }
+    Fixed("不可改目标"), Counter("目标反击"), Staggered("目标混乱"), Outnumbered("来袭多于槽位"),
+    Shielded("目标有护盾"), Guarding("目标格挡"), Evading("目标闪避") }
 internal val smartColors=listOf("不限","暴怒","色欲","怠惰","暴食","忧郁","傲慢","嫉妒")
 internal data class SmartRule(
     val identity:Int=0, val move:SmartMove=SmartMove.Third, val target:SmartTarget=SmartTarget.Game,
@@ -56,9 +75,18 @@ internal data class SmartRule(
     val venue:SmartVenue=SmartVenue.Any,val soloBurst:Boolean=true,
     val offices:Boolean=true,val houses:Boolean=true,val resonance:Boolean=true,val relay:Boolean=true,
     val specificSkill:Int=0,val rabbitSprint:Boolean=false,val soloUnstable:Boolean=false,
-    val wholeHand:Boolean=false,val spiderVideo:Boolean=false
+    val wholeHand:Boolean=false,val spiderVideo:Boolean=false,
+    val wave:SmartWave=SmartWave.Any,val targetEffect:String="",val targetStacks:Int=0,
+    val raidMechanics:Boolean=true,val smallEvade:Int=1,val evadeOpening:Boolean=true,
+    val techniques:Boolean=true,val conserveStacks:Boolean=false,
+    val avoidSurge:Boolean=false,val avoidExplosion:Boolean=false,val retreat:Boolean=false,
+    val recoveryEgo:Boolean=false
 ) {
     init {
+        require(targetEffect.matches(Regex("[A-Za-z0-9_]{0,72}"))&&targetStacks in 0..999)
+        require(targetEffect.isNotEmpty()||targetStacks==0)
+        require(family==SmartFamily.Personal||wave==SmartWave.Any&&targetEffect.isEmpty())
+        require(smallEvade in 0..3)
         require(!wholeHand || missing>0)
         require(!spiderVideo || family==SmartFamily.Spider)
         require(!soloUnstable||family==SmartFamily.Rabbit&&soloBurst||family==SmartFamily.Solo)
@@ -80,6 +108,8 @@ internal data class SmartRule(
     fun appliesTo(deployed:Set<Int>)=atLeast==0||lineup.filter{it in deployed}.distinctBy{it/100}.size>=atLeast
     fun json()=JSONObject().apply {
         if(lineup.isNotEmpty()){put("lineup",JSONArray(lineup));put("atLeast",atLeast)}
+        if(wave!=SmartWave.Any)put("wave",wave.name)
+        if(targetEffect.isNotEmpty())put("targetEffect",targetEffect).put("targetStacks",targetStacks)
         if(wholeHand)put("wholeHand",true)
         if(spiderVideo)put("spiderVideo",true)
         if(specificSkill>0)put("specificSkill",specificSkill)
@@ -87,6 +117,12 @@ internal data class SmartRule(
         if(soloUnstable)put("soloUnstable",true)
         if(family==SmartFamily.Allies){
             put("offices",offices);put("houses",houses);put("resonance",resonance);put("relay",relay)
+            put("techniques",techniques);put("conserveStacks",conserveStacks)
+            put("avoidSurge",avoidSurge);put("avoidExplosion",avoidExplosion);put("retreat",retreat)
+        }
+        if(family==SmartFamily.Response) {
+            put("raidMechanics",raidMechanics);put("smallEvade",smallEvade);put("evadeOpening",evadeOpening)
+            put("recoveryEgo",recoveryEgo)
         }
         put("venue",venue.name);put("soloBurst",soloBurst)
         put("cover",cover);put("family",family.name);put("enabled",enabled);put("threshold",threshold)
@@ -112,7 +148,11 @@ internal data class SmartRule(
             SmartVenue.valueOf(o.optString("venue","Any")),o.optBoolean("soloBurst",true),
             o.optBoolean("offices",true),o.optBoolean("houses",true),o.optBoolean("resonance",true),o.optBoolean("relay",true),o.optInt("specificSkill"),o.optBoolean("rabbitSprint"),o.opt("soloUnstable")==true,
             if(o.has("wholeHand"))o.getBoolean("wholeHand") else false,
-            if(o.has("spiderVideo"))o.getBoolean("spiderVideo") else false)
+            if(o.has("spiderVideo"))o.getBoolean("spiderVideo") else false,
+            SmartWave.valueOf(o.optString("wave","Any")),o.optString("targetEffect"),o.optInt("targetStacks"),
+            o.optBoolean("raidMechanics",true),o.optInt("smallEvade",1),o.optBoolean("evadeOpening",true),
+            o.optBoolean("techniques",true),o.optBoolean("conserveStacks"),o.optBoolean("avoidSurge"),o.optBoolean("avoidExplosion"),o.optBoolean("retreat"),
+            o.opt("recoveryEgo")==true)
     }
 }
 
@@ -143,10 +183,16 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
     // The counter is the actual turn of this encounter, never the count of automation ticks.
     val guardTurns:Int=0, val guardIdentity:Int=0,
     val guardFloor:Int=0,val guardLastFloor:Int=0,val guardGift:Int=0,val guardFirstTurn:Int=1,
-    val floors:Map<Int,SmartPolicy> = emptyMap(), val guardOpeningBattle:Boolean=false) {
-    val usesOpeningBattle get()=guardOpeningBattle||floors.values.any{it.guardOpeningBattle}
-    fun onFloor(number:Int) = if(enabled) floors[number] ?: this else this
-    fun plain()=if(floors.isEmpty())this else copy(floors=emptyMap())
+    val floors:Map<Int,SmartPolicy> = emptyMap(), val guardOpeningBattle:Boolean=false,
+    val scenes:Map<SmartVenue,SmartPolicy> = emptyMap(),
+    val boughs:List<BoughRule> = emptyList()) {
+    fun needsSceneFormat():Boolean=boughs.isNotEmpty()||scenes.isNotEmpty() || floors.values.any{it.needsSceneFormat()} ||
+        rules.any{it.venue==SmartVenue.Mapping || it.venue==SmartVenue.Event || it.wave!=SmartWave.Any ||
+            it.targetEffect.isNotEmpty() || it.threat==SmartThreat.Shielded || it.threat==SmartThreat.Guarding || it.threat==SmartThreat.Evading}
+    val usesOpeningBattle get()=guardOpeningBattle||floors.values.any{it.guardOpeningBattle}||
+        scenes[SmartVenue.Mirror]?.guardOpeningBattle==true
+    fun onFloor(number:Int) = if(enabled && number in 1..15) floors[number] ?: scenes[SmartVenue.Mirror] ?: this else this
+    fun plain()=if(floors.isEmpty()&&scenes.isEmpty())this else copy(floors=emptyMap(),scenes=emptyMap())
     val scripted get()=enabled && guardTurns!=0
     fun guarding(round:Int)=scripted && round>=guardFirstTurn && (guardTurns<0 || round<=guardTurns)
 
@@ -188,6 +234,10 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
             if(guardGift==0)null else "持有饰品后", "$who $mode").joinToString(" · ")
     }
     fun writeGuard(o:JSONObject):JSONObject = o.apply {
+        if(boughs.isNotEmpty())put("boughs",JSONArray(boughs.map{it.json()}))
+        if(scenes.isNotEmpty())put("scenes",JSONObject().also{out->
+            for(venue in HelmScene.choices)scenes[venue]?.let{out.put(venue.name,it.json())}
+        })
         if(floors.isNotEmpty())put("floors",JSONArray().also{rows->
             for((policy,numbers) in floors.keys.sorted().groupBy { floors.getValue(it) })
                 rows.put(JSONObject().put("on",JSONArray(numbers)).put("use",policy.json()))
@@ -200,7 +250,9 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
         if(guardFirstTurn>1)put("guardFirstTurn",guardFirstTurn)
     }
     init {
-        require(floors.keys.all{it in 1..15} && floors.values.all{it.enabled && it.floors.isEmpty()})
+        BoughRule.valid(boughs)
+        require(floors.keys.all{it in 1..15} && scenes.keys.all{it in HelmScene.choices})
+        require((floors.values+scenes.values).all{it.enabled && it.floors.isEmpty() && it.scenes.isEmpty()})
         require(!guardOpeningBattle || guardTurns!=0 && guardFloor==0)
         require(guardTurns in -1..30)
         require(guardFloor==0&&guardLastFloor==0 || guardTurns!=0&&guardFloor in 1..15&&guardLastFloor in guardFloor..15)
@@ -230,7 +282,19 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
     companion object {
         fun readSchedule(o:JSONObject,rules:List<SmartRule>,enabled:Boolean=o.optBoolean("enabled"),includeFloors:Boolean=true)=
             SmartPolicy(enabled,rules,o.optInt("guardTurns"),o.optInt("guardIdentity"),
-                o.optInt("guardFloor"),o.optInt("guardLastFloor"),o.optInt("guardGift"),o.optInt("guardFirstTurn",1),if(includeFloors)readFloors(o) else emptyMap(),o.opt("guardOpeningBattle")==true)
+                o.optInt("guardFloor"),o.optInt("guardLastFloor"),o.optInt("guardGift"),o.optInt("guardFirstTurn",1),if(includeFloors)readFloors(o) else emptyMap(),o.opt("guardOpeningBattle")==true,
+                if(includeFloors)readScenes(o) else emptyMap(),BoughRule.decode(o))
+        private fun readScenes(o:JSONObject):Map<SmartVenue,SmartPolicy> {
+            if(!o.has("scenes"))return emptyMap()
+            val entries=o.getJSONObject("scenes")
+            require(entries.length() in 1..HelmScene.choices.size)
+            return entries.keys().asSequence().associate{key->
+                val venue=SmartVenue.valueOf(key)
+                val child=entries.getJSONObject(key)
+                require(venue in HelmScene.choices && !child.has("scenes") && !child.has("floors"))
+                venue to parse(child)
+            }
+        }
         private fun readFloors(o:JSONObject):Map<Int,SmartPolicy> {
             if(!o.has("floors"))return emptyMap()
             val rows=o.getJSONArray("floors")
@@ -240,7 +304,7 @@ internal data class SmartPolicy(val enabled:Boolean=false,val rules:List<SmartRu
                 val row=rows.getJSONObject(idx)
                 val numbers=row.getJSONArray("on")
                 val raw=row.getJSONObject("use")
-                require(!raw.has("floors") && numbers.length() in 1..15)
+                require(!raw.has("floors") && !raw.has("scenes") && numbers.length() in 1..15)
                 val child=parse(raw)
                 require(child.enabled)
                 repeat(numbers.length()){

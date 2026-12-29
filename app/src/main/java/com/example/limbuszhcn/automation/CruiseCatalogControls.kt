@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,7 +20,7 @@ import kotlinx.coroutines.withContext
     enabled:Boolean=true,primary:Boolean=false,busy:Boolean=false,onClick:()->Unit) {
     val active=enabled || busy
     val tint=when { !active->C.Muted; primary->C.OnPrimary; else->C.OnAccentSoft }
-    Surface(onClick=onClick,modifier=modifier,enabled=enabled&&!busy,shape=RoundedCornerShape(14.dp),
+    Surface(onClick=onClick,modifier=modifier.guideTarget(label),enabled=enabled&&!busy,shape=RoundedCornerShape(14.dp),
         color=when { !active->C.Line.copy(alpha=.18f); primary->MaterialTheme.colorScheme.primary; else->C.AccentSoft },
         contentColor=tint) {
         Row(Modifier.heightIn(min=46.dp).padding(horizontal=12.dp,vertical=9.dp),
@@ -36,7 +38,7 @@ import kotlinx.coroutines.withContext
         Row(Modifier.fillMaxWidth().padding(4.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
             labels.forEachIndexed { index,label ->
                 val active=selected==index
-                Surface(onClick={choose(index)},modifier=Modifier.weight(1f),enabled=enabled,
+                Surface(onClick={choose(index)},modifier=Modifier.weight(1f).guideTarget(label),enabled=enabled,
                     color=if(active)MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent,
                     contentColor=if(active)C.OnPrimary else C.OnAccentSoft,shape=RoundedCornerShape(12.dp)) {
                     Box(Modifier.heightIn(min=40.dp).padding(horizontal=2.dp,vertical=7.dp),contentAlignment=Alignment.Center) {

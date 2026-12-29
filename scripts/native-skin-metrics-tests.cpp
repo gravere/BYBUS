@@ -6,6 +6,57 @@ static bool near(float a,float b) { return std::abs(a-b)<0.0001f; }
 
 int main() {
     using namespace limbus_skin;
+    {
+        const std::string keys="10001_normal:512x512;@A1:128x128;@A2:128x128";
+        assert(statusTarget(keys,"A1") && statusTarget(keys,"A2"));
+        assert(!statusTarget(keys,"A") && !statusTarget(keys,"A1;@A2"));
+        assert(!statusTarget("10001_normal:128x128","10001_normal"));
+        assert(!statusTarget("@A1:128x1280","A1") && !statusTarget("x@A1:128x128","A1"));
+        assert(!statusTarget(keys+";@A2:128x128","A2"));
+        assert(atlasBounds(896,128,128,128,1024,1024));
+        assert(!atlasBounds(-1,128,128,128,1024,1024));
+        assert(!atlasBounds(897,128,128,128,1024,1024));
+        assert(!atlasBounds(std::numeric_limits<int>::max(),128,128,128,1024,1024));
+    }
+    {
+        // A trimmed attack ends after its final media key. Holding this clip
+        // never falls through to the Animator idle or a sibling renderer.
+        const double len=1.350000023841858, at=1.3333333333333348, duration=.05;
+        for(double t:{0.,.008,.016,.020,.03224,.049,.05}) {
+            const double actual=motionProgress(at+t,len,at,duration,1.,MotionRepeat::Once);
+            assert(std::abs(actual-std::min(1.,(at+t)/len))<1e-7);
+        }
+        assert(motionProgress(at+.03224,len,at,duration,1.,MotionRepeat::Unknown)<0);
+        assert(motionProgress(at+.07,len,at,duration,1.,MotionRepeat::Once)<0);
+        assert(motionProgress(1.4,len,1.38,duration,1.,MotionRepeat::Once)<0);
+        assert(motionProgress(NAN,len,at,duration,1.,MotionRepeat::Once)<0);
+        assert(motionProgress(.2,0,0.,duration,1.,MotionRepeat::Loop)<0);
+        assert(motionProgress(-1.,len,at,duration,1.,MotionRepeat::Once)<0);
+        assert(std::abs(motionProgress(1.125,1.,.75,.25,1.5,MotionRepeat::Loop)-.125)<1e-8);
+    }
+    {
+        DominantClip clip;
+        assert(clip.selected()==-1 && !clip.push(0,NAN) && !clip.push(0,-1));
+        assert(clip.push(0,.25f) && clip.selected()==0);
+        assert(clip.push(1,.25f) && clip.selected()==-1);
+        assert(clip.push(2,.50f) && clip.selected()==2);
+        assert(clip.push(3,0) && clip.selected()==2);
+    }
+    {
+        PoseCache frames;
+        assert(!frames.remember("miss",""));
+        for(int i=0;i<640;++i)frames.remember(std::to_string(i),"pose-"+std::to_string(i));
+        assert(frames.size()==640 && *frames.lookup("0")=="pose-0");
+        for(int i=640;i<2600;++i) {
+            const auto name=std::to_string(i);
+            assert(*frames.remember(name,"clip"+name)=="clip"+name);
+            assert(*frames.lookup("0")=="pose-0");
+            assert(!frames.lookup("1") && frames.size()==640);
+        }
+        assert(*frames.remember("1","rebound")=="rebound");
+        frames.clear();
+        assert(!frames.lookup("1") && !frames.lookup("0") && frames.size()==0);
+    }
     // Trail meshes snapshot a renderer separately from the camera. Rebind only
     // the same body, preserve siblings, and never undo somebody else's update.
     {

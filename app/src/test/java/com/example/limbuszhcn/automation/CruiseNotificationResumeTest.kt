@@ -48,4 +48,37 @@ class CruiseNotificationResumeTest {
         assertFalse(state.has(gate.KEY))
         assertFalse(gate.request(state.put("teamDuplicate",JSONObject()),"current-task",3000))
     }
+
+    @Test fun embeddedContinueRequiresTheExactVisibleNewSurfaceAndFreshDraw() {
+        val state=task()
+        assertTrue(gate.request(state,"current-task",3000))
+        val current=frame(3100,privateDisplay=true,focused=false)
+        val raw=current.raw.put("displayState","embedded").put("previewTicket",811L)
+            .put("displayTransition",false).put("touchActive",false)
+            .put("displayFrames",6L).put("displayLastFrameElapsed",3112L)
+        fun decision()=gate.decision(state,current,null,3200)
+        val wait=CruiseNotificationResume.Decision.WAIT
+        try {
+            gate.seen(810L,3150)
+            assertEquals(wait,decision())
+            gate.seen(811L,2999)
+            assertEquals(wait,decision())
+            gate.seen(811L,3150)
+            raw.put("displayState","background")
+            assertEquals(wait,decision())
+            raw.put("displayState","embedded").put("displayLastFrameElapsed",2999)
+            assertEquals(wait,decision())
+            raw.put("displayLastFrameElapsed",3112).put("displayTransition",true)
+            assertEquals(wait,decision())
+            raw.put("displayTransition",false).put("touchActive",true)
+            assertEquals(wait,decision())
+            raw.put("touchActive",false)
+            assertEquals(CruiseNotificationResume.Decision.READY,decision())
+            gate.hidden(811L)
+            assertEquals(wait,decision())
+            gate.seen(811L,3180)
+            assertNotNull(CruiseNotificationResume.Launch.take(state,current,null,3200))
+            assertNull(CruiseNotificationResume.Launch.take(state,current,null,3200))
+        } finally { gate.hidden(811L) }
+    }
 }

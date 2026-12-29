@@ -8,6 +8,7 @@
 namespace limbus_mod_fonts {
 struct Selection {
     std::string body, title;
+    bool operator==(const Selection &b) const { return body==b.body && title==b.title; }
 };
 inline bool valid(const std::string &name) {
     if (name == "-") return true;
@@ -36,8 +37,10 @@ inline Selection read(const std::string &directory) {
 
 struct Faces {
     void *body=nullptr, *title=nullptr;
+    // During a bounded live rebind old and new controls can coexist.
+    void *previous_body=nullptr, *previous_title=nullptr;
     bool owns(void *face, void *stock) const {
-        return face && (face==stock || face==body || face==title);
+        return face && (face==stock || face==body || face==title || face==previous_body || face==previous_title);
     }
     void *for_role(bool heading, void *stock) const {
         void *face=heading ? title : body;
@@ -45,4 +48,5 @@ struct Faces {
     }
 };
 static Faces faces;
+static Selection applied;
 } // namespace limbus_mod_fonts

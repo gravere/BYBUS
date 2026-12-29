@@ -212,7 +212,54 @@ internal object CruiseShopServices {
         if(panel==null&&kind!="skillSearch"){clear(s,"继续整理商店");return Step(null)}
         tx.put("phase","closing").put("at",now)
         if(panel==null){s.remove("planNavigation");return Step(null)}
-        return send(s,f,panel,"close","返回商店",now)
+        return closePanel(s,f,tx,panel,now)
+    }
+
+    // The shop can consume Close during its level-up effect. A delivered
+    // gesture is not proof of dismissal. Retry only this non-financial button,
+    // never the preceding offer, and only on fresh, unchanged observations.
+    private fun closePanel(s:JSONObject,f:CruiseFrame,tx:JSONObject,panel:JSONObject,now:Long):Step {
+        val kind=tx.optString("kind")
+        if(kind!="enhance"&&kind!="sell")return send(s,f,panel,"close","返回商店",now)
+        fun waiting()=wait(s,tx,now,"等待返回商店")
+        val ctl=CruisePlanRunner.button(f,panel,"close")?:return waiting()
+        if(ctl.id==panel.optInt("upgrade")||ctl.id==panel.optInt("sell")||ctl.id==panel.optInt("confirm")||
+            f.raw.optBoolean("truncated")||f.raw.optBoolean("touchActive")||f.raw.optBoolean("displayTransition")||
+            s.has("pending")||s.has("unconfirmedInput"))return waiting()
+        val last=tx.optJSONObject("panelExit")
+        val shop=f.models("Dungeon.Shop.MirrorDungeonShopUIController").singleOrNull()
+        val touch=f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0L
+        val epoch=f.raw.optLong("displayEpoch",-1)
+        val count=last?.optInt("count")?:0
+        if(last!=null) {
+            if(panel.optInt("instance")==0||panel.optInt("instance")!=last.optInt("panel")||
+                shop==null||shop.has("confirm")||shop.optInt("instance")==0||
+                shop.optInt("instance")!=last.optInt("shop")||shop.optInt("cost",-1)<0||shop.opt("cost")!=last.opt("cost")||
+                epoch<0||epoch!=last.optLong("epoch")||touch!=last.optLong("touch")||f.pid!=last.optInt("pid")||
+                ctl.id!=last.optInt("id")||ctl.path!=last.optString("path")||f.scene!=last.optString("scene"))
+                return waiting()
+            val receipt=s.optJSONObject("lastInput")?:return waiting()
+            val sent=receipt.optLong("at")
+            val shot=f.raw.optLong("capturedElapsed")
+            if(receipt.optString("purpose")!="plan_navigate"||receipt.optInt("pid")!=f.pid||
+                receipt.optLong("generation")!=last.optLong("generation")||receipt.opt("attempted")!=true||
+                receipt.opt("delivered")!=true||sent<last.optLong("at")||shot<=sent||shot>f.elapsed||
+                now-shot !in 0..2500||f.generation<=last.optLong("generation"))return waiting()
+            val seen=last.optLong("seen")
+            if(seen==0L){last.put("seen",f.generation);return waiting()}
+            if(f.generation<=seen||shot-sent<1600L)return waiting()
+            if(count>=3)return Step(CruisePlanRunner.stop(s,"饰品面板仍未关闭，请手动返回商店"))
+            val nav=s.optJSONObject("planNavigation")
+            if(nav!=null&&(nav.optInt("id")!=ctl.id||nav.optString("scene")!=f.scene||nav.optLong("at")!=last.optLong("at")))
+                return waiting()
+            s.remove("planNavigation")
+        }
+        val next=send(s,f,panel,"close","返回商店",now)
+        if(next.action!=null)tx.put("panelExit",JSONObject().put("count",count+1).put("pid",f.pid)
+            .put("generation",f.generation).put("scene",f.scene).put("id",ctl.id).put("path",ctl.path)
+            .put("at",now).put("epoch",epoch).put("touch",touch).put("panel",panel.optInt("instance"))
+            .put("shop",shop?.optInt("instance")).put("cost",shop?.opt("cost")))
+        return next
     }
     fun pending(s:JSONObject,f:CruiseFrame,strategy:MirrorStrategy,p:JSONObject,shop:JSONObject?,tx:JSONObject,now:Long):Step {
         val kind=tx.optString("kind");val phase=tx.optString("phase")
@@ -222,6 +269,14 @@ internal object CruiseShopServices {
                 confirmation==null||CruisePlanRunner.button(f,confirmation,"confirm")==null))
             tx.remove(if(kind=="enhance")"enhancementWindow" else "saleWindow")
         if(phase=="closing") {
+            if(kind=="enhance"||kind=="sell"){
+                val own=if(kind=="enhance")UPGRADE else SELL
+                val other=if(kind=="enhance")SELL else UPGRADE
+                if(f.raw.optBoolean("truncated")||f.raw.optBoolean("displayTransition")||
+                    f.models(own).size>1||f.models(other).isNotEmpty()||f.models(UPGRADE_CONFIRM).isNotEmpty()||
+                    f.models(SELL_CONFIRM).isNotEmpty()||shop?.has("confirm")==true)
+                    return wait(s,tx,now,"等待饰品面板切换")
+            }
             if(kind=="skillSearch"&&panel==null&&confirmation==null) {
                 if(shop==null||shop.has("confirm")||present(f)||CruisePlanRunner.data(f,SKILL).isNotEmpty())
                     return wait(s,tx,now,"等待技能页面关闭")
@@ -237,7 +292,7 @@ internal object CruiseShopServices {
             }
             if(panel==null&&confirmation==null){clear(s,"继续整理商店");return Step(null)}
             if(panel!=null&&confirmation==null&&CruiseWaitClock.elapsed(s,tx.optLong("at"),now)<=20_000)
-                return send(s,f,panel,"close","返回商店",now)
+                return closePanel(s,f,tx,panel,now)
             return wait(s,tx,now,"等待返回商店")
         }
         if(kind.endsWith("Refresh")||kind=="refresh") {
@@ -366,9 +421,14 @@ internal object CruiseShopServices {
             val limit=if(kind=="enhance")p.optInt("enhanced")>=strategy.shop.maxEnhancements else p.optInt("sold")>=strategy.shop.maxSales
             // A selected sale slot can hide its select handler. A price may
             // exist only in the single-item preview. Bind both by gift ID.
+            // A live sale slot can be masked by the scroll viewport. Keep its
+            // model eligible; move only the list that owns this panel.
+            val scrollSale=kind=="sell" && panel.optInt("scroll")!=0 && panel.has("scrollPosition") &&
+                CruisePlanRunner.button(f,panel,"scroll")?.role=="shop_sell_scroll"
             val available=items.filter{item->
                 (kind!="sell"||item.optInt("gift")!=p.optInt("blockedSaleGift",-1))&&
                     (CruisePlanRunner.button(f,item,"select")!=null||
+                        scrollSale && item.has("centerX") && item.has("centerY") && item.optInt("select")!=0||
                         kind=="sell"&&item.optBoolean("selected")&&item.optInt("gift")==panel.optInt("gift"))
             }
             if(kind=="enhance"&&!affordable(strategy,0,shop.getInt("cost"),p.optInt("spent")))
@@ -398,6 +458,10 @@ internal object CruiseShopServices {
             val alreadySelected=kind=="enhance"&&panel.optInt("gift")==chosen.getInt("gift")&&
                 panel.optInt("upgradeLevel",-1)==chosen.getInt("upgrade")&&
                 items.count{it.optInt("gift")==chosen.getInt("gift")}==1
+            if(scrollSale&&!chosen.optBoolean("selected")&&chosen.has("centerX")&&chosen.has("centerY")){
+                CruiseShopScroll.reveal(s,f,tx,panel,chosen,now,sale=true)?.let{return Step(it.action)}
+                if(CruisePlanRunner.button(f,chosen,"select")==null)return wait(s,tx,now,"等待出售饰品按钮")
+            }
             if(kind=="enhance"&&!alreadySelected) {
                 CruiseShopScroll.reveal(s,f,tx,panel,chosen,now,upgrade=true)?.let{return Step(it.action)}
                 if(CruisePlanRunner.button(f,chosen,"select")==null)return wait(s,tx,now,"等待强化饰品按钮")
@@ -649,7 +713,7 @@ internal object CruiseShopServices {
                 from in 0..2&&pool.getInt(from)>0&&row.optInt("index",-1)>=0&&
                 affordable(strategy,row.optInt("price",-1),balance,p.optInt("spent"))
         }
-        val choice=skillChoice(usable,strategy.shop)
+        val choice=skillChoice(usable,strategy.shop.copy(skillExchange=strategy.shop.exchangeFor(panel.getInt("personality"))))
         val confirming=panel.optBoolean("confirming")
         if(confirming) {
             // Pin the exact review, rather than treating any selected option as consent.

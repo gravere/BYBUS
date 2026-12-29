@@ -5,7 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class CruiseTheme(val id:Int,val name:String,val english:String,val image:String,val overlay:String,
-    val normal:Set<Int>,val hard:Set<Int>) {
+    val normal:Set<Int>,val hard:Set<Int>,val giftPool:Set<Int> = emptySet()) {
     fun floors(difficult:Boolean)=if(difficult)hard else normal
 }
 
@@ -17,7 +17,7 @@ internal object CruiseThemeCatalog {
             val id=r.getInt("id");val name=r.getString("name");val image=r.getString("image");val overlay=r.optString("overlay")
             require(id>0&&name.length in 1..200&&'\uFFFD' !in name&&image.matches(Regex("[A-Za-z0-9_-]{1,100}")))
             require(overlay.isEmpty()||overlay.matches(Regex("[A-Za-z0-9_-]{1,100}")))
-            CruiseTheme(id,name,r.optString("english",name),image,overlay,floors(r.getJSONArray("normal"),false),floors(r.getJSONArray("hard"),true))
+            CruiseTheme(id,name,r.optString("english",name),image,overlay,floors(r.getJSONArray("normal"),false),floors(r.getJSONArray("hard"),true),CruiseThemeFloorIndex.gifts(r))
         }.also{require(it.map{r->r.id}.distinct().size==it.size)}
     }
     internal data class Snapshot(val themes: List<CruiseTheme>, val message: String? = null, val refreshFailed: Boolean = false,
@@ -49,7 +49,10 @@ internal object CruiseThemeCatalog {
             cache?.takeIf { it.optInt("schema")==2 && sha.matches(it.optString("revision")) }?.let(::parse)
                 ?.takeIf { rows -> CruiseThemeFloorIndex.hasAllFloors(rows) && rows.mapTo(mutableSetOf(), CruiseTheme::id).containsAll(baseIds) }
         }.getOrNull()
-        var chosen = saved ?: bundled
+        // Older synchronized catalogues did not persist the specific gift table.
+        val bundledPools=bundled.associate {it.id to it.giftPool}
+        var chosen = if(saved!=null && cache?.optBoolean("hasGiftPools")!=true)
+            saved.map {it.copy(giftPool=bundledPools[it.id].orEmpty())} else saved ?: bundled
         val stored=cache?.takeIf { saved!=null }
         var events=stored?.optJSONObject("events")?.takeIf { data -> runCatching {
             val members=CruisePackEventCatalog.parseMembership(data)

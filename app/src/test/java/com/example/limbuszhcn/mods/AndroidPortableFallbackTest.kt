@@ -40,7 +40,7 @@ class AndroidPortableFallbackTest {
         assertEquals(old,ModStore.digest(root.resolve("original.bundle")))
         assertEquals(next,ModStore.digest(root.resolve("patched.bundle")))
     }
-    @Test fun realRolandImportExplainsUnrepresentedComponentsAndKeepsPriorGeneration() {
+    @Test fun realRolandRetainsAllComponentsButCannotActivateWithoutItsInstalledDependencies() {
         val root=tmp.newFolder().toPath().resolve("mods");val store=ModStore(root)
         val previous=store.import(sentinel().inputStream(),"previous.zip").item
         store.select(previous.id,true)
@@ -48,15 +48,36 @@ class AndroidPortableFallbackTest {
         val selected=Files.readAllBytes(root.resolve("selection.json"))
         val active=Files.readAllBytes(root.resolve("active.json"))
         val zip=archive()
-        val failure=assertThrows(PortableSkin.Incomplete::class.java) {
-            Files.newInputStream(zip).use{store.import(it,zip.fileName.toString())}
+        val item=Files.newInputStream(zip).use { store.import(it,zip.fileName.toString()).item }
+        // Import adds exactly one disabled row. Checking that candidate must
+        // preserve both the previous row and the currently active generation.
+        val order=Files.readAllBytes(root.resolve("selection.json"))
+        val oldRows=org.json.JSONObject(String(selected,Charsets.UTF_8)).getJSONArray("packages")
+        val rows=org.json.JSONObject(String(order,Charsets.UTF_8)).getJSONArray("packages")
+        assertEquals(oldRows.length()+1,rows.length())
+        assertEquals(oldRows.getJSONObject(0).toString(),rows.getJSONObject(0).toString())
+        assertEquals(item.id,rows.getJSONObject(1).getString("id"))
+        assertFalse(rows.getJSONObject(1).getBoolean("enabled"))
+        val scene=item.assets.single()
+        assertEquals(ModStore.Kind.APPEARANCE,scene.kind)
+        assertEquals("10115",AndroidAppearance.parse(scene.target).first())
+        assertEquals(57_350_867L,scene.bytes)
+        assertEquals("f1a1105e8913b8e56d6921eeeae63e92f213c13545281edd24e728da19f1358a",scene.sha256)
+        assertEquals(scene.sha256,ModStore.digest(store.assetPath(item,scene)))
+        val (_,cache,version)=AndroidAppearance.parse(scene.target)
+        val files=tmp.newFolder().toPath().resolve("files")
+        val original=files.resolve("UnityCache/Shared/$cache/$version/__data")
+        Files.createDirectories(original.parent)
+        Files.copy(fixture().resolve("original.bundle"),original)
+        val activation=ModActivation(store,false)
+        val failure=assertThrows(ModActivation.Blocked::class.java) {
+            activation.prepareCandidate(item,mapOf("files" to files),"514")
         }
-        assertTrue(failure.message.orEmpty().contains("完整适配"))
-        assertTrue(failure.message.orEmpty().contains("脚本引用表"))
-        assertTrue(failure.message.orEmpty().contains("对象组件"))
-        assertEquals(listOf(previous.id),store.list().map{it.id})
-        assertTrue(store.list().single().enabled)
-        assertArrayEquals(selected,Files.readAllBytes(root.resolve("selection.json")))
+        assertTrue(failure.message.orEmpty().contains("依赖"))
+        assertEquals(setOf(item.id),failure.unavailable)
+        assertFalse(item.enabled)
+        assertEquals(listOf(previous.id),store.list().filter{it.enabled}.map{it.id})
+        assertArrayEquals(order,Files.readAllBytes(root.resolve("selection.json")))
         assertArrayEquals(active,Files.readAllBytes(root.resolve("active.json")))
         Files.list(root).use { paths -> assertFalse(paths.anyMatch{it.fileName.toString().startsWith("import-")}) }
         assertEquals("65217ee38245ca9cf4207e7f25b7a1935ac024d0fadcd50039f5f6b686101b3e",ModStore.digest(zip))

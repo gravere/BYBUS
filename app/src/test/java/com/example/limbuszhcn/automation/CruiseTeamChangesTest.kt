@@ -128,6 +128,27 @@ class CruiseTeamChangesTest {
         assertFalse(CruiseTeamRestoration.ready(s,foreground(2).also{it.raw.put("focused",false)}))
         return s.put("status","running")
     }
+    @Test fun restoreFromAnEmbeddedReminderUsesOnlyARecentlyDrawnLiveGame()=store {lib->
+        val p=create(lib);sync(lib,2)
+        val s=restoring(p)
+        fun live(variant:Int=2,now:Long=8000L)=foreground(variant,now).also{
+            it.raw.put("pid",it.pid).put("privateDisplay",true).put("focused",false)
+                .put("displayState","embedded").put("displayEpoch",4294967298L)
+                .put("displayLastFrameElapsed",now-15).put("displayFrames",777)
+        }
+        assertTrue(CruiseTeamRestoration.ready(s,live()))
+        for((field,value)in listOf("privateDisplay" to false,"touchActive" to true,"displayState" to "background",
+            "displayTransition" to true,"displayFrames" to 0,"displayEpoch" to 0,"truncated" to true,
+            "pid" to -1,"displayLastFrameElapsed" to 5250,"displayLastFrameElapsed" to 8001)) {
+            assertFalse(field,CruiseTeamRestoration.ready(s,live().also{it.raw.put(field,value)}))
+        }
+        val open=CruiseTeamRestoration.next(s,live(),8000,lib)
+        assertEquals(90,open?.control?.id)
+        assertNull(CruiseTeamRestoration.next(s,live(1,10500),10500,lib))
+        assertEquals("paused",s.getString("status"))
+        assertEquals(CruiseTeamRestoration.COMPLETED,s.getString("label"))
+    }
+
     @Test fun restoreCurrentTeamOpensFormationThenReturnsToPauseWithBudgetsAndJournalIntact()=store {lib->
         val p=create(lib);sync(lib,2)
         val s=restoring(p)

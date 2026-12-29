@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <iterator>
 #include <list>
+#include <vector>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -62,6 +63,14 @@ public:
     Registry(GcApi &api, size_t capacity) : api_(api), capacity_(capacity) {}
     void set_alive(bool (*alive)(void *)) { alive_ = alive; }
     size_t size() const { return entries_.size(); }
+    // Copy only weak handles while the registry is locked. Each target is
+    // resolved and its instance id is checked again on the Unity thread.
+    std::vector<Ref> weak_owners() const {
+        std::vector<Ref> result;
+        result.reserve(entries_.size());
+        for(const auto &pair:entries_)result.push_back(pair.second.owner);
+        return result;
+    }
     // Fast negative lookup only; callers must still use find with the current
     // instance ID before reading state or changing the component.
     bool may_contain(void *object) const { return entries_.find(object) != entries_.end(); }

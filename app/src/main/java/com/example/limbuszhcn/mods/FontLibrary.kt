@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.mods
 
+import com.example.limbuszhcn.guideTarget
+
 import android.graphics.Typeface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -20,17 +22,18 @@ import kotlinx.coroutines.withContext
     Column(Modifier.fillMaxWidth().background(C.Panel,RoundedCornerShape(18.dp)).padding(16.dp),
         verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically) {
-            Text("游戏中文字体",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+            Text("游戏中文字体",Modifier.weight(1f).guideTarget("游戏中文字体"),style=MaterialTheme.typography.titleMedium)
+            com.example.limbuszhcn.GuideButton("fonts")
             if(active.isNotEmpty())TextButton(reset,enabled=!busy){Text("恢复默认")}
         }
         listOf(GameFonts.TITLE to "标题",GameFonts.BODY to "正文").forEach { (role,title) ->
-            Row(horizontalArrangement=Arrangement.spacedBy(16.dp)) {
+            Row(Modifier.guideTarget(title),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
                 Text(title,color=C.Muted)
                 Text(active.firstOrNull { it.fontRoles and role!=0 }?.name ?: "内置字体",
                     maxLines=1,overflow=TextOverflow.Ellipsis,color=C.Accent)
             }
         }
-        Text("下次启动游戏时生效。缺字由内置字体补齐。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+        Text("游戏会重新排版，缺字由内置字体补齐。",Modifier.guideTarget("字体回退"),style=MaterialTheme.typography.bodyMedium,color=C.Muted)
     }
 }
 
@@ -45,7 +48,7 @@ import kotlinx.coroutines.withContext
     Column(Modifier.fillMaxWidth().background(C.AccentSoft,RoundedCornerShape(14.dp)).padding(16.dp),
         verticalArrangement=Arrangement.spacedBy(6.dp)) {
         if(family!=null) {
-            Text("镜像迷宫",style=MaterialTheme.typography.headlineSmall,fontFamily=family)
+            Text("镜像迷宫",Modifier.guideTarget("镜像迷宫"),style=MaterialTheme.typography.headlineSmall,fontFamily=family)
             Text("巴士驶过都市，下一站即将抵达。",style=MaterialTheme.typography.bodyLarge,fontFamily=family)
         } else Text(if(preview==null)"正在载入预览" else "此设备无法预览该字体")
     }

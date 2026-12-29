@@ -1,8 +1,16 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.LocalGuideReview
+
 import android.os.Build
 import android.view.WindowManager
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import com.example.limbuszhcn.ui.theme.LauncherColors as C
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.Composable
+import com.example.limbuszhcn.LocalGamePanel
+import com.example.limbuszhcn.Push
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
@@ -12,6 +20,12 @@ import androidx.core.view.WindowCompat
 
 /** Match the actual window to the full-screen composition; content applies safe insets once. */
 @Composable internal fun CruiseFullScreenDialog(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    val review=LocalGuideReview.current
+    val deck=LocalGamePanel.current
+    if(deck!=null) {
+        deck.Push(onDismiss,content)
+        return
+    }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
@@ -36,6 +50,19 @@ import androidx.core.view.WindowCompat
                 }
             }
         }
-        content()
+        Box(Modifier.fillMaxSize().background(C.Background)) {
+            if(review==null) {
+                androidx.compose.runtime.CompositionLocalProvider(com.example.limbuszhcn.LocalVisitScope provides "editor"){
+                    content()
+                }
+                CruiseShelfHost()
+            } else {
+                androidx.compose.runtime.CompositionLocalProvider(LocalGuideReview provides null) {
+                    content()
+                    com.example.limbuszhcn.FeatureTour(com.example.limbuszhcn.GuideBook.find(review.topic),
+                        close=review.close)
+                }
+            }
+        }
     }
 }

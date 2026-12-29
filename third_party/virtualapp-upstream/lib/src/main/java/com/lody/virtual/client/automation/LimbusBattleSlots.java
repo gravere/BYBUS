@@ -96,13 +96,29 @@ public final class LimbusBattleSlots {
 
     /** A rebuilt hand needs positive selection evidence for every remaining slot. */
     public static String selections(JSONObject battle) {
+        if (battle==null || !battle.optBoolean("selectedAll") || battle.optBoolean("guardDrawing")) return null;
+        return selectionsExcept(battle,0);
+    }
+
+    /** Stable identity of every other pick. Never an authorization to start a turn. */
+    public static String focusedPeers(JSONObject battle,int action) {
+        if (action==0 || battle==null || !battle.optBoolean("focused")) return null;
+        JSONObject row=unique(battle.optJSONArray("defenseSlots"),"action",action);
+        if (row==null || !row.optBoolean("playable") || row.optBoolean("selectedDefense") ||
+                !Boolean.FALSE.equals(row.opt("equipped")) || row.optBoolean("erodedThisTurn") ||
+                row.optBoolean("controlLocked") || selectedEgo(battle,row,false)!=null) return null;
+        return selectionsExcept(battle,action);
+    }
+
+    private static String selectionsExcept(JSONObject battle,int except) {
         String shape=layout(battle);
-        if (shape==null || !battle.optBoolean("selectedAll") || battle.optBoolean("guardDrawing")) return null;
+        if (shape==null) return null;
         StringBuilder key=new StringBuilder(shape).append('|');
         JSONArray rows=battle.optJSONArray("defenseSlots");
         for (int i=0;i<rows.length();i++) {
             JSONObject row=rows.optJSONObject(i);
-            if(row.optBoolean("unableToAct")) continue;
+            if(row.optBoolean("unableToAct") || row.optInt("action")==except) continue;
+            if (except!=0 && (!row.optBoolean("playable") || row.optInt("targetAction")==0)) return null;
             key.append(row.optInt("action")).append('/');
             if (row.optBoolean("selectedDefense")) {
                 if (!row.optBoolean("equipped") || row.optInt("defense")==0 || row.optInt("picked")==0) return null;

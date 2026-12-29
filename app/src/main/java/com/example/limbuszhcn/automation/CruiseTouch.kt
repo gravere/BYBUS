@@ -38,7 +38,7 @@ internal object CruiseTouch {
         val captured = raw.optLong("capturedElapsed", f.elapsed)
         if (captured <= at || now-captured !in 0..2000 || raw.optBoolean("touchActive") ||
             raw.optBoolean("displayTransition") || raw.optBoolean("truncated") ||
-            (!raw.optBoolean("focused") && !raw.optBoolean("privateDisplay")) ||
+            !CruiseFrameLoss.playable(raw) ||
             raw.optJSONObject("lastUserInput")?.optLong("at") != at ||
             !CruiseFrameLoss.rendering(raw,now)) {
             touch.remove("sample")

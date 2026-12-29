@@ -23,7 +23,7 @@ class Cruise185PresentationTest {
         val choices=listOf(CruiseDailyChoice(1,4,"无人哭泣",20,true,10),CruiseDailyChoice(2,11,"无人哭泣",30,true,10),CruiseDailyChoice(3,18,"无人哭泣",40,false,10))
         compose.setContent {LimbusZhCNTheme {Surface {Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
             Text("采光与队伍",style=MaterialTheme.typography.titleLarge)
-            CruiseLibraryActions(false,3,true,true,{},{},{},{},{})
+            CruiseLibraryActions({},true,true,true,{},{},{},{},{})
             Text("今日纺锤采光",style=MaterialTheme.typography.titleSmall)
             DailyStagePicker(choices,selected,true){selected=it}
         }}}}
@@ -33,8 +33,13 @@ class Cruise185PresentationTest {
             val p=File(i.targetContext.getExternalFilesDir(null),"cruise185/$name.png");p.parentFile!!.mkdirs()
             i.uiAutomation.takeScreenshot().let{b->p.outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)}}
         }
-        compose.onNodeWithContentDescription("队伍管理").performClick()
-        compose.onNodeWithText("清空队伍").assertIsDisplayed();shot("team-menu")
+        compose.onNodeWithText("新建队伍").assertIsDisplayed()
+        compose.onNodeWithText("导入").performClick()
+        compose.onNodeWithText("编队码或在线短码").assertIsDisplayed()
+        compose.onNodeWithText("关闭").performClick()
+        compose.onNodeWithText("管理").performClick()
+        compose.onNodeWithText("备份与还原").assertIsDisplayed()
+        compose.onNodeWithText("清空队伍").performScrollTo().assertIsDisplayed();shot("team-menu")
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithText("无人哭泣 · Lv.20").performClick()
         compose.onNodeWithText("未解锁").assertIsDisplayed();shot("stage-menu")

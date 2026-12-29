@@ -429,6 +429,9 @@ internal object UnityArchive {
             }
             tableEnd = r.pos; require(tableEnd <= metaEnd && objects.map { it.pathId }.distinct().size == objects.size)
         }
+        internal fun updateTypeDigest(digest:java.security.MessageDigest) {
+            digest.update(input,headerSize,tableAt-headerSize)
+        }
         fun sameTypeAt(base:Serialized,index:Int):Boolean {
             if(index !in typeStarts.indices || index !in base.typeStarts.indices)return false
             val start=typeStarts[index]

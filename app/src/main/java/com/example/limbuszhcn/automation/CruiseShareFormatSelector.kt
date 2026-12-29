@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.layout.*
@@ -36,7 +38,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                 .setPrimaryClip(ClipData.newPlainText("BYBUS 在线短码",value))
         }.isSuccess
     }
-    BybusDialog(onDismissRequest=close,title={Text("在线短码")},text={
+    BybusDialog(guide="team-share", onDismissRequest=close,title={Text("在线短码",Modifier.guideTarget("在线短码"))},text={
         Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally,
             verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp),color=C.AccentSoft) {

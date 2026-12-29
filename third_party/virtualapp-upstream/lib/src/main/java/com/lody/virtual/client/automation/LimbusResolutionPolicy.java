@@ -20,6 +20,18 @@ public final class LimbusResolutionPolicy {
         if(width<=0||height<=0||!valid(percent))return new int[]{0,0};
         return new int[]{Math.max(1,Math.round(width*(percent/100f))),Math.max(1,Math.round(height*(percent/100f)))};
     }
+    /** A game may choose a lower resolution. Only a stale viewport or a
+     * buffer pinned to the old window should be returned to the layout. */
+    public static boolean staleWindow(int oldW,int oldH,int width,int height,int bufferW,int bufferH) {
+        if(width<=0||height<=0||bufferW<=0||bufferH<=0||(width==bufferW && height==bufferH))return false;
+        if(oldW==bufferW&&oldH==bufferH)return true;
+        return Math.abs(width/(double)height-bufferW/(double)bufferH)>.03;
+    }
+    public static boolean rotatedWindow(int w,int h,int maxW,int maxH,int rootW,int rootH) {
+        // Requires a smaller landscape app window on a still-portrait display,
+        // never just a letterbox, an IME inset or a rotation in flight.
+        return maxW>0 && maxH>maxW && w>maxW && w<maxH && h==maxW && rootW==w && rootH==h;
+    }
     public static float inputScale(int buffer,float baseline) {
         return buffer>0&&baseline>0&&Float.isFinite(baseline)?buffer/baseline:1f;
     }

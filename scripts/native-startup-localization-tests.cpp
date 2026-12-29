@@ -57,6 +57,9 @@ void *invoke(const void *,void *,void **,void **);
 auto g_runtime_invoke=invoke;
 void *unbox(void *p) { return p; }
 auto g_object_unbox=unbox;
+// The context resolver now consults the model catalogue before attempting a reference lookup.
+std::unordered_map<std::string,std::string> g_model_fields;
+void *new_managed_string(const std::string &id) { return id=="model" ? &key_identity : nullptr; }
 #include "runtime-localized-table-under-test.inc"
 
 void *invoke(const void *m,void *p,void **args,void **exception) {

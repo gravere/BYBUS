@@ -73,7 +73,10 @@ static void jni_nativeConfigureLimbusAutomation(JNIEnv *, jclass, jboolean enabl
     limbus_automation::configure(enabled == JNI_TRUE);
 }
 static void jni_nativeConfigureLimbusMods(JNIEnv *, jclass, jboolean resources, jboolean appearances) {
-    limbus_mods::configure(resources == JNI_TRUE, appearances == JNI_TRUE);
+    const bool requested=resources==JNI_TRUE;
+    const bool had_resources=limbus_mods::active();
+    limbus_mods::configure(requested, appearances==JNI_TRUE);
+    if(requested || had_resources)limbus_automation::refresh_mod_resources();
 }
 static void jni_nativeRequestLimbusFrameLimit(JNIEnv *, jclass, jint limit) {
     limbus_automation::request_frame_limit(limit);

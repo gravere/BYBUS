@@ -79,9 +79,57 @@ class AndroidAppearanceCacheLookupTest {
         val runtime = requireNotNull(ModRuntime.open(store.root))
         fun path(file: Path) = file.toString().replace('\\', '/')
         assertNotNull(runtime.appearanceRead(path(real)))
+        assertEquals(runtime.appearanceRead(path(real)), runtime.appearanceRead(real.toUri().toASCIIString()))
+        assertNull(runtime.appearanceRead("file://untrusted"+path(real)))
         assertNull(runtime.appearanceRead(path(legacy)))
         assertNull(runtime.appearanceRead(path(wrong)))
         assertEquals(before, before.keys.associateWith { ModStore.digest(it) })
+    }
+
+    @Test fun packWithoutRollbackUsesOnlyOneRealInstalledAndroidReference()=fixture().run {
+        val stock=original(correct)
+        val before=ModStore.digest(stock)
+        val (_,group,version)=AndroidAppearance.parse(visual.target)
+        val bytes=store.assetPath(item,visual)
+        val fresh=ModStore(work.resolve("clean"))
+        fun bare()=Files.newInputStream(bytes).use{fresh.importForGame(it,"__data",{roots.values}).items.single()}
+        original(otherFiles)
+        assertThrows(IllegalArgumentException::class.java){bare()}
+        // The same source can be registered through more than one root,
+        // but a distinct physical reference is not selected by precedence.
+        val installed=Files.newInputStream(bytes).use{fresh.importForGame(it,"__data",{listOf(correct)}).items.single()}
+        val replacement=installed.item.assets.single()
+        assertEquals(visual.target,replacement.target)
+        assertEquals(visual.sha256,replacement.sha256)
+        assertFalse(installed.item.enabled)
+        val single=work.resolve("install.zip")
+        java.util.zip.ZipOutputStream(Files.newOutputStream(single)).use { z ->
+            z.putNextEntry(java.util.zip.ZipEntry("patched/$group/$version/__data"))
+            Files.copy(bytes,z)
+            z.closeEntry()
+        }
+        val again=Files.newInputStream(single).use{fresh.importForGame(it,"install.zip",{listOf(correct)}).items.single()}
+        assertTrue(again.duplicate)
+        assertEquals(installed.item.id,again.item.id)
+        assertNull(ModRuntime.open(fresh.root))
+        assertEquals(before,ModStore.digest(stock))
+    }
+
+    @Test fun aRenamedVersionStillRequiresTheExactGroupAndLogicalFile()=fixture().run {
+        val initial=original(correct)
+        val replacement=initial.parent.parent.resolve("b".repeat(32)).resolve("__data")
+        Files.createDirectories(replacement.parent)
+        Files.move(initial,replacement)
+        store.select(item.id,true)
+        val ctl=ModActivation(store,false)
+        assertTrue(ctl.prepareForLaunch(roots,"514"))
+        val runtime=requireNotNull(ModRuntime.open(store.root))
+        assertNull(runtime.appearanceRead(initial.toString().replace('\\','/')))
+        assertEquals(visual.sha256,ModStore.digest(Path.of(requireNotNull(
+            runtime.appearanceRead(replacement.toString().replace('\\','/'))))))
+        Files.write(replacement,byteArrayOf(7))
+        assertFalse(ctl.prepareForLaunch(roots,"514"))
+        assertNull(ModRuntime.open(store.root))
     }
 
     @Test fun malformedDuplicateCannotMaskQualifiedStock() = fixture().run {

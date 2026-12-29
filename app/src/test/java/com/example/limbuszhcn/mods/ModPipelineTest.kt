@@ -39,7 +39,10 @@ class ModPipelineTest {
         val error = assertThrows(ModActivation.Blocked::class.java) {
             later.prepareCandidate(imported,mapOf("assets" to cache),"1.120.1")
         }
-        assertEquals(ModActivation.Category.MEMORY_BUDGET,error.category)
+        // File-backed adaptation inspects this 514 MB expansion without
+        // allocating it in memory. Its mismatched CAB table is the blocker.
+        assertEquals(ModActivation.Category.INCOMPATIBLE_DATA,error.category)
+        assertTrue(error.message.orEmpty().contains("外部 CAB 引用表"))
         assertEquals(ModStore.digest(stock),ModStore.digest(original))
         assertEquals(listOf(activeText.id),s.list().filter { it.enabled }.map { it.id })
         assertEquals(before, ModStore.readObject(s.root.resolve("active.json")).getString("generation"))
@@ -164,7 +167,13 @@ class ModPipelineTest {
         val path = java.nio.file.Paths.get(requireNotNull(sample))
         assertEquals("add98da3141f4a1140c02ccf60e3cbd94ca308f25f07cd6a6bbef06638ee7f03", ModStore.digest(path))
         val s = store()
-        val imported = s.import(Files.newInputStream(path), path.fileName.toString())
+        // Strict import cannot strip the authored Spine data. The picker
+        // can separately offer an explicitly marked portrait projection.
+        assertThrows(PortableSkin.Incomplete::class.java) {
+            Files.newInputStream(path).use { s.import(it,path.fileName.toString()) }
+        }
+        val imported=Files.newInputStream(path).use{s.importLibrary(it,path.fileName.toString()).items.single()}
+        assertNotNull(imported.item.artworkNote)
         // This installer now yields eight portable portraits. Keep testing the
         // unpaired desktop bundle separately; it must still fail closed on Android.
         val portraits=imported.item.assets.filter { it.kind==ModStore.Kind.PORTRAIT }
@@ -267,7 +276,15 @@ class ModPipelineTest {
             assertTrue(reference.contains("/Assets/Uninstallation/"))
             assertEquals(19413934L,zip.getEntry(reference).size)
         }
-        val imported = s.import(Files.newInputStream(path), path.fileName.toString()).item
+        // This pair also changes the authored Spine data. The strict API must
+        // refuse it; exercise the same, explicitly labelled projection as the picker.
+        assertThrows(PortableSkin.Incomplete::class.java) {
+            Files.newInputStream(path).use { s.import(it,path.fileName.toString()) }
+        }
+        assertTrue(s.list().isEmpty())
+        val imported=Files.newInputStream(path).use {s.importLibrary(it,path.fileName.toString())}.items.single().item
+        assertEquals(ModStore.ARTWORK,imported.format)
+        assertFalse(imported.artworkNote.isNullOrBlank())
         val portraits=imported.assets.filter{it.kind==ModStore.Kind.PORTRAIT}
         val frames=imported.assets.filter{it.kind==ModStore.Kind.FRAME}
         val style=imported.assets.single{it.kind==ModStore.Kind.STYLE}
@@ -528,7 +545,16 @@ class ModPipelineTest {
         assertTrue(GameFonts.prepare(s,dir))
         val names=Files.readAllLines(pointer)
         assertEquals(listOf(body,title).map { "bybus-${it.font!!.sha256}.ttf" },names)
+        s.resetFonts()
+        assertTrue(GameFonts.prepare(s,dir,live=true))
+        assertFalse(Files.exists(pointer))
+        assertTrue(names.all { Files.isRegularFile(dir.resolve(it)) })
+        s.select(body.id,true)
+        s.setFontRoles(title.id,GameFonts.TITLE)
+        assertTrue(GameFonts.prepare(s,dir,live=true))
         Files.write(s.assetPath(title,title.font!!),byteArrayOf(3))
+        assertFalse(GameFonts.prepare(s,dir,live=true))
+        assertEquals(names,Files.readAllLines(pointer))
         assertFalse(GameFonts.prepare(s,dir))
         assertEquals(listOf(names[0],"-"),Files.readAllLines(pointer))
         assertFalse(Files.exists(dir.resolve(names[1])))

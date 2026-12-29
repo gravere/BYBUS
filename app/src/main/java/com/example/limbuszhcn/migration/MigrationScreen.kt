@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.migration
 
+import com.example.limbuszhcn.guideTarget
+
 import android.text.format.Formatter
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
@@ -38,22 +40,21 @@ internal fun MigrationScreen(state: MigrationState, onBack: () -> Unit, onRefres
     onMigrate: () -> Unit, onSelectFile: () -> Unit, onOpenLegacy: () -> Unit, onFinish: () -> Unit,
     onExport: () -> Unit = {}, onCancelExport: () -> Unit = {},
     onRootImport: () -> Unit = {}, onCancelRootImport: () -> Unit = {},
-    onImportGame: () -> Unit = {}, onExportGame: () -> Unit = {}) {
+    onImportGame: () -> Unit = {}, onExportGame: () -> Unit = {}, quick:Boolean = false) {
     var exporting by rememberSaveable { mutableStateOf(false) }
     Surface(Modifier.fillMaxSize(), color = C.Background, contentColor = C.Ink) {
-        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
+        BoxWithConstraints(Modifier.fillMaxSize().then(if(quick)Modifier else Modifier.safeDrawingPadding()), contentAlignment = Alignment.TopCenter) {
             val wide = maxWidth >= 840.dp && maxWidth > maxHeight && LocalDensity.current.fontScale <= 1.3f
-            val inset = if (maxWidth < 400.dp) 20.dp else 28.dp
+            val inset = if (quick) 0.dp else if (maxWidth < 400.dp) 20.dp else 28.dp
             Column(Modifier.widthIn(max = if (wide) 960.dp else 640.dp).fillMaxSize()
                 .padding(horizontal = inset)) {
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    ActionIconButton(Glyph.Chevron, "返回上一页", onBack,
-                        rotation = 180f, modifier = Modifier.clip(CircleShape).background(C.Panel))
-                    Text("数据迁移", Modifier.weight(1f).padding(horizontal = 16.dp).semantics { heading() },
-                        style = MaterialTheme.typography.titleLarge)
-                    if (!state.done) ActionIconButton(Glyph.Refresh, "重新检测", onRefresh,
-                        enabled = !state.busy, busy = state.busy && state.operation == MigrationOperation.Inspect)
+                Row(Modifier.fillMaxWidth().padding(top=6.dp),verticalAlignment=Alignment.CenterVertically) {
+                    if (!quick) ActionIconButton(Glyph.Chevron, "返回上一页", onBack, rotation=180f,
+                        modifier=Modifier.clip(CircleShape).background(C.Panel))
+                    com.example.limbuszhcn.WorkspaceTitle(Glyph.Folder,"数据迁移",Modifier.weight(1f)) {
+                        if (!state.done) ActionIconButton(Glyph.Refresh, "重新检测", onRefresh,
+                            enabled=!state.busy, busy=state.busy && state.operation==MigrationOperation.Inspect)
+                    }
                 }
                 CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
                     val scroll = rememberScrollState()
@@ -61,7 +62,7 @@ internal fun MigrationScreen(state: MigrationState, onBack: () -> Unit, onRefres
                         scroll.scrollTo(0)
                     }
                     Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll)
-                        .padding(top = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                        .padding(top = 10.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         if (state.busy || state.done) {
                             MigrationTransferCard(state, onFinish, onCancelExport, onCancelRootImport)
                         } else {
@@ -154,11 +155,11 @@ private fun FullGameCard(state: MigrationState, exporting: Boolean, action: () -
                 IconTile(Glyph.Apps, accent = true)
                 Column(Modifier.weight(1f)) {
                     Text("完整游戏", style = MaterialTheme.typography.titleMedium, color = C.OnAccentSoft)
-                    Text("原版安装包  +  已下载资源", style = MaterialTheme.typography.bodyMedium, color = C.OnAccentSoft)
+                    Text("原版安装包与资源", style = MaterialTheme.typography.bodyMedium, color = C.OnAccentSoft)
                 }
             }
-            Text(if (exporting) "打包成一份 ZIP，方便换机。保留原版签名，不含账号、Mod 和 BYBUS 设置。"
-                else "从完整游戏包恢复到独立副本，不改动桌面原版。账号需自行登录。",
+            Text(if (exporting) "保留原版签名，不含账号、Mod 和 BYBUS 设置。"
+                else "恢复到独立副本，桌面原版保持不变。进入游戏后需登录。",
                 style = MaterialTheme.typography.bodyMedium, color = C.OnAccentSoft)
             MigrationPrimaryButton(if (exporting) "整体导出" else "导入完整游戏", action,
                 if (exporting) Glyph.Export else Glyph.Folder, !exporting || state.canExport)
@@ -172,9 +173,9 @@ private fun ResourceActionCard(state: MigrationState, exporting: Boolean, onActi
     MigrationPanel(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             IconTile(if (exporting) Glyph.Export else Glyph.Import, accent = true)
-            Text("仅资源", style = MaterialTheme.typography.titleMedium)
+            Text("仅资源",Modifier.guideTarget("仅资源"), style = MaterialTheme.typography.titleMedium)
         }
-        Text(if (exporting) "保存已下载的游戏资源，换设备时直接导入。"
+        Text(if (exporting) "只保存已下载的资源，换机后可直接导入。"
             else "导入已保存的资源包，减少重复下载。", style = MaterialTheme.typography.bodyMedium)
         if (exporting && !state.canExport) Text("先在 BYBUS 中下载游戏资源，再来迁出。",
             style = MaterialTheme.typography.bodyMedium, color = C.Muted)

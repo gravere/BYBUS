@@ -81,7 +81,7 @@ internal object AndroidVisualPair {
     // limit at 16 MiB and read only the current object, never the whole archive.
     private fun objectLimit(o:ObjectInfo) = if (o.classId==28) 16*1024*1024+4096 else 8*1024*1024
 
-    private fun validateTexture(base:Source,source:Source,o:ObjectInfo) {
+    internal fun validateTexture(base:Source,source:Source,o:ObjectInfo) {
         val r=Reader(source.prefix(o,1100),true)
         r.skip(r.count(1024));r.align();r.skip(4)
         val w=r.int();val h=r.int();val size=r.int()
@@ -129,7 +129,7 @@ internal object AndroidVisualPair {
 
     /** New objects must be leaf particle effects, never arbitrary prefab trees.
      * Verify each reciprocal reference and account for every new component. */
-    private fun particleLeaves(base:Source,mod:Source,roots:Set<Long>):Map<Long,Long> {
+    internal fun particleLeaves(base:Source,mod:Source,roots:Set<Long>):Map<Long,Long> {
         val added=mod.table.objects.filter { it.classId in particleClasses && it.pathId !in base.objects }
         if(added.isEmpty())return emptyMap()
         require(added.size<=1024)

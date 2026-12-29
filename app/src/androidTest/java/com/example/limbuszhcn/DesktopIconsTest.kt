@@ -26,7 +26,7 @@ class DesktopIconsTest {
                 assertEquals(style, icons.selected())
                 val launch = requireNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
                 assertEquals(style.component(context), launch.component)
-                assertEquals(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR,
+                assertEquals(ActivityInfo.SCREEN_ORIENTATION_FULL_USER,
                     context.packageManager.resolveActivity(launch, 0)?.activityInfo?.screenOrientation)
                 assertNotEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                     context.packageManager.getComponentEnabledSetting(ComponentName(context, MainActivity::class.java)))

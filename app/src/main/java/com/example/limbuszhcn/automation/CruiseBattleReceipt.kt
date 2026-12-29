@@ -145,7 +145,7 @@ internal object CruiseBattleReceipt {
 
     private fun sameContext(p:JSONObject,f:CruiseFrame)=f.pid==p.optInt("pid")&&
         f.raw.optLong("displayEpoch")==p.optLong("displayEpoch")&&
-        (f.raw.optBoolean("focused")||f.raw.optBoolean("privateDisplay"))&&
+        CruiseFrameLoss.playable(f.raw)&&
         !f.raw.optBoolean("touchActive")&&!f.raw.optBoolean("displayTransition")&&
         (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0)<p.optLong("createdAt")
 }

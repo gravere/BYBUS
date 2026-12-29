@@ -4,4 +4,9 @@
         <item name="android:windowSplashScreenBackground">@color/launcher_window_background</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/launcher_starting_window</item>
     </style>
+    <!-- A warm game-to-home handoff already has a live window. A generic
+         starting preview here would obscure it with the launch background. -->
+    <style name="Theme.LimbusZhCN.Home" parent="Theme.LimbusZhCN">
+        <item name="android:windowDisablePreview">true</item>
+    </style>
 </resources>

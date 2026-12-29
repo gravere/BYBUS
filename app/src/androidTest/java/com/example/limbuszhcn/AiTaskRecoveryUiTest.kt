@@ -32,10 +32,11 @@ class AiTaskRecoveryUiTest {
             compose.waitUntil(30_000) { store.read()?.phase == AiTaskPhase.Paused }
             compose.waitUntil(30_000) { compose.onAllNodesWithText("翻译已暂停 · 查看任务").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("翻译已暂停 · 查看任务").performClick()
-            compose.onNodeWithText("已完成 8 / 10 条").assertIsDisplayed()
-            compose.onNodeWithText("继续翻译").assertExists()
+            compose.onNodeWithText("8").assertIsDisplayed()
+            compose.onNodeWithText("/ 10 条").assertIsDisplayed()
+            compose.onNodeWithText("继续").assertExists()
             compose.onNodeWithText("取消任务").performClick()
-            compose.onNodeWithText("取消并删除").performClick()
+            compose.onNodeWithText("删除任务").performClick()
             compose.waitUntil(15_000) { !store.exists() }
         } finally {
             store.discard()

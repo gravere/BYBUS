@@ -8,18 +8,38 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /** Prepare only battle sprites, never rewrite a user's source image. The game
  * reads the same immutable, bottom-up RGBA file for each occurrence of a pose. */
 internal object SkinBattleFrames {
-    const val VERSION = 10
+    const val VERSION = 12
     // Only planted, whole-body poses have a meaningful ground line. In particular,
     // never align a weapon layer, jumping attack or trail to its lowest ink pixel.
     fun grounded(name:String) = name in setOf("idle.png","Default.png","gud.png","miss.png",
         "dmg.png","Guard.png","Evade.png","Damaged.png")
-    private const val EDGE = 512
-    private const val PIXELS = 24 * 1024 * 1024
+    private const val EDGE = 2048
+    private const val PIXELS = 96L * 1024 * 1024
+    // Bound the staging files, not all animation frames to the same 512 px square.
+    // The runtime only holds the live frame and a bounded cache of decoded textures.
+    internal fun edgeLimit(sizes:List<Pair<Int,Int>>,bytesFree:Long):Int {
+        val budget = minOf(PIXELS, (bytesFree / 12L).coerceAtLeast(0))
+        fun fits(edge:Int):Boolean {
+            var pixels=0L
+            for((w,h) in sizes) {
+                val ratio=minOf(1.0,edge.toDouble()/maxOf(w,h))
+                pixels+=(ratio*w).roundToInt().coerceAtLeast(1).toLong()*(ratio*h).roundToInt().coerceAtLeast(1)
+                if(pixels>budget)return false
+            }
+            return true
+        }
+        var lo=0
+        var hi=EDGE
+        while(lo<hi) {
+            val mid=(lo+hi+1)/2
+            if(fits(mid))lo=mid else hi=mid-1
+        }
+        return lo
+    }
     private val cachedFile = Regex("[.]visual-[0-9]{1,5}(-loop)?[.]rgba")
     data class Box(val left:Float, val top:Float, val right:Float, val bottom:Float)
     data class Pixels(val w:Int, val h:Int, val data:ByteArray)
@@ -34,6 +54,12 @@ internal object SkinBattleFrames {
         }
         if (x1<=x0 || y1<=y0) return null
         return Box(x0.toFloat()/p.w,y0.toFloat()/p.h,x1.toFloat()/p.w,y1.toFloat()/p.h)
+    }
+
+    internal fun decodeSource(path:Path,w:Int,h:Int):Pixels {
+        val edge=maxOf(w,h)
+        val cap=if(w.toLong()*h<=EDGE*EDGE)edge else EDGE
+        return decode(path,cap)
     }
 
     private fun decode(path:Path, limit:Int):Pixels {
@@ -104,15 +130,28 @@ internal object SkinBattleFrames {
     fun compile(dir:Path,rows:JSONArray) {
         val frames=(0 until rows.length()).map(rows::getJSONObject).filter { it.getString("kind")=="FRAME" }
         if (frames.isEmpty()) return
-        val limit=minOf(EDGE,sqrt(PIXELS.toDouble()/frames.size).toInt())
-        if (limit<128) return // Very large collections can still use the original on-demand path.
+        val sizes=frames.map{ SkinPixels.size(dir.resolve(it.getString("file")),false) }
+        // The byte budget limits *prewarming*, never the resolution of a
+        // different character. Oversubscribed images keep their original PNG.
+        val free=dir.toFile().usableSpace
+        var remaining=minOf(PIXELS,free/12)
+        val allFit=edgeLimit(sizes,free)==EDGE && sizes.all{maxOf(it.first,it.second)<=EDGE}
         val styles=(0 until rows.length()).map(rows::getJSONObject).filter{it.getString("kind")=="STYLE"}
             .associate { row -> row.getString("target").substringBefore('/') to ModStore.readObject(dir.resolve(row.getString("file"))) }
         val stances=mutableMapOf<String,BooleanArray>()
         fun idle(row:JSONObject)=row.getString("target").substringAfter('/') in setOf("idle.png","Default.png")
-        for ((i,row) in frames.withIndex().sortedByDescending { idle(it.value) }) {
+        fun priority(row:JSONObject):Int {
+            val name=row.getString("target").substringAfter('/')
+            return when {
+                idle(row)->0
+                grounded(name) || name=="move.png" || name=="Move.png"->1
+                opener.matches(name)->2
+                else->3
+            }
+        }
+        for ((i,row) in frames.withIndex().sortedWith(compareBy({priority(it.value)},{sizes[it.index].first*sizes[it.index].second}))) {
             val file=dir.resolve(row.getString("file"))
-            val (sw,sh)=SkinPixels.size(file,false)
+            val (sw,sh)=sizes[i]
             row.put("sourceW",sw).put("sourceH",sh)
             val target=row.getString("target")
             val style=styles[target.substringBefore('/')]
@@ -121,14 +160,23 @@ internal object SkinBattleFrames {
                 require(sw in 1..2048 && sh in 1..2048 && SkinPlacement.read(frame)!=null)
                 continue // keep the exact crop grid; the bounded on-demand raw path decodes this PNG
             }
-            val p=decode(file,limit)
-            save(dir,row,"render",".visual-$i.rgba",p)
+            val count=sw.toLong()*sh
+            val warm=allFit || (maxOf(sw,sh)<=EDGE && count<=remaining)
             val name=row.getString("target").substringAfter('/')
             val unit=target.substringBefore('/')
             val body=unit in stances && style?.optBoolean("portableVisuals")!=true
             val compare=body && opener.matches(name)
             val action=body && frame!=null && wholeAction.matches(name)
-            if (grounded(name) || name.startsWith("idle") || compare || action) box(p)?.let {
+            val measure=grounded(name) || name.startsWith("idle") || compare || action
+            if(!measure && !warm)continue
+            // The small sample is for alpha/foot registration only. It is
+            // never published as a frame for upload.
+            val p=decode(file,if(warm)EDGE else 512)
+            if(warm) {
+                save(dir,row,"render",".visual-$i.rgba",p)
+                remaining-=count
+            }
+            if (measure) box(p)?.let {
                 if(idle(row))stances[unit]=silhouette(p,it)
                 if(compare && sameStance(stances.getValue(unit),silhouette(p,it))) {
                     row.put("standingOpener",true)
@@ -144,7 +192,7 @@ internal object SkinBattleFrames {
         for(i in 0 until rows.length()) {
             val row=rows.getJSONObject(i)
             if (row.has("sheet")) save(dir,row,"loopRender",".visual-$i-loop.rgba",
-                decode(dir.resolve(row.getString("sheet")),1280))
+                decode(dir.resolve(row.getString("sheet")),EDGE))
         }
     }
 
@@ -161,7 +209,7 @@ internal object SkinBattleFrames {
             val file=data.getString("file")
             val w=data.getInt("w"); val h=data.getInt("h")
             val loop=key=="loopRender"
-            val max=if(loop)1280 else EDGE
+            val max=EDGE
             require(row.getString("kind")=="FRAME" && cachedFile.matches(file) && file.endsWith("-loop.rgba")==loop)
             require(w in 1..max && h in 1..max && (!loop || row.has("sheet") && w%4==0 && h%4==0))
             val path=dir.resolve(file)

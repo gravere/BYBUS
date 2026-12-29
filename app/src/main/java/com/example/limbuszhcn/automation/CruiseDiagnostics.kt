@@ -85,7 +85,7 @@ internal object CruiseDiagnostics {
             }
             val slot=row.optInt("id",-1)
             if(slot !in 0..39){invalidSlot++;continue}
-            if(row.optBoolean("empty")&&!row.optBoolean("current")){emptySlot++;continue}
+            if(CruiseTeamBinding.unused(row)){emptySlot++;continue}
             val code=row.optString("code")
             if(code.isBlank()){missingCode++;continue}
             val formation=(FormationCode.read(code) as? FormationRead.Known)?.formation
@@ -121,7 +121,7 @@ internal object CruiseDiagnostics {
         }
         exportPauseDisplay(task)?.let{out.put(BACKGROUND_PAUSE,it)}
         val capture=select(frame,"pid generation receivedElapsed capturedElapsed capturedMs width height totalControls visited queryMs walkBudgetMs walkMs hitTestMs captureMs handMs helmFlags controlsMs inventoryMs formationsMs modelsMs objectQueries objectQueryHits displayEpoch displayFrames displayLastFrameElapsed backgroundFrameLimit backgroundCpuPercent",
-            "truncated focused privateDisplay displayTransition touchActive battleRosterDeferred audioMuteAvailable audioMuteRequested audioMuteKnown audioMuted unityAudioKnown unityAudioMuted " +
+            "truncated focused privateDisplay multiWindowReady displayTransition touchActive battleRosterDeferred audioMuteAvailable audioMuteRequested audioMuteKnown audioMuted unityAudioKnown unityAudioMuted " +
                 "masterMuteKnown masterMuted masterMuteOwned masterLevelKnown masterSilent","status truncatedReason displayState ioError")
         capture.put("present",frame!=null)
         if(frame?.has("receivedElapsed")==true)capture.put("ageMs",now-frame.optLong("receivedElapsed"))
@@ -129,7 +129,11 @@ internal object CruiseDiagnostics {
         frame?.optJSONObject("battle")?.let { battle ->
             val summary=select(battle,"slotCount controllerId controllerCount liveControllers barRead round outro guardFloorIndex enemyCoreHp enemyCoreMax listedSlots unusableSlots inactiveSlots staggeredSlots",
                 "supported active selectedAll endEnabled turnKnown tactics defenseComplete guardDrawing focused outroPlaying outroTouch")
-            if(battle.optString("stageType")=="MIRROR_DUNGEON")summary.put("mirror",true)
+            when(battle.optString("stageType")) {
+                "MIRROR_DUNGEON"->summary.put("mirror",true)
+                "THREAD_DUNGEON"->summary.put("daily","thread")
+                "EXP_DUNGEON"->summary.put("daily","experience")
+            }
             summary.put("venueKnown",battle.optString("stageType").isNotBlank())
             val hand=battle.optJSONArray("defenseSlots")
             summary.put("identifiedSlots",(0 until minOf(64,hand?.length()?:0)).count {
@@ -151,19 +155,25 @@ internal object CruiseDiagnostics {
                 if (battle.optBoolean("focused")) {
                     val unlinked = slots.filter { it.optBoolean("playable") && !it.optBoolean("selectedDefense") &&
                         it.optInt("targetAction", -1) == 0 && it.has("picked") }
-                    summary.put("unlinkedEquipped", unlinked.count { it.optBoolean("equipped") && it.optInt("picked") == 0 })
+                    summary.put("drawingSourceKnown",battle.optJSONObject("drawingFrom")!=null)
+                        .put("openAttackCount",unlinked.count { !it.optBoolean("equipped") && it.optInt("picked")==0 })
+                        .put("unlinkedEquipped", unlinked.count { it.optBoolean("equipped") && it.optInt("picked") == 0 })
                         .put("pickedWithoutTarget", unlinked.count { it.optInt("picked") != 0 })
                 }
             }
             capture.put("battle",summary)
         }
         task?.optJSONObject("smartHand")?.let { hand ->
-            out.put("helm", select(hand,"at preparing verified skipped confirmed linkAt linkRetries orders orderWait pairRepairs","logged partial repaired boardReady usedAlternate")
+            out.put("helm", select(hand,"at preparing verified skipped confirmed linkAt linkRetries orders orderWait pairRepairs pairedSwaps","logged partial repaired boardReady usedAlternate pickerRetried")
                 .put("planned",hand.optJSONArray("moves")?.length()?:0)
                 .put("orderedAttempts",SmartPlanner.rows(hand.optJSONArray("links")).sumOf{it.optInt("sends").coerceIn(0,2)})
                 .put("orderedPreDownRejects",SmartPlanner.rows(hand.optJSONArray("links")).sumOf{it.optInt("preDownRejects").coerceIn(0,4)})
                 .put("orderCardRecheck",hand.has("orderCardRetry"))
-                .put("pairedTarget",task.optJSONObject("smartInput")?.optInt("slotEnd")?.let{it!=0}==true))
+                .put("pairedTarget",task.optJSONObject("smartInput")?.optInt("slotEnd")?.let{it!=0}==true)
+                .put("pickerPhase",task.optJSONObject("smartInput")?.optBoolean("pairPicker")==true)
+                .put("drawingReceipt",hand.has("openPair"))
+                .put("reopenedVacancy",hand.optJSONObject("openPair")?.optBoolean("reopenedVacancy"))
+                .put("pickerTaps",hand.optJSONObject("openPair")?.optInt("attempts")?.coerceIn(0,2)))
             hand.optJSONObject("ordinaryLink")?.let { link ->
                 out.put("linkRepair",select(link,
                     "action identity unit control skill generation sent deliveredAt corrections targetAtSend readGeneration readPicked readSkill readTarget",
@@ -283,7 +293,7 @@ internal object CruiseDiagnostics {
                 .put("userInputChanged",checkpoint!=null && frame!=null &&
                     (frame.optJSONObject("lastUserInput")?.optLong("at")?:0L)!=checkpoint.optLong("lastInputAt")))
         out.put("entryCheck",select(task?.optJSONObject("expectedBattleEntry"),
-            "at retryAt retries freeStage generation seenGeneration seenAt","delivered recheck",""))
+            "pid at retryAt retries freeStage generation seenGeneration seenAt originFloor dungeon","delivered recheck",""))
         task?.optJSONObject("smartHand")?.let { hand ->
             val current=hand.optJSONArray("moves")?.optJSONObject(hand.optInt("at",-1))
             out.put("aimCheck",select(current,"retargets","rearmed guard"))
@@ -404,6 +414,16 @@ internal object CruiseDiagnostics {
         }
         out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation gift price before from to currencySwitchAt fusionGoal targetTier target",
             "","kind phase"))
+        task?.optJSONObject("lastBough")?.let{ability->
+            val id=ability.optInt("key")
+            val count=ability.optInt("remaining",-1)
+            val turn=ability.optInt("turn")
+            val phase=ability.optString("stage")
+            if(Bough.find(id)!=null&&turn in 1..99&&count in -1..99&&phase in setOf("open","pick","confirm","back",
+                "unit","target","face","apply","decline","cancel","unavailable","transition","used","skipped",
+                "closed","stale","different_menu","different_picker","no_ego","no_unit","no_equipment","other_order","no_control"))
+                out.put("lastBough",JSONObject().put("key",id).put("turn",turn).put("remaining",count).put("stage",phase))
+        }
         out.put("shopProgress",select(task?.optJSONObject("shopProgress"),"spent sold enhanced exchanged bought fused prepared rabbitFund blockedSaleGift fusionTarget fusionPool fusionScores fusionTiers fusionSlots fusionAllowed refresh keywordRefresh refreshRefund enhanceRefund","sellDone enhanceDone fusionDone fusionInPool searchDebitOnly"))
         if(frame!=null) {
             val models=SmartPlanner.rows(frame.optJSONArray("models"))

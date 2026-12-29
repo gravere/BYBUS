@@ -151,8 +151,15 @@ public final class LimbusAppleAuthBridge {
         if (!LimbusAppleAuthPolicy.GAME.equals(caller) || !active() || intent == null ||
                 !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getSelector() != null ||
                 LimbusAppleAuthPolicy.event(intent.getDataString()) == null) return null;
-        // Retain the SDK's URL exactly. In particular apn and sha1Cert remain the game's identity.
-        return new Intent(Intent.ACTION_VIEW, intent.getData())
+        // Carry only the existing activity handle to the non-exported host
+        // window. It is never appended to the URL or handed to Firebase.
+        Activity owner = pending.get();
+        android.os.IBinder token = current(owner) ? mirror.android.app.Activity.mToken.get(owner) : null;
+        if (token == null) return new Intent(LimbusApplePreparation.RETURN)
+                .setClassName(VirtualCore.get().getHostPkg(), WINDOW);
+        android.os.Bundle route = new android.os.Bundle();
+        route.putBinder(LimbusAppleAuthPolicy.RETURN_OWNER, token);
+        return new Intent(Intent.ACTION_VIEW, intent.getData()).putExtras(route)
                 .setClassName(VirtualCore.get().getHostPkg(), WINDOW);
     }
 

@@ -20,7 +20,7 @@ internal object StandaloneHelm {
         val raw = f.raw
         val captured = raw.optLong("capturedElapsed", f.elapsed)
         if (raw.optBoolean("touchActive") || raw.optBoolean("truncated") || raw.optBoolean("displayTransition") ||
-            !(raw.optBoolean("focused") || raw.optBoolean("privateDisplay")) || now - captured !in 0..2000 ||
+            !CruiseFrameLoss.playable(raw) || now - captured !in 0..2000 ||
             !CruiseFrameLoss.rendering(raw, now)) {
             s.remove(SAMPLE)
             return true
@@ -82,13 +82,14 @@ internal object StandaloneHelm {
     fun retire(s: JSONObject) {
         if (!standalone(s)) return
         SmartBattle.finished(s)
+        HelmRecognition.retire(s)
         CruiseReopenedHand.forgetOldHand(s)
         for (key in listOf(SAMPLE, "checkpoint", "battleNetworkInterrupted", "takeoverRequested",
             "unconfirmedInput", "resumeNavigation", "recoveryFrom", "lastInput", "blockedNavigation",
             "seenBattle", "outroSent", "descriptionSignature", "descriptionSent", "unknownBattlePopup",
             "unknownBattlePopupAt", "phaseSince", "roundUnreadSince", "battleInputRetry", "battleResponse",
             "defenseRunScope", "soloDefenseUsed", "defenseStarted", "defenseInput", "defenseWaitingAt",
-            "defenseAim", "defenseControlSince", "defenseReadSince", "egoIntent", "egoLedger", "egoTimeout",
+            "defenseAim", "defenseControlSince", "defenseReadSince", "egoIntent", "egoLedger", "egoTimeout", "boughTurn", "boughFreePick", HelmBough.INTENT,
             "floorReadAt", "smartAbsent", "smartBetweenBattles", CruiseBattleReceipt.KEY)) s.remove(key)
     }
 }

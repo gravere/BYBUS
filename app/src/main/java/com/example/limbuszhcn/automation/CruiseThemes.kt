@@ -81,7 +81,7 @@ internal object CruiseThemes {
             panel==null||s.has("pending")||s.has(CruisePackObservation.KEY)||
             f.generation<=tx.optLong("generation")||captured<=at||captured>now||
             f.raw.optBoolean("displayTransition")||f.raw.optBoolean("touchActive")||f.raw.optBoolean("truncated")||
-            !(f.raw.optBoolean("focused")||f.raw.optBoolean("privateDisplay"))||
+            !CruiseFrameLoss.playable(f.raw)||
             remaining(panel)!=tx.optInt("before")||modelCounter(panel)!=tx.optBoolean("modelCounter")||
             (tx.has("balances")&&!sameBalances(tx.optJSONObject("balances"),balances(f))))return reset()
         val old=tx.optJSONArray("offered")?:return reset()

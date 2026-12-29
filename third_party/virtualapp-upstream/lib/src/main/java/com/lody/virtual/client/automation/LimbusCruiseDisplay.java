@@ -34,10 +34,11 @@ final class LimbusCruiseDisplay {
     private static final LimbusDisplayHandoff handoff=new LimbusDisplayHandoff();
     private static String task="";
     private static WeakReference<Activity> stoppedPlayer=new WeakReference<>(null);
-    private static long nextRepair,repairFrame;
+    private static long nextRepair,repairFrame,healthyAt;
     private static int repairs;
-    private static void resetRecovery(){repairs=0;nextRepair=0;repairFrame=0;}
+    private static void resetRecovery(){repairs=0;nextRepair=0;repairFrame=0;healthyAt=0;}
     private static VirtualDisplay display;
+    private static long previewRevision;
     private static ImageReader reader;
     private static HandlerThread drain;
     private static Presentation presentation;
@@ -62,22 +63,94 @@ final class LimbusCruiseDisplay {
     static boolean owns(Activity a){return a!=null&&bound.get()==a&&background;}
     static long frames(){return handoff.frames();}
     static long lastFrameElapsed(){return handoff.lastFrameElapsed();}
-    static boolean armed(Activity a){return a==bound.get()&&!task.isEmpty()&&!guestWindow;}
+    static boolean armed(Activity a){return a==bound.get()&&(!task.isEmpty()||LimbusEmbedded.activeFor(a))&&!guestWindow;}
+    static boolean canReopen(Activity a){
+        return a==bound.get() && a==stoppedPlayer.get() && !guestWindow && !a.hasWindowFocus()
+                && !returning && (background || !hasPrivateResources());
+    }
+
+    static void beginPreview(Activity a){
+        if(bound.get()!=a){close(bound.get());bound=new WeakReference<>(a);}
+        guestWindow=false;
+    }
+    static void previewFrame(Activity a){
+        if(owns(a))handoff.frame(handoff.current(),SystemClock.elapsedRealtime());
+    }
+    static void previewSurface(Activity a, android.view.Surface output){
+        if(a==null||!LimbusEmbedded.owns(a))return;
+        final long revision=++previewRevision;
+        if(!owns(a)){
+            if(output!=null&&!a.hasWindowFocus()&&!transitioning())leaving(a);
+            return;
+        }
+        try {
+            if(display==null||reader==null)return;
+            display.setSurface(output!=null?output:reader.getSurface());
+            // A reconnect may retain the Presentation but replace its output
+            // Surface. Refit the window to the virtual display, not the handset.
+            if(output!=null && presentation!=null && presentation.getWindow()!=null) {
+                android.view.Window win=presentation.getWindow();
+                win.setGravity(android.view.Gravity.CENTER);
+                win.setLayout(reader.getWidth(),reader.getHeight());
+                if(unity!=null)unity.requestLayout();
+            }
+            mute(output==null);
+            LimbusGameResolution.background(output==null);
+            status=output!=null?"embedded":"background";
+            if(output!=null)resumeRenderer();
+            else if(task.isEmpty()) {
+                // Rotation removes one TextureView just before its replacement. Keep
+                // Unity drawing into the muted reader during that short interval.
+                // Explicit close/end still calls endPreview and restores immediately.
+                final LimbusEmbedded preview=LimbusEmbedded.current();
+                final VirtualDisplay previous=display;
+                MAIN.postDelayed(()->{
+                    if(previewRevision==revision && preview!=null && preview==LimbusEmbedded.current() &&
+                       !LimbusEmbedded.visible() && previous==display && owns(a) && task.isEmpty())
+                        restore(a,false);
+                },700);
+            }
+        } catch(RuntimeException error) {
+            Log.w("BybusViewer","surface handoff failed: "+error.getClass().getSimpleName());
+            restore(a,false);
+        }
+    }
+    static void endPreview(Activity a){
+        if(a!=null && a==bound.get()&&task.isEmpty()){
+            restore(a,a.hasWindowFocus());
+            if(a.hasWindowFocus())mute(false);
+        }
+    }
 
     static void prepare(Activity a,String id) {
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->prepare(a,id));return;}
         if(a==null||a.isDestroyed()||id.isEmpty())return;
-        if(!task.isEmpty()&&(!task.equals(id)||bound.get()!=a))close(bound.get());
+        if(!task.isEmpty()&&(!task.equals(id)||bound.get()!=a)&&!LimbusEmbedded.owns(a))close(bound.get());
         bound=new WeakReference<>(a);task=id;
         if(status.equals("idle")||status.equals("parked"))status="ready";
         // Some ROMs deliver STOP before the new durable task is seen by the poller.
         // Reattach only the exact stopped game, never a guest/login window.
         long now=SystemClock.elapsedRealtime();
+        if(repairs>0) {
+            long last=lastFrameElapsed();
+            if(!background||transitioning()||returning||last<=0||now-last>1800)healthyAt=0;
+            else if(healthyAt==0)healthyAt=now;
+            else if(now-healthyAt>=30000){resetRecovery();nextRepair=now+4500;}
+        }
         if(!LimbusCruiseLifecycle.canRepair(armed(a),stoppedPlayer.get()==a,a.hasWindowFocus(),
             transitioning()||returning,repairs,now,nextRepair))return;
         if(background && backgroundSurfaceReady()) {
             long rendered=frames();
             if(rendered!=repairFrame){repairFrame=rendered;nextRepair=now+4500;return;}
+            // A valid Surface handle can have a stopped producer. After one
+            // failed resume, renew only the background Presentation. The
+            // embedded view owns its own surface ticket and retry policy.
+            if(LimbusCruiseLifecycle.rebuildStalled(LimbusEmbedded.owns(a),repairs,rendered,lastFrameElapsed(),now)) {
+                repairs++;nextRepair=now+8000;
+                restore(a,false);
+                leaving(a);
+                return;
+            }
             repairs++;nextRepair=now+6500;resumeRenderer();
         } else {
             // The authorized, stopped owner can lose its private surface while
@@ -92,9 +165,9 @@ final class LimbusCruiseDisplay {
     }
     static void leaving(Activity a) {
         if(!armed(a))return;
-        if(background||transitioning()){if(!audioMuteRequested)mute(true);return;}
+        if(background||transitioning()){if(!audioMuteRequested&&!LimbusEmbedded.visible())mute(true);return;}
         if(returning||hasPrivateResources())return;
-        mute(true);
+        if(!LimbusEmbedded.visible())mute(true);
         long serial=handoff.begin();
         handoffUntil=SystemClock.elapsedRealtime()+6500;status="preparing";
         MAIN.postDelayed(()->enter(a,serial),200);
@@ -192,25 +265,34 @@ final class LimbusCruiseDisplay {
             phase="display";
             Context host=VirtualCore.get().getContext();
             drain=new HandlerThread("bybus-game-display");drain.start();
-            reader=ImageReader.newInstance(Math.round(w*scale),Math.round(h*scale),PixelFormat.RGBA_8888,2);
+            LimbusEmbedded preview=LimbusEmbedded.current();
+            int targetWidth=preview!=null?preview.width:Math.round(w*scale);
+            int targetHeight=preview!=null?preview.height:Math.round(h*scale);
+            reader=ImageReader.newInstance(targetWidth,targetHeight,PixelFormat.RGBA_8888,2);
             reader.setOnImageAvailableListener(r->{try(android.media.Image image=r.acquireLatestImage()){
                 if(image!=null)handoff.frame(serial,SystemClock.elapsedRealtime());
             }catch(RuntimeException ignored){}},new Handler(drain.getLooper()));
             display=host.getSystemService(DisplayManager.class).createVirtualDisplay("BYBUS cruise",reader.getWidth(),reader.getHeight(),
-                Math.max(120,Math.round(metrics.densityDpi*scale)),reader.getSurface(),
+                Math.max(120,Math.round(metrics.densityDpi*scale)),
+                LimbusEmbedded.visible()?LimbusEmbedded.target():reader.getSurface(),
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY|DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION);
             if(display==null)throw new IllegalStateException("No private display");
             phase="presentation";
             presentation=new Presentation(host,display.getDisplay(),android.R.style.Theme_Black_NoTitleBar_Fullscreen);
             FrameLayout content=new FrameLayout(presentation.getContext());
+            LimbusGameResolution.leavingWindow();
             originalParent.removeView(unity);epoch++;
             content.addView(unity,new FrameLayout.LayoutParams(-1,-1));
             presentation.setContentView(content);presentation.setCancelable(false);
             presentation.getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-            presentation.show();presentation.getWindow().setLayout(-1,-1);
+            if(android.os.Build.VERSION.SDK_INT>=30)presentation.getWindow().setDecorFitsSystemWindows(false);
+            presentation.getWindow().setGravity(android.view.Gravity.CENTER);
+            presentation.show();presentation.getWindow().setLayout(targetWidth,targetHeight);
             unity.setVisibility(View.VISIBLE);background=true;status="background";
-            LimbusGameResolution.background(true);
-            mute(true);
+            boolean embedded=LimbusEmbedded.visible();
+            if(embedded)status="embedded";
+            LimbusGameResolution.background(!embedded);
+            mute(!embedded);
             resumeRenderer();
             MAIN.postDelayed(()->{if(handoff.isCurrent(serial)&&owns(a)){resumeRenderer();handoffUntil=0;}},500);
             Log.i("BybusCruise","Unity presentation ready display="+display.getDisplay().getDisplayId()+" epoch="+epoch);
@@ -241,7 +323,7 @@ final class LimbusCruiseDisplay {
             if(!backgroundSurfaceReady())return null;
             return presentation.getWindow().getDecorView();
         }
-        return a.hasWindowFocus()?a.getWindow().getDecorView():null;
+        return a.hasWindowFocus() || LimbusAutomationGuest.canUseWindow(a) ? a.getWindow().getDecorView() : null;
     }
     static boolean dispatch(Activity a,MotionEvent e) {
         if(inputRoot(a)==null)return false;
@@ -322,6 +404,11 @@ final class LimbusCruiseDisplay {
     static void park(Activity a) {
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->park(a));return;}
         if(a==null||a!=bound.get()||task.isEmpty())return;
+        if(LimbusEmbedded.owns(a)){
+            task="";
+            if(!LimbusEmbedded.visible()&&background)restore(a,false);
+            return;
+        }
         task="";handoffUntil=0;resetRecovery();
         if(background&&!a.hasWindowFocus())mute(true);
         restore(a,false);
@@ -331,6 +418,7 @@ final class LimbusCruiseDisplay {
     static void close(Activity a) {
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->close(a));return;}
         if(a!=null&&a!=bound.get())return;
+        if(LimbusEmbedded.owns(bound.get())){task="";return;}
         resetRecovery();restore(bound.get());task="";handoffUntil=0;bound.clear();guestWindow=false;status="idle";
     }
 }

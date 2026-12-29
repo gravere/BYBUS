@@ -12,6 +12,11 @@ static const char *relocate_path(const char *p, char *, size_t) { return p; }
 static int redirect_proc_file_guarded(const char *, int, mode_t) { return 0; }
 static void limbus_record_localize_open(const char *, const char *, const char *, int, int, void *) { errno = EIO; }
 static void limbus_record_localize_read(const char *, int, size_t, ssize_t, off64_t, bool) { errno = EIO; }
+// No Mod directory is installed in this standalone test app. Use its original
+// file for the file-opening fixture; no game process or external path participates.
+template<class Open>
+static auto limbus_read_only_overlay(const char *original, int, Open operation)
+    -> decltype(operation(original)) { return operation(original); }
 #include "direct-wrappers.inc"
 
 extern "C" __attribute__((naked)) long clobber() {

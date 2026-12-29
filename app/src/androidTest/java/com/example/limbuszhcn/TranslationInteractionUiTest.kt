@@ -93,7 +93,10 @@ class TranslationInteractionUiTest {
             }
         } } }
         compose.onNodeWithText("检查本地文本").assertIsDisplayed()
-        compose.onNode(hasText("40/100", substring = true)).assertIsDisplayed()
+        compose.onNode(SemanticsMatcher("work progress 40/100") {
+            it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.StateDescription) &&
+                it.config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription].contains("40/100")
+        }).assertIsDisplayed()
         capture("home-progress")
         compose.onNodeWithText("检查本地文本").performClick()
         compose.runOnIdle { assertTrue(opened); assertEquals("coverage", state.taskDestination()) }

@@ -40,7 +40,7 @@ class CruisePresentationTest {
             compose.setContent {LimbusZhCNTheme {Surface {Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.Center) {
                 CruisePanel {Text("巡航已暂停",style=MaterialTheme.typography.titleMedium)
                     Text("镜牢 · 第 2 层",style=MaterialTheme.typography.bodyMedium)
-                    CruiseTaskControls(true,{},{returned=true},{})}
+                    CruiseTaskControls(true,{},{returned=true},{},gameRunning=true)}
             }}}}
             compose.waitForIdle();capture("paused")
             compose.onNodeWithText("返回游戏",useUnmergedTree=true).assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult){action->
@@ -62,16 +62,16 @@ class CruisePresentationTest {
                 }
                 return automation.windows.firstNotNullOfOrNull {walk(it.root)}
             }
-            prefs.edit().putBoolean("overlay_enabled",true).putBoolean("overlay_collapsed",false)
+            prefs.edit().putBoolean("enabled",true).putBoolean("overlay_enabled",true).putBoolean("overlay_collapsed",false)
                 .putString("overlay_dock","top").putFloat("overlay_opacity",.96f).commit()
-            val state=JSONObject().put("status","paused").put("label","已暂停 · 等待继续")
+            val state=JSONObject().put("id","paused-ui-fixture").put("status","paused").put("label","已暂停 · 等待继续")
             compose.runOnIdle{overlay.update(state,true)}
             compose.waitUntil(5000){find("收起巡航状态条")!=null}
             capture("overlay-horizontal")
             assertNotNull(find("继续巡航"));assertNotNull(find("结束巡航"))
             assertTrue(find("收起巡航状态条")!!.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            compose.waitUntil(5000){find("展开巡航状态条")!=null};capture("overlay-collapsed")
-            assertTrue(find("展开巡航状态条")!!.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            compose.waitUntil(5000){find("查看巡航任务进度")!=null};capture("overlay-collapsed")
+            assertTrue(find("查看巡航任务进度")!!.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             compose.waitUntil(5000){find("收起巡航状态条")!=null}
             prefs.edit().putString("overlay_dock","right").commit()
             compose.runOnIdle{overlay.update(state,true)}

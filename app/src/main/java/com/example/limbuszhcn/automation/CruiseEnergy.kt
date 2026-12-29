@@ -4,6 +4,51 @@ import org.json.JSONObject
 
 /** Count a purchase from changed game data, never from a delivered tap or a preview label. */
 internal object CruiseEnergy {
+    // A selected Lobby tab is not a clickable destination. The same unique
+    // resource control used by execution is evidence for resuming that job.
+    fun stamina(f:CruiseFrame) = f.controls.singleOrNull {
+        it.path.contains("LowerControlUIPanelLeftMenuView") && it.path.endsWith("/[Button]Stamina")
+    }
+
+    fun atEntry(s:JSONObject,f:CruiseFrame,job:AutomationJob?):Boolean {
+        if (job!=AutomationJob.RefillEnergy && job!=AutomationJob.MakeModules && !CruiseSupply.pending(s)) return false
+        if (f.raw.optBoolean("displayTransition") || f.raw.optBoolean("truncated") ||
+            CruiseEntranceSafety.protectedSurface(f) || CruiseEntranceSafety.knownInspection(f) ||
+            CruisePopups.present(f) || CruiseMirrorScenes.eventPresent(f)) return false
+        return CruiseEntranceTargets.selected(f,"Lobby") && stamina(f)!=null
+    }
+
+    private const val MODULE="MainUI.PurchaseEnkephalinModulePanel"
+    private const val LUNACY="MainUI.ChargeEnkephalinByLunacyPanel"
+    private const val BOX="MainUI.ChargeEnkephalinByEnkephalinBoxPanel"
+    private val receipts=listOf("pending","unconfirmedInput","planTransaction","supplyTransaction","supplyState",
+        "dailySkipTx","mirrorRewardTx","existingMirrorTx","shopTransaction","expectedBattleEntry",
+        "observationTx","startBuffConfirm","themeRefreshTx",CruisePackObservation.KEY)
+
+    /** The previous task can finish while the module tab is still visible.
+     * Only its real success receipt and a unique Cancel can release that tab.
+     * Never let navigation interpret a quote or a delivered tap as a purchase. */
+    fun completedPanel(s:JSONObject,f:CruiseFrame):CruiseControl? {
+        val index=s.optInt("planStep",-1)
+        if(index<1 || s.optInt("completedInStep")!=0 || receipts.any(s::has) ||
+            f.raw.optBoolean("truncated") || f.raw.optBoolean("touchActive") || f.raw.optBoolean("displayTransition"))return null
+        val steps=s.optJSONObject("plan")?.optJSONArray("steps")?:return null
+        val previous=steps.optJSONObject(index-1)?:return null
+        if(steps.optJSONObject(index)==null)return null
+        val receipt=s.optJSONObject("stepResults")?.optJSONObject((index-1).toString())?:return null
+        if(receipt.optString("status")!="success" || receipt.optInt("completed")<=0)return null
+        val expected=when(previous.optString("job")){
+            "MakeModules"->MODULE
+            "RefillEnergy"->if(previous.optJSONObject("options")?.optString("source")=="boxes")BOX else LUNACY
+            else->return null
+        }
+        if(!CruiseEntranceSafety.onlyEnergyPanel(f,expected))return null
+        return f.controls.singleOrNull {
+            it.id!=0 && it.path.endsWith("/[Button]Cancel") &&
+                it.path.split('/').any{part->part.substringAfterLast(']').removeSuffix("(Clone)")=="PurchaseEnkephalinUIPopup"}
+        }
+    }
+
     fun quotedPrice(panel:JSONObject):Int? {
         val shown=CruisePlanRunner.plainNumber(panel.optString("priceText"))?:return null
         return shown.takeIf{it>0&&it==panel.optInt("price",-1)}

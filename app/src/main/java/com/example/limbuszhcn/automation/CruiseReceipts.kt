@@ -5,6 +5,12 @@ import java.util.UUID
 
 /** A pause must not discard an in-flight result or turn an uncertain operation into a retry. */
 internal object CruiseReceipts {
+    // Match the gesture admitted by the guest. A slot pair is a real drag,
+    // even though it carries live control IDs instead of a drag distance.
+    fun dragging(p:JSONObject):Boolean = p.has("dragY") || p.has("dragX") ||
+        (p.optInt("slotEnd")!=0 && p.optString("purpose") in setOf(SmartBattle.PURPOSE,"battle_ego_slot")) ||
+        (p.optString("purpose")==SmartBattle.PURPOSE&&p.optJSONObject("smartInput")?.has("swapTo")==true)
+
     /** Replan a rejected battle tap; never replay an attempted or uncertain touch. */
     fun retryBattle(state: JSONObject, frame: CruiseFrame, receipt: JSONObject, now: Long): Boolean {
         val pending = state.optJSONObject("pending") ?: return false
@@ -19,7 +25,7 @@ internal object CruiseReceipts {
             !untouchedMixedStart&&receipt.optString("reason") !in setOf("target_missing", "target_disabled", "target_unlocated",
                 "capture_incomplete", "expired", "hit_test_pending", "battle_order_changed", "battle_guard_changed", "battle_defense_changed") || frame.pid != pending.optInt("pid") ||
             frame.generation < pending.optLong("generation") || frame.raw.optBoolean("truncated") ||
-            !(frame.raw.optBoolean("focused") || frame.raw.optBoolean("privateDisplay")) ||
+            !CruiseFrameLoss.playable(frame.raw) ||
             !battle.optBoolean("active") || !battle.optBoolean("turnKnown") ||
             pending.optInt("battleController") == 0 || pending.optInt("battleController") != battle.optInt("controllerId") ||
             pending.optInt("battleRound", -1) != battle.optInt("round") ||
@@ -56,7 +62,7 @@ internal object CruiseReceipts {
             pending.optString("path").startsWith("[Canvas]MirrorDungeonPanels/MirrorDungeonFinishedPanel/")
         if(receipt.optString("id")!=pending.optString("id")||receipt.optBoolean("delivered")||
             !receipt.has("attempted")||receipt.optBoolean("attempted")||(!title&&!team&&!paste&&pending.optString("purpose")!="plan_navigate"&&!summary)||
-            frame.pid!=pending.optInt("pid")||!(frame.raw.optBoolean("focused")||frame.raw.optBoolean("privateDisplay"))||frame.generation<pending.optLong("generation")||
+            frame.pid!=pending.optInt("pid")||!CruiseFrameLoss.playable(frame.raw)||frame.generation<pending.optLong("generation")||
             (frame.raw.optJSONObject("lastUserInput")?.optLong("at")?:0)>pending.optLong("createdAt")||
             (state.has("planTransaction")||state.has("shopTransaction")||state.has("mirrorRewardTx")||state.has("supplyTransaction")))return false
         if(paste)return CruiseTeamApply.waitForPopup(state,frame,pending,receipt,now)
@@ -135,6 +141,7 @@ internal object CruiseReceipts {
                     if (hand!=null && input!=null && input.optInt("control")==pending.optInt("control") &&
                         hand.optLong("generation")==pending.optLong("generation",-1) && at>=hand.optLong("since")) {
                         hand.put("since",at)
+                        if(receipt.opt("attempted")==true)FocusedPicker.delivered(hand,input,pending,at)
                         state.put("phaseSince",at)
                     }
                     OrdinaryLink.delivered(state,pending,receipt)

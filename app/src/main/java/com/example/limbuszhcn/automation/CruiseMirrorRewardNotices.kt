@@ -54,6 +54,29 @@ internal object CruiseMirrorRewardNotices {
         return candidate
     }
 
+    // A visible pass panel retains all its buttons underneath the item sheet.
+    // Exclude only this exact backdrop, never a second confirmation or choice.
+    fun passDismissal(f:CruiseFrame,pass:JSONObject):CruiseControl? {
+        if(f.raw.optBoolean("truncated") || pass.optInt("instance")==0 ||
+            !pass.optBoolean("passVisible") && !pass.optBoolean("missionsVisible"))return null
+        val parts=pass.optJSONArray("passRoot")?:return null
+        val root=(0 until parts.length()).joinToString("/") {parts.optString(it)}
+        if(!root.startsWith(POPUP_ROOT) || modalRoot(root)!=root ||
+            !root.substringAfterLast('/').substringAfterLast(']').removeSuffix("(Clone)").contains("BattlePass"))return null
+        val sheet=f.models("ElementListUIPopup").singleOrNull()?:return null
+        if(sheet.opt("confirmReachable")!=true)return null
+        val candidate=CruisePlanRunner.button(f,sheet,"confirm")?:return null
+        if(receiptOwner(f,candidate)!==sheet || rootSegment(candidate.path)?.substringAfterLast(']')?.removeSuffix("(Clone)") !in variants)
+            return null
+        val sheetRoot=modalRoot(candidate.path)?:return null
+        if(f.controls.any { c->
+            val owner=modalRoot(c.path)
+            owner!=null && owner!=root && (owner!=sheetRoot ||
+                c.path.substringAfterLast('/').lowercase().let {it.contains("cancel")||it.contains("purchase")||it.contains("claim")})
+        })return null
+        return candidate
+    }
+
     private fun receiptOwner(f: CruiseFrame, c: CruiseControl): JSONObject? =
         CruisePlanRunner.data(f,"ElementListUIPopup").singleOrNull { model ->
             val parts=model.optJSONArray("root") ?: return@singleOrNull false

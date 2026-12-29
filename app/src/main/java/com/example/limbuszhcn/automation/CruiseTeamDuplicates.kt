@@ -10,20 +10,67 @@ internal object CruiseTeamDuplicates {
         return rows.filter { it.optInt("id",-1) in 0..39 &&
             CruiseTeamBinding.sameCode(wanted,it.optString("code")) }.sortedBy{it.getInt("id")}
     }
-    fun request(state:JSONObject,profile:AutomationProfile,rows:List<JSONObject>) {
+    // Daily missions can persist only the leading six deployed members.
+    // Never treat a bench rotation or a different E.G.O loadout as equivalent.
+    internal fun deploymentMatches(team:JSONObject,rows:List<JSONObject>):List<JSONObject> {
+        val original=CruiseTeamChanges.known(CruiseTeamChanges.savedCode(team))?:return emptyList()
+        return rows.filter { row->
+            val code=row.optString("code")
+            val live=CruiseTeamChanges.known(code)?:return@filter false
+            row.optInt("id",-1) in 0..39 && live.members.size==original.members.size &&
+                live.members.zip(original.members).all{(a,b)->a.copy(order=b.order)==b} &&
+                CruiseTeamChanges.deploymentOnly(team,code)
+        }.sortedBy{it.getInt("id")}
+    }
+    const val NAME="name"
+    const val TAKEN="taken"
+    const val FULL="full"
+    fun nameClashes(profile:AutomationProfile, rows:List<JSONObject>):List<JSONObject> {
+        if(!profile.configuration.optBoolean("_gameCreatedHere"))return emptyList()
+        val target=FormationNameCatalog.parts(profile.configuration.optJSONArray("_pendingGameNameParts"))
+        val local=profile.remark.trim()
+        if(target.isEmpty() && local.isEmpty())return emptyList()
+        return rows.filter { row ->
+            row.optInt("id",-1) in 0..39 && row.optString("code").isNotBlank() &&
+                ((target.isNotEmpty() && row.optJSONArray("nameParts")?.let{FormationNameCatalog.parts(it)==target}==true) ||
+                 (local.isNotEmpty() && row.optString("name").trim().equals(local,ignoreCase=true)))
+        }
+    }
+    fun request(state:JSONObject,profile:AutomationProfile,rows:List<JSONObject>,full:Boolean=false,deployment:Boolean=false,
+                conflict:String?=null) {
         state.put("teamDuplicate",JSONObject().put("profile",profile.id).put("name",profile.displayName)
+            .put("full",full).put("deployment",deployment).put("conflict",conflict)
             .put("request",java.util.UUID.randomUUID().toString())
             .put("matches",JSONArray(rows.map {row->JSONObject().put("id",row.getInt("id"))
                 .put("name",row.optString("name")).put("code",row.getString("code"))})))
-        state.put("status","paused").put("label","游戏已有相同编队，请选择沿用或新建")
+        state.remove("duplicatePromptShown")
+        state.put("status","paused").put("label",when(conflict){
+            NAME->"游戏里有同名队伍，未改动原编队"
+            TAKEN->"预留位置已有改动，请重新选择空位"
+            FULL->"游戏中没有可用空位，队伍已保存在本机"
+            else->if(full)"游戏编队已满，请确认是否沿用已有编队" else "游戏已有相同编队，请选择沿用或新建"
+        })
     }
     fun choose(state:JSONObject,profile:String,slot:Int?) {
         require(state.optString("status")=="paused") {"任务状态已变化"}
         val question=requireNotNull(state.optJSONObject("teamDuplicate")){"编队确认已失效"}
         require(question.optString("profile")==profile){"编队确认已变化"}
         val tx=requireNotNull(state.optJSONObject("teamTransfer"))
-        require(tx.optString("profile")==profile&&!tx.has("slot")){"编队已进入同步，请重新核对"}
-        if(slot==null)tx.put("duplicateChoice","new") else {
+        val conflict=question.optString("conflict")
+        require(tx.optString("profile")==profile && (!tx.has("slot") || conflict==TAKEN)){"编队已进入同步，请重新核对"}
+        if(conflict.isNotBlank()) {
+            require(slot==null && conflict in setOf(NAME,TAKEN,FULL)){"不能覆盖冲突的游戏编队"}
+            if(conflict==TAKEN) {
+                val unavailable=tx.getInt("slot")
+                tx.keys().asSequence().toList().filterNot{it=="profile"||it=="at"}.forEach(tx::remove)
+                tx.put("findAnother",unavailable)
+                state.remove("transferTeamSnapshot")
+            }
+            if(conflict==NAME)tx.put("confirmedNameCollision",true)
+        } else require(slot!=null||!question.optBoolean("full"))
+        if(slot==null) {
+            if(conflict.isBlank())tx.put("duplicateChoice","new")
+        } else {
             val a=question.getJSONArray("matches")
             val selected=(0 until a.length()).map{a.getJSONObject(it)}.single{it.optInt("id",-1)==slot}
             tx.put("duplicateChoice","reuse").put("reuseSlot",slot).put("reuseCode",selected.getString("code"))

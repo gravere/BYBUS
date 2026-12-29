@@ -21,6 +21,7 @@ internal object AndroidRetainedVisualGraph {
     private val validExternalKinds=mapOf("Material" to 21,"Shader" to 48)
     data class External(val cab:String,val id:Long,val classes:Set<Int>)
     data class Proof(val unit:String,val external:List<External>)
+    data class ShaderProof(val sources:List<String>,val hashes:Set<String>)
     data class InstalledDependency(val path:Path,val digest:String)
     private data class Reference(val file:Int,val id:Long)
     private data class Data(val raw:ByteArray,val fields:Map<String,IntRange>) {
@@ -45,9 +46,9 @@ internal object AndroidRetainedVisualGraph {
     private fun Reader.locals():List<Long> = List(count(8192)) { local() }.also { require(pos==bytes.size) }
     private fun Reader.singleton():Long = local().also { require(pos==bytes.size) }
 
-    private fun container(root:Data):Container {
+    private fun container(root:Data,maxPreload:Int=20000):Container {
         val preload=root.reader("m_PreloadTable")
-        val count=preload.count(20000)
+        val count=preload.count(maxPreload)
         require(preload.bytes.size==4+12*count)
         val entries=root.reader("m_Container")
         // Same address can carry both a Sprite and its Texture2D, or a
@@ -77,6 +78,72 @@ internal object AndroidRetainedVisualGraph {
         require(r.pos==table.size && result.distinct().size==result.size)
         return result
     }
+
+    internal fun rebuiltExports(source:Source,root:ObjectInfo):List<Pair<String,Long>> {
+        val table=container(source.parse(root),100_000)
+        val names=dependencies(source.table.externalTable())
+        require(names.all { it in table.dependencies } && table.dependencies.all { it in names })
+        return table.scope
+    }
+
+    /** An Android packer may inline the stock material and shader CABs.
+     * The dependency column becomes shorter, so byte equality of that column
+     * would reject the complete asset. Prove the remaining external pointers
+     * independently on the installed game before serving any file. */
+    fun packed(base:Source,mod:Source,root:ObjectInfo):AndroidAppearance.Qualification {
+        require(base.hasTextureStream && mod.singleCab && mod.objects.size in base.objects.size..32768)
+        val a=base.table;val b=mod.table
+        val before=container(base.parse(root),100_000)
+        val current=container(mod.parse(mod.objects.getValue(root.pathId)),100_000)
+        require(before==current && base.objects.all{ (id,o)->mod.objects[id]?.classId==o.classId })
+        val shared=dependencies(a.externalTable())
+        val retained=dependencies(b.externalTable())
+        require(retained.size==1 && shared.size>retained.size && shared.first()==retained.first())
+        val owner=before.scope.distinct().single{unitKey.matches(it.first) && base.objects[it.second]?.classId==1}
+        val unit=unitKey.matchEntire(owner.first)!!.groupValues[1]
+        val scripts=b.scriptReferences()
+        require(scripts.isNotEmpty() && scripts.size<=256 && scripts.containsAll(a.scriptReferences()))
+        val refs=scripts.toSet()
+        val extra=linkedSetOf<Long>()
+        var visited=0
+        val packedShaders=linkedSetOf<String>()
+        for(o in b.objects.sortedBy{it.start}) {
+            require(o.classId in classes && o.size in 1..16*1024*1024+4096)
+            val old=base.objects[o.pathId]
+            if(o.classId==28) {
+                AndroidVisualPair.validateTexture(base,mod,o)
+                continue
+            }
+            val data=mod.parse(o) { kind,file,id ->
+                require(++visited<=1_000_000)
+                if(id!=0L) {
+                    if(file==0)require(id in mod.objects){"整包出现失效的 $kind 引用"}
+                    else {
+                        require(file==1 && (kind=="Object" || kind=="MonoScript" && id in refs)){"整包依赖的 $kind 无法确认"}
+                        require(extra.size<512 || id in extra)
+                        extra+=id
+                    }
+                }
+            }
+            when(o.classId) {
+                48 -> if(old!=null)require(base.bytes(old).contentEquals(data.raw))
+                    else packedShaders.add(ModStore.sha256(data.raw))
+                49 -> if(old==null || !base.bytes(old).contentEquals(data.raw))validateSpine(mod.name(o),data)
+                114 -> {
+                    val signature=script(data)
+                    require(signature.id in refs)
+                    if(old!=null)require(script(base.parse(old))==signature) { "已有组件的脚本类型改变" }
+                }
+            }
+        }
+        require(packedShaders.size in 1..64 && extra.isNotEmpty())
+        val sources=shared.drop(1).filter{it in before.dependencies}
+        return AndroidAppearance.Qualification(unit,extra.map{External(retained.single(),it,setOf(115))},
+            shaders=ShaderProof(sources,packedShaders))
+    }
+
+    internal fun verifySpine(source:Source,item:ObjectInfo) =
+        validateSpine(source.name(item),source.parse(item))
 
     private fun validateInlineTexture(data:Data) {
         val w=data.reader("m_Width").int()
@@ -253,11 +320,14 @@ internal object AndroidRetainedVisualGraph {
     /** A new material/shader reference must resolve in exactly one genuine
      * dependency in the same game cache. Don't read or execute anything from
      * the mod archive to satisfy the dependency. */
-    fun installedDependencies(original:Path,refs:List<External>,inventory:List<Path>):List<InstalledDependency> {
-        if(refs.isEmpty())return emptyList()
+    fun installedDependencies(original:Path,refs:List<External>,inventory:List<Path>,
+                              shaders:ShaderProof?=null):List<InstalledDependency> {
+        if(refs.isEmpty() && shaders==null)return emptyList()
+        val missing=shaders?.hashes?.toMutableSet() ?: mutableSetOf()
+        val sources=shaders?.sources.orEmpty()
         val shared=requireNotNull(original.parent?.parent?.parent)
         val wanted=refs.groupBy{it.cab}
-        require(wanted.size<=16)
+        require(wanted.size+sources.size<=16)
         val candidates=inventory.filter { path ->
             path.parent?.parent?.parent==shared && path.fileName.toString()=="__data" &&
                 hash.matches(path.parent.fileName.toString()) && Files.isRegularFile(path,NOFOLLOW_LINKS) &&
@@ -268,7 +338,7 @@ internal object AndroidRetainedVisualGraph {
         for(path in candidates) {
             val cabs=try { UnityArchive.cabHeaders(path) } catch (_:IOException) { continue }
                 catch (_:IllegalArgumentException) { continue }
-            val found=cabs.map{it.lowercase()}.filter{it in wanted}
+            val found=cabs.map{it.lowercase()}.filter{it in wanted || it in sources}
             if(found.isEmpty())continue
             require(found.size==1)
             val cab=found.single()
@@ -279,7 +349,13 @@ internal object AndroidRetainedVisualGraph {
             RandomAccessFile(path.toFile(),"r").use { f ->
                 val source=Source(f)
                 require(source.cabName.equals(cab,true) && source.table.platform==13 && source.table.version==22)
-                require(wanted.getValue(cab).all { e -> source.objects[e.id]?.classId in e.classes }) {
+                if(cab in sources) {
+                    for(o in source.table.objects.filter{it.classId==48}.sortedBy{it.start}) {
+                        if(missing.isEmpty())break
+                        if(o.size in 1..16*1024*1024)missing.remove(ModStore.sha256(source.bytes(o)))
+                    }
+                }
+                require(wanted[cab].orEmpty().all { e -> source.objects[e.id]?.classId in e.classes }) {
                     "战斗外观引用的材质或着色器未出现在对应的安卓原版资源中"
                 }
             }
@@ -287,7 +363,7 @@ internal object AndroidRetainedVisualGraph {
                 ModStore.digest(path)==digest) { "核对过程中安卓资源已更新" }
             matched[cab]=InstalledDependency(path,digest)
         }
-        require(matched.keys==wanted.keys) { "战斗外观缺少已验证的安卓原版依赖，请先下载游戏资源" }
+        require(matched.keys.containsAll(wanted.keys) && missing.isEmpty()) { "战斗外观缺少已验证的安卓原版依赖，请先下载游戏资源" }
         return matched.values.toList()
     }
 }

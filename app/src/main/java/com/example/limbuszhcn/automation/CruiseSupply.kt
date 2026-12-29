@@ -206,7 +206,7 @@ internal object CruiseSupply {
         // reward or confirmation surface. Known supply tabs above are exact.
         if(CruiseEntranceSafety.protectedSurface(f))
             return pause(s,"无法确认安全补给入口，已暂停并保留现有进度")
-        val open=f.controls.singleOrNull{it.path.contains("LowerControlUIPanelLeftMenuView")&&it.path.endsWith("/[Button]Stamina")}
+        val open=CruiseEnergy.stamina(f)
         return if(open!=null)send(s,f,open,"打开脑啡肽",now)else CruisePlanRunner.goHome(s,f,now)
     }
 }

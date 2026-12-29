@@ -177,7 +177,7 @@ internal enum class GameMusicSlot(val label: String, val description: String, va
                 }
                 Row(Modifier.padding(start=18.dp,end=14.dp,top=17.dp,bottom=17.dp),verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(end=9.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        Text(slot.label,color=colors[2],fontSize=15.sp,fontWeight=FontWeight.SemiBold)
+                        Text(slot.label,Modifier.guideTarget(slot.label),color=colors[2],fontSize=15.sp,fontWeight=FontWeight.SemiBold)
                         val caption=listening?.title?:current?.title
                         Crossfade(caption,label="曲名"){s->
                             Text(s?.substringBeforeLast('.')?: "原版配乐",color=Color.White,style=MaterialTheme.typography.titleLarge,
@@ -243,7 +243,7 @@ internal enum class GameMusicSlot(val label: String, val description: String, va
             if(notice.isNotEmpty())Text(notice,color=C.Muted,modifier=Modifier.padding(horizontal=6.dp),style=MaterialTheme.typography.bodyMedium)
             if(q.tracks.any { it.file==room.error })Text("此曲暂时无法试听",color=C.Error)
             FilledTonalButton(onClick={room.stop();picker.launch(arrayOf("audio/*","application/ogg","application/octet-stream"))},
-                enabled=!busy,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
+                enabled=!busy,modifier=Modifier.fillMaxWidth().guideTarget(if(slot==GameMusicSlot.TITLE)"添加音乐" else "添加大厅音乐").heightIn(min=48.dp)) {
                 LauncherGlyph(Glyph.Import,C.OnAccentSoft,Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp));Text("添加音乐 · 可多选")
             }

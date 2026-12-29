@@ -280,7 +280,7 @@ internal object CruiseMirrorRewards {
     private fun sameReviewIntent(s:JSONObject,f:CruiseFrame,panel:JSONObject,tx:JSONObject,now:Long)=
         !s.has("pending")&&!s.has("existingMirrorTx")&&!f.raw.optBoolean("truncated")&&
             !f.raw.optBoolean("displayTransition")&&!f.raw.optBoolean("touchActive")&&
-            (f.raw.optBoolean("focused")||f.raw.optBoolean("privateDisplay"))&&freshReviewCapture(f,now)&&
+            CruiseFrameLoss.playable(f.raw)&&freshReviewCapture(f,now)&&
             f.pid==tx.optInt("pid")&&f.generation>=tx.optLong("reviewGeneration")&&
             panel.optInt("instance")!=0&&panel.optInt("instance")==tx.optInt("reviewPanel")&&
             now-tx.optLong("reviewIntentAt",tx.optLong("at")) in 0..CruiseWaitClock.RESPONSE_LIMIT&&

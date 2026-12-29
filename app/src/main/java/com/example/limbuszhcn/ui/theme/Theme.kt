@@ -32,6 +32,8 @@ private val DarkColors = darkColorScheme(
 )
 
 @Composable
-fun LimbusZhCNTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (darkTheme) DarkColors else LightColors, typography = Typography, content = content)
+fun LimbusZhCNTheme(darkTheme: Boolean = isSystemInDarkTheme(), firstVisits:Boolean=false, content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = if (darkTheme) DarkColors else LightColors, typography = Typography) {
+        com.example.limbuszhcn.FirstVisitHost(firstVisits){ com.example.limbuszhcn.SafeTextInput(content) }
+    }
 }

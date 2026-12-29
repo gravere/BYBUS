@@ -35,8 +35,33 @@ internal object CruiseMirrorEntry {
             ?:s.optInt("mirrorFloor",-1).takeIf{s.optInt("mirrorProgressPid")==f.pid&&!s.optBoolean("mirrorProgressStale")}
         if(floor!=null&&floor in 0..14)tx.put("originFloor",floor)
         if(save!=null&&save.optInt("dungeon")>0)tx.put("dungeon",save.optInt("dungeon"))
+        CruiseNavigation.mirrorRun(save)?.let{tx.put("run",it)}
         s.put(KEY,tx)
         return action
+    }
+
+    // A verified touch during loading must not orphan our own delivered start.
+    // Never use this exception for paid entries or a controller from another run.
+    internal fun verifiedLoadingTouch(s:JSONObject,f:CruiseFrame,tx:JSONObject,previous:JSONObject):Boolean {
+        val start=tx.optLong("at")
+        val manual=f.raw.optJSONObject("lastUserInput")?.optLong("at")?:return false
+        val b=f.raw.optJSONObject("battle")?:return false
+        val last=s.optJSONObject("lastInput")?:return false
+        if(s.optJSONObject(KEY)!==tx || !CruisePlanRunner.mirrorStep(s) ||
+            f.pid<=0 || tx.optInt("pid")!=f.pid || tx.optInt("freeStage")<=0 || tx.opt("delivered")!=true ||
+            last.optString("purpose")!="plan_battle_entry" || last.optInt("pid")!=f.pid ||
+            last.opt("delivered")!=true || last.optLong("generation",-1)!=tx.optLong("generation") ||
+            f.generation<=tx.optLong("generation") || start<=0 || f.elapsed-start !in 1..30_000 ||
+            last.optLong("at") !in start..f.elapsed || previous.opt("battleActive")!=false ||
+            previous.optInt("pid")!=f.pid || previous.optLong("capturedAt") !in start..f.elapsed ||
+            manual<=start || manual>=f.elapsed || manual!=s.optLong("resumeTouchAt") || s.optInt("touchPid")!=f.pid ||
+            s.has("pending") || f.raw.optBoolean("touchActive") || f.raw.optBoolean("displayTransition") ||
+            f.raw.optBoolean("truncated") || b.opt("active")!=true || b.optInt("liveControllers")!=1 ||
+            b.optInt("controllerId")==0 || b.optInt("round")!=1 || b.optString("stageType")!="MIRROR_DUNGEON")return false
+        val run=tx.optString("run").ifEmpty{previous.optString("mirrorRun")}
+        val dungeon=tx.optInt("dungeon",previous.optInt("mirrorDungeon"))
+        val save=f.models("Cruise.MirrorSave").singleOrNull()?:return false
+        return run.isNotEmpty() && run==CruiseNavigation.mirrorRun(save) && dungeon>0 && dungeon==save.optInt("dungeon")
     }
 
     // A loading fight can expose a controller before its ID and slots exist.

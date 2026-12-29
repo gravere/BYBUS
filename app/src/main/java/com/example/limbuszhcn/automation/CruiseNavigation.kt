@@ -21,7 +21,8 @@ internal data class CruiseFrame(val pid: Int, val generation: Long, val elapsed:
         }
         return matches?:emptyList()
     }
-    fun checkpoint() = JSONObject().put("scene", scene).put("pid", pid)
+    fun checkpoint() = checkpoint(null)
+    fun checkpoint(previous:JSONObject?) = JSONObject().put("scene", scene).put("pid", pid)
         .put("paths", JSONArray(controls.map { it.path })).put("capturedAt", elapsed)
         .put("battleDescriptions",JSONArray(controls.filter{it.role=="battle_description"}.map{it.path}))
         .put("battle", raw.optJSONObject("battle")?.optInt("controllerId") ?: 0)
@@ -32,6 +33,7 @@ internal data class CruiseFrame(val pid: Int, val generation: Long, val elapsed:
         .put("mirrorRun", CruiseNavigation.mirrorRun(this))
         .put("mirrorDungeon", models("Cruise.MirrorSave").singleOrNull()?.optInt("dungeon")?.takeIf{it>0})
         .put("lastInputAt", raw.optJSONObject("lastUserInput")?.optLong("at") ?: 0L)
+        .also { if(it.optBoolean("battleActive"))CruiseBattleRejoin.record(it,raw.optJSONObject("battle"),previous) }
     companion object {
         fun current(json:JSONObject?,now:Long):Boolean = json!=null&&json.optString("status")=="observing"&&
             !json.optBoolean("truncated")&&now-json.optLong("receivedElapsed",-1) in 0..2500&&

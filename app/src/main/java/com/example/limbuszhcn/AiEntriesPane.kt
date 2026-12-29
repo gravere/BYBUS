@@ -64,7 +64,7 @@ internal fun AiEntriesPane(state: LauncherUiState, actions: TranslationActions, 
             if (library.loading) OperationProgress(state)
             library.error?.let { Text(it, color = C.Error, style = MaterialTheme.typography.bodySmall) }
             if (report == null && library.sourceId == null && !library.loading) FilledTonalButton({ downloadOriginals = true },
-                enabled = !state.busy && !state.ai.hasPendingTask) { Text("下载游戏原文") }
+                enabled = !state.busy && !state.ai.hasPendingTask) { Text("下载游戏原文",Modifier.guideTarget("下载游戏原文")) }
             if (report != null && "公告与邮件" !in report.categories) Text("公告：先在游戏内打开，再刷新此页读取正文。", style = MaterialTheme.typography.bodySmall, color = C.Muted)
             if (library.stale && library.error == null) Text("汉化包已变化，请重新读取条目", color = C.Muted, style = MaterialTheme.typography.bodySmall)
             if (report != null && report.unreadable > 0) Text("${report.unreadable} 个文件暂时无法读取，未计入条目。", style = MaterialTheme.typography.bodySmall, color = C.Muted)
@@ -72,15 +72,15 @@ internal fun AiEntriesPane(state: LauncherUiState, actions: TranslationActions, 
                 FilledTonalButton({ usePack = true }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("使用此汉化包", style = MaterialTheme.typography.labelLarge) }
         }
         report?.sourceId?.let { id -> state.sources.sources.find { it.id == id && !it.independent && it.baseId != "global" }?.let {
-            FilledTonalButton({ onBaseUpdate(id) }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("检查原包更新") }
+            FilledTonalButton({ onBaseUpdate(id) }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("检查原包更新",Modifier.guideTarget("检查原包更新")) }
         } }
         if (report != null) DetailCard {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("条目明细", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                Text("条目明细",style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f).guideTarget("条目明细"))
                 CoverageCategoryPicker(category, report.categories) { category = it }
             }
             SourceTabs(AiEntryKind.entries.toList(), kind, { "${it.label} ${report.counts[it] ?: 0}" }, "译文类型", { kind = it })
-            OutlinedTextField(search, { search = it.take(128) }, Modifier.fillMaxWidth(), singleLine = true,
+            OutlinedTextField(search, { search = it.take(128) }, Modifier.fillMaxWidth().guideTarget("搜索文字、编号或文件"), singleLine = true,
                 placeholder = { Text("搜索文字、编号或文件", style = MaterialTheme.typography.bodyMedium) },
                 textStyle = MaterialTheme.typography.bodyMedium, shape = RoundedCornerShape(14.dp),
                 leadingIcon = { LauncherGlyph(Glyph.Search, C.Muted, Modifier.size(18.dp)) })
@@ -88,7 +88,7 @@ internal fun AiEntriesPane(state: LauncherUiState, actions: TranslationActions, 
                 Text(if (selected.isEmpty()) "${visible?.total ?: 0} 条" else "已选 ${selected.size} 条",
                     style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                 TextButton({ visible?.rows?.forEach { if (selected.size < 1000) selected[it.id] = it.kind } }, enabled = enabled && !reading && current) {
-                    Text("选本页", style = MaterialTheme.typography.labelMedium)
+                    Text("选本页",Modifier.guideTarget("选本页"), style = MaterialTheme.typography.labelMedium)
                 }
                 if (selected.isNotEmpty()) TextButton({ selected.clear() }) { Text("清空", style = MaterialTheme.typography.labelMedium) }
             }
@@ -98,7 +98,7 @@ internal fun AiEntriesPane(state: LauncherUiState, actions: TranslationActions, 
                         else AiEntryRequest(report, filter, count = requireNotNull(visible).total)
                     onTranslate(request)
                 }, enabled = enabled && !reading && current && (selected.isNotEmpty() || (visible?.total ?: 0) > 0), modifier = Modifier.weight(1f)) {
-                    Text(if (selected.isEmpty()) "翻译全部已筛选条目" else "翻译所选", style = MaterialTheme.typography.labelMedium)
+                    Text(if (selected.isEmpty()) "翻译全部已筛选条目" else "翻译所选",Modifier.guideTarget("翻译所选"),style = MaterialTheme.typography.labelMedium)
                 }
                 if (selected.isNotEmpty()) OutlinedButton({ deleting = AiEntryRequest(report, ids = selected.keys.toSet(), count = selected.size) },
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = C.Error),
@@ -150,11 +150,11 @@ internal fun AiEntriesPane(state: LauncherUiState, actions: TranslationActions, 
         text = { Text("只移除所选 AI 译文，未有其他译文时将显示游戏原文。若包内不再有中文译文，会移除此包。API 费用不会返还。") },
         confirmButton = { TextButton({ deleting = null; actions.deleteEntries(request) }, enabled = enabled) { Text("删除") } },
         dismissButton = { TextButton({ deleting = null }) { Text("取消") } }) }
-    if (downloadOriginals) BybusDialog(onDismissRequest = { downloadOriginals = false }, title = { Text("进入游戏下载原文？") },
+    if (downloadOriginals) BybusDialog(guide="ai-entries", onDismissRequest = { downloadOriginals = false }, title = { Text("进入游戏下载原文？") },
         text = { Text("本次以游戏原文启动，不下载汉化包。完成游戏资源下载后，返回这里读取原文，再开始 AI 翻译。已有汉化包会保留。") },
         confirmButton = { TextButton({ downloadOriginals = false; actions.downloadAiOriginals() }, enabled = !state.busy) { Text("进入游戏") } },
         dismissButton = { TextButton({ downloadOriginals = false }) { Text("取消") } })
-    if (usePack && report?.sourceId != null) BybusDialog(onDismissRequest = { usePack = false }, title = { Text("使用此汉化包？") },
+    if (usePack && report?.sourceId != null) BybusDialog(guide="translation", onDismissRequest = { usePack = false }, title = { Text("使用此汉化包？") },
         text = { Text("将关闭游戏并切换汉化，下次启动时生效。") },
         confirmButton = { TextButton({ usePack = false; actions.select(report.sourceId) }, enabled = enabled) { Text("使用") } },
         dismissButton = { TextButton({ usePack = false }) { Text("取消") } })

@@ -104,7 +104,9 @@ internal fun nativeTerminationTrace(file: File): String {
         input.readFully(bytes)
         String(bytes, Charsets.UTF_8)
     }
-    val record = Regex("seq=[0-9]{1,10} unixMs=[0-9]{1,20} monoMs=[0-9]{1,20} pid=[0-9]{1,10} tid=[0-9]{1,10} event=[0-9]{1,2} value=-?[0-9]{1,20} target=-?[0-9]{1,20} caller=-?[0-9]{1,20} disposition=-?[0-9]{1,2}")
+    // Older files lack both monoMs and tid. Keep the two known numeric shapes
+    // together so arbitrary log text, partial fields and messages stay excluded.
+    val record = Regex("seq=[0-9]{1,10} unixMs=[0-9]{1,20} (?:monoMs=[0-9]{1,20} pid=[0-9]{1,10} tid=[0-9]{1,10}|pid=[0-9]{1,10}) event=[0-9]{1,2} value=-?[0-9]{1,20} target=-?[0-9]{1,20} caller=-?[0-9]{1,20} disposition=-?[0-9]{1,2}")
     return record.findAll(content).take(128).joinToString("\n", postfix = "\n") { it.value }
 }
 

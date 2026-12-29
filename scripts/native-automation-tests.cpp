@@ -4,6 +4,15 @@
 #include <cstdio>
 #include <cstdlib>
 
+// This standalone executable has no Android launcher or active visual overrides.
+// Model the same inactive dependencies used by a plain automation session.
+JavaVM *vm = nullptr;
+jclass nativeEngineClass = nullptr;
+namespace limbus_mods {
+bool active() { return false; }
+StockCacheReadScope::StockCacheReadScope() = default;
+StockCacheReadScope::~StockCacheReadScope() = default;
+}
 void hook_limbus_owned_function(void *, void *, void **) {}
 
 namespace {

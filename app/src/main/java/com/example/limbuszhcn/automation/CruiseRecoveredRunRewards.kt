@@ -64,7 +64,7 @@ internal object CruiseRecoveredRunRewards {
         val raw=f.raw
         if(!CruiseFrame.current(raw,now)||raw.optInt("pid")!=f.pid||raw.optLong("generation")!=f.generation||
             f.pid!=scope.optInt("pid")||raw.optLong("displayEpoch",-1)!=scope.optLong("display",-2)||
-            !(raw.optBoolean("focused")||raw.optBoolean("privateDisplay"))||
+            !CruiseFrameLoss.playable(raw)||
             raw.optBoolean("touchActive")||raw.optBoolean("displayTransition")||s.has("pending")||
             raw.optLong("capturedElapsed")<=0L||CruiseEntranceSafety.protectedSurface(f))
             return null
@@ -126,7 +126,7 @@ internal object CruiseRecoveredRunRewards {
         if(!payoutSignal&&!rawLootRoot&&loot.isEmpty()&&f.models(CARD).isEmpty()&&
             previous?.optBoolean("sawProvenLoot")==true&&ownedMap(s,scope,f)!=null&&
             CruiseFrame.current(f.raw,now)&&manualOK&&
-            (f.raw.optBoolean("focused")||f.raw.optBoolean("privateDisplay"))&&
+            CruiseFrameLoss.playable(f.raw)&&
             !f.raw.optBoolean("touchActive")&&!f.raw.optBoolean("displayTransition")&&
             f.raw.optLong("displayEpoch",-1)==scope.optLong("display",-2)&&
             !CruiseEntranceSafety.protectedSurface(f)) {

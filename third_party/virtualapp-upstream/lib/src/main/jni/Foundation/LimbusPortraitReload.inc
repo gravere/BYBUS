@@ -23,7 +23,7 @@ std::string ask(const std::string &input,const char *kind) {
     if(!a||!b)return {};
     auto r=static_cast<jstring>(jni.env->CallStaticObjectMethod(nativeEngineClass,m,a,b));
     const std::string_view request(kind);
-    const int limit=request=="portrait-targets"?65536:request=="skin-units"?8192:request=="skin-poses"?65536:request=="skin-fx-index"?131072:(request=="skin-fx-spec"||request=="skin-effect")?8192:1024;
+    const int limit=request=="portrait-targets"?65536:request=="skin-units"?8192:(request=="skin-poses"||request=="skin-clips")?65536:request=="skin-fx-index"?131072:(request=="skin-fx-spec"||request=="skin-effect")?8192:1024;
     if(!r||jni.env->ExceptionCheck()||jni.env->GetStringUTFLength(r)>limit)return {};
     auto v=jni.env->GetStringUTFChars(r,nullptr);
     if(!v)return {};
@@ -42,6 +42,7 @@ bool named(const std::string &s) {
     return t=="_normal"||t=="_gacksung"||t=="_normal_info"||t=="_gacksung_info"||t=="_normal_profile"||t=="_gacksung_profile"||t=="_normal_profile_support_personality"||t=="_gacksung_profile_support_personality";
 }
 #include "LimbusSceneDetailReload.inc"
+#include "LimbusStatusGlyphs.inc"
 // These views keep an animated CG above the same owner's static image.
 // Keep the image's native rect/mask, suppress only the exact linked CG
 // while our replacement is bound, and restore it before releasing the lease.
@@ -153,13 +154,16 @@ struct ResultWatch {
     int64_t until=0,probe=0,retry=0,transition=0;
 } resultWatch;
 
-void draw(int64_t now, const Ref &focus={}) {
-    if((!focus&&now<next)||!limbus_mods::active())return;
+void draw(int64_t now, const Ref &focus={},bool restoring=false) {
+    if((!focus&&now<next)||(!restoring&&!limbus_mods::active()))return;
     if(!focus)next=now+1100;
     portrait_receipt_token=ask("","portrait-receipt-token");
     auto wanted=ask("","portrait-generation");
     if(focus&&(wanted.empty()||generation!=wanted))return;
     if(wanted.empty())resultWatch={};
+    const auto targets=wanted.empty()?std::string{}:ask("","portrait-targets");
+    const bool linkedStatuses=targets.find('@')!=std::string::npos;
+    if(!focus)inline_status::poll(now,wanted,targets);
     std::string detail;
     if(!focus) {
         limbus_mods::StockCacheReadScope stock_source;
@@ -261,7 +265,6 @@ void draw(int64_t now, const Ref &focus={}) {
     auto images=focus?ObjectListPtr{}:objects(api.klass(image_type));
     int candidates=0, matched=0, hidden=0, geometry=0, occupied=0;
     std::string seen, lookups, stage, inline_trace;
-    const auto targets=ask("","portrait-targets");
     auto put_stage=[&](const std::string &v){if(stage.size()<110&&stage.find(v)==std::string::npos)stage+=" "+v;};
     auto asset_name=[&](void *object) {
         auto encoded=managed_json(api.call(get_name,object),48);
@@ -284,7 +287,12 @@ void draw(int64_t now, const Ref &focus={}) {
         if(rawImage&&(!base_texture||api.object_class(base_texture->get())!=texture_class))continue;
         auto name=base_texture?asset_name(base_texture->get()):std::string();
         if(!rawImage&&!named(name))name=asset_name(original->get());
-        if(!named(name))continue;
+        // Only full, named status sprites proven by the activated generation.
+        // Stock effect textures and generic off/on icons are separate resources.
+        const bool statusIcon=linkedStatuses && !focus && !rawImage && !name.empty() && name.size()<=64 &&
+            limbus_skin::statusTarget(targets,name) && base_texture &&
+            asset_name(base_texture->get())==name;
+        if(!statusIcon&&!named(name))continue;
         // Inspect only the known personality detail image. Record the actual
         // renderer input even when the asset is not in the submitted Mod.
         auto hierarchy=path(image->get());
@@ -319,7 +327,7 @@ void draw(int64_t now, const Ref &focus={}) {
         const bool result=boundResult||(!rawImage&&targeted&&(name.size()==14||name.size()==12)&&
             hierarchy.find("Battle")!=std::string::npos&&
             visualOwner(image->get(),"MainUI.BattleResultUIPanel","img_illust",image_type));
-        if(hierarchy.empty()||(!result&&(inBattle||hierarchy.find("Battle")!=std::string::npos)&&(!profile||!targeted))){
+        if(hierarchy.empty()||(!result&&(inBattle||hierarchy.find("Battle")!=std::string::npos)&&(!statusIcon && (!profile||!targeted)))){
             if(lookups.size()<1000)lookups+=" "+name+":scene";
             if(targeted)put_stage("scene");
             continue;
@@ -340,6 +348,7 @@ void draw(int64_t now, const Ref &focus={}) {
         if(w<32||w>2048||h<32||h>2048||(!rawImage&&
            !(rect.x>=0&&rect.y>=0&&rect.x+rect.w<=w&&rect.y+rect.h<=h&&
              pivot.x>=0&&pivot.x<=rect.w&&pivot.y>=0&&pivot.y<=rect.h))){++geometry;if(targeted)put_stage("geometry");continue;}
+        if(statusIcon && (w!=128||h!=128||rect.w!=128.f||rect.h!=128.f||rect.x!=0||rect.y!=0))continue;
         auto query=name+":"+std::to_string(w)+":"+std::to_string(h);
         if(lookups.size()<1000&&lookups.find(query)==std::string::npos)lookups+=" "+query;
         const size_t pixels=size_t(w)*h;
@@ -402,7 +411,7 @@ void draw(int64_t now, const Ref &focus={}) {
         // input independently of uGUI's overrideSprite. Change only this
         // qualified component's source; retain and restore it on disable.
         const bool inline_cg=source_set&&inline_illustration;
-        const bool source_mode=direct||inline_cg;
+        const bool source_mode=!statusIcon&&(direct||inline_cg);
         auto selected_get=source_mode?source:over;
         auto selected_set=source_mode?source_set:set;
         void *sprite_arg[]={replacement->get()};
@@ -412,7 +421,7 @@ void draw(int64_t now, const Ref &focus={}) {
         owned.push_back({image,original,replacement,texture,false,source_mode,{},{},false,pixels});
         resident+=pixels;
         if(boundResult)owned.back().owner=resultWatch.panel;
-        if((result||!inBattle)&&(name.size()==14||name.size()==12))syncIllustration(owned.back(),false);
+        if(!statusIcon&&(result||!inBattle)&&(name.size()==14||name.size()==12))syncIllustration(owned.back(),false);
         if(result)__android_log_print(ANDROID_LOG_INFO,"BybusMods","result-art early=%d visible=%d",int(boundResult),int(visible(image->get())));
         __android_log_print(ANDROID_LOG_INFO,"BybusMods","portrait reloaded name=%s mode=%s",name.c_str(),source_mode?"source":"override");
     }

@@ -49,3 +49,8 @@ internal fun completedOperationFeedback(stage: String): OperationFeedback? = whe
     "取消导出" -> OperationFeedback("已取消导出", LaunchSymbol.Cancelled)
     else -> null
 }
+
+/** Background probes keep their operation lock, without impersonating a launch. */
+internal val LauncherUiState.probing get()=busy && taskPage=="auto-check"
+internal fun LauncherUiState.ticketPresentation():LauncherUiState =
+    if(probing)copy(busy=false,launchStep=-1,workProgress=WorkProgress()) else this

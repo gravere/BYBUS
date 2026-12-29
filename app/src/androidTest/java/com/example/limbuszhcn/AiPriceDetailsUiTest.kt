@@ -71,7 +71,7 @@ class AiPriceDetailsUiTest {
         compose.onNodeWithText("1.2 秒").assertIsDisplayed()
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText("手动填写").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        assertEquals(12f, layouts.single().layoutInput.style.fontSize.value, .01f)
+        assertTrue(layouts.single().layoutInput.style.fontSize.value >= 14f)
         capture("test-and-prices")
         val layout = layouts.single()
         // Text may retain a wider paragraph constraint after its node shrinks to intrinsic width.

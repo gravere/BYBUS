@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -9,7 +11,7 @@ import com.example.limbuszhcn.DetailDisclosure
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun MirrorStrategyOptions(value:MirrorStrategy,editable:Boolean,identities:List<Int> = emptyList(),openEvents:()->Unit,onChange:(MirrorStrategy)->Unit) {
-    Text("队伍体系",style=MaterialTheme.typography.labelLarge)
+    Text("队伍体系",Modifier.guideTarget("队伍体系"),style=MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
         MirrorSystem.entries.filterNot{it==MirrorSystem.Any}.forEach { system->FilterChip(system in value.selectedSystems,{onChange(value.withSystem(system))},
             enabled=editable,label={Text(system.title)}) }
@@ -39,7 +41,7 @@ import com.example.limbuszhcn.DetailDisclosure
             else->"优先减少战斗场次，再选风险低、节点少的路线。"
         },style=MaterialTheme.typography.bodyMedium)
         HorizontalDivider()
-        Text("主题卡包",style=MaterialTheme.typography.labelLarge)
+        Text("主题卡包",Modifier.guideTarget("主题卡包"),style=MaterialTheme.typography.labelLarge)
         if(value.themeRules.isNotEmpty()||value.themeWeights.isNotEmpty()||value.floorThemes.isNotEmpty()) {
             CountOption("每层最多刷新卡包",value.themeRefreshLimit,0..99,editable){onChange(value.copy(themeRefreshLimit=it))}
             if(value.themeRules.isNotEmpty()||value.themeWeights.isNotEmpty())Text("已导入 ${value.themeRules.size+value.themeWeights.size} 条卡包优先级",style=MaterialTheme.typography.bodyMedium)
@@ -51,7 +53,7 @@ import com.example.limbuszhcn.DetailDisclosure
         ToggleOption("开局暂停，手动选择",value.manualStartBuffs,editable){onChange(value.copy(manualStartBuffs=it))}
         if(!value.manualStartBuffs) {
             ToggleOption("剩余星光兑换经费",value.convertRemainingPoints,editable){onChange(value.copy(convertRemainingPoints=it))}
-            Text("星芒补差",style=MaterialTheme.typography.labelMedium)
+            Text("星芒补差",Modifier.guideTarget("星芒补差"),style=MaterialTheme.typography.labelMedium)
             FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 FilterChip(!value.spendStartStarlight,{onChange(value.copy(spendStartStarlight=false))},
                     enabled=editable,label={Text("不消耗库存星芒")})
@@ -181,13 +183,19 @@ import com.example.limbuszhcn.DetailDisclosure
         if(shop.refreshLimit+shop.keywordRefreshLimit>0)ToggleOption("仅免费刷新",shop.freeRefreshOnly,editable){onChange(value.copy(shop=shop.copy(freeRefreshOnly=it)))}
     }
     DetailDisclosure("商店技能替换") {
-        val shop=value.shop
-        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            SkillExchange.entries.forEach {mode->FilterChip(shop.skillExchange==mode,{onChange(value.copy(shop=shop.copy(skillExchange=mode)))},enabled=editable,label={Text(mode.title)})}
-        }
-        if(shop.skillExchange!=SkillExchange.Off) {
-            CruiseSkillTargetsOptions(shop,identities,editable){onChange(value.copy(shop=it))}
-            CountOption("每家最多替换",shop.maxExchanges,1..30,editable){onChange(value.copy(shop=shop.copy(maxExchanges=it)))}
-        }
+        com.example.limbuszhcn.GuideButton("shop-skills")
+        SkillExchangeSettings(value,editable,identities,onChange)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun SkillExchangeSettings(value:MirrorStrategy,editable:Boolean,identities:List<Int>,onChange:(MirrorStrategy)->Unit) {
+    val shop=value.shop
+    FlowRow(Modifier.guideTarget("允许换技档位"),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        SkillExchange.entries.forEach {mode->FilterChip(shop.skillExchange==mode,{onChange(value.copy(shop=shop.copy(skillExchange=mode)))},enabled=editable,label={Text(mode.title)})}
+    }
+    if(shop.skillExchange!=SkillExchange.Off) {
+        CruiseSkillTargetsOptions(shop,identities,editable){onChange(value.copy(shop=it))}
+        CountOption("每家最多替换",shop.maxExchanges,1..30,editable){onChange(value.copy(shop=shop.copy(maxExchanges=it)))}
     }
 }

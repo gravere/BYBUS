@@ -233,4 +233,58 @@ class SmartComboTest {
         assertEquals("running",s.getString("status"))
         assertEquals(0,s.optInt("soloDefenseUsed"))
     }
+
+    @Test fun equippedPairHealsCanRescueAnAllyInMappingWithoutRecommendingALockedCard(){
+        for(code in listOf(21004,21109,20807,20907,20908,20909)){
+            val identity=(code/100-100)*100+11
+            val b=scene("BOSS_RAID").put("focused",true).put("slotCount",2)
+            val team=b.getJSONArray("defenseSlots")
+            team.getJSONObject(0).put("identity",identity).put("maxHp",100).put("targetAction",771)
+                .put("egos",JSONArray().put(code))
+            team.put(JSONObject().put("unit",25).put("identity",10415).put("hp",37).put("maxHp",100))
+            val slot=b.getJSONObject("ego").getJSONArray("slots").getJSONObject(0).put("identity",identity)
+            val card=slot.getJSONArray("candidates").getJSONObject(0).put("id",code)
+            val mode=ready(30,skill(13));card.put("awakening",mode)
+            val opt=enabled.copy(rules=enabled.rules.map{if(it.family==SmartFamily.Response)it.copy(recoveryEgo=true)else it})
+            val state=JSONObject()
+            assertTrue(SmartBattle.prepareEgos(state,b,options.copy(smart=opt,egoRules=emptyList())))
+            val now=CruiseBattleOptions.parse(state.getJSONObject("battleOptions"))
+            fun pick()=SmartCombo.choose(b,now,0,JSONObject(),JSONObject(),null)
+            assertEquals(code,pick()?.rule?.ego)
+            mode.put("available",false)
+            assertNull(pick())
+        }
+    }
+    @Test fun mappingSustainIsOptInAndMustRecheckTheLiveCastAndAlly() {
+        val b=scene("BOSS_RAID").put("focused",true).put("slotCount",2)
+        val team=b.getJSONArray("defenseSlots")
+        val caster=team.getJSONObject(0).put("maxHp",100).put("targetAction",771)
+            .put("egos",JSONArray().put(20202))
+        val ally=JSONObject().put("unit",25).put("identity",10415).put("hp",37).put("maxHp",100)
+        team.put(ally)
+        val card=b.getJSONObject("ego").getJSONArray("slots").getJSONObject(0)
+            .getJSONArray("candidates").getJSONObject(0).put("id",20202)
+        card.put("awakening",ready(30,skill(13)))
+        val enabled=this.enabled.copy(rules=this.enabled.rules.map{if(it.family==SmartFamily.Response)it.copy(recoveryEgo=true)else it})
+        val state=JSONObject()
+        assertFalse(SmartBattle.prepareEgos(state,b,options.copy(egoRules=emptyList())))
+        assertFalse(SmartBattle.prepareEgos(state,b,options.copy(smart=enabled)))
+        assertTrue(SmartBattle.prepareEgos(state,b,options.copy(smart=enabled,egoRules=emptyList())))
+        val now=CruiseBattleOptions.parse(state.getJSONObject("battleOptions"))
+        fun pick()=SmartCombo.choose(b,now,0,JSONObject(),JSONObject(),null)
+        assertEquals(20202,pick()?.rule?.ego)
+        assertTrue(SmartBattle.explicit(state).egoRules.isEmpty())
+        assertFalse(SmartBattle.prepareEgos(state,b,now))
+        ally.put("hp",85);assertNull(pick())
+        ally.put("hp",27)
+        caster.put("selectedDefense",true);assertNull(pick())
+        caster.put("selectedDefense",false)
+        val live=card.getJSONObject("awakening")
+        live.put("available",false);assertNull(pick())
+        live.put("available",true).put("friendlyFire",true);assertNull(pick())
+        live.put("friendlyFire",false).put("sanityAfter",9);assertNull(pick())
+        live.put("sanityAfter",20)
+        assertNotNull(pick())
+        b.put("stageType","MIRROR_DUNGEON");assertNull(pick())
+    }
 }

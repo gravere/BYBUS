@@ -35,6 +35,203 @@ import java.io.File
  */
 class MainActivity : ComponentActivity() {
     private var homeCreated = false
+    private var homeGame by androidx.compose.runtime.mutableStateOf<HomeGame?>(null)
+    private var expandingGame=false
+    // Each visible spell has its own stop. An earlier background trip must
+    // never satisfy a subsequent split -> fullscreen handoff.
+    private var homeStopped=kotlinx.coroutines.CompletableDeferred<Unit>()
+    // Only the private ResultReceiver and its last ticket survive collapse. Never keep
+    // the player View, Activity, Surface or a second rendering loop alive on the home page.
+    private var parkedDisplay:Bundle?=null
+    private fun forgetDisplay() {
+        val old=parkedDisplay
+        parkedDisplay=null
+        HomeDisplay.release(old)
+    }
+
+    private suspend fun returnToPreview(portrait:Boolean):Boolean {
+        val old=parkedDisplay ?:return false
+        if(!portrait) {forgetDisplay();return false}
+        val ready=HomeDisplay.canReopen(old)
+        // A late reply must not surface a game after leaving the app or after a different handoff.
+        if(old!==parkedDisplay || !entryVisible || isDestroyed || isFinishing || homeGame!=null)return true
+        if(ready && acceptHomeGame(old))return true
+        forgetDisplay()
+        return false
+    }
+    // Keep the launcher's actual axis through the two configuration changes
+    // caused by full screen -> split -> launcher. Never change device rotation.
+    private var homeAxis=android.content.res.Configuration.ORIENTATION_UNDEFINED
+    private val tablet get()=PassModel.tablet(resources.configuration.smallestScreenWidthDp)
+    private fun returnOrientation():Int {
+        if(tablet||isInMultiWindowMode)return normalOrientation
+        val locked=android.provider.Settings.System.getInt(contentResolver,
+            android.provider.Settings.System.ACCELEROMETER_ROTATION,1)==0
+        if(!locked)return normalOrientation
+        return when(homeAxis) {
+            android.content.res.Configuration.ORIENTATION_PORTRAIT->android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE->android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
+            else->normalOrientation
+        }
+    }
+    private val normalOrientation get()=if(tablet)android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+
+    // The existing home task can still be portrait-locked while the game is
+    // landscape. Choose the destination axis before promoting that task.
+    internal fun prepareSplitDirection():Int? {
+        if(isFinishing || isDestroyed || isInMultiWindowMode || isChangingConfigurations ||
+            homeGame!=null || entryVisible)return null
+        val old=requestedOrientation
+        if(old==previewOrientation(true))return null
+        return runCatching {requestedOrientation=previewOrientation(true);old}.getOrNull()
+    }
+    internal fun restoreUnusedDirection(previous:Int) {
+        if(!isFinishing && !isDestroyed && homeGame==null && requestedOrientation==previewOrientation(true))
+            runCatching {requestedOrientation=previous}
+    }
+
+    private fun acceptHomeGame(extras:Bundle?):Boolean {
+        val next=HomeDisplay.create(this,extras) ?:return false
+        if(parkedDisplay===extras) {
+            parkedDisplay=null
+            Log.i("BybusPreview","reattaching parked player")
+        } else forgetDisplay()
+        homeGame?.dispose(true)
+        homeGame=next
+        if(next.split)SplitArrival.cover(this,next.arrivalId)
+        requestedOrientation=previewOrientation(next.split)
+        cruiseRecovery?.cancel()
+        cruiseTask=null
+        cruiseHomeRequest="display-${android.os.SystemClock.elapsedRealtimeNanos()}"
+        if(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))next.show()
+        android.util.Log.i("BybusPreview","home attached")
+        return true
+    }
+
+    private fun previewOrientation(split:Boolean)=if(split||tablet)
+        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+
+    internal fun switchPlayerLayout(current:HomeGame,split:Boolean) {
+        if(homeGame!==current || expandingGame || current.returning || current.split==split)return
+        expandingGame=true
+        lifecycleScope.launch {
+            try {
+                current.joinTicket(end=false)
+                if(homeGame!==current || isChangingConfigurations || isFinishing)return@launch
+                current.changeLayout(split)
+                requestedOrientation=previewOrientation(split)
+            } finally { expandingGame=false }
+        }
+    }
+
+    internal fun closeHomeGame(current:HomeGame) {
+        if(homeGame!==current || expandingGame || current.returning)return
+        expandingGame=true
+        lifecycleScope.launch {
+            try {
+                current.joinTicket(end=false)
+                detachHomeGame(current,park=true)
+            } finally { expandingGame=false }
+        }
+    }
+
+    private fun detachHomeGame(current:HomeGame,park:Boolean=false) {
+        if(homeGame!==current)return
+        if(park)parkedDisplay=current.park() else current.dispose(true)
+        homeGame=null
+        requestedOrientation=returnOrientation()
+        if(entryVisible)refreshHomeAfterResume()
+    }
+
+    internal suspend fun homeGameAlive():Boolean=withContext(Dispatchers.IO) {
+        containerRuntime.hasRunningGame()
+    }
+
+    internal fun endHomeGame(current:HomeGame) {
+        if(homeGame!==current || expandingGame)return
+        expandingGame=true
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    com.example.limbuszhcn.storage.OperationLock.run(filesDir.toPath()) {
+                        val service=com.example.limbuszhcn.automation.CruiseService
+                        val app=applicationContext
+                        if(com.example.limbuszhcn.automation.CruiseRecovery.unfinished(service.snapshot(app))) {
+                            service.pause(app,"已结束游戏，任务已暂停")
+                            check(service.snapshot(app)?.optString("status") in listOf("paused","done","ended")){"未能暂停巡航"}
+                        }
+                    }
+                }
+                if(homeGame!==current)return@launch
+                current.joinTicket(end=true)
+                if(homeGame!==current)return@launch
+                withContext(Dispatchers.IO) {
+                    com.example.limbuszhcn.storage.OperationLock.run(filesDir.toPath()) {
+                        val run=com.example.limbuszhcn.automation.CruiseService.snapshot(applicationContext)
+                        check(!com.example.limbuszhcn.automation.CruiseRecovery.unfinished(run) ||
+                            run?.optString("status")=="paused"){"巡航已重新启动"}
+                        containerRuntime.stopGame()
+                    }
+                }
+                detachHomeGame(current)
+            } catch(e:kotlinx.coroutines.CancellationException) { throw e }
+              catch(e:Exception) {
+                if(homeGame===current)current.cancelReturn()
+                android.widget.Toast.makeText(this@MainActivity,"未能结束游戏，请先暂停任务再重试",android.widget.Toast.LENGTH_SHORT).show()
+            } finally {expandingGame=false}
+        }
+    }
+
+    internal fun moveToSystemWindow(current:HomeGame) {
+        if(homeGame!==current||expandingGame||current.returning)return
+        expandingGame=true
+        lifecycleScope.launch {
+            try {
+                current.joinTicket(end=false)
+                if(homeGame!==current||isFinishing||isChangingConfigurations)return@launch
+                SystemGameActivity.open(applicationContext,current.save())
+                // Transfer the same endpoint. Only the new owner can release
+                // the game after its first monotonically newer ticket.
+                current.dispose(false)
+                homeGame=null
+                requestedOrientation=returnOrientation()
+            } catch(e:kotlinx.coroutines.CancellationException) {throw e}
+            catch(e:RuntimeException) {
+                current.cancelReturn()
+                android.widget.Toast.makeText(this@MainActivity,"系统暂未允许打开小窗",android.widget.Toast.LENGTH_SHORT).show()
+            } finally { expandingGame=false }
+        }
+    }
+    internal fun expandHomeGame(current:HomeGame) {
+        if(homeGame!==current || expandingGame)return
+        expandingGame=true
+        lifecycleScope.launch {
+            try {
+                val stopped=homeStopped
+                if(current.split)current.joinTicket(end=false)
+                val moved=withContext(Dispatchers.IO) {
+                    runCatching { containerRuntime.resumeGameIfRunning {
+                        homeGame===current && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                    } }.getOrDefault(false)
+                }
+                if(homeGame!==current)return@launch
+                // moveToFront returns as soon as the move is requested. Restoring
+                // the ticket's portrait preference while it can still draw makes
+                // Android rotate twice, even though both game views are landscape.
+                val covered=if(moved && current.split) {
+                    kotlinx.coroutines.withTimeoutOrNull(1600L){stopped.await()}!=null || !hasWindowFocus()
+                } else moved
+                if(homeGame!==current || isDestroyed || isFinishing)return@launch
+                if(covered)detachHomeGame(current)
+                else {
+                    if(current.split)current.cancelReturn()
+                    android.widget.Toast.makeText(this@MainActivity,"暂时无法恢复全屏，请稍后重试",android.widget.Toast.LENGTH_SHORT).show()
+                }
+            } finally { expandingGame=false }
+        }
+    }
     private var cruiseLaunchRevision by androidx.compose.runtime.mutableIntStateOf(0)
     private var cruiseHomeRequest by androidx.compose.runtime.mutableStateOf<String?>(null)
     private var cruiseTask by androidx.compose.runtime.mutableStateOf<org.json.JSONObject?>(null)
@@ -58,6 +255,8 @@ class MainActivity : ComponentActivity() {
      */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        homeAxis=savedInstanceState?.getInt("home_display_axis") ?: resources.configuration.orientation
+        if(tablet)requestedOrientation=normalOrientation
         cruiseToolsOpened = savedInstanceState?.getBoolean("cruise_tools_opened",false) == true
         cruiseOpening = savedInstanceState?.getInt("cruise_opening") ?: 0
         if (openAutomation(intent)) return
@@ -69,6 +268,13 @@ class MainActivity : ComponentActivity() {
             !intent.getBooleanExtra("skip_legacy_migration", false) && migration.shouldOffer(this)) {
             startActivity(Intent(this, com.example.limbuszhcn.migration.MigrationActivity::class.java))
             finish()
+            return
+        }
+        parkedDisplay=savedInstanceState?.getBundle(HomeDisplay.PARKED)
+        val display=if(savedInstanceState==null)HomeDisplay.incoming(packageName,intent)
+            else savedInstanceState.getBundle(HomeDisplay.SAVED)
+        if(acceptHomeGame(display)) {
+            showHome(savedInstanceState)
             return
         }
         if (isDesktopEntry(intent, savedInstanceState != null)) {
@@ -138,9 +344,31 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.runtime.withFrameNanos { }
                 if(intent!==incoming||!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)||
                     model.state.busy)return@LaunchedEffect
+                // The ticket can also launch with a reviewed cruise plan. Validate the
+                // parked display before (never inside) the one-shot delivery transaction.
+                val old=parkedDisplay
+                val mode=com.example.limbuszhcn.container.GameWindowStore(filesDir.toPath())
+                val embedded=getSharedPreferences("home_experience",MODE_PRIVATE).getBoolean("portrait",false)
+                val ready=embedded && old!=null && HomeDisplay.canReopen(old)
+                if(intent!==incoming || old!==parkedDisplay || model.state.busy ||
+                    !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))return@LaunchedEffect
                 CruiseLaunch.dispatch(this@MainActivity,entry) {
-                    model.launch()
-                    model.state.busy
+                    when {
+                        embedded && homeGame?.returning==false -> true
+                        ready && acceptHomeGame(old) -> true
+                        else -> {
+                            // An existing player may have consumed the last one-shot mode already.
+                            // Renew it for Continue and Status too, before moving the game task.
+                            forgetDisplay()
+                            runCatching {
+                                mode.prepareLaunch(embedded)
+                                model.launch()
+                                model.state.busy.also { accepted ->
+                                    if(!accepted && embedded && mode.read()==3)mode.write(1)
+                                }
+                            }.onFailure(model::showError).getOrDefault(false)
+                        }
+                    }
                 }
             }
             val visible = rememberLifecycleAtLeast(lifecycle, androidx.lifecycle.Lifecycle.State.STARTED)
@@ -215,10 +443,12 @@ class MainActivity : ComponentActivity() {
                     runCatching { exportPicker.launch(archive.name) }.onFailure(model::exportPickerFailed)
                 }
             }
-            LimbusZhCNTheme {
+            LimbusZhCNTheme(firstVisits=true) {
+              val pendingRail=androidx.compose.runtime.remember {com.example.limbuszhcn.automation.PendingCruise()}
+              androidx.compose.runtime.CompositionLocalProvider(com.example.limbuszhcn.automation.LocalPendingCruise provides pendingRail) {
                 if (backgroundSettings.value) BackgroundSettingsDialog { backgroundSettings.value = false }
                 pendingPack.value?.let { selectedUri ->
-                    BybusDialog(onDismissRequest = { pendingPack.value = null },
+                    BybusDialog(guide="local-source", onDismissRequest = { pendingPack.value = null },
                         title = { androidx.compose.material3.Text("导入并使用汉化包？") },
                         text = { androidx.compose.material3.Text("将关闭游戏并校验所选文本包。账号和游戏资源会保留。") },
                         confirmButton = { androidx.compose.material3.TextButton(onClick = {
@@ -229,6 +459,7 @@ class MainActivity : ComponentActivity() {
                         dismissButton = { androidx.compose.material3.TextButton(onClick = { pendingPack.value = null }) { androidx.compose.material3.Text("取消") } })
                 }
                 LauncherScreen(
+                    homeGame = homeGame,
                     dismissSheetsRequest = cruiseHomeRequest,
                     state = state,
                     projectState = model.projectState,
@@ -250,6 +481,8 @@ class MainActivity : ComponentActivity() {
                             .onFailure { appUpdater.releasePageError() }
                     },
                     onLaunch = model::launch,
+                    onAcknowledgeProblem=model::acknowledgeProblem,
+                    onTicketReturn = ::returnToPreview,
                     onDismissRootImport = model::dismissRootImportOffer,
                     onContinueRootLaunch = model::continueRootLaunch,
                     onRefresh = model::refresh,
@@ -261,6 +494,7 @@ class MainActivity : ComponentActivity() {
                     onImportGame = { packagePicker.launch(arrayOf("*/*")) },
                     onImportPrivate = { privatePicker.launch(arrayOf("*/*")) },
                     onChangeGameMode = model::switchGameSource,
+                    onSwitchAccount=model::switchAccount,onRemoveIndependent=model::deleteIndependent,
                     onCheckIndependent = model::checkIndependentGame,
                     onDownloadIndependent = model::downloadIndependentGame,
                     onCancelIndependent = model::cancelIndependentDownload,
@@ -287,7 +521,8 @@ class MainActivity : ComponentActivity() {
                     homeProjectSourceId = model.homeProjectSourceId,
                     onHomeProjectSource = model::selectHomeProjectSource,
                     onOpenLink = { url ->
-                        if (url in setOf(com.example.limbuszhcn.tracking.ZeroProject.URL,
+                        if (url in setOf(PortalHttp.SITE, PortalHttp.SITE+"/privacy",
+                                com.example.limbuszhcn.tracking.ZeroProject.URL,
                                 com.example.limbuszhcn.tracking.ZeroProject.SNAPSHOT_URL,
                                 com.example.limbuszhcn.tracking.ZeroGitHub.RELEASES)) {
                             runCatching { openProjectPage(url) }
@@ -321,14 +556,23 @@ class MainActivity : ComponentActivity() {
                         inspectAiEntries = model::inspectAiEntries, aiEntries = model::aiEntries, downloadAiOriginals = model::downloadAiOriginals,
                         generateEntries = model::generateAiEntries, deleteEntries = model::deleteAiEntries, loadPrice = model::loadAiPrice, savePrice = model::saveAiPrice, inspectBaseUpdate = model::inspectAiBaseUpdate, applyBaseUpdate = model::applyAiBaseUpdate, baseChanges = model::aiBaseChanges)
                 )
-                val cruiseEnabled = BuildConfig.CRUISE_AVAILABLE && com.example.limbuszhcn.automation.rememberCruiseEnabled()
+                val cruiseEnabled = homeGame==null && BuildConfig.CRUISE_AVAILABLE && com.example.limbuszhcn.automation.rememberCruiseEnabled()
+                val canRemind=pendingRail.ticketReady && resumed.value && !state.busy && !pendingLauncherRoute
                 val teamChangeVisible = cruiseEnabled && com.example.limbuszhcn.automation.CruiseTeamChangeReminder(
-                    resumed.value && !state.busy && !pendingLauncherRoute,cruiseOpening)
-                if (cruiseEnabled) com.example.limbuszhcn.automation.CruiseHomeReminder(
+                    canRemind,cruiseOpening)
+                val autoOpening=cruiseEnabled && com.example.limbuszhcn.automation.CruiseHomeReminder(
                     cruiseTask, cruiseOpening,
                     intent?.takeIf { it.action == com.example.limbuszhcn.automation.CruiseLaunch.ACTION }
                         ?.getStringExtra(com.example.limbuszhcn.automation.CruiseLaunch.TASK),
-                    resumed.value && !state.busy && !pendingLauncherRoute && !teamChangeVisible,cruiseGameRunning)
+                    canRemind && !teamChangeVisible,cruiseGameRunning)
+                // Above the pager, player and detail sheets. The game pane clips its
+                // own pages so an application-wide rail must never live inside it.
+                // The split deck exposes the pending review and resume
+                // controls itself. A second rail would cover its right pane.
+                if(homeGame?.split!=true)com.example.limbuszhcn.automation.CruiseShelfHost(
+                    gameAttached=homeGame!=null,reservingDrawer=autoOpening)
+                homeGame?.Shade()
+              }
             }
         }
         recordFirstHomeFrame(model)
@@ -347,6 +591,8 @@ class MainActivity : ComponentActivity() {
             } else {
                 // A pre-draw callback is not proof of a committed frame on older renderers.
                 PersistentDiagnosticLog.info(TAG, "MainActivity home_frame=pre_draw_only")
+                view.post { if(!isDestroyed && !isFinishing)
+                    SystemStartupDiagnostics.checkpoint(this,SystemStartupDiagnostics.Phase.HOME_FRAME) }
             }
         }
     }
@@ -362,11 +608,20 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent.createChooser(Intent(page).setComponent(null), "打开项目页面"))
     }
 
+    override fun onStart() {
+        super.onStart()
+        if(homeStopped.isCompleted)homeStopped=kotlinx.coroutines.CompletableDeferred()
+        SplitArrival.register(this)
+        homeGame?.show()
+    }
+
     override fun onStop() {
+        homeGame?.hide()
         if (com.example.limbuszhcn.translation.AiTaskService.hasActiveTask())
             PersistentDiagnosticLog.info(TAG, "MainActivity background with active translation configuration=$isChangingConfigurations")
         foregroundOpening.stopped(isChangingConfigurations)
         super.onStop()
+        homeStopped.complete(Unit)
     }
 
     override fun startActivity(intent: Intent, options: Bundle?) {
@@ -417,7 +672,7 @@ class MainActivity : ComponentActivity() {
         com.example.limbuszhcn.automation.CruiseSettings(this).enabled
 
     private fun recoverCruiseOnHome() {
-        if (!entryVisible || isFinishing || !cruiseEnabledOnDevice()) return
+        if (homeGame!=null || !entryVisible || isFinishing || !cruiseEnabledOnDevice()) return
         cruiseRecovery?.cancel()
         cruiseRecovery = lifecycleScope.launch {
             cruiseTask = com.example.limbuszhcn.automation.CruiseForeground.restore(this@MainActivity)
@@ -426,8 +681,9 @@ class MainActivity : ComponentActivity() {
             // Keep an open reminder current when the notification ends a task. This only reads
             // the small task file; it never scans teams, resources or the game snapshot.
             while (cruiseTask != null) {
+                val revision=com.example.limbuszhcn.automation.CruiseUiSignal.revision
                 cruiseGameRunning=withContext(Dispatchers.IO){containerRuntime.hasRunningGame()}
-                kotlinx.coroutines.delay(1400)
+                com.example.limbuszhcn.automation.CruiseUiSignal.awaitChange(revision,1400L)
                 val latest = com.example.limbuszhcn.automation.CruiseForeground.read(this@MainActivity)
                 if (latest?.toString() != cruiseTask?.toString()) cruiseTask = latest
             }
@@ -435,6 +691,12 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        // An expanding player has handed the screen to the original game.
+        // Do not resurrect that endpoint from the home task's saved state.
+        homeGame?.takeUnless{it.returning && expandingGame && !isChangingConfigurations}
+            ?.let { outState.putBundle(HomeDisplay.SAVED,it.save()) }
+        parkedDisplay?.let { outState.putBundle(HomeDisplay.PARKED,it) }
+        outState.putInt("home_display_axis",homeAxis)
         outState.putInt("cruise_opening", cruiseOpening)
         outState.putBoolean("cruise_tools_opened",cruiseToolsOpened)
         super.onSaveInstanceState(outState)
@@ -446,6 +708,12 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        // The desktop can pause us after a move to PiP, before the requested
+        // home orientation has taken effect. Only an ordinary home window
+        // defines the return direction, never an outgoing player.
+        if(homeGame==null && !isChangingConfigurations && !expandingGame && !isInMultiWindowMode &&
+            requestedOrientation==normalOrientation)
+            homeAxis=resources.configuration.orientation
         entryVisible = false
         cruiseRecovery?.cancel()
         cruiseTask = null // Re-read before showing a reminder; notification actions may end it while away.
@@ -525,6 +793,11 @@ class MainActivity : ComponentActivity() {
         cruiseTask = null
         cruiseLaunchRevision++
         logEntry("new_intent")
+        if(acceptHomeGame(HomeDisplay.incoming(packageName,intent))) {
+            showHome(null)
+            return
+        }
+        if(homeGame!=null && isDesktopEntry(intent))return
         if (intent.action == io.github.gravere.bybus.migration.core.MigrationArchive.IMPORT_ACTION &&
             com.example.limbuszhcn.migration.MigrationAccess.shouldOffer(this)) {
             startActivity(Intent(this, com.example.limbuszhcn.migration.MigrationActivity::class.java))
@@ -554,13 +827,16 @@ class MainActivity : ComponentActivity() {
      * 销毁主界面并记录任务状态，便于定位宿主与虚拟游戏之间的生命周期切换。
      */
     override fun onDestroy() {
+        SplitArrival.forget(this)
+        homeGame?.dispose(!isChangingConfigurations)
+        if(!isChangingConfigurations)forgetDisplay()
         logEntry("destroy")
         super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) logEntry("focus")
+        if (hasFocus) logEntry("focus") else homeGame?.lostFocus()
     }
 
     private fun logEntry(stage: String, restored: Boolean = false) {

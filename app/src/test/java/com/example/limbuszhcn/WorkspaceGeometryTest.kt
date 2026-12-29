@@ -1,0 +1,54 @@
+package com.example.limbuszhcn
+
+import org.junit.Assert.*
+import org.junit.Test
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+class WorkspaceGeometryTest {
+    @Test fun aSingleCoordinateSpaceAcrossWindowSizes() {
+        for(w in listOf(250,280,320,340,360,390,412,480,580,600,650,810,900,1256,1900))
+            for(h in listOf(175,300,380,582,752,880))
+                for(font in listOf(1f,1.15f,1.45f,1.9f)){
+                    val ui=WorkspaceGeometry.forWindow(w.toFloat(),h.toFloat(),font)
+                    assertTrue(ui.width<=w && ui.width>2*ui.margin)
+                    assertTrue(ui.scale in .92f..1f)
+                    if(font>1.1f)assertEquals(1f,ui.scale,0f)
+                    for(density in listOf(1.5f,2.625f,4f))for((bw,bh) in listOf(1280 to 576,1280 to 720,1200 to 900,1242 to 572)){
+                        val width=((ui.width-2*ui.margin)*density).roundToInt()
+                        val height=(h*density).roundToInt()
+                        val fit=PlayerFit.measure(width,height,density*ui.scale,font,bw,bh)
+                        assertTrue(fit.width in 1..width && fit.height in 1..height)
+                        assertTrue(abs(fit.width.toDouble()*bh/bw-fit.height)<=1)
+                        if(fit.sideBySide)assertTrue(width-fit.width-fit.gutter>=density*ui.scale*277)
+                        else assertTrue(fit.height<height-48*density*ui.scale)
+                    }
+                }
+    }
+
+    @Test fun embeddedSurfaceStaysInStreamPixelsAndTouchRoundTripsAfterResize() {
+        val boxes=listOf(1328 to 598,800 to 360,1584 to 713,640 to 288,1328 to 598)
+        for((sw,sh) in listOf(1280 to 576,1280 to 720,1242 to 572)) {
+            for((w,h) in boxes){
+                val fit=VideoProjection(sw,sh,w,h)
+                assertEquals(w.toFloat(),sw*fit.scaleX,.001f)
+                assertEquals(h.toFloat(),sh*fit.scaleY,.001f)
+                for((x,y) in listOf(0f to 0f,w*.5f to h*.5f,(w-1f) to (h-1f))){
+                    assertEquals(x,x*fit.inputX*fit.scaleX,.001f)
+                    assertEquals(y,y*fit.inputY*fit.scaleY,.001f)
+                }
+            }
+        }
+    }
+
+    @Test fun largePhoneFillsTheUsableWidthAndTabletReservesAReadablePanel() {
+        val handset=PlayerFit.measure(1328,2400,4f,1f,1280,576)
+        assertFalse(handset.sideBySide)
+        assertEquals(1328,handset.width)
+        assertEquals(598,handset.height)
+        val tablet=PlayerFit.measure(1590,810,1.5f,1.45f,1280,576)
+        assertTrue(tablet.sideBySide)
+        assertTrue(tablet.width in 850..990)
+        assertTrue(1590-tablet.width-tablet.gutter>=470)
+    }
+}

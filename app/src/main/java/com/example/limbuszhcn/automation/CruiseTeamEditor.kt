@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -11,6 +13,9 @@ import com.example.limbuszhcn.BybusDialog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -34,6 +39,10 @@ internal class CruiseTeamEdits : androidx.lifecycle.ViewModel() {
 
 internal class CruiseTeamDraft(val profile:AutomationProfile, private val initial:CruisePlanSettings) {
     private val original = CruiseTeams.resolve(profile)
+    val startingCode=CruiseTeams.displayCode(original)
+    val creating=profile.id.startsWith(CruiseLoadouts.NEW)
+    var page by mutableIntStateOf(0)
+    var openEgo by mutableStateOf(false)
     private val originalParts = FormationNameCatalog.parts(profile.configuration.optJSONArray("_pendingGameNameParts")
         ?:profile.configuration.optJSONArray("_gameNameParts"))
     private val originalOrder: List<Int> = CruiseSinners.order(original)
@@ -43,7 +52,6 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
     val nameParts = mutableStateOf(originalParts)
     val plan = mutableStateOf(initial)
     val order = mutableStateOf(originalOrder)
-    val picked = mutableIntStateOf(-1)
     val error = mutableStateOf<String?>(null)
     val mirrorPage = mutableStateOf<MirrorPage?>(null)
     fun changed() = remark.value != profile.remark || nameParts.value != originalParts ||
@@ -61,7 +69,7 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
     var nameParts by draft.nameParts
     var plan by draft.plan
     var order by draft.order
-    var picked by draft.picked
+    var sorting by remember(draft){mutableStateOf(false)}
     var error by draft.error
     var mirrorPage by draft.mirrorPage
     var pickingBench by remember(draft){mutableStateOf(false)}
@@ -69,7 +77,15 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
     fun back() {
         if(!busy) { if(draft.changed()) discarding=true else onDismiss() }
     }
-    val identities=remember(profile.id){
+    val context=androidx.compose.ui.platform.LocalContext.current
+    var gear by remember { mutableStateOf<GearCatalogue?>(null) }
+    var editingSinner by remember { mutableIntStateOf(0) }
+    LaunchedEffect(draft) {
+        runCatching {kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){GearCatalogue.load(context.applicationContext)}}
+            .onSuccess {gear=it}.onFailure {error="未能读取人格与 E.G.O 目录"}
+    }
+    val formation=remember(team){CruiseTeamChanges.known(CruiseTeams.displayCode(team))}
+    val identities=remember(team){
         (FormationCode.read(CruiseTeams.displayCode(team)) as? FormationRead.Known)?.formation?.members
             ?.map{it.identity}?.associateBy{CruiseSinners.index(it)}.orEmpty()
     }
@@ -77,6 +93,15 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
     fun save() {
         runCatching {
             val final=CruiseTeams.writeOptions(CruiseSinners.set(team,order),plan)
+            if(draft.creating || CruiseTeams.displayCode(team)!=draft.startingCode) {
+                val roster=requireNotNull(formation){"请先同步完整编队"}
+                val staged=if(order.isEmpty())roster else roster.copy(members=roster.members.map {m->
+                    m.copy(order=order.indexOf(m.sinner-1)+1)
+                })
+                require(staged.usable){"出战列表有未配置的人格"}
+                final.remove("_requestedCode")
+                final.put("team_code",FormationCode.write(staged)).put("use_team_code",true)
+            }
             // Keep the explicit empty value so Store.update can clear a prior remark.
             final.put(CruiseTeamLabels.KEY,CruiseTeamLabels.normalize(remark))
             if(nameParts!=FormationNameCatalog.parts(profile.configuration.optJSONArray("_gameNameParts"))) {
@@ -92,57 +117,90 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
     CruiseFullScreenDialog(::back) {
         Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
-                val columns=if(maxWidth>=840.dp)6 else if(maxWidth>=520.dp)4 else 3
+                val usableWidth=minOf(maxWidth,1040.dp)/androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
+                val columns=when {
+                    usableWidth>=810.dp -> 6
+                    usableWidth>=490.dp -> 4
+                    usableWidth>=300.dp -> 3
+                    else -> 2
+                }
                 Column(Modifier.fillMaxHeight().widthIn(max=1040.dp).fillMaxWidth()) {
-                    Box(Modifier.padding(horizontal=20.dp)){CruiseHeader("队伍配置",::back){
-                        FilledTonalButton(::save,enabled=!busy){Text("保存")}
+                    Box(Modifier.padding(horizontal=20.dp)){CruiseHeader(if(draft.creating)"新建队伍" else "队伍配置",::back,
+                        when(draft.page){1->"mirror";2->"team-helm";3->"opening";else->"team-edit"}){
+                        FilledTonalButton(::save,Modifier.guideTarget("保存"),enabled=!busy){Text("保存")}
                     }}
+                    Box(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=6.dp)) {
+                        DeckTabs(listOf("阵容","迷宫","战斗","奖励"),draft.page){draft.page=it}
+                    }
                     error?.let{Text(it,Modifier.padding(horizontal=24.dp),color=C.Error,style=MaterialTheme.typography.bodyMedium)}
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(20.dp,12.dp,20.dp,28.dp),
+                    val listState=androidx.compose.foundation.lazy.rememberLazyListState()
+                    LaunchedEffect(draft.page){listState.scrollToItem(0)}
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=listState,contentPadding=PaddingValues(20.dp,12.dp,20.dp,28.dp),
                         verticalArrangement=Arrangement.spacedBy(16.dp)) {
-                        item("name"){CruisePanel {
-                            CruiseRemarkField(remark){remark=it}
-                            CruiseNameChoices(catalog,nameParts){nameParts=it}
+                        if(draft.page==0) {
+                        item("name"){DeckGroup {
+                            if(draft.creating) {
+                                CruiseRemarkField(remark,"本地队伍名"){remark=it}
+                                Text("先保存在本机，进游戏后核对空位和重复编队。",style=MaterialTheme.typography.bodyMedium,
+                                    color=C.Muted,modifier=Modifier.padding(vertical=8.dp))
+                            }
+                            DetailDisclosure(if(draft.creating)"游戏编队名称" else "备注与游戏名称") {
+                                if(!draft.creating)CruiseRemarkField(remark){remark=it}
+                                CruiseNameChoices(catalog,nameParts){nameParts=it}
+                            }
                         }}
                         item("crew-title"){Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)){SectionTitle(CruiseIcon.Crew,"参战罪人")
-                                Text(if(order.isEmpty())"沿用编队码或当前游戏编队" else "已选 ${order.size} 人 · 按角标顺序上场",style=MaterialTheme.typography.labelMedium,color=C.Muted)}
-                            TextButton({order=emptyList();picked=-1}){Text("重选")}
+                            Text(if(order.isEmpty())"点头像选人" else "已选 ${order.size} 人",Modifier.weight(1f),
+                                style=MaterialTheme.typography.titleMedium)
+                            TextButton({sorting=true},enabled=!busy && order.size>1){Text("排序",Modifier.guideTarget("排序"))}
+                            TextButton({order=emptyList()},enabled=!busy && order.isNotEmpty()){Text("重选")}
                         }}
-                        item("starlight"){CruiseStarlightSummary(plan.strategy)}
                         (0..11).toList().chunked(columns).forEach {row->item("sinners-${row.first()}") {
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                                row.forEach {i->val rank=order.indexOf(i)+1
-                                    Surface(Modifier.weight(1f),shape=RoundedCornerShape(18.dp),color=if(rank>0)C.AccentSoft else C.Panel,
-                                        border=BorderStroke(if(rank>0)2.dp else 1.dp,if(rank>0)C.Accent else C.Line)) {
-                                        Column(Modifier.rowPress{order=if(i in order)order-i else order+i;picked=i}.padding(7.dp),
-                                            verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                                            Box(Modifier.fillMaxWidth().heightIn(max=170.dp).aspectRatio(1.15f)) {
-                                                TeamPortrait(identities[i]?:((101+i)*100+1),Modifier.fillMaxSize())
-                                                if(rank>0)Surface(Modifier.align(Alignment.TopEnd).padding(5.dp),color=C.Accent,shape=RoundedCornerShape(8.dp)) {
-                                                    Text(rank.toString(),Modifier.padding(horizontal=8.dp,vertical=3.dp),color=C.OnPrimary,style=MaterialTheme.typography.labelMedium)
+                                row.forEach { i->
+                                    val rank=order.indexOf(i)+1
+                                    val id=identities[i]?:((101+i)*100+1)
+                                    val sinner=CruiseSinners.names[i]
+                                    Surface(Modifier.weight(1f),shape=RoundedCornerShape(16.dp),color=if(rank>0)C.AccentSoft else C.Panel,
+                                        border=if(rank>0)BorderStroke(1.5.dp,C.Accent)else null) {
+                                        Column(Modifier.padding(6.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                                            Column(Modifier.fillMaxWidth().semantics{
+                                                stateDescription=if(rank>0)"第 $rank 位" else "未选择"
+                                            }.rowPress(enabled=!busy,role=androidx.compose.ui.semantics.Role.Checkbox,
+                                                checked=rank>0,onClickLabel=if(rank>0)"移出阵容" else "加入阵容"){
+                                                order=if(i in order)order-i else order+i
+                                            },horizontalAlignment=Alignment.CenterHorizontally,
+                                                verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                                Box(Modifier.fillMaxWidth().heightIn(max=164.dp).aspectRatio(1.12f)) {
+                                                    TeamPortrait(id,Modifier.fillMaxSize(),trainingOverlay=false,detail=true)
+                                                    if(rank>0)Surface(Modifier.align(Alignment.TopEnd).padding(4.dp),color=C.Accent,border=BorderStroke(1.dp,C.Panel),
+                                                        shape=androidx.compose.foundation.shape.CircleShape) {
+                                                        Text(rank.toString(),Modifier.padding(horizontal=7.dp,vertical=2.dp),
+                                                            color=C.OnPrimary,style=MaterialTheme.typography.titleSmall)
+                                                    }
                                                 }
+                                                Text(sinner,Modifier.fillMaxWidth(),textAlign=TextAlign.Center,style=MaterialTheme.typography.titleSmall)
+                                                Text(gear?.title(id)?:"…",Modifier.fillMaxWidth(),
+                                                    style=MaterialTheme.typography.bodyMedium,color=C.Muted,minLines=2,maxLines=2,
+                                                    overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,textAlign=TextAlign.Center)
+                                                if(LocalCruiseInventory.current!=null)CruisePersonalityPoints(id,portraitHasBadge=false)
                                             }
-                                            Text(CruiseSinners.names[i],Modifier.fillMaxWidth(),textAlign=TextAlign.Center,style=MaterialTheme.typography.labelLarge)
-                                            CruisePersonalityPoints(identities[i]?:((101+i)*100+1))
+                                            TextButton({editingSinner=i+1},
+                                                modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).semantics{contentDescription="修改$sinner"},
+                                                enabled=!busy&&formation!=null&&gear!=null,contentPadding=PaddingValues(2.dp)) {
+                                                Text("修改",style=MaterialTheme.typography.labelLarge)
+                                            }
                                         }
                                     }
                                 }
                             }
                         }}
-                        if(order.isNotEmpty())item("order") {CruisePanel {
-                            if(plan.mirror&&order.size>7)Text("七人战斗 · 首发 7 人 · 待命 ${order.size-7} 人",color=C.Accent,style=MaterialTheme.typography.labelLarge)
-                            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                                order.forEachIndexed {rank,i->FilterChip(picked==i,{picked=i},label={Text((if(plan.mirror&&rank>=7)"待命 " else "")+"${rank+1} ${CruiseSinners.names[i]}")})}
-                            }
-                            val at=order.indexOf(picked)
-                            CruiseActionPair({m->OutlinedButton({order=order.toMutableList().apply{add(at-1,removeAt(at))}},m,enabled=at>0){Text("提前")}},
-                                {m->OutlinedButton({order=order.toMutableList().apply{add(at+1,removeAt(at))}},m,enabled=at>=0&&at<order.lastIndex){Text("后移")}})
-                        }}
                         item("bench"){
                             CruiseBenchPanel(team,order){pickingBench=true}
                         }
-                        item("strategy"){CruisePanel {
+                        }
+                        if(draft.page==1)item("starlight"){CruiseStarlightSummary(plan.strategy)}
+                        if(draft.page==1)item("strategy"){CruisePanel {
                             SectionTitle(CruiseIcon.Maze,"路线与饰品")
                             MirrorStrategyOptions(plan.strategy,true,identities.values.filter{it>0},{mirrorPage=MirrorPage.Events}){plan=plan.copy(strategy=it)}
                             MirrorPickOptions(plan.strategy,true,CruiseFloorThemes.maximum(plan.hard),
@@ -151,14 +209,16 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
                                 Text("逐层卡包与通用备选",style=MaterialTheme.typography.bodyMedium)
                             }
                         }}
-                        item("battle"){CruisePanel {
-                            SectionTitle(CruiseIcon.Start,"战斗策略")
+                        if(draft.page==2)item("battle"){Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                            val inactive=plan.battleOptions.egoRules.count {rule->
+                                formation?.members?.none{it.identity==rule.identity && rule.ego in it.egos}==true
+                            }
+                            if(inactive>0)Text("$inactive 条规则所需的人格或 E.G.O 未装备。规则保留，换回后生效。",color=C.Muted)
                             TeamHelmEditor(plan.battleOptions,
                                 (FormationCode.read(CruiseTeams.displayCode(team)) as? FormationRead.Known)?.formation?.members.orEmpty(),
-                                remember(profile){CruiseTeams.importedHelm(profile)}){plan=plan.copy(battleOptions=it)}
-                            CruiseEgoOptions(plan.battleOptions,(FormationCode.read(CruiseTeams.displayCode(team)) as? FormationRead.Known)?.formation?.members.orEmpty()){plan=plan.copy(battleOptions=it)}
+                                remember(profile){CruiseTeams.importedHelm(profile)},draft.openEgo,{draft.openEgo=false}){plan=plan.copy(battleOptions=it)}
                         }}
-                        item("opening"){CruisePanel {
+                        if(draft.page==3)item("opening"){CruisePanel {
                             SectionTitle(CruiseIcon.Rewards,"开局与奖励")
                             ToggleOption("自定义开局饰品",team.optBoolean("opening_items"),true){put("opening_items",it)}
                             if(team.optBoolean("opening_items")) {
@@ -177,6 +237,15 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
             }
         }
     }
+    if(sorting)OrderSheet(order,{sorting=false}) { reordered->order=reordered;sorting=false }
+    if(editingSinner in 1..12 && gear!=null && formation!=null) {
+        val book=requireNotNull(gear)
+        CruiseGearPicker(formation.members[editingSinner-1],book,{editingSinner=0}) { member->
+            runCatching { CruiseLoadouts.equip(team,member,book) }.onSuccess {
+                team=it;error=null;editingSinner=0
+            }.onFailure {error=it.message;editingSinner=0}
+        }
+    }
     if(pickingBench) {
         CruiseBenchPicker(team,order,false,{pickingBench=false}) {pool->
             team=CruiseBench.withPool(CruiseSinners.set(team,order),pool)
@@ -193,6 +262,34 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun ChoiceChips(title:String,choices:List<String>,value:Int,change:(Int)->Unit) {
-    Text(title,style=MaterialTheme.typography.labelLarge)
+    Text(title,modifier=Modifier.guideTarget(title),style=MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){choices.forEachIndexed{i,label->FilterChip(value==i,{change(i)},label={Text(label)})}}
+}
+
+@Composable internal fun OrderSheet(current:List<Int>,dismiss:()->Unit,save:(List<Int>)->Unit) {
+    var next by remember(current){mutableStateOf(current)}
+    CruiseFullScreenDialog(dismiss) {
+        Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
+            Box(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
+                Column(Modifier.widthIn(max=540.dp).fillMaxSize().padding(horizontal=18.dp)) {
+                    CruiseHeader("出战顺序",dismiss){TextButton({save(next)},Modifier.guideTarget("完成")){Text("完成")}}
+                    LazyColumn(Modifier.fillMaxWidth()) {
+                        items(next.size,key={next[it]}){index->
+                            val name=CruiseSinners.names[next[index]]
+                            Row(Modifier.fillMaxWidth().then(if(index==0)Modifier.guideTarget("队首") else Modifier)
+                                .heightIn(min=60.dp),verticalAlignment=Alignment.CenterVertically) {
+                                Text((index+1).toString(),Modifier.width(34.dp),color=C.Accent,style=MaterialTheme.typography.titleMedium)
+                                Text(name,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+                                TextButton({next=CruiseLoadouts.move(next,index,index-1)},enabled=index>0,
+                                    modifier=Modifier.semantics{contentDescription="${name}提前"}){Text("提前",Modifier.guideTarget("提前"))}
+                                TextButton({next=CruiseLoadouts.move(next,index,index+1)},enabled=index<next.lastIndex,
+                                    modifier=Modifier.then(if(index==0)Modifier.guideTarget("后移首位")else Modifier).semantics{contentDescription="${name}后移"}){Text("后移",Modifier.guideTarget("后移"))}
+                            }
+                            HorizontalDivider(color=C.Line)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

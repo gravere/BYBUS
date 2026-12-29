@@ -13,6 +13,13 @@ class CruiseThemeFloorIndexTest {
         val rows = CruiseThemeCatalog.parse(data)
         val byId = rows.associateBy(CruiseTheme::id)
         assertEquals(128, byId.size)
+        assertEquals(setOf(1117,1127), rows.filter{9787 in it.giftPool}.map{it.id}.toSet())
+        assertTrue(rows.none{9013 in it.giftPool})
+        val restored=CruiseThemeCatalog.parse(CruiseThemeFloorIndex.serialize(rows,"c".repeat(40)))
+        assertEquals(rows.associate{it.id to it.giftPool},restored.associate{it.id to it.giftPool})
+        assertThrows(IllegalArgumentException::class.java) {
+            CruiseThemeFloorIndex.gifts(JSONObject().put("specificEgoGiftPool",JSONArray().put(-1)))
+        }
         assertTrue(CruiseThemeFloorIndex.hasAllFloors(rows))
         assertEquals(listOf(8,11,15,20,24), (1..5).map { f -> rows.count { f in it.normal } })
         assertEquals(listOf(13,16,28,45,51,51,51,51,51,51,29,29,29,29,29),

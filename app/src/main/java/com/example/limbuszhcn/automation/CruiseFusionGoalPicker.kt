@@ -2,6 +2,8 @@
 
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import com.example.limbuszhcn.ui.theme.rowPress
 
 import androidx.compose.foundation.BorderStroke
@@ -58,9 +60,9 @@ import kotlinx.coroutines.withContext
             Column(Modifier.widthIn(max=1040.dp).fillMaxSize()) {
                 Box(Modifier.padding(horizontal=20.dp)){
                     if(browsing) CruiseHeader("镜像迷宫饰品图鉴",::exitCatalog) {
-                        TextButton(::exitCatalog){Text(if(catalogOnly)"关闭" else "返回目标合成")}
+                        TextButton(::exitCatalog,Modifier.guideTarget("关闭图鉴")){Text(if(catalogOnly)"关闭" else "返回目标合成")}
                     }
-                    else CruiseHeader("目标合成",onDismiss){TextButton({onSave(goals);onDismiss()}){Text("完成")}}
+                    else CruiseHeader("目标合成",onDismiss){TextButton({onSave(goals);onDismiss()},Modifier.guideTarget("完成")){Text("完成")}}
                 }
                 Box(Modifier.padding(horizontal=20.dp)){GiftCatalogToolbar(busy){reload++}}
                 LazyVerticalGrid(GridCells.Adaptive(144.dp),Modifier.weight(1f),contentPadding=PaddingValues(20.dp),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -69,7 +71,7 @@ import kotlinx.coroutines.withContext
                         else {
                             Text("获得目标后停止",style=MaterialTheme.typography.titleSmall)
                             Text("按顺序尝试，次数按每轮镜像迷宫累计。保留合成材料，不自动出售。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
-                            TextButton({browsing=true}){Text("查看饰品图鉴")}
+                            TextButton({browsing=true},Modifier.guideTarget("查看饰品图鉴")){Text("查看饰品图鉴")}
                         }
                     }}
                     if(!browsing)goals.forEachIndexed{index,goal->item("goal-${goal.gift}",span={GridItemSpan(maxLineSpan)}){CruisePanel {
@@ -83,8 +85,8 @@ import kotlinx.coroutines.withContext
                         }
                         CountOption("每轮最多尝试",goal.attempts,1..20,true){n->goals=goals.map{if(it.gift==goal.gift)it.copy(attempts=n)else it}}
                     }}}
-                    item("search",span={GridItemSpan(maxLineSpan)}){OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,placeholder={Text("搜索饰品名称或编号")},shape=RoundedCornerShape(16.dp))}
-                    item("categories",span={GridItemSpan(maxLineSpan)}){LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    item("search",span={GridItemSpan(maxLineSpan)}){OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().guideTarget("查找饰品"),singleLine=true,placeholder={Text("搜索饰品名称或编号")},shape=RoundedCornerShape(16.dp))}
+                    item("categories",span={GridItemSpan(maxLineSpan)}){LazyRow(Modifier.guideTarget("筛选体系"),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                         item{FilterChip(category.isEmpty(),{category=""},label={Text("全部")})}
                         item{FilterChip(category=="None",{category="None"},label={Text("无关键词")})}
                         items(MirrorSystem.entries.filter{it!=MirrorSystem.Any}){system->FilterChip(category==system.keyword,{category=system.keyword},label={Text(system.title)})}
@@ -103,7 +105,7 @@ import kotlinx.coroutines.withContext
                             val card=if(browsing)Modifier else Modifier.rowPress(enabled=selected||goals.size<20){
                                 goals=if(selected)goals.filterNot{it.gift==gift.id}else goals+CruiseFusionGoal(gift.id,gift.tier,gift.keyword)
                             }
-                            Column(card.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Column(card.then(if(gift==visible.firstOrNull())Modifier.guideTarget("饰品目标")else Modifier).padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                                 CruiseGiftPicture(gift,Modifier.fillMaxWidth().height(90.dp))
                                 Text(gift.name,Modifier.basicMarquee(),maxLines=1,style=MaterialTheme.typography.labelLarge)
                                 Text("${gift.tierLabel} · #${gift.id}",style=MaterialTheme.typography.bodyMedium,color=C.Muted)

@@ -19,7 +19,7 @@ class Cruise193PresentationTest {
             modules=true,mirror=true,hard=true,endFloor=15,saveRewards=false,weeklyBonus=0,missions=true,pass=true)
         compose.setContent { LimbusZhCNTheme { CruiseStartDialog(plan,null,null,{cancelled=true},{started=true}) } }
         compose.onNodeWithText("取消").assertIsDisplayed()
-        compose.onNode(hasText("开始巡航") and hasClickAction()).assertIsDisplayed()
+        compose.onNode(hasText("确认开始") and hasClickAction()).assertIsDisplayed()
         val i=InstrumentationRegistry.getInstrumentation()
         val dir=File(i.targetContext.getExternalFilesDir(null),"cruise193").apply{mkdirs()}
         File(dir,"confirmation-top.png").outputStream().use{i.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG,100,it)}

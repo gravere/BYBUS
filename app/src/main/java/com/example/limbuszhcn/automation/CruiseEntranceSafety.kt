@@ -25,11 +25,20 @@ internal object CruiseEntranceSafety {
     // Native GameObject names need not equal their managed type. In particular,
     // MD7/MD8 still emit the Season4 model while their reward prefab has a newer
     // suffix. Keep this path guard even when a frame cannot read that model.
-    internal fun protectedNavigationPath(path: String): Boolean = path.split('/').any {
+    internal fun protectedNavigationPath(path: String): Boolean = protectedPath(path,false)
+    private fun protectedPath(path:String,allowEnergy:Boolean) = path.split('/').any {
         val name=it.substringAfterLast(']').removeSuffix("(Clone)")
-        name in protectedPath || name.startsWith("MirrorDungeonRewardPopup") ||
+        name in protectedPath && !(allowEnergy && name=="PurchaseEnkephalinUIPopup") || name.startsWith("MirrorDungeonRewardPopup") ||
             name.startsWith("TextOkPopup") || name.startsWith("MinimalTextOkPopup")
     }
+
+    internal fun onlyEnergyPanel(f:CruiseFrame,expected:String):Boolean =
+        !activeBattle(f) && !CruiseLogin.present(f) && !CruisePopups.present(f) &&
+            !CruiseMirrorScenes.eventPresent(f) && !knownInspection(f) &&
+            f.models(expected).size==1 && protected.none { it!=expected && f.models(it).isNotEmpty() } &&
+            f.controls.none{protectedPath(it.path,true)} &&
+            listOf("MainUI.ChargeEnkephalinSuccessPanel","MainUI.ChargeEnkephalinBoxSuccessPanel",
+                "MainUI.FormationUIPanel").none{f.models(it).isNotEmpty()}
 
     fun activeBattle(f:CruiseFrame):Boolean =
         f.raw.optJSONObject("battle")?.let { it.optBoolean("active") || it.optInt("egoAnimation") != 0 } == true

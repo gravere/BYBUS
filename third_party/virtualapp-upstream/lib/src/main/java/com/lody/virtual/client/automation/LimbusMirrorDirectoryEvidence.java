@@ -31,7 +31,7 @@ public final class LimbusMirrorDirectoryEvidence {
         if(task==null || frame==null || id==0 || !"recovering".equals(task.optString("status"))
                 || task.optBoolean("smartOnly") || frame.optInt("navigationSchema")!=1
                 || frame.optBoolean("truncated") || frame.optBoolean("touchActive") || frame.optBoolean("displayTransition")
-                || !(frame.optBoolean("focused")||frame.optBoolean("privateDisplay")))return false;
+                || !LimbusPlayWindow.playable(frame))return false;
         JSONObject a=task.optJSONObject("battleRejoin"),plan=task.optJSONObject("plan");
         int step=number(task,"planStep",-1),done=number(task,"completedInStep",-1);
         JSONArray steps=plan==null?null:plan.optJSONArray("steps");
@@ -257,8 +257,7 @@ public final class LimbusMirrorDirectoryEvidence {
         if (task==null || frame==null || !task.optString("status").equals("recovering") ||
             task.optBoolean("smartOnly") || frame.optInt("navigationSchema")!=1 || control==0 ||
             frame.optBoolean("truncated") || frame.optBoolean("touchActive") ||
-            frame.optBoolean("displayTransition") || !(frame.optBoolean("focused") ||
-            frame.optBoolean("privateDisplay"))) return false;
+            frame.optBoolean("displayTransition") || !LimbusPlayWindow.playable(frame)) return false;
         boolean review=REVIEW.equals(path), confirm=CONFIRM.equals(path);
         if (!review && !confirm) return false;
         for (String key : new String[]{"planTransaction","existingMirrorTx","mirrorRewardTx",

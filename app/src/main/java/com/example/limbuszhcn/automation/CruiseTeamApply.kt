@@ -159,12 +159,23 @@ internal object CruiseTeamApply {
                     val field=CruisePlanRunner.button(f,popup,"input")?.takeIf { it.role=="formation_code_input" }
                     if(!f.raw.optBoolean("teamCodeEditor")){
                         // A display handoff can close the Android dialog after Unity
-                        // has entered paste mode. Re-focus the same empty field once.
+                        // has entered paste mode. A delivered tap can still lose
+                        // the race with the old IME. Retry only on a fresh, empty field.
+                        val focusAt=input.optLong("refocused",input.optLong("at"))
+                        val receipt=s.optJSONObject("lastInput")
+                        val again=input.optInt("focusAttempts",1)<2 &&
+                            receipt?.optString("purpose")=="plan_team_focus" && receipt.opt("delivered")==true &&
+                            receipt.optInt("pid")==f.pid && receipt.optLong("at")>=focusAt &&
+                            f.generation>receipt.optLong("generation") && f.elapsed-receipt.optLong("at")>=2400
                         if(f.raw.optBoolean("privateDisplay")&&!f.raw.optBoolean("displayTransition")&&
-                            popup.opt("code")=="" && field!=null && !input.has("refocused") &&
+                            popup.opt("code")=="" && field!=null && (!input.has("refocused") || again) &&
                             f.elapsed>input.optLong("at") && now-input.optLong("at")>=1200) {
+                            // The previous tap may have arrived before the editor was
+                            // attached. A retry must not be suppressed by page deduplication.
+                            if(again && s.optJSONObject("planNavigation")?.optInt("id")==field.id)
+                                s.remove("planNavigation")
                             val action=CruisePlanRunner.send(s,f,field,"重新打开游戏编队输入框",now,"plan_team_focus")
-                            if(action!=null)input.put("refocused",f.elapsed)
+                            if(action!=null)input.put("refocused",f.elapsed).put("focusAttempts",input.optInt("focusAttempts")+1)
                             return action
                         }
                         s.put("label",if(rotating)"正在切换星光替补" else "等待编队输入框");return null

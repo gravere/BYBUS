@@ -92,6 +92,10 @@ public final class LimbusAutomationGuest {
     };
     private static boolean injecting;
     private static final LimbusGestureOwnership gestures = new LimbusGestureOwnership();
+    // The foreground window and the window which received DOWN can differ during a
+    // display handoff. Only a matching stream can finish a physical gesture.
+    private static WeakReference<Activity> manualWindow = new WeakReference<>(null);
+    private static long manualDownTime = -1;
     private static volatile boolean teamCodeEditor;
     private static final String TEAM_POPUP="LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup";
     private static final LimbusTeamEditorSample privateEditor=new LimbusTeamEditorSample();
@@ -115,7 +119,7 @@ public final class LimbusAutomationGuest {
         final long epoch=LimbusCruiseDisplay.epoch(),now=SystemClock.elapsedRealtime();
         final long ticket=privateEditor.request(generation,epoch,popup,now);
         if(ticket!=0)main.post(()->{
-            boolean visible=LimbusTeamCodeInput.editor(owner)!=null;
+            boolean visible=LimbusTeamCodeInput.sample(owner);
             synchronized(LimbusAutomationGuest.class) {
                 if(activityGeneration==generation&&foreground.get()==owner&&LimbusCruiseDisplay.owns(owner)&&
                    LimbusCruiseDisplay.epoch()==epoch)privateEditor.report(ticket,SystemClock.elapsedRealtime(),visible);
@@ -147,6 +151,7 @@ public final class LimbusAutomationGuest {
         // Application callbacks and Instrumentation can both report resume.
         // Do not reset a healthy observer or invalidate an in-flight input.
         if (!resumedWindow.enter(activity, polling != null && !polling.isDone())) return;
+        if (gestures.manualActive() && manualWindow.get()!=activity) clearManualWindow();
         LimbusCruiseDisplay.foregrounded(activity);
         foreground = new WeakReference<>(activity);
         main.post(() -> {
@@ -168,8 +173,8 @@ public final class LimbusAutomationGuest {
 
     public static synchronized void paused(Activity activity) {
         resumedWindow.leave(activity);
+        if (manualWindow.get()==activity) finishManual(activity,null);
         if (foreground.get() != activity) return;
-        if (gestures.manualActive()) finishManual(activity, null);
         armBeforeLeaving(activity);
         LimbusCruiseDisplay.paused(activity);
         // onUserLeaveHint is absent for screen-off and some task switches. Keep the
@@ -223,8 +228,21 @@ public final class LimbusAutomationGuest {
     public static void destroyed(Activity activity) {
         if(directory!=null&&isGame(activity))LimbusCruiseDisplay.close(activity);
     }
+    private static final class VisibleWindow {
+        final long epoch=LimbusCruiseDisplay.epoch(), at=SystemClock.elapsedRealtime();
+        final WeakReference<Activity> owner;
+        VisibleWindow(Activity a){owner=new WeakReference<>(a);}
+    }
+    private static volatile VisibleWindow visibleMulti;
+    private static int lastWindowBits=-1;
+    static boolean canUseWindow(Activity activity) {
+        // Local dispatch only. An overlay, a launcher or a login dialog can
+        // never become the target, even when another app has physical focus.
+        return activity!=null && windowActivity.get()==activity &&
+            LimbusGameResolution.visibleSystemWindow(activity);
+    }
     private static boolean inputWindow(Activity activity) {
-        return activity!=null && (activity.hasWindowFocus() || LimbusCruiseDisplay.owns(activity));
+        return activity!=null && (activity.hasWindowFocus() || LimbusCruiseDisplay.owns(activity) || canUseWindow(activity));
     }
     private static boolean inputPowerReady(Activity activity) {
         if(activity==null)return false;
@@ -280,10 +298,10 @@ public final class LimbusAutomationGuest {
             if(running&&!com.lody.virtual.BuildConfig.ENTRANCE_ONLY_QA)LimbusCruiseDisplay.prepare(current,task.optString("id"));
             else LimbusCruiseDisplay.park(current);
             JSONObject displayCommand=read(dir,"display-command.json");
-            if(displayCommand!=null && displayCommand.optInt("pid")==android.os.Process.myPid() &&
+            if(!LimbusEmbedded.owns(current) && displayCommand!=null && displayCommand.optInt("pid")==android.os.Process.myPid() &&
                 displayCommand.optLong("untilElapsed")>SystemClock.elapsedRealtime())LimbusCruiseDisplay.restore(current);
             boolean foregroundWindow=windowActivity.get()==current;
-            if(!running&&!foregroundWindow) {
+            if(!running&&!foregroundWindow&&!LimbusEmbedded.visible()) {
                 // A stale host observation lease must not keep a parked Unity scene active.
                 synchronized (LimbusAutomationGuest.class) {
                     if(id!=activityGeneration)return;
@@ -352,13 +370,21 @@ public final class LimbusAutomationGuest {
                 json.put("privateDisplay",LimbusCruiseDisplay.owns(foreground.get()));
                 json.put("displayTransition",LimbusCruiseDisplay.inputTransitioning());
                 json.put("displayState",LimbusCruiseDisplay.status());
+                long visibleTicket=LimbusEmbedded.visibleTicket();
+                if(visibleTicket>0)json.put("previewTicket",visibleTicket);
                 json.put("audioMuteRequested",LimbusCruiseDisplay.audioMuteRequested());
                 json.put("displayEpoch",LimbusCruiseDisplay.epoch());
+                VisibleWindow shown=visibleMulti;
+                boolean multi=shown!=null && shown.owner.get()==foreground.get() && windowActivity.get()==foreground.get() &&
+                    shown.epoch==json.optLong("displayEpoch") && SystemClock.elapsedRealtime()-shown.at<1500;
+                json.put("multiWindowReady",multi);
+                if(multi)json.put("multiWindowAt",shown.at).put("multiWindowEpoch",shown.epoch);
+                else {json.remove("multiWindowAt");json.remove("multiWindowEpoch");}
                 json.put("displayFrames",LimbusCruiseDisplay.frames());
                 json.put("displayLastFrameElapsed",LimbusCruiseDisplay.lastFrameElapsed());
                 json.put("touchActive",gestures.manualActive());
                 if (lastUserInput != null) json.put("lastUserInput", lastUserInput);
-                String windowState=json.optBoolean("focused")+":"+editor+":"+json.optBoolean("privateDisplay")+":"+
+                String windowState=visibleTicket+":"+multi+":"+json.optBoolean("focused")+":"+editor+":"+json.optBoolean("privateDisplay")+":"+
                     json.optBoolean("displayTransition")+":"+json.optString("displayState")+":"+json.optLong("displayEpoch")+":"+
                     gestures.manualActive()+":"+(lastUserInput==null?0:lastUserInput.optLong("at"));
                 if(changed||!windowState.equals(lastWindowState)) {
@@ -421,8 +447,15 @@ public final class LimbusAutomationGuest {
                 !LimbusCruiseDisplay.owns(activity)&&!LimbusCruiseDisplay.inputTransitioning()&&
                 activity.getSystemService(PowerManager.class).isInteractive()&&
                 !activity.getSystemService(KeyguardManager.class).isKeyguardLocked();
+            boolean multi=visible&&canUseWindow(activity);
+            visibleMulti=multi?new VisibleWindow(activity):null;
+            int bits=(visible?1:0)|(multi?2:0)|(visible&&activity.hasWindowFocus()?4:0);
+            if(bits!=lastWindowBits) {
+                lastWindowBits=bits;
+                android.util.Log.i("BybusViewport","game visible="+visible+" windowed="+multi+" focus="+((bits&4)!=0));
+            }
             String payload=new JSONObject().put("schema",1).put("pid",android.os.Process.myPid())
-                .put("foreground",visible).put("focused",visible&&activity.hasWindowFocus())
+                .put("foreground",visible).put("focused",visible&&activity.hasWindowFocus()).put("multiWindow",multi)
                 .put("observedElapsed",SystemClock.elapsedRealtime()).toString();
             windowWriter.execute(()->{try{writeFile(dir,"window.json",payload);}catch(Exception ignored){}});
         }catch(Exception ignored){}
@@ -435,6 +468,7 @@ public final class LimbusAutomationGuest {
 
     private static synchronized void shutdown() {
         recordObserver("stopped", foreground.get());
+        clearManualWindow();
         resumedWindow.clear();
         LimbusCruiseDisplay.close(foreground.get());
         NativeEngine.disableLimbusAutomation();
@@ -493,6 +527,8 @@ public final class LimbusAutomationGuest {
                 rejection="display_changed";
                 if(LimbusCruiseDisplay.inputTransitioning()||request.optLong("displayEpoch")!=LimbusCruiseDisplay.epoch())return;
                 rejection = now > request.optLong("expires") ? "expired" : "session_or_frame_changed";
+                if(activity!=null && !activity.hasWindowFocus() && !LimbusCruiseDisplay.owns(activity) &&
+                        codeEditor==null && !LimbusPlayWindow.multi(frame))return;
                 if (!enabled(dir) || activity == null || (!inputWindow(activity)&&codeEditor==null) || activity.isFinishing() || activity.isDestroyed() ||
                     current == null || !id.equals(current.optString("id")) || current.optBoolean("cancelled") ||
                     task == null || !request.optString("task").equals(task.optString("id")) ||
@@ -553,6 +589,10 @@ public final class LimbusAutomationGuest {
                 if (request.has("slotTopology") || request.has("slotSelections")) {
                     rejection="battle_slot_topology_changed";
                     if (!LimbusBattleSlots.matches(frame,request)) return;
+                }
+                if (LimbusBoughInput.PURPOSE.equals(request.optString("purpose"))) {
+                    rejection="sapling_selection_changed";
+                    if(!LimbusBoughInput.matches(task,frame,request,target))return;
                 }
                 if ("battle_smart".equals(request.optString("purpose"))) {
                     rejection="battle_hand_changed";
@@ -655,15 +695,15 @@ public final class LimbusAutomationGuest {
                 }
                 rejection = "surface_not_ready";
                 SurfaceView surface = surface(LimbusCruiseDisplay.inputRoot(activity));
-                if (surface == null || !surface.isShown() || surface.getWidth() <= 0 || surface.getHeight() <= 0) return;
+                if (surface == null || !surface.isShown() || LimbusGameResolution.logicalWidth(surface) <= 0 || LimbusGameResolution.logicalHeight(surface) <= 0) return;
                 Rect visible = new Rect();
-                if (!surface.getGlobalVisibleRect(visible) || visible.width() != surface.getWidth() || visible.height() != surface.getHeight()) return;
-                if (Math.abs((double)width / height - (double)surface.getWidth() / surface.getHeight()) > .03) return;
-                int[] location = new int[2]; surface.getLocationInWindow(location);
-                float x = location[0] + (float)(target.optDouble("x") * surface.getWidth() / width);
-                float y = location[1] + (float)(target.optDouble("y") * surface.getHeight() / height);
+                if (!LimbusGameResolution.visibleSurface(surface,visible)) return;
+                if (Math.abs((double)width / height - (double)LimbusGameResolution.logicalWidth(surface) / LimbusGameResolution.logicalHeight(surface)) > .03) return;
+                int[] location = new int[2]; LimbusGameResolution.logicalOrigin(surface,location);
+                float x = location[0] + (float)(target.optDouble("x") * LimbusGameResolution.logicalWidth(surface) / width);
+                float y = location[1] + (float)(target.optDouble("y") * LimbusGameResolution.logicalHeight(surface) / height);
                 if (!Float.isFinite(x) || !Float.isFinite(y) || x < location[0] || y < location[1] ||
-                    x >= location[0]+surface.getWidth() || y >= location[1]+surface.getHeight()) return;
+                    x >= location[0]+LimbusGameResolution.logicalWidth(surface) || y >= location[1]+LimbusGameResolution.logicalHeight(surface)) return;
                 final double drag = request.optDouble("dragY",0);
                 final double dragX = request.optDouble("dragX",0);
                 final String purpose=request.optString("purpose");
@@ -740,7 +780,7 @@ public final class LimbusAutomationGuest {
                       purpose.equals("plan_scroll_formation")&&target.optString("role").equals("formation_team_scroll") ||
                       purpose.equals("plan_scroll_fusion")&&target.optString("role").equals("fusion_scroll") ||
                       purpose.equals("plan_scroll_shop")&&(target.optString("role").equals("shop_scroll")||
-                          target.optString("role").equals("shop_upgrade_scroll")) ||
+                          target.optString("role").equals("shop_upgrade_scroll")||target.optString("role").equals("shop_sell_scroll")) ||
                       purpose.equals("plan_scroll_observation")&&target.optString("role").equals("observation_scroll") ||
                       purpose.equals("plan_scroll_theme")&&target.optString("role").equals("theme_observe_scroll") ||
                       purpose.equals("plan_scroll_thread")&&target.optString("role").equals("thread_scroll") ||
@@ -761,15 +801,16 @@ public final class LimbusAutomationGuest {
                 final float[] swap=smart!=null&&smart.has("swapTo")?LimbusSmartInput.swapEnd(frame,smart):null;
                 if(smart!=null&&smart.has("swapTo")&&(swap==null||linking||drag!=0||dragX!=0||holdMillis!=0))return;
                 final boolean dragging=swap!=null||linking||drag!=0||dragX!=0;
-                final float endX=swap!=null?location[0]+swap[0]*surface.getWidth()/width:linking?location[0]+(float)(endpoint.optDouble("x")*surface.getWidth()/width):x+(float)dragX*surface.getWidth();
-                if(endX<location[0]||endX>=location[0]+surface.getWidth())return;
-                final float endY=swap!=null?location[1]+swap[1]*surface.getHeight()/height:linking?location[1]+(float)(endpoint.optDouble("y")*surface.getHeight()/height):y+(float)drag*surface.getHeight();
+                final float endX=swap!=null?location[0]+swap[0]*LimbusGameResolution.logicalWidth(surface)/width:linking?location[0]+(float)(endpoint.optDouble("x")*LimbusGameResolution.logicalWidth(surface)/width):x+(float)dragX*LimbusGameResolution.logicalWidth(surface);
+                if(endX<location[0]||endX>=location[0]+LimbusGameResolution.logicalWidth(surface))return;
+                final float endY=swap!=null?location[1]+swap[1]*LimbusGameResolution.logicalHeight(surface)/height:linking?location[1]+(float)(endpoint.optDouble("y")*LimbusGameResolution.logicalHeight(surface)/height):y+(float)drag*LimbusGameResolution.logicalHeight(surface);
                 if(!Float.isFinite(endX)||!Float.isFinite(endY))return;
-                if(endY<location[1]||endY>=location[1]+surface.getHeight())return;
+                if(endY<location[1]||endY>=location[1]+LimbusGameResolution.logicalHeight(surface))return;
                 if(purpose.equals("plan_scroll_fusion")||purpose.equals("plan_scroll_observation")||purpose.equals("plan_scroll_shop")||
                     purpose.equals("plan_scroll_theme")||purpose.equals("plan_scroll_opening_category")||purpose.equals("plan_scroll_thread")||purpose.equals("plan_scroll_formation")) {
                     String panelType=purpose.equals("plan_scroll_shop")?
-                        (target.optString("role").equals("shop_upgrade_scroll")?"EGOGift.EgoGiftUpgradePanelUI":"Dungeon.Shop.MirrorDungeonShopUIController"):
+                        (target.optString("role").equals("shop_sell_scroll")?"EGOGift.EgoGiftSellPanelUI":
+                         target.optString("role").equals("shop_upgrade_scroll")?"EGOGift.EgoGiftUpgradePanelUI":"Dungeon.Shop.MirrorDungeonShopUIController"):
                         purpose.equals("plan_scroll_thread")?"MainUI.ThreadDungeonCheckPopup":
                         purpose.equals("plan_scroll_formation")?"MainUI.FormationUIDeckPanel":
                         purpose.equals("plan_scroll_observation")?"MainUI.ObservationEgoGiftUI":
@@ -796,7 +837,7 @@ public final class LimbusAutomationGuest {
                         (!Double.isFinite(left)||!Double.isFinite(right)||left<0||right>width||top<0||bottom>height||
                          target.optDouble("y")<=top||target.optDouble("y")>=bottom))return;
                 }
-                final int originalWidth=surface.getWidth(), originalHeight=surface.getHeight();
+                final int originalWidth=LimbusGameResolution.logicalWidth(surface), originalHeight=LimbusGameResolution.logicalHeight(surface);
                 rejection = "expired";
                 if(!LimbusGestureFrames.canBegin(request.optLong("createdAt"),request.optLong("expires"),SystemClock.elapsedRealtime()))return;
                 long downAt = SystemClock.uptimeMillis();
@@ -860,8 +901,8 @@ public final class LimbusAutomationGuest {
                             valid=valid&&LimbusParkedMirrorDirectory.armed(currentTask,request,SystemClock.elapsedRealtime());
                         if(LimbusConsentedMirrorTrial.required(currentTask,request))
                             valid=valid&&LimbusConsentedMirrorTrial.armed(currentTask,request,SystemClock.elapsedRealtime());
-                        int[] currentLocation=new int[2];surface.getLocationInWindow(currentLocation);
-                        valid=valid&&surface.isShown()&&surface.getWidth()==originalWidth&&surface.getHeight()==originalHeight&&
+                        int[] currentLocation=new int[2];LimbusGameResolution.logicalOrigin(surface,currentLocation);
+                        valid=valid&&surface.isShown()&&LimbusGameResolution.logicalWidth(surface)==originalWidth&&LimbusGameResolution.logicalHeight(surface)==originalHeight&&
                             currentLocation[0]==location[0]&&currentLocation[1]==location[1]&&
                             inputPowerReady(activity);
                         gameFrame=NativeEngine.nativeLimbusAutomationInputFrame(-1);
@@ -1000,18 +1041,47 @@ public final class LimbusAutomationGuest {
         Window.Callback wrapped = (Window.Callback)Proxy.newProxyInstance(Window.Callback.class.getClassLoader(),new Class<?>[]{Window.Callback.class},(proxy,method,args)->{
             if(method.getName().equals("dispatchTouchEvent") && args!=null && args.length==1 && args[0] instanceof MotionEvent) {
                 MotionEvent event=LimbusGameResolution.physicalInput((MotionEvent)args[0]);
-                if(!injecting) {
-                    if(event.getActionMasked()==MotionEvent.ACTION_DOWN)gestures.beginManual(SystemClock.elapsedRealtime());
-                    else if(event.getActionMasked()==MotionEvent.ACTION_UP)finishManual(activity,event);
-                    else if(event.getActionMasked()==MotionEvent.ACTION_CANCEL && gestures.manualActive())
-                        finishManual(activity,null);
-                }
+                if(!injecting) observePhysical(activity,event);
             }
             try {return method.invoke(original,args);}catch(InvocationTargetException e){throw e.getCause();}
         });
         window.setCallback(wrapped);
         originalCallbacks.put(activity, new WeakReference<>(original));
         touchCallbacks.put(activity, new WeakReference<>(wrapped));
+    }
+
+    private static void clearManualWindow() {
+        manualWindow.clear();
+        manualDownTime=-1;
+        gestures.endManual();
+    }
+    private static void observePhysical(Activity activity,MotionEvent event) {
+        int action=event.getActionMasked();
+        if(action==MotionEvent.ACTION_DOWN) {
+            if(LimbusGameResolution.windowControl(event))return;
+            synchronized(LimbusAutomationGuest.class) {
+                Activity live=foreground.get();
+                if(live!=null && live!=activity)return;
+                manualWindow=new WeakReference<>(activity);
+                manualDownTime=event.getDownTime();
+                gestures.beginManual(SystemClock.elapsedRealtime());
+            }
+            return;
+        }
+        if(action!=MotionEvent.ACTION_UP && action!=MotionEvent.ACTION_CANCEL)return;
+        synchronized(LimbusAutomationGuest.class) {
+            if(manualWindow.get()!=activity || manualDownTime!=event.getDownTime())return;
+        }
+        MotionEvent logical=null;
+        try {
+            if(action==MotionEvent.ACTION_UP && !LimbusGameResolution.windowControl(event))
+                logical=LimbusGameResolution.logicalTouch(event);
+        } catch(RuntimeException noLongerMapped) {
+            // The surface can disappear between DOWN and UP. The path hint is optional.
+        } finally {
+            try {finishManual(activity,logical);}
+            finally {if(logical!=null && logical!=event)logical.recycle();}
+        }
     }
 
     // The release fence is mandatory even for CANCEL, a surface handoff or
@@ -1025,10 +1095,10 @@ public final class LimbusAutomationGuest {
             synchronized(LimbusAutomationGuest.class){if(foreground.get()!=activity)return;payload=lastPayload;}
             JSONObject frame=payload==null?null:new JSONObject(payload);
             SurfaceView surface=surface(activity.getWindow().getDecorView());
-            if(frame!=null && surface!=null && surface.getWidth()>0 && surface.getHeight()>0) {
-                int[] location=new int[2];surface.getLocationInWindow(location);
-                double x=(event.getX()-location[0])*frame.optInt("width")/surface.getWidth();
-                double y=(event.getY()-location[1])*frame.optInt("height")/surface.getHeight();
+            if(frame!=null && surface!=null && LimbusGameResolution.logicalWidth(surface)>0 && LimbusGameResolution.logicalHeight(surface)>0) {
+                int[] location=new int[2];LimbusGameResolution.logicalOrigin(surface,location);
+                double x=(event.getX()-location[0])*frame.optInt("width")/LimbusGameResolution.logicalWidth(surface);
+                double y=(event.getY()-location[1])*frame.optInt("height")/LimbusGameResolution.logicalHeight(surface);
                 JSONArray controls=frame.optJSONArray("controls");JSONObject selected=null;
                 double threshold=32*activity.getResources().getDisplayMetrics().density;
                 double distance=threshold;
@@ -1044,9 +1114,9 @@ public final class LimbusAutomationGuest {
             // An optional route hint must never swallow the release.
         } finally {
             synchronized(LimbusAutomationGuest.class) {
-                if(foreground.get()==activity) {
-                    lastUserInput=input;
-                    gestures.endManual();
+                if(manualWindow.get()==activity) {
+                    if(foreground.get()==activity)lastUserInput=input;
+                    clearManualWindow();
                 }
             }
         }

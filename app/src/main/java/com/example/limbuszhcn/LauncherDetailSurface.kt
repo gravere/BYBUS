@@ -1,5 +1,6 @@
 package com.example.limbuszhcn
 
+
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.Animatable
@@ -43,7 +44,7 @@ import androidx.compose.ui.unit.Dp
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 /** Fixed header and a bounded scrolling body on both tablets and compact windows. */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun LauncherDetailSurface(layout: LauncherLayout, page: String,
     onDismiss: () -> Unit, onBack: (() -> Unit)? = null, compactContent: Boolean = false,
@@ -54,6 +55,7 @@ internal fun LauncherDetailSurface(layout: LauncherLayout, page: String,
         if (compactContent) minOf(layout.panelHeight.dp, 240.dp) else layout.panelHeight.dp,
         tween(240), label = "detail content height")
     val pageStates = rememberSaveableStateHolder()
+    val accountForm = page=="portal" || page=="feedback"
     val density = LocalDensity.current.density
     val scope = rememberCoroutineScope()
     val currentDismiss by rememberUpdatedState(onDismiss)
@@ -98,13 +100,16 @@ internal fun LauncherDetailSurface(layout: LauncherLayout, page: String,
                 verticalAlignment = Alignment.CenterVertically) {
                 if (onBack != null) ActionIconButton(Glyph.Chevron, "返回上一页", onBack, rotation = 180f)
                 Crossfade(page, animationSpec = tween(180), modifier = Modifier.weight(1f).padding(end = 12.dp), label = "detail title") { active ->
-                    Text(when (active) {
+                    ControlText(when (active) {
+                        "portal" -> "BYBUS 账号"; "feedback" -> "问题反馈"
+                        "maintenance" -> "维护与关于"; "accounts" -> "账号与后台"; "game-accounts" -> "游戏账号"; "mods" -> "Mod 与音乐"
                         "tools" -> "设置与工具"; "status" -> "运行状态"; "error" -> "准备未完成"
                         "project" -> "翻译项目"; "coverage" -> "汉化覆盖"; "updates" -> "游戏更新"; "app-update" -> "应用更新"
                         "translation" -> "汉化源与更新"; "ai-translation" -> "AI 翻译"; "ai-entries" -> "翻译条目"; "ai-base-update" -> "更新原包译文"; "clear-data" -> "清除数据"
                         "repair" -> "修复"; "resource-preparation" -> "准备游戏资源"; "google" -> "Google 账号与付款"; "desktop-icon" -> "桌面图标"; "game-orientation" -> "游戏画面"; else -> "使用说明与版本"
-                    }, style = MaterialTheme.typography.headlineSmall)
+                    }, style = if(compact || layout.panelWidth<376) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
                 }
+                GuideButton(GuideBook.detail(page))
                 ActionIconButton(Glyph.Close, "关闭面板", requestDismiss)
                 }
             }
@@ -113,10 +118,11 @@ internal fun LauncherDetailSurface(layout: LauncherLayout, page: String,
             // A child page starts at its top; returning restores its parent's scroll and disclosure state.
             Crossfade(page, animationSpec = tween(180), modifier = Modifier.weight(1f).fillMaxWidth()
                 .nestedScroll(bodyDrag), label = "detail page") { active ->
-                CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
+                CompositionLocalProvider(LocalOverscrollConfiguration provides null,LocalGuideArea provides active) {
                     pageStates.SaveableStateProvider(active) {
                         // Keep edge drags inside an opaque viewport; do not stretch the scrolling layer.
                         Column(Modifier.fillMaxSize().background(C.Panel).clipToBounds()
+                            .then(if(active=="portal" || active=="feedback") Modifier.imePadding() else Modifier)
                             .verticalScroll(rememberScrollState())) {
                             // A short window must keep the body reachable even with tall actions.
                             if (compact) navigation(active)
@@ -130,7 +136,10 @@ internal fun LauncherDetailSurface(layout: LauncherLayout, page: String,
         }
     }
     Box(Modifier.fillMaxSize().semantics { paneTitle = "详情面板" }) {
-        val safeInsets = WindowInsets.safeDrawing
+        // Keep the account sheet anchored to the real window. The editor
+        // scrolls within the remaining space instead of moving the title.
+        val safeInsets = if(accountForm) WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+            else WindowInsets.safeDrawing
         val systemPadding = safeInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom).asPaddingValues()
         val safeTop = with(LocalDensity.current) { safeInsets.getTop(this).toDp() }
         val safeBottom = systemPadding.calculateBottomPadding()

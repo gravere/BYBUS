@@ -34,8 +34,8 @@ internal fun AppUpdatesPane(state: AppUpdateState, onCheck: () -> Unit, onOpenPa
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             LauncherGlyph(Glyph.Mark, C.Accent, Modifier.size(36.dp))
-            Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("BYBUS", style = MaterialTheme.typography.titleLarge)
+            Column(Modifier.weight(1f).guideTarget("当前版本").padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                BybusSignature(Modifier.widthIn(max=118.dp).fillMaxWidth().height(31.dp))
                 Text("当前 ${androidx.compose.ui.res.stringResource(R.string.app_version_name)}",
                     color = C.Muted, style = MaterialTheme.typography.bodySmall)
             }
@@ -55,7 +55,7 @@ internal fun AppUpdatesPane(state: AppUpdateState, onCheck: () -> Unit, onOpenPa
             Row(Modifier.fillMaxWidth().toggleable(state.automaticUpdates, role = Role.Switch,
                 onValueChange = onAutomaticUpdates).padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text("自动下载", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                Text("自动下载", modifier = Modifier.weight(1f).guideTarget("自动下载"), style = MaterialTheme.typography.bodyLarge)
                 Switch(checked = state.automaticUpdates, onCheckedChange = null)
             }
         }

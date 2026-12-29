@@ -20,6 +20,31 @@ class CruiseModulePauseTest {
                 .put("quantity",1).put("unitEnergy",20).put("confirm",5))
             .put(JSONObject().put("type","Cruise.UserResources").put("modules",owned).put("energy",energy))))
 
+    @Test fun fullConversionSendsOneCheckedBatchAndNeedsBothBalances() {
+        val plan=CruisePlanSettings(modules=true,makeAllModules=true,battle=false)
+        assertEquals(plan,CruisePlanSettings.parse(plan.json()))
+        val s=JSONObject().put("plan",plan.plan().json()).put("planStep",0).put("status","running")
+        val base=frame(3000)
+        fun tick(at:Long,count:Int,owned:Int=129,energy:Int=455,limit:Int=22):CruiseBattle.Action? {
+            val f=frame(at,owned,energy).copy(controls=base.controls+CruiseControl(7,"UI/Maximum",emptyList(),200.0,200.0))
+            f.models("MainUI.PurchaseEnkephalinModulePanel").single()
+                .put("maximum",limit).put("maximumButton",7).put("quantity",count)
+            return CruisePlanRunner.next(s,f.copy(generation=at),at)
+        }
+        assertNull(tick(3000,1))
+        assertEquals(7,tick(4400,1)?.control?.id)
+        assertNull(tick(4500,1))
+        assertNull(tick(4800,23,limit=23))
+        assertEquals("plan_module",tick(5200,22)?.purpose)
+        assertEquals(440,s.getJSONObject("planTransaction").getInt("cost"))
+        assertNull(tick(6200,1,151))
+        assertEquals(0,s.getInt("planStep"))
+        assertNull(tick(7800,1,151,16))
+        assertEquals(1,s.getInt("planStep"))
+        assertFalse(s.has("planTransaction"))
+        assertFalse(CruisePlanSettings.parse(JSONObject()).makeAllModules)
+    }
+
     private fun receipt(attempted:Boolean,delivered:Boolean)=JSONObject().put("id","third")
         .put("attempted",attempted).put("delivered",delivered)
 

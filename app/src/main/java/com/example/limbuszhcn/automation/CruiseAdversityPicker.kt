@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -26,9 +28,9 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
             Box(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
                 Column(Modifier.widthIn(max=1040.dp).fillMaxSize()) {
-                    Box(Modifier.padding(horizontal=20.dp)){CruiseHeader("逐层制约",onDismiss){TextButton(onDismiss){Text("完成")}}}
+                    Box(Modifier.padding(horizontal=20.dp)){CruiseHeader("逐层制约",onDismiss){TextButton(onDismiss,Modifier.guideTarget("完成")){Text("完成")}}}
                     Column(Modifier.padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                        LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                        LazyRow(Modifier.guideTarget("制约楼层"),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
                             items((11..value.endFloor).toList()){n->FilterChip(floor==n,{floor=n},label={Text("第 $n 层",maxLines=1)})}
                         }
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
@@ -43,7 +45,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                             val checked=choice.id in selected
                             Surface(shape=RoundedCornerShape(18.dp),color=if(checked)C.AccentSoft else C.Panel,
                                 border=BorderStroke(1.dp,if(checked)C.Accent else C.Line)) {
-                                Column(Modifier.rowPress{set(if(checked)selected-choice.id else selected+choice.id)}.padding(16.dp),
+                                Column(Modifier.then(if(choice==choices.firstOrNull())Modifier.guideTarget("制约选项") else Modifier).rowPress{set(if(checked)selected-choice.id else selected+choice.id)}.padding(16.dp),
                                     verticalArrangement=Arrangement.spacedBy(10.dp)) {
                                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                         Text(choice.name,Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)

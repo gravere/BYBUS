@@ -16,8 +16,9 @@ internal data class CruiseBattleOptions(val firstRoundDefense:Boolean=false,val 
     }
     fun freeze()=copy(helmMode=HelmMode.Legacy,adjustedFrom=null)
     init { require((helmMode==HelmMode.Tune)==(adjustedFrom!=null)) }
+    fun needsSceneFormat()=smart.needsSceneFormat() || adjustedFrom?.needsSceneFormat()==true
     fun hasSoloUnstable()=egoRules.any{it.soloUnstable} || smart.rules.any{it.soloUnstable} ||
-        smart.floors.values.any{floor->floor.rules.any{it.soloUnstable}}
+        (smart.floors.values+smart.scenes.values).any{floor->floor.rules.any{it.soloUnstable}}
     init{require(soloDefenseTurns in 0..30&&egoRules.size<=24)}
     val fixedGuard get()=firstRoundDefense||soloDefenseTurns>0
     // Fixed turns are handled once by CruiseDefense, with its run quota.

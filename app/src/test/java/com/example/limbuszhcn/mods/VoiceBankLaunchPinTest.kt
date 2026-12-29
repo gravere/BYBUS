@@ -65,4 +65,50 @@ class VoiceBankLaunchPinTest {
         assertFalse(restarted.needsRestart(changed))
         assertEquals(2,Files.readAllBytes(Path.of(requireNotNull(restarted.read("/game/Assets/$samples"))))[0].toInt())
     }
+
+    @Test fun swappingBetweenBankAndSamplesPreservesEitherReadOrderAndNextLoadSwitches() {
+        val root=files.newFolder().toPath()
+        val stock=listOf(stock(root,metadata),stock(root,samples))
+        val off=ModLiveGeneration.Selection("off",null,true)
+        val a=ModLiveGeneration.Selection("a",generation(stock,1),true)
+        val b=ModLiveGeneration.Selection("b",generation(stock,2),true)
+        for((first,next) in listOf(metadata to samples,samples to metadata)) {
+            val reads=ModReadRoutes(off,false)
+            fun sample(name:String)=reads.voice("/live/Assets/$name")?.let{Files.readAllBytes(Path.of(it)).first().toInt()}
+            assertNull(sample(first))
+            reads.publish(a)
+            assertNull(sample(next))
+            assertEquals(1,sample(first))
+            reads.publish(b)
+            assertEquals(1,sample(next))
+            assertEquals(0,reads.active.voiceReads)
+            assertEquals(2,sample(first))
+            assertEquals(2,sample(next))
+            assertEquals(2,reads.active.voiceReads)
+            assertEquals(2,sample(first))
+            reads.publish(off)
+            assertEquals(2,sample(next))
+            assertNull(sample(first))
+            assertNull(sample(next))
+            assertNull(sample("../Assets/$next"))
+        }
+    }
+    @Test fun invalidBankSiblingCannotLeaveMetadataOnANewGeneration() {
+        val root=files.newFolder().toPath()
+        val stock=listOf(stock(root,metadata),stock(root,samples))
+        val routes=ModReadRoutes(ModLiveGeneration.Selection("a",generation(stock,1),true),false)
+        Files.write(stock[1],byteArrayOf(4))
+        assertNull(routes.voice("/Assets/$metadata"))
+        assertNull(routes.voice("/Assets/$samples"))
+        assertEquals(0,routes.active.voiceReads)
+    }
+    @Test fun oneAndroidSamplePatchDoesNotPinUnmodifiedMetadata() {
+        val root=files.newFolder().toPath()
+        val path=stock(root,samples)
+        val routes=ModReadRoutes(ModLiveGeneration.Selection("off",null,true),false)
+        assertNull(routes.voice("/Assets/$metadata"))
+        routes.publish(ModLiveGeneration.Selection("one",generation(listOf(path),3),true))
+        assertNotNull(routes.voice("/Assets/$samples"))
+        assertEquals(1,routes.active.voiceReads)
+    }
 }

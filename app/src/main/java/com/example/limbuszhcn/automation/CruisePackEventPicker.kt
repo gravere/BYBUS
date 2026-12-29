@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import com.example.limbuszhcn.ui.theme.rowPress
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -164,7 +166,7 @@ private data class PackEventCatalogData(
                 Column(Modifier.widthIn(max = 1040.dp).fillMaxSize()) {
                     Box(Modifier.padding(horizontal = 20.dp)) {
                         val title = selected?.root?.title ?: if (pack == 0) "卡包事件选项" else if(shared)"共用事件" else themes[pack]?.name ?: "卡包 #$pack"
-                        CruiseHeader(title, ::back) {
+                        CruiseHeader(title, ::back,"events") {
                             CruiseAction(if(event!=0)"保存" else "完成",CruiseIcon.Check,Modifier.testTag("pack-event-save"),primary=true) {
                                 if (draft != rules) onChange(draft)
                                 back()
@@ -179,7 +181,7 @@ private data class PackEventCatalogData(
                                 CruisePanel {
                                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                                            Text("选择卡包",style=MaterialTheme.typography.titleMedium)
+                                            Text("选择卡包",Modifier.guideTarget("事件选择"),style=MaterialTheme.typography.titleMedium)
                                             Text(if(draft.isEmpty())"尚未指定事件" else "共用 ${common.size} 条 · 单包 ${draft.size-common.size} 条",
                                                 color=C.Muted,style=MaterialTheme.typography.bodyMedium)
                                         }
@@ -203,7 +205,7 @@ private data class PackEventCatalogData(
                                         horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                                         CruiseGlyph(CruiseIcon.Plans,C.OnAccentSoft,Modifier.size(24.dp))
                                         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                                            Text("共用事件",style=MaterialTheme.typography.titleMedium,color=C.OnAccentSoft)
+                                            Text("共用事件",Modifier.guideTarget("共用事件"),style=MaterialTheme.typography.titleMedium,color=C.OnAccentSoft)
                                             Text("设置一次，所有遇到该事件的卡包都生效。单包设置优先。",
                                                 style=MaterialTheme.typography.bodyMedium,color=C.OnAccentSoft)
                                         }

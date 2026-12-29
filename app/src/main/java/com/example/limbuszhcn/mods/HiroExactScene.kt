@@ -62,8 +62,8 @@ internal object HiroExactScene {
         if(owner.id==OUTER && owner.format==FORMAT) "请保留希罗作者的原始 RAR。转换后的 BYBUS ZIP 不能还原整包，不会创建导出文件。" else null
 
     fun adapt(version:String, stock:Path, incoming:Path, destination:Path) {
-        require(version=="511" && sharedRoot(stock)!=null) {
-            "此希罗原档只已核对 b511 的指定 Android 资源；未启用或替换任何内容"
+        require(ExactSceneProfile.supportsBuild(version) && sharedRoot(stock)!=null) {
+            "当前版本或缓存位置不符合此完整场景的要求，未修改游戏资源"
         }
         val target=destination.toAbsolutePath().normalize()
         require(Files.notExists(target,NOFOLLOW_LINKS) && Files.isDirectory(target.parent,NOFOLLOW_LINKS) &&

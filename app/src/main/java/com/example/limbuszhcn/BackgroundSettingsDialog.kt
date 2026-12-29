@@ -72,10 +72,10 @@ internal fun BackgroundSettingsDialog(onDismiss: () -> Unit) {
     val identity = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
     val vivo = listOf("vivo", "iqoo", "bbk").any(identity::contains)
     fun openSettings() { unavailable = !AiBackgroundAccess.openSettings(context) }
-    BybusDialog(onDismissRequest = onDismiss, title = {
+    BybusDialog(guide="background", onDismissRequest = onDismiss, title = {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             LauncherGlyph(Glyph.Battery, C.Accent, Modifier.size(23.dp))
-            Text("后台运行")
+            Text("后台运行",Modifier.guideTarget("后台运行"))
         }
     }, text = {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -85,7 +85,7 @@ internal fun BackgroundSettingsDialog(onDismiss: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         LauncherGlyph(cruise.glyph, C.OnAccentSoft, Modifier.size(28.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("巡航状态", color = C.OnAccentSoft, style = MaterialTheme.typography.labelMedium)
+                            Text("巡航状态",Modifier.guideTarget("巡航状态"), color = C.OnAccentSoft, style = MaterialTheme.typography.labelMedium)
                             Text(cruise.label, color = C.OnAccentSoft, style = MaterialTheme.typography.titleSmall)
                         }
                         if (cruise.live) LauncherGlyph(Glyph.Check, C.Ready, Modifier.size(18.dp))
@@ -129,7 +129,7 @@ internal fun BackgroundSettingsDialog(onDismiss: () -> Unit) {
 @Composable
 private fun AccessRow(icon: Glyph, title: String, status: String, ready: Boolean, onClick: () -> Unit) {
     val action = if (ready) Modifier else Modifier.rowPress(role = Role.Button) { onClick() }
-    Row(Modifier.fillMaxWidth().then(action).heightIn(min = 54.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+    Row(Modifier.fillMaxWidth().guideTarget(title).then(action).heightIn(min = 54.dp).padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         LauncherGlyph(icon, C.Muted, Modifier.size(19.dp))
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)

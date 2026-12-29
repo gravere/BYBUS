@@ -95,7 +95,7 @@ import kotlinx.coroutines.withContext
         }
     }
     uploaded?.let { ShortCodeReady(it,dismiss);return }
-    BybusDialog(onDismissRequest = { if (!writing) dismiss() }, title = { Text("导出${name}") }, text = {
+    BybusDialog(guide="rule-share", onDismissRequest = { if (!writing) dismiss() }, title = { Text("导出${name}") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             summary(policy)
             if(!online)Text(hint, color = C.Muted)
@@ -183,7 +183,7 @@ import kotlinx.coroutines.withContext
             reading = false
         }
     }
-    BybusDialog(onDismissRequest = dismiss, title = { Text("导入${name}") }, text = {
+    BybusDialog(guide="rule-share", onDismissRequest = dismiss, title = { Text("导入${name}") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(code, { value ->
                 val oversized = value.length > limit

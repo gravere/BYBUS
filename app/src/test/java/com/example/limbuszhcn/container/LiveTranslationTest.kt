@@ -13,6 +13,21 @@ import kotlin.io.path.writeText
 import kotlin.io.path.readText
 
 class LiveTranslationTest {
+    @Test fun mixedFormationTagsAreResolvedBeforeTheGameJoinsTheirNames() {
+        val company="formation_name_filter_Etc_L_CORP"
+        val venue="formation_name_filter_contents_mirrordungeon"
+        fun entry(id:String,name:String)="""{"dataList":[{"id":"$id","content":"$name"}]}"""
+        val fields=ReleasedModelFields().apply{
+            add("jp/JP_FormationNameEtcFilter.json",entry(company,"脑叶公司本部"))
+            add("jp/JP_FormationNameFilterUI.json",entry(venue,"镜像迷宫"))
+            add("jp/JP_Unrelated.json",entry(company,"同名但不同表"))
+            add("jp/JP_FormationNameEtcFilter.json",entry("unrelated","无关"))
+        }.fields()
+        assertEquals("脑叶公司本部 · 镜像迷宫",listOf(company,venue).joinToString(" · "){fields.getValue("@ui:$itcontent")})
+        assertFalse(fields.containsKey("@ui:unrelatedcontent"))
+        assertFalse(fields.containsKey("$companycontent"))
+    }
+
     @Test fun cachedCombatTextUsesTableAndSongIdentity() {
         fun line(text:String)="""{"dataList":[{"id":0,"content":"$text"}]}"""
         fun buff(text:String)="""{"dataList":[{"id":"START","description":"$text"}]}"""

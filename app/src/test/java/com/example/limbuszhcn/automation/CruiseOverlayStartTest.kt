@@ -12,6 +12,54 @@ class CruiseOverlayStartTest {
     private fun session(status:String)=JSONObject().put("id","last").put("status",status)
     private fun rejects(run:()->Unit){assertThrows(IllegalArgumentException::class.java){run()}}
 
+    @Test fun floatingReviewMayOnlyTakeTheExactReviewedStandaloneBattle() {
+        assertTrue(CruiseOverlayStart.eligible(null))
+        assertTrue(CruiseOverlayStart.eligible(session("idle")))
+        for(status in listOf("waiting","running","paused","recovering")){
+            val active=session(status)
+            assertFalse(CruiseOverlayStart.eligible(active))
+            val solo=session(status).put("smartOnly",true)
+            assertTrue(CruiseOverlayStart.eligible(solo))
+            val review=CruiseOverlayStart.prepare(draft,team,solo,allowSolo=true)
+            assertTrue(CruiseOverlayStart.permits(solo,review,null))
+            assertTrue(CruiseOverlayStart.permits(solo,null,review))
+            assertFalse(CruiseOverlayStart.permits(solo,review,review))
+            assertFalse(CruiseOverlayStart.permits(active,review,null))
+            assertFalse(CruiseOverlayStart.permits(solo.put("id","new"),review,null))
+            assertFalse(CruiseOverlayStart.eligible(solo.put("plan",JSONObject())))
+        }
+    }
+
+    @Test fun menuAndRailFitEvenAtTheSmallestGameHeight(){
+        for((w,h) in listOf(720 to 284, 284 to 720, 320 to 240, 1240 to 680, 246 to 190))
+            for(edge in listOf("auto","top","bottom","left","right"))
+                for(page in FloatPage.entries)for(active in listOf(true,false))for(big in listOf(true,false)){
+                    val box=FloatLayout.fit(w,h,edge,page,false,active,active,false,big)
+                    assertTrue(box.width in 1..w && box.height in 1..h)
+                    if(page==FloatPage.Bar && !box.vertical && w>=300){
+                        assertTrue(box.width-48-48-(if(box.tight)48 else 56)-(if(active && box.tight)48 else if(active)96 else 0)>=94)
+                    }
+                    val mini=FloatLayout.fit(w,h,edge,page,true,active,false,false,big)
+                    assertEquals(FloatLayout(48,48),mini)
+                }
+    }
+
+    @Test fun embeddedReviewOnlyReplacesTheSameStandaloneHelmAfterConfirmation() {
+        val solo=session("running").put("smartOnly",true)
+        rejects { CruiseOverlayStart.prepare(draft,team,solo) }
+        val review=CruiseOverlayStart.prepare(draft,team,solo,allowSolo=true).withSettlementLimit(12)
+        assertTrue(review.replacesSolo)
+        assertTrue(review.retiringSolo(solo))
+        review.validate(draft,team,solo)
+        assertEquals("running",solo.getString("status"))
+        assertFalse(solo.has("plan"))
+        rejects { review.validate(draft,team,session("waiting").put("smartOnly",true).put("id","other")) }
+        rejects { review.validate(draft,team,session("done").put("smartOnly",true)) }
+        rejects { review.validate(draft,team,session("running").put("plan",JSONObject())) }
+        rejects { CruiseOverlayStart.prepare(draft,team,session("paused").put("smartOnly",true).put("plan",JSONObject()),true) }
+        rejects { CruiseOverlayStart.prepare(draft,team,session("recovering"),true) }
+    }
+
     @Test fun claimingPreviousRunAndSavingNewRewardsDoesNotCarryOverTheAllowance() {
         val keep=draft.copy(plan=draft.plan.copy(saveRewards=true,weeklyBonus=0,existingMirror=ExistingMirrorAction.Claim))
         val first=CruiseOverlayStart.prepare(keep,team,null).withSettlementLimit(7)

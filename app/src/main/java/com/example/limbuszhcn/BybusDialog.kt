@@ -26,7 +26,47 @@ internal fun BybusDialog(onDismissRequest: () -> Unit, confirmButton: @Composabl
     modifier: Modifier = Modifier, dismissButton: (@Composable () -> Unit)? = null,
     icon: (@Composable () -> Unit)? = null, title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null, shape: Shape = RoundedCornerShape(26.dp),
-    containerColor: Color = C.Panel, properties: DialogProperties = DialogProperties(), destructive: Boolean = false) {
+    containerColor: Color = C.Panel, properties: DialogProperties = DialogProperties(), destructive: Boolean = false, guide:String? = null) {
+    val deck = LocalGamePanel.current
+    val body: @Composable (Modifier, Boolean) -> Unit = { bounds, inline ->
+        Surface(bounds,
+            shape = shape, color = containerColor, tonalElevation = 0.dp) {
+            Column(Modifier.padding(if (inline) 14.dp else 20.dp), verticalArrangement = Arrangement.spacedBy(if (inline) 10.dp else 16.dp)) {
+                icon?.let { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { it() } }
+                title?.let { heading->
+                    ProvideTextStyle(MaterialTheme.typography.titleMedium) {
+                        if(guide==null) heading() else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f).guideTarget("弹窗标题")){heading()}
+                            // A consent, warning or destructive confirmation must keep its own focus.
+                            GuideButton(guide,automatic=!destructive && guide in setOf("quick","background","backup",
+                                "team-task","team-share","team-import","rule-share","preset","ai-price","ai-key","local-source","start"),
+                                visit="dialog/$guide")
+                        }
+                    }
+                }
+                text?.let {
+                    Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        ProvideTextStyle(MaterialTheme.typography.bodyMedium) { it() }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f).guideTarget("确认操作").heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+                        MaterialTheme(colorScheme = if (destructive) MaterialTheme.colorScheme.copy(primary = C.Error) else MaterialTheme.colorScheme) {
+                            ProvideTextStyle(MaterialTheme.typography.labelLarge) { confirmButton() }
+                        }
+                    }
+                    dismissButton?.let { Box(Modifier.weight(1f).heightIn(min = 48.dp), contentAlignment = Alignment.Center) { it() } }
+                }
+            }
+        }
+    }
+    if (deck != null && properties.securePolicy != androidx.compose.ui.window.SecureFlagPolicy.SecureOn) {
+        deck.Push(if (properties.dismissOnBackPress) onDismissRequest else null) {
+            body(modifier.fillMaxSize(), true)
+        }
+        return
+    }
     val maxHeight = (LocalConfiguration.current.screenHeightDp * .86f).dp
     Dialog(onDismissRequest, DialogProperties(dismissOnBackPress = properties.dismissOnBackPress,
         dismissOnClickOutside = properties.dismissOnClickOutside, securePolicy = properties.securePolicy,
@@ -38,27 +78,9 @@ internal fun BybusDialog(onDismissRequest: () -> Unit, confirmButton: @Composabl
                 setWindowAnimations(R.style.BybusDialogAnimation)
             }
         }
-        Surface(modifier.padding(24.dp).widthIn(max = 480.dp).fillMaxWidth().heightIn(max = maxHeight),
-            shape = shape, color = containerColor, tonalElevation = 0.dp) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                icon?.let { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { it() } }
-                title?.let { ProvideTextStyle(MaterialTheme.typography.titleMedium) { it() } }
-                text?.let {
-                    Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState())) {
-                        ProvideTextStyle(MaterialTheme.typography.bodyMedium) { it() }
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f).heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
-                        MaterialTheme(colorScheme = if (destructive) MaterialTheme.colorScheme.copy(primary = C.Error) else MaterialTheme.colorScheme) {
-                            ProvideTextStyle(MaterialTheme.typography.labelLarge) { confirmButton() }
-                        }
-                    }
-                    dismissButton?.let { Box(Modifier.weight(1f).heightIn(min = 48.dp), contentAlignment = Alignment.Center) { it() } }
-                }
-            }
-        }
+        body(modifier.padding(24.dp).widthIn(max = 480.dp).fillMaxWidth().heightIn(max = maxHeight), false)
+        val review=LocalGuideReview.current
+        if(review!=null && review.topic==guide)FeatureTour(GuideBook.find(review.topic),close=review.close)
     }
 }
 

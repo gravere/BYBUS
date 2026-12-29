@@ -20,18 +20,25 @@ internal object CruiseRewards {
 
     // A selected Lobby tab is deliberately not a navigation target. Resume only
     // the matching job from the same unique entry used by normal execution.
+    fun needsLobby(job:AutomationJob?)=job==AutomationJob.ClaimMail||
+        job==AutomationJob.ClaimMissions||job==AutomationJob.ClaimPass
+
     fun atLobby(f:CruiseFrame,job:AutomationJob?):Boolean =
-        (job==AutomationJob.ClaimMail||job==AutomationJob.ClaimMissions||job==AutomationJob.ClaimPass) &&
+        needsLobby(job) &&
             CruiseEntranceTargets.selected(f,"Lobby") && lobbyEntry(f,job==AutomationJob.ClaimMail)!=null
 
     fun next(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):CruiseBattle.Action? {
         val mail=step.job==AutomationJob.ClaimMail
         val panel=if(mail)mailPanel(f) else CruisePlanRunner.data(f,"MainUI.BattlePassUIPopup").singleOrNull()
         val acquired=CruiseMirrorRewardNotices.dismissal(f)
+            ?:if(!mail && panel!=null && s.optBoolean("claimSent") && !s.has("pending"))
+                CruiseMirrorRewardNotices.passDismissal(f,panel) else null
         if(acquired!=null&&s.optBoolean("claimSent")) {
             s.put("claimObserved",true)
             return CruiseMirrorRewardNotices.acknowledge(s,f,acquired,now,"确认已领取奖励")
         }
+        if(!mail && s.optBoolean("claimSent") && f.models("ElementListUIPopup").isNotEmpty())
+            return CruisePlanRunner.waitOrPause(s,now,"等待奖励确认按钮可用")
         CruiseMirrorRewardNotices.clear(s)
         if(panel!=null) {
             if(!mail) {

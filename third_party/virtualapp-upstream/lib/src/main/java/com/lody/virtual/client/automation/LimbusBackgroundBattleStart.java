@@ -49,7 +49,7 @@ public final class LimbusBackgroundBattleStart {
                 frame.optLong("displayEpoch")!=proof.optLong("epoch") ||
                 request.optLong("displayEpoch")!=proof.optLong("epoch") ||
                 frame.optBoolean("privateDisplay")!=proof.optBoolean("private") ||
-                (!frame.optBoolean("privateDisplay")&&!frame.optBoolean("focused")) ||
+                !LimbusPlayWindow.playable(frame) ||
                 proof.optInt("control")==0 || request.optInt("control")!=proof.optInt("control") ||
                 proof.optString("path").isEmpty() || !request.optString("path").equals(proof.optString("path")))
             return false;

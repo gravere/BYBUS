@@ -110,11 +110,50 @@ internal object CruiseTeamBinding {
         val second=(FormationCode.read(b) as? FormationRead.Known)?.formation?:return false
         return first.members==second.members
     }
+    // Read-only sync policy. Never infer that a game slot is safe to overwrite.
+    private val generatedName=Regex("""(?:编队|編隊|队伍|隊伍|预设|編成|Team|Formation|팀)\s*#?\s*0*(\d+)""",RegexOption.IGNORE_CASE)
+    private fun generic(name:String,slot:Int)=name.isBlank() || name.trim()=="编队" ||
+        generatedName.matchEntire(name.trim())?.groupValues?.get(1)?.toIntOrNull()==slot+1
+    private fun initial(code:String):List<Int>? {
+        val team=(FormationCode.read(code) as? FormationRead.Known)?.formation?:return null
+        if(team.members.size!=12 || team.members.any { m ->
+                m.identity!=0 && m.identity!=10001+100*m.sinner ||
+                    m.egos.first()!=0 && m.egos.first()!=20001+100*m.sinner ||
+                    m.egos.drop(1).any{it!=0}
+            })return null
+        return team.members.map{it.order}
+    }
+    fun unused(row:JSONObject):Boolean {
+        if(row.optBoolean("current") || row.optString("rosterCheck")=="conflict")return false
+        if(!row.isNull("nameParts") && row.optJSONArray("nameParts")?.length()!=0)return false
+        if(row.optBoolean("empty") && (row.optString("defaultCode").isBlank() || sameCode(row.optString("code"),row.optString("defaultCode"))))return true
+        if(!generic(row.optString("name"),row.optInt("id",-1)))return false
+        val code=row.optString("code")
+        val stock=row.optString("defaultCode")
+        if(stock.isNotBlank() && sameCode(code,stock))return true
+        // The native roster check may have filled implicit starter IDs. Preserve all
+        // custom deployment orders, non-starter identities and additional E.G.O.
+        val order=initial(code)?:return false
+        if(stock.isNotBlank())return order==initial(stock)
+        return (row.has("nameParts") || row.optString("name").trim()=="编队") && order.all{it==0}
+    }
+    private val autoFields=setOf("_gameFormationId","_gameSyncedAt","_gameName","_gameNameParts",
+        FormationNames.UNAVAILABLE,"remark_name","_gameCode","team_code","use_team_code","team_number")
+    fun unmodifiedCopy(profile:AutomationProfile,unused:Map<Int,String>):Boolean {
+        val c=profile.configuration
+        val slot=c.optInt("_gameFormationId",-1)
+        val code=unused[slot]?:return false
+        return profile.kind==AalcImportKind.Team && profile.warnings.isEmpty() &&
+            c.has("_gameSyncedAt") && c.keys().asSequence().all{it in autoFields} &&
+            (c.isNull("_gameNameParts") || c.optJSONArray("_gameNameParts")?.length()==0) &&
+            listOf(profile.name,c.optString("_gameName"),c.optString("remark_name")).all{generic(it,slot)} &&
+            sameCode(code,c.optString("_gameCode")) && sameCode(code,c.optString("team_code"))
+    }
     fun real(profile:AutomationProfile):Boolean = profile.kind!=AalcImportKind.ThemeWeights&&CruiseTeams.isRealTeam(profile)
     fun pending(profile:AutomationProfile):Boolean=real(profile)&&
         (profile.configuration.optBoolean("_gameCreatePending")||profile.configuration.has("_pendingGameNameParts")||profile.configuration.has(CruiseTeamChanges.RESTORE))
     fun status(profile:AutomationProfile):String=when {
-        profile.configuration.has(CruiseTeamChanges.RESTORE)->"编队待恢复"
+        profile.configuration.has(CruiseTeamChanges.RESTORE)->"编队待同步"
         profile.configuration.has(CruiseLibraryBackup.HINT)->"待核对游戏编队"
         profile.configuration.optBoolean("_gameCreatePending")->"待建立到游戏"
         profile.configuration.has("_pendingGameNameParts")->"名称待同步"
@@ -122,6 +161,11 @@ internal object CruiseTeamBinding {
         else->"待同步"
     }
     fun freeSlot(rows:JSONArray,reserved:Set<Int>):JSONObject?=(0 until rows.length()).mapNotNull(rows::optJSONObject)
-        .filter{it.has("empty")&&it.getBoolean("empty")&&!it.optBoolean("current")&&it.optInt("id",-1) in 0..39&&it.optInt("id") !in reserved}
+        .filter { row ->
+            row.optBoolean("empty") && row.optInt("id",-1) in 0..39 && row.optInt("id") !in reserved &&
+                !row.optBoolean("current") && row.optString("rosterCheck")!="conflict" &&
+                (row.isNull("nameParts") || row.optJSONArray("nameParts")?.length()==0) &&
+                (row.optString("defaultCode").isBlank() || sameCode(row.optString("code"),row.optString("defaultCode")))
+        }
         .minByOrNull{it.getInt("id")}
 }

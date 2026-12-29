@@ -8,7 +8,7 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.zip.ZipInputStream
+import java.util.zip.ZipFile
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
@@ -25,7 +25,7 @@ internal class LocalTranslationArchive(private val cache: Path) {
         if (Files.exists(staging)) AtomicFiles.deleteOwnedTree(root, staging)
         Files.createDirectories(staging)
         val entries = mutableListOf<PatchFileEntry>(); val names = hashSetOf<String>()
-        var total = 0L; var count = 0; var hasChinese = false
+        var total = 0L; var expanded = 0L; var count = 0; var hasChinese = false
         fun entry(name: String, input: InputStream) {
             require(++count <= 5000) { "汉化包文件过多" }
             val normalized = safePath(name)
@@ -35,9 +35,11 @@ internal class LocalTranslationArchive(private val cache: Path) {
             while (true) {
                 if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException()
                 val n = input.read(buffer); if (n < 0) break
-                size += n; total += n
-                require(total <= 128L * 1024 * 1024 && size <= 16L * 1024 * 1024) { "汉化包解压大小超出限制" }
+                size += n; expanded += n
+                require(expanded <= 512L * 1024 * 1024) { "汉化包过大，请仅导入文本目录" }
                 if (jsonName != null) {
+                    total += n
+                    require(total <= 128L * 1024 * 1024) { "汉化文本总大小超过 128 MB" }
                     require(size <= 2L * 1024 * 1024) { "单个文本文件过大" }; output.write(buffer, 0, n)
                 }
             }
@@ -61,11 +63,15 @@ internal class LocalTranslationArchive(private val cache: Path) {
             }
             when {
                 header.size >= 4 && header[0] == 0x50.toByte() && header[1] == 0x4b.toByte() ->
-                    ZipInputStream(Files.newInputStream(archive)).use { zip ->
-                        while (true) { val e = zip.nextEntry ?: break
-                            if (e.isDirectory) { safePath(e.name); require(++count <= 5000) }
-                            else entry(e.name, zip)
-                            zip.closeEntry()
+                    ZipFile(archive.toFile()).use { zip ->
+                        // Fonts and bundles in the full language pack are never extracted.
+                        val items = zip.entries()
+                        while (items.hasMoreElements()) {
+                            val e = items.nextElement()
+                            if (e.isDirectory || mapResource(safePath(e.name)) == null) {
+                                if (e.isDirectory) safePath(e.name)
+                                require(++count <= 5000) { "汉化包文件过多" }
+                            } else zip.getInputStream(e).use { entry(e.name, it) }
                         }
                     }
                 header.contentEquals(byteArrayOf(0x37, 0x7a, 0xbc.toByte(), 0xaf.toByte(), 0x27, 0x1c)) ->
@@ -120,6 +126,7 @@ internal class LocalTranslationArchive(private val cache: Path) {
             if (!path.endsWith(".json", true)) return null
             val prefixes = listOf("LimbusCompany_Data/Lang/LLC_zh-CN/", "LLC_zh-CN/", "Localize/jp/", "Localize/en/", "Localize/kr/", "jp/", "en/", "kr/", "files/en/")
             val prefix = prefixes.firstOrNull { path.startsWith(it) }
+                ?: "/LLC_zh-CN/".let { marker -> path.indexOf(marker).takeIf { it > 0 }?.let { path.take(it + marker.length) } }
             val relative = prefix?.let { path.removePrefix(it) } ?: path
             if (relative.startsWith("Info/") || relative.substringAfterLast('/') in setOf("manifest.json", "bybus-pack.json", "version.json")) return null
             // Flat resources and the game's known nested resource directories are supported.

@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -68,7 +70,7 @@ import org.json.JSONObject
                                     else "点选未出战的罪人，再勾选已拥有的人格。只选一个就固定使用，多个会按开局加成轮换。",color=C.Muted)
                                 if(owned==null)Text("请先进入游戏同步人格库存，或直接取消替补。",color=C.Error)
                                 else if(unavailable.isNotEmpty())Text("请先移除未拥有或已参战的替补，点击标有 ! 的罪人查看。",color=C.Error)
-                                FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                                FlowRow(Modifier.guideTarget("替补位置"),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                     slots.forEach{i->
                                         val count=pool.count{it/100-101==i}
                                         val invalid=unavailable.any{it/100-101==i}
@@ -82,7 +84,7 @@ import org.json.JSONObject
                         }
                         item {Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                             Text(CruiseSinners.names[sinner]+" · "+available.size+" 个人格",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
-                            TextButton({pool=pool.filterNot{it/100-101==sinner}},enabled=pool.any{it/100-101==sinner}){Text("清空本位")}
+                            TextButton({pool=pool.filterNot{it/100-101==sinner}},enabled=pool.any{it/100-101==sinner}){Text("清空本位",Modifier.guideTarget("清空本位"))}
                         }}
                         items(available,key={it}) {id->
                             val checked=id in pool
@@ -112,7 +114,7 @@ import org.json.JSONObject
                         OutlinedButton({accept(emptyList())},Modifier.weight(1f),enabled=review||original.isNotEmpty()||pool.isNotEmpty()){
                             Text(if(review)"不带替补导入" else "取消轮换")
                         }
-                        Button({accept(pool)},Modifier.weight(1f),enabled=unavailable.isEmpty()&&(!review||pool.isNotEmpty())) {
+                        Button({accept(pool)},Modifier.weight(1f).guideTarget("完成"),enabled=unavailable.isEmpty()&&(!review||pool.isNotEmpty())) {
                             Text(if(review)"确认并继续" else "完成 · "+pool.size)
                         }
                     }

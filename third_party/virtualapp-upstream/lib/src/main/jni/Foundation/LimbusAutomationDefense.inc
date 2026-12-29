@@ -97,10 +97,10 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
     // A guard temporarily breaks the attack chain. Its floor and gift conditions
     // still need a live answer until the last slot is linked again.
     const int32_t observation=smart_observation.load();
-    if(turn_known&&observation&&(full||(observation&(24|kHelmSpiderVideo))))tactics_stage(out,stage,full,observation);
+    if(turn_known&&observation&&(full||(observation&(24|kHelmSpiderVideo))))tactics_stage(out,stage,full,observation,first&&round==1);
     // Mirror continuation verifies the venue and identities even if Helm is off
     // or the chain has not been selected yet. No enemy/hand enumeration here.
-    else if(turn_known)tactics_stage(out,stage,false,0);
+    else if(turn_known)tactics_stage(out,stage,false,0,first&&round==1);
     if(turn_known&&!observation&&round>=1&&full&&checkEgoTargets) {
         // A load-then-fire rule needs a body count before its first cast.
         // Keep this read gated on the completed hand and active E.G.O rules.
@@ -118,6 +118,7 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
     const bool detail=tactics&&full&&!(observation&kHelmLinksOnly);
     TacticsStatusFrame effects;
     int emitted=0,unusable=0,blocked=0,staggered=0;
+    bool untouched=true;
     std::ostringstream inactive;
     if(complete&&item)for(int i=0;i<count;++i) {
         void *args[]={&i};void *slot=api.call(item,list,args);if(!slot||!visible(slot))continue;
@@ -136,12 +137,21 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
                !get_int(unit,"get_InstanceID",uid)||!uid||!get_int(unit,"GetUnitID",identity)||identity<=0)continue;
             bool value=false;
             const bool broken=get_bool(unit,"IsBreak",value)&&value;
-            if(!broken&&!(get_bool(unit,"IsUncontrollable",value)&&value)&&
-               !(get_bool(unit,"IsErodedThisTurn",value)&&value)&&!(get_int(unit,"get_Hp",hp)&&hp==0))continue;
+            // A panic action may be owned by the portrait even while the unit
+            // itself reports controllable. Never count an unknown/hidden row.
+            void *portrait=get_ref(slot,"get_PortraitSlot","BattleUI.Operation.NewOperationPortraitSlot");
+            const bool forced=portrait&&bool_field(portrait,"_isUncontrollable",value)&&value;
+            const bool panic=get_bool(unit,"IsPanic",value)&&value;
+            const bool hp_known=get_int(unit,"get_Hp",hp);
+            if(!broken&&!forced&&!panic&&!(get_bool(unit,"IsUncontrollable",value)&&value)&&
+               !(get_bool(unit,"IsErodedThisTurn",value)&&value)&&!(hp_known&&hp==0))continue;
             if(broken)++staggered;
             if(blocked++)inactive<<',';
-            inactive<<"{\"action\":"<<aid<<",\"unit\":"<<uid<<",\"identity\":"<<identity
-                    <<",\"unableToAct\":true,\"staggered\":"<<(broken?"true":"false")
+            inactive<<"{\"action\":"<<aid<<",\"unit\":"<<uid<<",\"identity\":"<<identity;
+            // An inactive dashboard slot can be dead, or just staggered. Preserve
+            // the observed HP so the planner never has to guess from its icon.
+            if(hp_known)inactive<<",\"hp\":"<<hp;
+            inactive<<",\"unableToAct\":true,\"staggered\":"<<(broken?"true":"false")
                     <<",\"playable\":false,\"picked\":0,\"selectedDefense\":false,\"hand\":[]}";
             continue;
         }
@@ -156,6 +166,7 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
         const bool selected_known=!selected || (skill&&get_bool(skill,"IsDefense",defense));
         const bool kind_known=defense&&api.value(api.method(api.object_class(skill),"GetDefenseType","","DEFENSE_TYPE",false,true),skill,kind);
         if(!selected_known){complete=false;break;}
+        if(selected||equipped)untouched=false;
         int32_t unit_id=0;get_int(get_ref(action,"get_UnitModel","BattleUnitModel"),"get_InstanceID",unit_id);
         void *battle_action=get_ref(action,"get_CurrentBattleAction","BattleActionModel");
         void *main_target=get_ref(battle_action,"GetMainTargetSinAction","SinActionModel");
@@ -183,7 +194,9 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
         if(emitted)out<<',';
         out<<inactive.str();
     }
-    out<<"],\"unusableSlots\":"<<unusable<<",\"inactiveSlots\":"<<blocked
+    out<<']';
+    if(turn_known)out<<",\"selectionEmpty\":"<<(untouched&&complete&&item&&emitted>0&&!unusable?"true":"false");
+    out<<",\"unusableSlots\":"<<unusable<<",\"inactiveSlots\":"<<blocked
        <<",\"staggeredSlots\":"<<staggered<<",\"listedSlots\":"<<count
        <<",\"defenseComplete\":"<<(complete&&item&&emitted>0?"true":"false")<<",\"defenseTargets\":[";
     const bool inspect_parts=checkEgoTargets&&(battle_features.load()&32)!=0;
@@ -203,13 +216,27 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
             if(targets++)out<<',';
             out<<"{\"action\":"<<action_id<<",\"control\":"<<id_of(rect);
             void *enemy=(tactics||inspect_parts)?get_ref(action,"get_UnitModel","BattleUnitModel"):nullptr;
-            if((inspect_parts||(observation&kHelmSpiderVideo))&&enemy)add_get_int(out,enemy,"GetUnitID","enemyUnit");
-            if((observation&kHelmSpiderVideo)&&enemy)add_get_int(out,enemy,"get_InstanceID","enemyActor");
+            if((detail||inspect_parts||(observation&kHelmSpiderVideo))&&enemy)add_get_int(out,enemy,"GetUnitID","enemyUnit");
+            if((detail||(observation&kHelmSpiderVideo))&&enemy)add_get_int(out,enemy,"get_InstanceID","enemyActor");
             if(tactics){
                 add_get_int(out,enemy,"get_Hp","hp");
                 add_get_int(out,action,"GetCurrentSpeed","speed");
                 if(detail)effects.append(out,enemy);
-                if(full&&detail&&targets<=16&&complete)tactics_helpers(out,get_ref(action,"get_CurrentBattleAction","BattleActionModel"),list,item,count);
+                if(full&&detail&&targets<=16&&complete) {
+                    auto *move=get_ref(action,"get_CurrentBattleAction","BattleActionModel");
+                    tactics_helpers(out,move,list,item,count);
+                    // Targetable slots are the actual input endpoints. A boss
+                    // support skill can target its own ally and is not an incoming attack.
+                    auto *skill=get_ref(move,"get_Skill","SkillModel");
+                    int32_t skill_id=0;
+                    if(skill&&get_int(skill,"GetID",skill_id)&&skill_id>0) {
+                        out<<",\"targetSkill\":"<<skill_id;
+                        auto *target_action=get_ref(move,"GetMainTargetSinAction","SinActionModel");
+                        auto *recipient=get_ref(target_action,"get_UnitModel","BattleUnitModel");
+                        if(recipient)add_get_int(out,recipient,"get_InstanceID","recipient");
+                    }
+                    add_get_int(out,enemy,"GetShield","shield");
+                }
             }
             out<<'}';
             if(follow&&follow==id_of(rect)&&turn_known)observe_link(slot,controller,stage,round,action_id,follow,width,height);
@@ -217,9 +244,45 @@ template<typename Emit> std::string capture_defense(void *controller,bool full,i
         }
     }
     out<<']';
+    if(detail && effects.reads_reserves) {
+        // Distinguish a confirmed usable reserve from a previous formation.
+        auto *manager=tactics_object_manager();
+        auto *reserves=manager?formation_list(manager,"GetBackupPlayerIdList","System.Int32"):nullptr;
+        Root live_reserves(reserves);
+        int32_t n=-1;
+        if(live_reserves.valid()&&get_int(reserves,"get_Count",n)&&n>=0&&n<=12)
+            out<<",\"backupCount\":"<<n;
+    }
     if((observation&kHelmSpiderVideo)&&encounter_known)out<<",\"spiderEncounterKnown\":true";
     if(tactics)out<<",\"tactics\":true,\"focused\":"<<(abnormal?"true":"false")
         <<",\"tacticsDetail\":"<<(detail?"true":"false");
-    if(tactics&&abnormal&&!full)add_bool(out,controller,"_isDrawing","guardDrawing");
+    // Selection completeness and pointer ownership are independent. A
+    // focused card swap needs the closed-picker proof before DOWN, and a
+    // recovered full board needs it again before the next edit.
+    if(tactics&&abnormal) {
+        bool drawing=false;
+        if(bool_field(controller,"_isDrawing",drawing)) {
+            out<<",\"guardDrawing\":"<<(drawing?"true":"false");
+            if(drawing) {
+                // The controller can keep its picker open after the drag's
+                // UP. Ask its live line which friendly action started it.
+                void *links=get_ref(controller,"get_AbSinLinkLineManager","BattleUI.Operation.AbnormalityOperationSinLinkLineManager");
+                void *line=model_field(links,"_linkLine","BattleUI.Operation.OperationSinLinkLine");
+                void *from=get_ref(line,"get_StartNewOperationSinSlot","BattleUI.Operation.NewOperationParentSlot");
+                if(from&&visible(from)){
+                    void *a=get_ref(from,"get_SinAction","SinActionModel");
+                    void *unit=get_ref(a,"get_UnitModel","BattleUnitModel");
+                    void *card=get_ref(from,"get_UnitSin","UnitSinModel");
+                    void *skill=get_ref(card,"GetSkill","SkillModel");
+                    out<<",\"drawingFrom\":{\"control\":"<<id_of(from);
+                    add_get_int(out,a,"get_InstanceID","action");
+                    add_get_int(out,unit,"get_InstanceID","unit");
+                    add_get_int(out,unit,"GetUnitID","identity");
+                    add_get_int(out,skill,"GetID","skill");
+                    out<<'}';
+                }
+            }
+        }
+    }
     return out.str();
 }

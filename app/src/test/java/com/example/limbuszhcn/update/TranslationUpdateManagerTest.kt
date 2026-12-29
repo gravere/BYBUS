@@ -30,6 +30,7 @@ class TranslationUpdateManagerTest {
         val transport = object : HttpTransport {
             override fun execute(request: HttpRequest): HttpResponse {
                 if (request.url == api) {
+                    assertTrue(request.deadlineNanos - System.nanoTime() <= 90_000_000_000L)
                     checks++
                     assertEquals("no-cache", request.headers["Cache-Control"])
                     if (offline) throw java.io.IOException("offline")
@@ -44,12 +45,15 @@ class TranslationUpdateManagerTest {
                     }""".byteInput())
                 }
                 assertEquals(asset, request.url)
+                assertTrue(request.deadlineNanos - System.nanoTime() in 540_000_000_000L..600_000_000_000L)
                 downloads++
                 return HttpResponse(200, archiveBytes.size.toLong(), ByteArrayInputStream(archiveBytes))
             }
         }
         val request = InstallGitHubReleaseRequest(api, root.resolve("downloads"), root.resolve("patch-cache"))
-        val first = TranslationUpdateManager(transport).installFromGitHub(request)
+        val progress = mutableListOf<String>()
+        val first = TranslationUpdateManager(transport, onProgress = { progress.add(it) }).installFromGitHub(request)
+        assertTrue(progress.any { it.startsWith("下载汉化包") && it.endsWith("%") })
         val second = TranslationUpdateManager(transport).installFromGitHub(request)
         assertEquals(first.manifest, second.manifest)
         assertTrue(second.fromCache)

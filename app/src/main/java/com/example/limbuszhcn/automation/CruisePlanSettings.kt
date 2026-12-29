@@ -26,7 +26,8 @@ internal data class CruisePlanSettings(
     val floorConstraints:Map<Int,List<String>>?=null,
     val expSkip:Int=0,val threadSkip:Int=0,
     // hard means every pack is Hard; a positive switch only belongs to a normal start.
-    val hardFromFloor:Int=0
+    val hardFromFloor:Int=0,
+    val makeAllModules:Boolean=false
 ) {
     init {
         require(hardFromFloor==0 || (!hard && endFloor in 2..5 && hardFromFloor in 2..endFloor && weeklyBonus in 0..1)) {
@@ -47,7 +48,7 @@ internal data class CruisePlanSettings(
         .put("constraints", constraintTarget()).put("mirrorRuns", mirrorRuns).put("saveRewards", saveRewards)
         .put("missions", missions).put("pass", pass).put("mail", mail).put("battle", battle).put("maxModules", maxModules)
         .put("automaticLunacy", automaticLunacy).put("automaticModules", automaticModules)
-        .put("fillModuleStock", fillModuleStock).put("floorLimit",floorLimit).put("endFloor",endFloor)
+        .apply { if(makeAllModules)put("makeAllModules",true) }.put("fillModuleStock", fillModuleStock).put("floorLimit",floorLimit).put("endFloor",endFloor)
         .put("weeklyBonus",weeklyBonus).put("strategy", strategy.json()).put("existingMirror",existingMirror.name)
         .put("boxes",boxes).put("boxCount",boxCount).put("mirrorSupply",mirrorSupply.json())
         .apply {floorConstraints?.let{put("floorConstraints",CruiseAdversity.json(it))}}
@@ -81,8 +82,13 @@ internal data class CruisePlanSettings(
         return changed.copy(constraints=changed.constraintTarget())
     }
 
+    val dailyAttempts:Int get()=exp+thread+expSkip+threadSkip
+
     fun plan(profileId: String? = null): AutomationPlan {
-        require(exp in 0..99 && thread in 0..99 && expSkip in 0..99 && threadSkip in 0..99 && (!daily || exp + thread + expSkip + threadSkip > 0)) { "请设置采光次数" }
+        // A shared mirror plan can carry an enabled but empty daily section. Ignore
+        // only that empty leg; never invent a paid run or fall through to battle-only.
+        require(exp in 0..99 && thread in 0..99 && expSkip in 0..99 && threadSkip in 0..99 &&
+            (!daily || dailyAttempts>0 || mirror)) { "请设置采光次数" }
         require(expStage in 1..99 && threadStage in 1..99) { "请选择采光关卡" }
         require(expBatch in 0..1000 && threadBatch in 0..1000) { "请设置每批连续次数" }
         require(refillTarget in 1..10 && lunacyLimit in 0..10000 && (!refill || lunacyLimit > 0)) { "请设置狂气使用上限" }
@@ -101,9 +107,10 @@ internal data class CruisePlanSettings(
             if (refill) add(AutomationStep(AutomationJob.RefillEnergy, 1, JSONObject()
                 .put("dailyTarget", refillTarget).put("maxLunacy", lunacyLimit)))
             val stock = if(unlimitedMirror()) requiredModules() else moduleBudget()
-            if (modules) add(AutomationStep(AutomationJob.MakeModules, if(fillModuleStock && stock>0)stock else moduleCount,
+            if (modules && makeAllModules) add(AutomationStep(AutomationJob.MakeModules,1,JSONObject().put("makeAll",true)))
+            else if (modules) add(AutomationStep(AutomationJob.MakeModules, if(fillModuleStock && stock>0)stock else moduleCount,
                 JSONObject().put("targetStock",if(fillModuleStock)stock else 0)))
-            if (daily) {
+            if (daily && dailyAttempts>0) {
                 if(expSkip>0)add(AutomationStep(AutomationJob.Experience,expSkip,JSONObject().put("stageNumber",expStage).put("skip",true)))
                 if(threadSkip>0)add(AutomationStep(AutomationJob.Thread,threadSkip,JSONObject().put("stageNumber",threadStage).put("skip",true)))
                 if (exp > 0) add(AutomationStep(AutomationJob.Experience, exp,
@@ -159,6 +166,7 @@ internal data class CruisePlanSettings(
             missions=o.optBoolean("missions"), pass=o.optBoolean("pass"), mail=o.optBoolean("mail"),
             battle=o.optBoolean("battle",true), maxModules=o.optInt("maxModules",12).coerceIn(0,1000),
             automaticModules=o.optBoolean("automaticModules",o.optInt("maxModules",12)==12),
+            makeAllModules=o.optBoolean("makeAllModules"),
             fillModuleStock=o.optBoolean("fillModuleStock",true),floorLimit=o.optInt("floorLimit",0).coerceIn(0,CruiseFloorThemes.maximum(o.optBoolean("hard",true))),
             endFloor=o.optInt("endFloor",5).coerceIn(1,CruiseFloorThemes.maximum(o.optBoolean("hard",true))),
             weeklyBonus=o.optInt("weeklyBonus",0).coerceIn(0,if(o.optBoolean("hard",true))3 else 1),
@@ -192,6 +200,11 @@ internal data class CruisePlanSettings(
 }
 
 internal fun AutomationStep.cruiseSummary():String = when(job) {
+    AutomationJob.MakeModules -> when {
+        options.optBoolean("makeAll") -> "制作模块 · 当前体力全部兑换"
+        options.optInt("targetStock")>0 -> "补足模块 · 库存 $count 个"
+        else -> "制作模块 · 最多 $count 个"
+    }
     AutomationJob.RefillEnergy -> if(options.optString("source")=="boxes")"脑啡肽盒子 · $count 个" else job.title
     AutomationJob.Mirror -> "镜像迷宫 · " + (if(options.has("hardFromFloor"))"第 ${options.getInt("hardFromFloor")} 层转困难 · " else "") + "${options.optInt("endFloor",5)} 层 · " + if(options.optBoolean("repeatUntilNoReward"))"持续运行" else "$count 轮"
     AutomationJob.Experience,AutomationJob.Thread ->

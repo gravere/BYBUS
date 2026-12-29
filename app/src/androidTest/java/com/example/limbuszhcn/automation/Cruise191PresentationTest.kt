@@ -27,26 +27,15 @@ class Cruise191PresentationTest {
         File(dir,"$name.png").outputStream().use{image.compress(Bitmap.CompressFormat.PNG,100,it)}
     }
     @Test fun quickTaskLastRowFitsAndCanBeChanged() {
-        emulatorOnly();var saved:CruisePlanSettings?=null
-        compose.setContent {LimbusZhCNTheme {CruiseQuickSetup({}, {saved=it})}}
-        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("游戏邮件"))
-        compose.onNodeWithText("游戏邮件").assertIsDisplayed()
-        val label=compose.onNodeWithText("游戏邮件").fetchSemanticsNode().boundsInRoot
-        val toggle=compose.onAllNodes(isToggleable()).fetchSemanticsNodes().single {
-            kotlin.math.abs(it.boundsInRoot.center.y-label.center.y)<2f
-        }
-        compose.onNode(SemanticsMatcher("same row switch"){it.id==toggle.id}).performClick()
-        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("模块预算随任务调整"))
-        compose.onNodeWithText("模块预算随任务调整").assertIsDisplayed()
-        val budget=compose.onNodeWithText("模块预算随任务调整").fetchSemanticsNode().boundsInRoot
-        val budgetSwitch=compose.onAllNodes(isToggleable()).fetchSemanticsNodes().single {
-            kotlin.math.abs(it.boundsInRoot.center.y-budget.center.y)<2f
-        }
-        compose.onNode(SemanticsMatcher("last card switch"){it.id==budgetSwitch.id}).performClick()
-        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("本次模块使用上限"))
-        compose.onNodeWithText("本次模块使用上限").assertIsDisplayed()
-        compose.onNodeWithText("保存").performClick()
-        compose.runOnIdle{assertTrue(requireNotNull(saved).mail);assertFalse(requireNotNull(saved).automaticModules)}
+        emulatorOnly()
+        var state by mutableStateOf(quickCruisePlan("每日"))
+        compose.setContent { LimbusZhCNTheme { TaskEditorFixture(state){state=it} } }
+        compose.onNodeWithText("收取奖励").performScrollTo().performClick()
+        compose.onNodeWithText("游戏邮件").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("模块预算").performScrollTo().performClick()
+        compose.onNodeWithText("随任务调整").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("模块使用上限").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle {assertTrue(state.mail);assertFalse(state.automaticModules)}
         shot("quick-task-bottom")
     }
     @Test fun fullScreenDialogIsNotLargerThanItsVisibleWindow() {
@@ -69,8 +58,9 @@ class Cruise191PresentationTest {
         compose.setContent {LimbusZhCNTheme {CruiseThemePicker(strategy,{}){strategy=it}}}
         compose.onNode(hasScrollToIndexAction() and !hasTestTag("theme-grid")).performScrollToIndex(14)
         compose.onNodeWithText("第 15 层").performClick()
-        compose.waitUntil(20_000){compose.onAllNodes(hasText("卡包偏好 · ",substring=true)).fetchSemanticsNodes().isNotEmpty()}
-        val last=CruiseThemeCatalog.load(InstrumentationRegistry.getInstrumentation().targetContext).last()
+        compose.waitUntil(20_000){compose.onAllNodes(hasText("本层卡包 · ",substring=true) or hasText("卡包偏好 · ",substring=true)).fetchSemanticsNodes().isNotEmpty()}
+        val entries=CruiseThemeCatalog.load(InstrumentationRegistry.getInstrumentation().targetContext)
+        val last=entries.lastOrNull {15 in it.hard} ?: entries.last()
         compose.onNodeWithTag("theme-grid").performScrollToNode(hasText("#${last.id}"))
         compose.onNodeWithText("#${last.id}").assertIsDisplayed().performClick()
         compose.runOnIdle{assertTrue(strategy.floorThemes[CruiseFloorThemes.key(true,15)].orEmpty().contains(last.id))}
@@ -78,5 +68,15 @@ class Cruise191PresentationTest {
         compose.onNodeWithText("普通").performClick()
         compose.onNodeWithText("第 15 层").assertDoesNotExist()
         compose.onNodeWithText("第 5 层").assertIsDisplayed()
+    }
+}
+
+// Exercise the same rows as the app. Templates only preview, edits belong to the task page.
+@Composable internal fun TaskEditorFixture(value:CruisePlanSettings,change:(CruisePlanSettings)->Unit) {
+    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+        columns=androidx.compose.foundation.lazy.grid.GridCells.Fixed(1),modifier=Modifier.fillMaxSize(),
+        contentPadding=androidx.compose.foundation.layout.PaddingValues(androidx.compose.ui.unit.Dp(16f))
+    ){
+        cruiseTaskOptions(value,true,openMirrorPage={},observations={},onChange=change)
     }
 }

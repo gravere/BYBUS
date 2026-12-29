@@ -10,6 +10,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.pager.*
@@ -30,6 +32,10 @@ import com.example.limbuszhcn.*
 import com.example.limbuszhcn.automation.CruiseHeader
 import com.example.limbuszhcn.automation.CruiseIcon
 import com.example.limbuszhcn.automation.CruiseTabs
+import com.example.limbuszhcn.automation.DeckTabs
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.limbuszhcn.container.AndroidContainerRuntimeFactory
 import com.example.limbuszhcn.ui.theme.LimbusZhCNTheme
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
@@ -56,18 +62,24 @@ internal fun changeExtension(context:android.content.Context, gate:ExtensionGate
     return remember(gate,extensionRevision) { gate.enabled(context.filesDir.toPath()) }
 }
 
-@Composable private fun ExtensionSwitch(gate:ExtensionGate, busy:Boolean=false) {
+@Composable private fun ExtensionSwitch(gate:ExtensionGate, busy:Boolean=false,compact:Boolean=false) {
+    ExtensionControl(gate) { checked, change ->
+        Switch(checked=checked,enabled=!busy,onCheckedChange=change,
+            modifier=Modifier.padding(end=if(compact)0.dp else 16.dp).guideTarget(if(gate==ExtensionGate.MODS)"Mod 总开关" else "音乐总开关")
+                .semantics { contentDescription=gate.label+"开关" })
+    }
+}
+
+@Composable internal fun ExtensionControl(gate:ExtensionGate, content:@Composable (Boolean,(Boolean)->Unit)->Unit) {
     val context=LocalContext.current
     var confirm by remember(gate){mutableStateOf(false)}
     fun change(on:Boolean) {
         val text = if (!changeExtension(context,gate,on)) "未能保存开关，请重试"
-        else if(on) "已启用${gate.label}，启动游戏时加载已选内容"
-        else "已关闭${gate.label}，已载入的资源可重启游戏完全还原"
+        else if(on) "已启用${gate.label}，游戏会按当前选择加载"
+        else "已关闭${gate.label}，缓存的内容在重新加载时还原"
         android.widget.Toast.makeText(context,text,android.widget.Toast.LENGTH_SHORT).show()
     }
-    Switch(checked=extensionOn(gate),enabled=!busy,onCheckedChange={
-        if(it)confirm=true else change(false)
-    },modifier=Modifier.padding(end=16.dp).semantics { contentDescription=gate.label+"开关" })
+    content(extensionOn(gate)) { if(it)confirm=true else change(false) }
     if(confirm) EnableRiskDialog(
         title="启用"+gate.label,
         message=if(gate==ExtensionGate.MODS)
@@ -97,6 +109,47 @@ internal fun changeExtension(context:android.content.Context, gate:ExtensionGate
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 class ModsActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            LimbusZhCNTheme(firstVisits=true) { Box(Modifier.fillMaxSize()) {
+                    ModWorkspace(intent.getBooleanExtra("music",false),close=::finish)
+                    com.example.limbuszhcn.automation.CruiseShelfHost()
+                } }
+        }
+    }
+}
+
+@Composable internal fun ComponentActivity.ModWorkspace(music:Boolean=false,embedded:Boolean=false,quick:Boolean=false,front:Boolean=true,arriving:Boolean=front,close:()->Unit) {
+    val controller=remember(this) { ModWorkspaceController(this) }
+    val visible by rememberUpdatedState(front)
+    DisposableEffect(controller) {
+        var stopped=false
+        val observer=LifecycleEventObserver { _,event ->
+            if(event==Lifecycle.Event.ON_STOP) {
+                stopped=true
+                if(!isChangingConfigurations)releaseModThumbnails()
+            }
+            // Adding an observer to a resumed Activity delivers ON_RESUME
+            // synchronously. Only a genuine return needs a second library read.
+            if(event==Lifecycle.Event.ON_RESUME && stopped){
+                stopped=false
+                if(visible)controller.resume()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer);controller.detach() }
+    }
+    controller.Content(music,embedded,quick,front,arriving,close)
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+private class ModWorkspaceController(private val host:ComponentActivity) {
+    private val filesDir get()=host.filesDir
+    private val applicationContext get()=host.applicationContext
+    private val lifecycleScope get()=host.lifecycleScope
+    private val contentResolver get()=host.contentResolver
     private val store by lazy { ModStore(filesDir.toPath().resolve("mods")) }
     private val runtime by lazy { AndroidContainerRuntimeFactory.create(applicationContext,filesDir.toPath().resolve("container-workspace")) }
     private var packages by mutableStateOf<List<ModStore.Package>>(emptyList())
@@ -112,22 +165,30 @@ class ModsActivity : ComponentActivity() {
     private var diagnosis by mutableStateOf<Compatibility?>(null)
 
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState); enableEdgeToEdge()
-        setContent { LimbusZhCNTheme {
+    private var loaded by mutableStateOf(false)
+    private var reading:kotlinx.coroutines.Job?=null
+    fun detach(){refreshId++;reading?.cancel();reading=null}
+
+    @Composable fun Content(music:Boolean,embedded:Boolean,quick:Boolean,front:Boolean,arriving:Boolean,close:()->Unit) {
+        key(host) {
             var remove by remember { mutableStateOf<ModStore.Package?>(null) }
             var expanded by remember { mutableStateOf<String?>(null) }
             var exporting by remember { mutableStateOf<String?>(null) }
             var confirmAi by remember { mutableStateOf(false) }
-            val pager = rememberPagerState(initialPage=if(intent.getBooleanExtra("music",false))1 else 0) { 2 }
+            val pager = rememberPagerState(initialPage=if(music)1 else 0) { 2 }
             val modsOn=extensionOn(ExtensionGate.MODS)
             val musicOn=extensionOn(ExtensionGate.MUSIC)
             val scope = rememberCoroutineScope()
-            val room=listenRoom(pager.currentPage)
-            LaunchedEffect(modsOn,musicOn) {
-                room.stop()
-                if (modsOn && !busy) refresh()
-                if (!modsOn) { packages=emptyList();conflicts=emptyList();expanded=null;diagnosis=null }
+            val room=listenRoom(if(front)pager.currentPage else -1)
+            LaunchedEffect(modsOn,musicOn) {room.stop()}
+            // A partially visible destination can read metadata. Merely laying
+            // it out cannot import resources or start music.
+            val requested=!quick || front || arriving
+            LaunchedEffect(modsOn,requested) {
+                if(!modsOn){
+                    detach()
+                    packages=emptyList();conflicts=emptyList();expanded=null;diagnosis=null;loaded=false
+                } else if(requested && !busy)refresh()
             }
             var category by remember { mutableStateOf(ModCategory.All) }
             // Keep the category animation above the grid. Recycling the header while
@@ -135,6 +196,8 @@ class ModsActivity : ComponentActivity() {
             val progress=remember(category){androidx.compose.animation.core.Animatable(0f)}
             LaunchedEffect(progress){progress.animateTo(1f,androidx.compose.animation.core.tween(640))}
             val visible=remember(packages,category){packages.withIndex().filter { category.includes(it.value) }}
+            val duplicates=remember(packages){packages.groupingBy{it.name}.eachCount().filterValues{it>1}.keys}
+            val overlapCounts=remember(conflicts){conflicts.flatMap{it.ownerIds}.groupingBy{it}.eachCount()}
             val showMusic = pager.currentPage == 1
             val musicGridState = rememberLazyGridState()
             val gridState = rememberLazyGridState()
@@ -168,7 +231,8 @@ class ModsActivity : ComponentActivity() {
                             } catch (e: CancellationException) { throw e }
                               catch (_: Exception) { null }
                             val input = requireNotNull(contentResolver.openInputStream(uri)) { "无法读取所选文件，请先下载到本机再导入" }
-                            val batch = store.importLibrary(input, name?.takeIf { it.isNotBlank() } ?: "Mod.zip") { source, output ->
+                            val batch = store.importForGame(input, name?.takeIf { it.isNotBlank() } ?: "Mod.zip",
+                                {runtime.storage().resourceMigrationRoots().values}) { source, output ->
                                 try {
                                     MusicWavConverter.convert(source.toFile(), output.toFile())
                                 } catch (e: CancellationException) {
@@ -220,27 +284,38 @@ class ModsActivity : ComponentActivity() {
                 }
             }
             Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
-                BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
-                    val gutter=if(maxWidth<400.dp)16.dp else 24.dp
+                BoxWithConstraints(Modifier.fillMaxSize().then(if(embedded||quick)Modifier else Modifier.safeDrawingPadding()),contentAlignment=Alignment.TopCenter) {
+                    val gutter=if(embedded||quick)0.dp else if(maxWidth<400.dp)16.dp else 24.dp
                     val wide=maxWidth>=840.dp && maxWidth>maxHeight && LocalDensity.current.fontScale<=1.3f
                     val importFile={picker.launch(arrayOf("*/*"))}
-                    Column(Modifier.widthIn(max=1120.dp).fillMaxSize().padding(horizontal=gutter)) {
-                        CruiseHeader("Mod 与背景音乐",::finish) {
-                            if (!showMusic && modsOn) FilledTonalButton(onClick=importFile,enabled=!busy) {
+                    Column(Modifier.widthIn(max=if(quick&&!wide)680.dp else 1120.dp).fillMaxSize().padding(horizontal=gutter)
+                        .quickPageBoundary(pager,quick && front && !busy)) {
+                        if(!quick)CruiseHeader(if(embedded)"Mod 与音乐" else "Mod 与背景音乐",close,if(showMusic)"music" else "mods",autoGuide=front && !pager.isScrollInProgress) {
+                            if (!showMusic && modsOn) FilledTonalButton(onClick=importFile,modifier=Modifier.guideTarget("导入 Mod"),enabled=!busy) {
                                 LauncherGlyph(Glyph.Import,C.Accent,Modifier.size(18.dp))
                                 Spacer(Modifier.width(7.dp));Text("导入")
                             }
                         }
-                        CruiseTabs(listOf("Mod" to CruiseIcon.Library, "背景音乐" to CruiseIcon.Music), pager.currentPage) { tab ->
-                            scope.launch { pager.animateScrollToPage(tab) }
-                        }
+                        val switchTab:(Int)->Unit={tab->scope.launch { pager.animateScrollToPage(tab) }}
+                        if(quick)Spacer(Modifier.height(8.dp))
+                        if(embedded||quick)DeckTabs(listOf("Mod","背景音乐"),pager.currentPage,
+                            position={pager.currentPage+pager.currentPageOffsetFraction},select=switchTab)
+                        else CruiseTabs(listOf("Mod" to CruiseIcon.Library, "背景音乐" to CruiseIcon.Music),pager.currentPage,switchTab)
                         val gate=if(showMusic)ExtensionGate.MUSIC else ExtensionGate.MODS
                         val enabled=if(showMusic)musicOn else modsOn
-                        Row(Modifier.fillMaxWidth().padding(top=12.dp),
+                        if(quick) {
+                            QuickModHeader(showMusic,!showMusic && modsOn,busy,front && !pager.isScrollInProgress,importFile){
+                                ExtensionSwitch(gate,busy,compact=true)
+                            }
+                        } else Row(Modifier.fillMaxWidth().padding(top=if(embedded)0.dp else 12.dp),
                             verticalAlignment=Alignment.CenterVertically) {
                             Text(gate.label+if(enabled)"已启用" else "已关闭",Modifier.weight(1f),
                                 style=MaterialTheme.typography.titleMedium,color=C.Ink)
                             ExtensionSwitch(gate,busy)
+                        }
+                        val musicStep=com.example.limbuszhcn.guideStep("music")
+                        LaunchedEffect(musicStep){
+                            if(musicStep>=0 && showMusic && musicOn)musicGridState.scrollToItem(if(musicStep==2)1 else 0)
                         }
                         HorizontalPager(
                             state = pager, modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -249,7 +324,8 @@ class ModsActivity : ComponentActivity() {
                         ) { page ->
                             val enabled=if(page==1)musicOn else modsOn
                             if (!enabled) {
-                                Text("已保存的文件和选择会保留。启用后可管理与使用。",
+                                if(quick)InactiveExtension(page==1)
+                                else Text("已保存的文件和选择会保留。启用后可管理与使用。",
                                     Modifier.padding(top=12.dp),style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                             } else if (page == 1) {
                                 LazyVerticalGrid(
@@ -267,7 +343,11 @@ class ModsActivity : ComponentActivity() {
                                     expanded=null;room.stop();category=next
                                     scope.launch { gridState.scrollToItem(0) }
                                 }
-                                if(busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=8.dp))
+                                if(busy) {
+                                    Text(message.ifBlank{"正在核对 Mod"},color=C.Accent,
+                                        style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(top=6.dp))
+                                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=6.dp))
+                                }
                                 // Pin import errors above the grid: keyed scroll retention may keep a leading item off screen.
                                 if(error && message.isNotBlank()) Box(Modifier.padding(top=8.dp)) {
                                     ModNotice(message, true)
@@ -277,13 +357,24 @@ class ModsActivity : ComponentActivity() {
                                     contentPadding=PaddingValues(top=14.dp,bottom=24.dp),
                                     horizontalArrangement=Arrangement.spacedBy(12.dp),
                                     verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                                    if(!error && message.isNotBlank()) item(key="notice",span={GridItemSpan(maxLineSpan)}) {
+                                    if(embedded||quick)item(key="live",span={GridItemSpan(maxLineSpan)}) {
+                                        LiveModReceipt(front && !showMusic && !busy)
+                                    }
+                                    if(!busy && !error && message.isNotBlank()) item(key="notice",span={GridItemSpan(maxLineSpan)}) {
                                         ModNotice(message,error)
                                     }
                                         item(key="library",span={GridItemSpan(maxLineSpan)}) {
-                                            ModLibraryHeader(category,progress.asState(),visible.size,packages.count{it.enabled},busy) {
-                                                work("正在停用") { store.changeSelection(store::disableAll,::apply); "已保存全部停用；整包和字体需重启游戏后核对还原" }
+                                            if(!loaded) {
+                                                Box(Modifier.fillMaxWidth().heightIn(min=56.dp),contentAlignment=Alignment.Center) {
+                                                    if(requested)LinearProgressIndicator(Modifier.fillMaxWidth())
+                                                }
+                                                return@item
                                             }
+                                            val disableAll:()->Unit={
+                                                work("正在停用") { store.changeSelection(store::disableAll){ apply(); GameFonts.stageLive(store) }; "已全部停用，缓存的资源将在重新加载时还原" }
+                                            }
+                                            if(quick)QuickLibraryCount(visible.size,packages.count{it.enabled},busy,::refresh,disableAll)
+                                            else ModLibraryHeader(category,progress.asState(),visible.size,packages.count{it.enabled},busy,disableAll)
                                         }
                                         if (launchOmitted > 0) item(key="launchOmitted",span={GridItemSpan(maxLineSpan)}) {
                                             ModNotice("有 $launchOmitted 个包未通过兼容检查，本次整包跳过。其他兼容包不受影响，原选择已保留。",true)
@@ -300,7 +391,7 @@ class ModsActivity : ComponentActivity() {
                                                 FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                                     TextButton(enabled=!busy,onClick={packages.find{it.id==issue.packageId}?.let { p ->
                                                         diagnosis=null; work("重新检查 Mod 兼容性") {checkCandidate(p)}
-                                                    }}) { Text("重新检测") }
+                                                    }}) { Text("重新检测",Modifier.guideTarget("重新检测")) }
                                                     packages.find { it.id == issue.packageId }?.let { original ->
                                                         ModCompatibleCopy.option(original)?.let { label ->
                                                             TextButton(enabled = !busy, onClick = {
@@ -317,10 +408,10 @@ class ModsActivity : ComponentActivity() {
                                         } }
                                         if(category==ModCategory.Fonts) item(key="fontRoles",span={GridItemSpan(maxLineSpan)}) {
                                             FontSelection(packages,busy) {
-                                                work("正在恢复字体") { store.resetFonts(); "下次启动游戏时使用内置字体" }
+                                                work("正在恢复字体") { store.changeSelection(store::resetFonts){GameFonts.stageLive(store)}; "已切换到内置字体" }
                                             }
                                         }
-                                        if(visible.isEmpty()) item(key="empty",span={GridItemSpan(maxLineSpan)}) {
+                                        if(loaded && visible.isEmpty()) item(key="empty",span={GridItemSpan(maxLineSpan)}) {
                                             ModPanel {
                                                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                                                     IconTile(Glyph.Apps)
@@ -331,7 +422,7 @@ class ModsActivity : ComponentActivity() {
                                                             style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                                                     }
                                                 }
-                                                Button(onClick=importFile,enabled=!busy){Text("导入 Mod")}
+                                                Button(onClick=importFile,enabled=!busy){Text("导入 Mod",Modifier.guideTarget("导入 Mod"))}
                                             }
                                         }
                                         if(category!=ModCategory.Fonts && conflicts.isNotEmpty()) item(key="conflicts",span={GridItemSpan(maxLineSpan)}) {
@@ -345,19 +436,21 @@ class ModsActivity : ComponentActivity() {
                                         }
                                         packageCards(visible, wide) { (index,p) ->
                                             ModCard(p,index,packages.lastIndex,busy,expanded==p.id,category,store,room,
+                                                overlaps=overlapCounts[p.id]?:0,sameName=p.name in duplicates,
+                                                first=p.id==visible.firstOrNull()?.value?.id,
                                                 onExpand={room.stop();expanded=if(expanded==p.id)null else p.id},
                                                 onShare={value->work("正在更新词条") {
                                                     store.changeSelection({store.share(p.id,value)},::apply)
                                                     if(value)"已允许共享词条" else "仅保留专属词条"
                                                 }},
                                                 onFontRoles={roles->work("正在更新字体") {
-                                                    store.setFontRoles(p.id,roles)
-                                                    "字体设置已保存，下次启动游戏时生效"
+                                                    store.changeSelection({store.setFontRoles(p.id,roles)}){GameFonts.stageLive(store)}
+                                                    "已保存字体选择，游戏会在排版时读取"
                                                 }},
                                                 onSwitch={on->work(if(on)"正在检查兼容性" else "正在停用") {
                                                     if(p.font!=null) {
-                                                        store.select(p.id,on)
-                                                        return@work "字体设置已保存，下次启动游戏时生效"
+                                                        store.changeSelection({store.select(p.id,on)}){GameFonts.stageLive(store)}
+                                                        return@work "已保存字体选择，游戏会在排版时读取"
                                                     }
                                                     try { store.changeSelection({store.select(p.id,on)},::apply) }
                                                     catch(e:ModActivation.Blocked) {
@@ -370,8 +463,8 @@ class ModsActivity : ComponentActivity() {
                                                 onMove={reorder(p.id,it)},
                                                 onExport={
                                                     val notice=ExactSceneProfile.exportNotice(p)
-                                                    if(notice!=null) android.widget.Toast.makeText(this@ModsActivity,notice,android.widget.Toast.LENGTH_LONG).show()
-                                                    else { exporting=p.id;exportPicker.launch("${p.name}.bybus-mod.zip") }
+                                                    if(notice!=null) android.widget.Toast.makeText(host,notice,android.widget.Toast.LENGTH_LONG).show()
+                                                    else { exporting=p.id;exportPicker.launch(ModName.exportFile(p.name,p.id)) }
                                                 },
                                                 onRemove={remove=p})
                                         }
@@ -390,7 +483,7 @@ class ModsActivity : ComponentActivity() {
                         confirmAi=false
                         packages.find{it.id==issue.packageId}?.let { p ->
                             work("正在请求 AI 兼容建议") {
-                                val connection=AiSettingsStore(this@ModsActivity).connection()
+                                val connection=AiSettingsStore(host).connection()
                                 val action=ModAiCompatibility.diagnose(connection,aiIssue,p.assets.map{it.kind}.toSet())
                                 action.label
                             }
@@ -398,25 +491,41 @@ class ModsActivity : ComponentActivity() {
                     }){Text("确认发送")}},
                     dismissButton={TextButton(onClick={confirmAi=false}){Text("取消")}})
             }
-            remove?.let { p -> BybusDialog(onDismissRequest={remove=null},title={Text("删除「${p.name}」？")},
-                confirmButton={TextButton(onClick={remove=null;work("正在删除") {store.remove(p.id){if(p.font==null)apply()};"已删除"}},colors=ButtonDefaults.textButtonColors(contentColor=MaterialTheme.colorScheme.error)){Text("删除")}},
+            remove?.let { p -> BybusDialog(onDismissRequest={remove=null},destructive=true,title={Text("删除这个 Mod？")},
+                text={Text(p.name,style=MaterialTheme.typography.bodyLarge)},
+                confirmButton={TextButton(onClick={remove=null;work("正在删除") {store.remove(p.id){if(p.font==null)apply() else GameFonts.stageLive(store)};"已删除"}},colors=ButtonDefaults.textButtonColors(contentColor=MaterialTheme.colorScheme.error)){Text("删除")}},
                 dismissButton={TextButton(onClick={remove=null}){Text("取消")}}) }
-        } }
-    }
-    override fun onStop() {
-        super.onStop()
-        if(!isChangingConfigurations) releaseModThumbnails()
-    }
-    override fun onResume() {
-        super.onResume()
-        if(!busy) {
-            refresh()
         }
+    }
+    // Keep the live status in a separate composition. Polling and tab
+    // visibility must never shift the remembered document launchers or
+    // either grid's scroll state in the parent.
+    @Composable private fun LiveModReceipt(visible:Boolean) {
+        var receipt by remember { mutableStateOf("") }
+        LaunchedEffect(visible,packages) {
+            if(!visible)return@LaunchedEffect
+            val controls=ModLiveControls(applicationContext)
+            host.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while(true) {
+                    receipt=withContext(Dispatchers.IO) {
+                        runCatching { controls.runtimeState().message }.getOrDefault("未能读取当前游戏的 Mod 状态")
+                    }
+                    kotlinx.coroutines.delay(1800)
+                }
+            }
+        }
+        Box(Modifier.fillMaxWidth().heightIn(min=22.dp)) {
+            if(receipt.isNotBlank())ControlText(receipt,color=C.Muted,style=MaterialTheme.typography.bodyMedium)
+        }
+    }
+
+    fun resume() {
+        if(!busy)refresh()
     }
 
     private suspend fun checkCandidate(p: ModStore.Package, duplicate: Boolean = false): String {
         val saved = if (duplicate) "已在库中" else "已导入"
-        if (p.font != null) return if (p.enabled) "「${p.name}」的字体设置已保存，下次启动游戏时生效。"
+        if (p.font != null) return if (p.enabled) "「${p.name}」的已保存字体选择，游戏会在排版时读取。"
             else "$saved「${p.name}」，可分别选择标题和正文。"
         val missing=store.missingRanges(p).size
         if(missing>0)return "$saved「${p.name}」，缺少 $missing 张连续动作图。请重新导入完整原包。"
@@ -449,33 +558,49 @@ class ModsActivity : ComponentActivity() {
         ModActivation(store).prepareLocal { runtime.storage().resourceMigrationRoots() }
     }
 
-    private fun reorder(id:String,delta:Int) = work("正在调整优先级") {store.changeSelection({store.move(id,delta)},::apply);"优先级已保存，整包在重新启动游戏后核对"}
+    private fun reorder(id:String,delta:Int) = work("正在调整优先级") {store.changeSelection({store.move(id,delta)},::apply);"已更新优先级，后续读取将使用新顺序"}
     // Package IDs include every asset digest. Cache only the library warning
     // across card expansion, sorting, toggling and returning from a picker.
     private val missingRangeCounts=java.util.concurrent.ConcurrentHashMap<String,Int>()
     private var refreshId=0
     private fun refresh() {
+        if(reading?.isActive==true)return
         val id=++refreshId
-        if (!ExtensionGate.MODS.enabled(filesDir.toPath()))return
-        lifecycleScope.launch {
-            val state=withContext(Dispatchers.IO) {
-                val activation=ModActivation(store)
-                val items=store.list().map { p ->
-                    val n=missingRangeCounts.getOrPut(p.id) { store.missingRanges(p).size }
-                    if(n>0)p.copy(missingRanges=n) else p
+        reading=lifecycleScope.launch {
+            try {
+                val items=withContext(Dispatchers.IO){
+                    if(!ExtensionGate.MODS.enabled(filesDir.toPath()))null else store.list()
+                }?:return@launch
+                if(id!=refreshId)return@launch
+                // Paint the inventory before checking long sprite sequences.
+                // Selection and import still go through the normal validation path.
+                if(!loaded){
+                    packages=items
+                    loaded=true
                 }
-                Triple(items,activation.conflicts(items),activation.launchSkipped() to activation.launchOmitted())
-            }
-            if(id==refreshId){
-                packages=state.first;conflicts=state.second;launchSkipped=state.third.first;launchOmitted=state.third.second
+                val state=withContext(Dispatchers.IO) {
+                    val activation=ModActivation(store)
+                    val checked=items.map { p ->
+                        val n=missingRangeCounts.getOrPut(p.id) { store.missingRanges(p).size }
+                        if(n>0)p.copy(missingRanges=n) else p
+                    }
+                    Triple(checked,activation.conflicts(checked),activation.launchSkipped() to activation.launchOmitted())
+                }
+                if(id==refreshId){
+                    packages=state.first;conflicts=state.second;launchSkipped=state.third.first;launchOmitted=state.third.second
+                }
+            } catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){
+                if(id==refreshId){loaded=true;error=true;message="未能读取模组库，请重新检测"}
             }
         }
     }
     private fun work(label:String,operation:suspend ()->String) {
-        if(busy)return;refreshId++;busy=true;error=false;message=label
+        if(busy)return;detach();busy=true;error=false;message=label
         lifecycleScope.launch {
             val result=withContext(Dispatchers.IO){try { Result.success(operation()) } catch(e:CancellationException) { throw e } catch(e:Exception) { Result.failure(e) }}
-            error=result.isFailure;message=result.getOrElse{it.message?:"操作未完成"};refresh();busy=false
+            error=result.isFailure;message=result.getOrElse{it.message?:"操作未完成"}
+            detach();refresh();busy=false
         }
     }
 }
@@ -521,6 +646,39 @@ private fun LazyGridScope.packageCards(
                             Box(Modifier.weight(1f)) { card(entry) }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+
+@Composable private fun QuickLibraryCount(total:Int,active:Int,busy:Boolean,refresh:()->Unit,disable:()->Unit) {
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+        ControlText("当前 $total 项  ·  全库启用 $active 项",Modifier.weight(1f),
+            style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+        if(active>0)TextButton(disable,enabled=!busy){Text("全部停用")}
+        ActionIconButton(Glyph.Refresh,"刷新模组",refresh,enabled=!busy)
+    }
+}
+
+@Composable private fun InactiveExtension(music:Boolean) {
+    val rows=if(music)listOf(Glyph.Play to "启动页",Glyph.Music to "大厅与歌单") else
+        listOf(Glyph.Image to "立绘与战斗",Glyph.Music to "语音与音效",Glyph.Translation to "文字与字体")
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical=12.dp),
+        verticalArrangement=Arrangement.spacedBy(14.dp)) {
+        WorkspaceSheet(highlighted=true) {
+            Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                Text(if(music)"当前使用游戏原声" else "当前使用原版资源",style=MaterialTheme.typography.titleMedium)
+                Text("已保留你的文件和选择，打开上方开关即可管理。",style=MaterialTheme.typography.bodyMedium)
+            }
+        }
+        DetailCard {
+            rows.forEach { (icon,title) ->
+                Row(Modifier.fillMaxWidth().heightIn(min=46.dp),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                    IconTile(icon,true)
+                    Text(title,style=MaterialTheme.typography.titleSmall)
                 }
             }
         }

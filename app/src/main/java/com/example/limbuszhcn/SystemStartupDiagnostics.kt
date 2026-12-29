@@ -16,9 +16,12 @@ internal object SystemStartupDiagnostics {
 
     @Volatile private var lastPhase: Phase? = null
 
+    fun beforeHome()=lastPhase==Phase.MAIN_ENTRY || lastPhase==Phase.ATTACH
+
     fun checkpoint(context: Context, phase: Phase) {
-        if (Build.VERSION.SDK_INT < 30 || phase == lastPhase) return
-        lastPhase = phase
+        if(phase==lastPhase)return
+        lastPhase=phase
+        if(Build.VERSION.SDK_INT<30)return
         runCatching {
             val bytes = "bybus:1:${RunningBuild.code(context)}:${phase.name}".toByteArray(Charsets.US_ASCII)
             context.getSystemService(ActivityManager::class.java)?.setProcessStateSummary(bytes)

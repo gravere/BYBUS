@@ -156,6 +156,7 @@ internal object SpriteMotion {
         private val rules=mutableMapOf<Pair<String,String>,MutableList<Rule>>()
         private val byClip=mutableMapOf<String,MutableList<Rule>>()
         val poses get()=rules.keys.map{it.first}.distinct()
+        val clips get()=rules.keys.filter{it.first!=SkinTimeline.BODY}.map{it.second}.distinct()
         init {
             val tracks=style.optJSONArray("motionTracks") ?: JSONArray()
             require(tracks.length()<=8192)

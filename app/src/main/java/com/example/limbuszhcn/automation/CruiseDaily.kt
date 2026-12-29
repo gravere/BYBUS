@@ -111,7 +111,9 @@ internal object CruiseDaily {
         s.put("selectedCost",cost).put("selectedStage",stage.getInt("stage")).put("selectedAt",now)
             .put("selectedPid",f.pid).put("selectedBatch",batch)
             .put("dailyEntryProof",JSONObject().put("entry",evidence).put("pid",f.pid)
-                .put("capturedAt",f.elapsed).put("selectedAt",now).put("planStep",s.optInt("planStep")))
+                .put("capturedAt",f.elapsed).put("selectedAt",now).put("planStep",s.optInt("planStep"))
+                .put("completed",s.optInt("completedInStep"))
+                .put("number",number(stage,stage.optString("type")==EXP)))
     }
 
     fun entryStillMatches(s:JSONObject?,f:CruiseFrame,stage:Int,cost:Int,exp:Boolean,batch:Int,now:Long):Boolean {

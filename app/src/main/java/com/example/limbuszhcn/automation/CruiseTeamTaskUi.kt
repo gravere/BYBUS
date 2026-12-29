@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -29,14 +31,14 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     val corners = RoundedCornerShape(14.dp)
     val inset = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
     @Composable fun secondaryButton(modifier: Modifier) {
-        FilledTonalButton(cancel, modifier.heightIn(min = 48.dp), enabled = secondaryEnabled,
+        FilledTonalButton(cancel, modifier.guideTarget(secondary).heightIn(min = 48.dp), enabled = secondaryEnabled,
             shape = corners, contentPadding = inset,
             colors = ButtonDefaults.filledTonalButtonColors(containerColor = C.Line.copy(alpha = .38f), contentColor = C.Ink)) {
             Text(secondary, style = style)
         }
     }
     @Composable fun primaryButton(modifier: Modifier) {
-        Button(confirm, modifier.heightIn(min = 48.dp), enabled = enabled, shape = corners,
+        Button(confirm, modifier.guideTarget(primary).heightIn(min = 48.dp), enabled = enabled, shape = corners,
             contentPadding = inset, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) {
             Text(primary, style = style)
         }
@@ -65,7 +67,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     teamName: String?, summary: String, imported: Boolean, replaceSaved: Boolean,
     enabled: Boolean, dismiss: () -> Unit, load: () -> Unit
 ) {
-    BybusDialog(onDismissRequest = dismiss, title = {
+    BybusDialog(guide="team-task", onDismissRequest = dismiss, title = {
         Text(if (imported) "队伍附带任务" else "载入队伍任务", fontWeight = FontWeight.SemiBold)
     }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -95,7 +97,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     val task=remember(team){runCatching{CruiseTeams.attachedTask(team,"winrate")?.plan?.summary()}.getOrNull()}
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
         @Composable fun RowScope.action(title:String,icon:CruiseIcon,enabled:Boolean,click:()->Unit) {
-            Surface(onClick=click,enabled=enabled,modifier=Modifier.weight(1f).heightIn(min=48.dp),
+            Surface(onClick=click,enabled=enabled,modifier=Modifier.weight(1f).guideTarget(title).heightIn(min=48.dp),
                 shape=RoundedCornerShape(14.dp),color=C.AccentSoft) {
                 Row(Modifier.padding(8.dp),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
                     CruiseGlyph(icon,C.Accent,Modifier.size(18.dp))
@@ -111,7 +113,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 CruiseGlyph(CruiseIcon.Plans,C.Accent,Modifier.size(20.dp))
-                Text("队伍任务",style=MaterialTheme.typography.titleSmall)
+                Text("队伍任务",Modifier.guideTarget("本队任务概览"),style=MaterialTheme.typography.titleSmall)
             }
             Text(task?:"此队伍还未保存任务",style=MaterialTheme.typography.bodyMedium,color=if(task==null)C.Muted else C.Ink,
                 maxLines=2,overflow=TextOverflow.Ellipsis)
@@ -132,7 +134,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     var code by remember(template){mutableStateOf("")}
     var error by remember(template){mutableStateOf<String?>(null)}
     val canEdit=!busy&&!active
-    BybusDialog(onDismissRequest={if(!busy)dismiss()}, title={Text("导入队伍策略")},text={
+    BybusDialog(guide="team-task", onDismissRequest={if(!busy)dismiss()}, title={Text("导入队伍策略")},text={
         Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text(template.title,style=MaterialTheme.typography.titleMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
             Text("文件未启用编队码。选择队伍后更新策略和出战顺序，保留人格、E.G.O 和已存任务。",style=MaterialTheme.typography.bodyMedium)
@@ -174,7 +176,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     val choices=remember(teams,draft.profile){teams.filter(CruiseTeamBinding::real).sortedByDescending{it.id==draft.profile}}
     var id by remember{mutableStateOf(draft.profile)}
     val target=choices.firstOrNull{it.id==id}
-    BybusDialog(onDismissRequest=dismiss,title={Text("保存任务到队伍")},text={
+    BybusDialog(guide="team-task", onDismissRequest=dismiss,title={Text("保存任务到队伍",Modifier.guideTarget("保存任务到队伍"))},text={
         Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Text(remember(draft){draft.plan.summary()},maxLines=3,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
             LazyColumn(Modifier.heightIn(max=280.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {

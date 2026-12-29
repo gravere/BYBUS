@@ -22,16 +22,43 @@ internal object CruiseLogin {
             if(task.optString("status")=="recovering") task.put("resumeStartedAt",now)
             return null
         }
+        // A successful touch is not proof that the server finished signing in.
+        // Do not spend a retry on an active spinner or use a sample from underneath it.
+        if(task.optInt("loginPid")!=frame.pid){
+            for(key in listOf("loginSentAt","loginAttempts","loginDeliveredAt","titleConnectingSince","titleNetworkFrame","titleConnectBudget"))task.remove(key)
+            task.put("loginPid",frame.pid)
+        }
         val trigger=frame.controls.singleOrNull{it.role=="login_start"}
+        if(frame.models("NetworkingUI").any { it.optBoolean("connecting") }) {
+            if(!task.has("titleConnectingSince"))task.put("titleConnectingSince",now)
+            val since=task.getLong("titleConnectingSince")
+            val blocked=task.optLong("titleConnectBudget",0L)+(now-since).coerceAtLeast(0)
+            task.put("titleNetworkFrame",frame.generation)
+            if(blocked>=120_000L) {
+                CruisePlanRunner.stop(task,"游戏仍在连接，请检查网络后继续")
+                return null
+            }
+            task.put("label","等待游戏连接")
+            return null
+        }
+        val connectedAt=task.optLong("titleConnectingSince",-1)
+        if(connectedAt>=0) {
+            if(frame.generation<=task.optLong("titleNetworkFrame"))return null
+            task.put("titleConnectBudget",task.optLong("titleConnectBudget",0L)+(now-connectedAt).coerceAtLeast(0))
+            if(task.has("loginSentAt")) {
+                task.put("loginSentAt",now).put("loginGeneration",frame.generation)
+            }
+            task.remove("titleConnectingSince")
+            task.remove("titleNetworkFrame")
+        }
         task.put("label",if(trigger==null)"等待登录完成" else "进入游戏")
-        if(task.optInt("loginPid")!=frame.pid){task.remove("loginSentAt");task.remove("loginAttempts");task.remove("loginDeliveredAt");task.put("loginPid",frame.pid)}
         if(task.has("loginSentAt")) {
             val elapsed=now-task.optLong("loginSentAt")
             val input=task.optJSONObject("lastInput")
             val ready=CruisePlanRunner.data(frame,"LoginSceneManager").singleOrNull()?.optBoolean("inputReady")==true
             // Dispatch success only confirms delivery to Unity. Retry the title itself
             // once its blocker has cleared, with a fresh observation and a strict limit.
-            if(trigger!=null&&ready&&elapsed>=5000&&task.optInt("loginAttempts",1)<3&&
+            if(trigger!=null&&!choosingAccount(frame)&&ready&&elapsed>=5000&&task.optInt("loginAttempts",1)<3&&
                 frame.generation>task.optLong("loginGeneration")&&input?.optString("purpose")=="plan_login"&&
                 input.optBoolean("delivered")&&frame.elapsed>input.optLong("at")) {
                 task.put("loginSentAt",now).put("loginGeneration",frame.generation).put("loginAttempts",task.optInt("loginAttempts",1)+1)
@@ -40,7 +67,8 @@ internal object CruiseLogin {
             if(elapsed>120_000)CruisePlanRunner.stop(task,"登录尚未完成，请在游戏中确认后继续")
             return null
         }
-        if(trigger!=null){task.put("loginSentAt",now).put("loginGeneration",frame.generation).put("loginAttempts",1);return CruiseBattle.Action(trigger,"plan_login")}
+        if(trigger!=null && !choosingAccount(frame) &&
+            frame.models("LoginSceneManager").singleOrNull()?.opt("inputReady")!=false){task.put("loginSentAt",now).put("loginGeneration",frame.generation).put("loginAttempts",1);return CruiseBattle.Action(trigger,"plan_login")}
         return null
     }
 }

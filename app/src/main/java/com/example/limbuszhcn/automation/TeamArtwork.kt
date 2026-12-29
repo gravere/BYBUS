@@ -18,6 +18,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -46,13 +48,35 @@ internal object TeamArtwork {
         if(id !in 10101..11299)return null
         return identity(context,id,thumbnail=true,localOnly=localOnly)
     }
+    // E.G.O and identity numbers are separate namespaces. The small supplied tiles are
+    // offline resources, decoded only for visible slots and charged to the same 8 MiB LRU.
+    fun cachedEgo(id:Int):Bitmap?=thumbnails.get("ego-$id")
+    fun loadEgo(context:Context,id:Int):Bitmap? {
+        if(id !in 20101..21299 || id%100==0)return null
+        val key="ego-$id"
+        val bundled=synchronized(keyLocks[(key.hashCode() and Int.MAX_VALUE)%keyLocks.size]) {
+            cachedEgo(id)?.let{return it}
+            val path="automation/ego/$id.webp"
+            try {
+                val bounds=BitmapFactory.Options().also{it.inJustDecodeBounds=true}
+                context.assets.open(path).use { BitmapFactory.decodeStream(it,null,bounds) }
+                val sample=BitmapFactory.Options().apply {
+                    inSampleSize=1
+                    while(maxOf(bounds.outWidth,bounds.outHeight)/inSampleSize>256)inSampleSize*=2
+                }
+                context.assets.open(path).use { BitmapFactory.decodeStream(it,null,sample) }
+                    ?.also { it.prepareToDraw();thumbnails.put(key,it) }
+            } catch(_:java.io.IOException) { null }
+        }
+        return bundled?:loadAsset(context,key,"https://bybus.org/thumbs/ego/$id.webp",thumbnail=true)
+    }
     private val permits = java.util.concurrent.Semaphore(3)
     private val diskLock=Any()
     private val failed=java.util.concurrent.ConcurrentHashMap<String,Long>()
     private val keyLocks=Array(32){Any()}
     fun cached(id:Int):Bitmap?=memory.get("identity-$id")
     fun cachedTheme(image:String):Bitmap?=memory.get("theme-$image")
-    private fun giftKey(id:Int,image:String)="gift-$id-${image.hashCode().toUInt().toString(16)}"
+    internal fun giftKey(id:Int,image:String)="gift-$id-${image.hashCode().toUInt().toString(16)}"
     fun cachedGift(id:Int,image:String):Bitmap?=memory.get(giftKey(id,image))
     fun loadGift(context:Context,id:Int,image:String):Bitmap? {
         if(id<=0||image.length !in 1..180||image.any{it=='/'||it=='\\'||it.code<32})return null
@@ -68,17 +92,25 @@ internal object TeamArtwork {
         val kind = if (id % 100 == 1) "normal" else "gacksung"
         return "https://limbus-assets.eldritchtools.com/assets/identities/${id}_$kind.webp"
     }
+    fun previewSize(physicalHeight:Int):Int =
+        ((physicalHeight.coerceIn(160,640)+63)/64*64).coerceAtMost(640)
+    private fun detailKey(id:String,pixels:Int)=if(pixels>0)"$id@$pixels" else id
+    fun detail(context:Context,id:Int,pixels:Int,localOnly:Boolean=false):Bitmap? =
+        if(id in 10101..11299)identity(context,id,false,localOnly,previewSize(pixels)) else null
+    fun cachedDetail(id:Int,pixels:Int):Bitmap? = memory.get(detailKey("identity-$id",pixels))
+        ?:memory.get(detailKey("normal-$id",pixels))
     fun load(context:Context,id:Int):Bitmap? = if(id in 10101..11299)identity(context,id,false,false) else null
     // A new identity may be in the game before the alternate portrait is published.
     // Never store a normal illustration under the awakened cache key.
-    private fun identity(context:Context,id:Int,thumbnail:Boolean,localOnly:Boolean):Bitmap? {
+    private fun identity(context:Context,id:Int,thumbnail:Boolean,localOnly:Boolean,pixels:Int=0):Bitmap? {
         val primary=url(id)
-        return loadAsset(context,"identity-$id",primary,thumbnail,localOnly)
-            ?: if(id%100==1)null else loadAsset(context,"normal-$id",primary.replace("_gacksung.","_normal."),thumbnail,localOnly)
+        return loadAsset(context,"identity-$id",primary,thumbnail,localOnly,pixels)
+            ?: if(id%100==1)null else loadAsset(context,"normal-$id",primary.replace("_gacksung.","_normal."),thumbnail,localOnly,pixels)
     }
-    private fun loadAsset(context: Context, id: String, address:String, thumbnail:Boolean=false, localOnly:Boolean=false): Bitmap? = synchronized(keyLocks[(id.hashCode() and Int.MAX_VALUE)%keyLocks.size]) {
+    private fun loadAsset(context: Context, id: String, address:String, thumbnail:Boolean=false, localOnly:Boolean=false,pixels:Int=0): Bitmap? = synchronized(keyLocks[(id.hashCode() and Int.MAX_VALUE)%keyLocks.size]) {
         val cache = if(thumbnail) thumbnails else memory
-        cache.get(id)?.let { return@synchronized it }
+        val cacheId=detailKey(id,pixels)
+        cache.get(cacheId)?.let { return@synchronized it }
         if(System.currentTimeMillis()-(failed[id]?:0L)<60_000)return@synchronized null
         permits.acquire()
         try {
@@ -117,12 +149,33 @@ internal object TeamArtwork {
             }
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.path, bounds)
+            require(bounds.outWidth in 1..8192 && bounds.outHeight in 1..8192)
+            if(pixels>0 && android.os.Build.VERSION.SDK_INT>=28) {
+                val scale=maxOf(pixels.toFloat()/bounds.outHeight,1.12f*pixels/bounds.outWidth)
+                    .coerceAtMost(minOf(1f,1536f/maxOf(bounds.outWidth,bounds.outHeight)))
+                val w=kotlin.math.ceil(bounds.outWidth*scale).toInt().coerceAtLeast(1)
+                val h=kotlin.math.ceil(bounds.outHeight*scale).toInt().coerceAtLeast(1)
+                val decoded=runCatching {
+                    android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(file)) { image,_,_->
+                        image.setTargetSize(w,h)
+                        // Only the visible part of a wide portrait is retained.
+                        val width=minOf(w,kotlin.math.ceil(h*1.12f).toInt())
+                        val left=(w-width)/2
+                        image.setCrop(android.graphics.Rect(left,0,left+width,h))
+                    }
+                }.getOrNull()
+                if(decoded!=null) {
+                    decoded.prepareToDraw()
+                    cache.put(cacheId,decoded)
+                    return@synchronized decoded
+                }
+            }
             val sample = BitmapFactory.Options().apply {
                 inSampleSize = 1
-                val limit=if(thumbnail)224 else if(id.startsWith("identity-")||id.startsWith("normal-"))384 else 640
+                val limit=if(pixels>0)minOf(1536,pixels*3) else if(thumbnail)224 else if(id.startsWith("identity-")||id.startsWith("normal-"))384 else 640
                 while (bounds.outWidth / inSampleSize > limit || bounds.outHeight / inSampleSize > limit) inSampleSize *= 2
             }
-            BitmapFactory.decodeFile(file.path, sample)?.also { it.prepareToDraw(); cache.put(id,it) }
+            BitmapFactory.decodeFile(file.path, sample)?.also { it.prepareToDraw(); cache.put(cacheId,it) }
                 ?: run { file.delete(); null }
         }.onFailure{failed[id]=System.currentTimeMillis()}.getOrNull()
         }finally{permits.release()}
@@ -149,34 +202,65 @@ internal fun profileMembers(profile:AutomationProfile)=profileRoster(profile).pr
 internal val LocalTeamPortraits=androidx.compose.runtime.compositionLocalOf{CruiseInventory.portraits(null)}
 internal val LocalCruiseInventory=compositionLocalOf<org.json.JSONObject?>{null}
 
-@Composable internal fun TeamPortrait(id: Int, modifier: Modifier = Modifier) {
+@Composable internal fun EgoPortrait(id:Int,name:String,modifier:Modifier=Modifier,available:Boolean=true) {
+    val app=LocalContext.current.applicationContext
+    key(id) {
+        val art by produceState(TeamArtwork.cachedEgo(id),id) {
+            if(id>0 && value==null)value=withContext(Dispatchers.IO){TeamArtwork.loadEgo(app,id)}
+        }
+        Box(modifier.background(C.AccentSoft,RoundedCornerShape(11.dp)).clip(RoundedCornerShape(11.dp)),
+            contentAlignment=Alignment.Center) {
+            val bitmap=art
+            if(bitmap!=null)Image(bitmap.asImageBitmap(),name,Modifier.fillMaxSize(),
+                contentScale=ContentScale.Crop,alpha=if(available)1f else .6f)
+            else if(id>0)Text(name.take(1),style=MaterialTheme.typography.titleMedium,color=C.Accent)
+            else CruiseGlyph(CruiseIcon.More,C.Muted,Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable internal fun TeamPortrait(id:Int,modifier:Modifier=Modifier,trainingOverlay:Boolean=true,detail:Boolean=false) {
     key(id) {
     val context = LocalContext.current.applicationContext
-    val bitmap by produceState<Bitmap?>(TeamArtwork.cached(id), id) {
-        if(value==null)value = withContext(Dispatchers.IO) { TeamArtwork.load(context, id) }
+    val live=LocalDeckFront.current
+    var pixels by remember { mutableIntStateOf(0) }
+    val bitmap by produceState<Bitmap?>(TeamArtwork.cached(id)?:TeamArtwork.thumbnail(id),id,live,trainingOverlay,pixels) {
+        val full=pixels>0 && detail
+        val cached=if(full)TeamArtwork.cachedDetail(id,pixels) else if(trainingOverlay)TeamArtwork.cached(id) else null
+        if(cached!=null)value=cached
+        else if((full || trainingOverlay || value==null)&&(!detail || pixels>0)) {
+            val tile=withContext(Dispatchers.IO) {
+                if(full)TeamArtwork.detail(context,id,pixels,localOnly=!live)
+                else if(trainingOverlay && live)TeamArtwork.load(context,id)
+                else TeamArtwork.loadThumbnail(context,id,localOnly=!live)
+            }
+            if(tile!=null)value=tile
+        }
     }
-    Box(modifier.clip(RoundedCornerShape(14.dp)).background(C.AccentSoft), contentAlignment = Alignment.Center) {
+    val measured=if(detail)modifier.onSizeChanged{pixels=TeamArtwork.previewSize(it.height)} else modifier
+    Box(measured.clip(RoundedCornerShape(14.dp)).background(C.AccentSoft), contentAlignment = Alignment.Center) {
         val index=LocalTeamPortraits.current
         val unavailable=index.owned?.contains(id)==false
         if (bitmap != null) Image(bitmap!!.asImageBitmap(), "人格 $id", Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter,
+            filterQuality=if(detail)FilterQuality.High else FilterQuality.Low,
             colorFilter=if(unavailable)androidx.compose.ui.graphics.ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix().apply{setToSaturation(0f)})else null,
             alpha=if(unavailable).45f else 1f)
         else Text(id.toString(),color=C.Accent,style=MaterialTheme.typography.labelSmall,maxLines=1)
-        index.training[id]?.let { training ->
+        if(trainingOverlay)index.training[id]?.let { training ->
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val compact=maxWidth<70.dp
-                val size=if(compact)10.sp else 12.sp
+                val size=14.sp
                 Text(training.stage,Modifier.align(Alignment.TopStart)
                     .background(Brush.verticalGradient(listOf(Color(0xCC241D10),Color.Transparent)))
                     .padding(horizontal=6.dp,vertical=4.dp),color=Color(0xFFFFDE84),
                     fontSize=size,fontWeight=FontWeight.Bold,maxLines=1)
                 Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(30.dp)
                     .background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xDD151B17)))))
-                Text("LV. ${training.level}",Modifier.align(Alignment.BottomEnd).padding(horizontal=6.dp,vertical=5.dp),
+                Text(if(compact)training.level.toString() else "LV. ${training.level}",Modifier.align(Alignment.BottomEnd).padding(horizontal=6.dp,vertical=5.dp),
                     color=Color(0xFFFFE8B2),fontSize=size,fontWeight=FontWeight.Bold,maxLines=1)
             }
         }
-        if(unavailable)Text("未拥有",Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(C.Ink.copy(alpha=.8f)).padding(vertical=3.dp),
+        if(unavailable && trainingOverlay)Text("未拥有",Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(C.Ink.copy(alpha=.8f)).padding(vertical=3.dp),
             color=C.Panel,style=MaterialTheme.typography.labelSmall,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
     }
     }
@@ -228,14 +312,16 @@ internal val LocalCruiseInventory=compositionLocalOf<org.json.JSONObject?>{null}
     }
 }
 
-@Composable internal fun CruisePersonalityPoints(identity:Int) {
+@Composable internal fun CruisePersonalityPoints(identity:Int,portraitHasBadge:Boolean=true) {
     val inventory=LocalCruiseInventory.current
-    val p=CruiseStarlight.points(inventory,identity)
+    val p=remember(inventory,identity){CruiseStarlight.points(inventory,identity)}
+    val missing=remember(inventory,identity){CruiseInventory.owned(inventory,identity)==false}
+    if(missing && portraitHasBadge)return
     val text=when {
-        CruiseInventory.owned(inventory,identity)==false->"未拥有"
+        missing->"未拥有"
         p==null->"贡献待同步"
-        else->"开局星芒 +${p.optInt("starlight")}"
+        else->"星芒 +${p.optInt("starlight")}"
     }
-    Text(text,Modifier.fillMaxWidth().padding(vertical=4.dp),style=MaterialTheme.typography.labelSmall,
+    Text(text,Modifier.fillMaxWidth(),style=MaterialTheme.typography.bodyMedium,
         color=C.Muted,textAlign=androidx.compose.ui.text.style.TextAlign.Center,maxLines=2)
 }

@@ -45,6 +45,7 @@ internal object PersistentDiagnosticLog {
         installedExceptionHandler = Thread.UncaughtExceptionHandler { thread, error ->
             // 先同步落盘再交还 Android/目标应用的原处理器，确保 OEM 立即杀进程时仍保留最后现场。
             try {
+                HostLaunchHistory.recordCrash(context,processName)
                 error(TAG, "Uncaught exception thread=${thread.name}", error)
             } finally {
                 previousExceptionHandler?.uncaughtException(thread, error)

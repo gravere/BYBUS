@@ -179,6 +179,30 @@ class Cruise190Test {
         assertEquals(6,s.getInt("planStep"))
     }
 
+    @Test fun passReceiptWithUnderlyingPassButtonsNeedsAnOwnedFrontmostConfirm() {
+        val prefix=CruiseMirrorRewardNotices.POPUP_ROOT
+        val owner=prefix+"[UIPopup]BattlePassUIPopup(Clone)"
+        val popup=prefix+"ElementListPopup(Clone)"
+        val ok=control(2).copy(path=popup+"/MainPanel/Button_TypeA_Ok")
+        val back=control(1).copy(path=owner+"/MainPanel/Claim")
+        val panel=JSONObject().put("type","MainUI.BattlePassUIPopup").put("instance",14)
+            .put("passVisible",true).put("passRoot",JSONArray(owner.split("/")))
+        val notice=JSONObject().put("type","ElementListUIPopup").put("instance",24)
+            .put("root",JSONArray(popup.split("/"))).put("confirm",2)
+        val f=frame(panel).copy(controls=listOf(back,ok))
+        f.raw.getJSONArray("models").put(notice)
+        val step=AutomationStep(AutomationJob.ClaimPass,1)
+        val s=JSONObject().put("claimSent",true).put("planStep",2)
+        assertNull(CruiseRewards.next(s,f,step,3000))
+        notice.put("confirmReachable",true)
+        assertNull(CruiseRewards.next(s,f.copy(controls=f.controls+control(5).copy(path=prefix+"Foreign/OK")),step,3500))
+        assertFalse(s.has("claimObserved"))
+        assertEquals(2,CruiseRewards.next(s,f,step,4000)?.control?.id)
+        assertTrue(s.optBoolean("claimObserved"))
+        assertNull(CruiseRewards.next(s,frame(panel),step,4500))
+        assertEquals(3,s.getInt("planStep"))
+    }
+
     @Test fun observedRewardSheetClosesWithoutClaimingAgainAndThenCompletes() {
         val popup="[Canvas]RatioMainUI/[Rect]PopupRoot/ElementListPopup(Clone)/MainPanel/Button_TypeA_Ok"
         val ok=control(2).copy(path=popup)
@@ -213,6 +237,21 @@ class Cruise190Test {
         assertNull(CruiseMirrorScenes.event(s,f,3000))
         assertEquals(skip.id,CruiseMirrorScenes.event(s,f.copy(generation=4),4500)?.control?.id)
         assertNull(CruiseMirrorScenes.event(s,f.copy(generation=5),5000)) // no repeated tap before a new state
+        // Exercise the actual typed route as well. The old task gate rejected
+        // every daily event before the event implementation was even reached.
+        val typed=frame(controller).copy(controls=listOf(skip))
+        val battle=JSONObject().put("active",true).put("controllerId",55).put("liveControllers",1)
+            .put("stageType","THREAD_DUNGEON").put("round",2)
+        typed.raw.put("navigationSchema",1).put("battle",battle)
+        val daily=JSONObject().put("plan",AutomationPlan(listOf(AutomationStep(AutomationJob.Thread,1)),
+            AutomationBudget()).json()).put("status","running").put("seenBattle",true).put("checkpoint",typed.checkpoint())
+        assertTrue(CruiseMirrorScenes.combatEvent(typed,AutomationJob.Thread,true))
+        assertFalse(CruiseMirrorScenes.combatEvent(typed,AutomationJob.Thread,false))
+        assertFalse(CruiseMirrorScenes.combatEvent(typed,AutomationJob.Experience,true))
+        assertNull(CruisePlanRunner.next(daily,typed,3000))
+        assertEquals(skip.id,CruisePlanRunner.next(daily,typed.copy(generation=4,elapsed=4500),4500)?.control?.id)
+        battle.put("stageType","STORY_DUNGEON")
+        assertFalse(CruiseMirrorScenes.combatEvent(typed,AutomationJob.Thread,true))
         // A Skip outside this controller and a hidden/missing Skip cannot authorize advancement.
         for(controls in listOf(emptyList(),listOf(skip.copy(path="Other/SkipButton/ButtonPanel")))) {
             val other=JSONObject().put("status","running");val changed=f.copy(controls=controls)

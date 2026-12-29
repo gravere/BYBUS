@@ -58,7 +58,7 @@ class AiSettingsFeedbackUiTest {
             assertEquals("翻译服务响应超时，进度已保存", state.ai.message)
             state = state.beginAiSettings("正在测试翻译").finishAiSettings(Result.failure(AiHttpException(524)))
         }
-        compose.onNodeWithText("翻译服务响应超时（HTTP 524），本批未完成。请稍后继续，已完成的译文会保留。").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("翻译服务响应超时，可稍后继续或更换 API（HTTP 524）。已完成的译文保留。").performScrollTo().assertIsDisplayed()
         capture("visible-failure")
     }
 }

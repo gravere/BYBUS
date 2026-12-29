@@ -61,7 +61,7 @@ internal object LeiHengExactScene {
             owner.assets.singleOrNull()==asset && reserved(asset)
 
     fun adapt(version:String,stock:Path,incoming:Path,destination:Path) {
-        require(version=="511" && sharedRoot(stock)!=null){"环鸿整场景仅限经过核对的 b511 Android 缓存"}
+        require(ExactSceneProfile.supportsBuild(version) && sharedRoot(stock)!=null){"当前版本或缓存位置不符合此完整场景的要求，未修改游戏资源"}
         val target=destination.toAbsolutePath().normalize()
         require(Files.notExists(target,NOFOLLOW_LINKS) && Files.isDirectory(target.parent,NOFOLLOW_LINKS) &&
             Files.isRegularFile(stock,NOFOLLOW_LINKS) && Files.isRegularFile(incoming,NOFOLLOW_LINKS) &&

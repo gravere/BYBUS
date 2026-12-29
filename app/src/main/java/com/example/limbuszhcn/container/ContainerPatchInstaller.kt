@@ -28,6 +28,10 @@ class ContainerPatchInstaller(
     private val onProgress: (String) -> Unit = {},
     private val onCount: (String, Int, Int) -> Unit = { _, _, _ -> }
 ) {
+    private val memo by lazy { TranslationDigestMemo(indexRoot().resolve("verified-bytes-v1.properties")) }
+    private fun session(repair:Boolean)=if(repair || storage !is ContainerWorkspaceStorage)
+        FileDigestSession() else FileDigestSession(memo::digest)
+
     /**
      * 从指定 GitHub Releases 页面获取最新汉化包并激活完整运行时索引。
      *
@@ -37,7 +41,7 @@ class ContainerPatchInstaller(
      */
     fun installFromGitHub(releaseUrl: String, installedVersion: Long? = null,
                           forceRebuild: Boolean = false): PatchInstallSummary {
-        val digests = FileDigestSession()
+        val digests = session(forceRebuild)
         val result = measureStartup("release_and_translation_files") {
             com.example.limbuszhcn.update.TranslationRepository(cacheRoot, releaseMetadata, digests::sha256, onProgress)
                 .checkLatest(releaseUrl, installedVersion)
@@ -48,7 +52,7 @@ class ContainerPatchInstaller(
     /** Revalidate archive, extracted files, source snapshot and index even when the API is offline. */
     fun verifyCachedForLaunch(forceRebuild: Boolean = false): PatchInstallSummary {
         onProgress(if (forceRebuild) "校验本地汉化包" else "更新暂不可用，校验本地汉化")
-        val digests = FileDigestSession()
+        val digests = session(forceRebuild)
         val cached = measureStartup("cached_translation_files") {
             com.example.limbuszhcn.update.TranslationRepository(cacheRoot, fileDigest = digests::sha256)
                 .verifiedForLaunch(activeInstallSummary()?.version)
@@ -74,7 +78,7 @@ class ContainerPatchInstaller(
      */
     fun activeInstallSummary(): PatchInstallSummary? {
         val live = LiveTranslationStore(cacheRoot).read()
-        TranslationIndexStore(indexRoot()).activeManifest()?.let { properties ->
+        TranslationIndexStore(indexRoot()).activeManifest(session(false)::sha256)?.let { properties ->
             val sameRelease = live == null || live.version == properties.getProperty("version")
             return PatchInstallSummary(
                 version = live?.version ?: properties.getProperty("version", "unknown"),
@@ -123,7 +127,7 @@ class ContainerPatchInstaller(
     }
 
     internal fun activateImported(directory: Path, manifest: PatchManifest, forceRebuild: Boolean = false): PatchInstallSummary =
-        activateVerifiedRedirect(directory, manifest, FileDigestSession(), forceRebuild)
+        activateVerifiedRedirect(directory, manifest, session(forceRebuild), forceRebuild)
 
     private fun activateVerifiedRedirect(patchDirectory: Path, manifest: PatchManifest,
                                          digests: FileDigestSession, forceRebuild: Boolean = false): PatchInstallSummary {
@@ -140,7 +144,7 @@ class ContainerPatchInstaller(
             japaneseSourceFor(storage.resolvePatchTarget(target))
         }
         val store = TranslationIndexStore(indexRoot())
-        val active = measureStartup("active_index_validation") { store.activeManifest() }
+        val active = measureStartup("active_index_validation") { store.activeManifest(digests::sha256) }
         val buildCache = TranslationBuildCache(indexRoot().resolve("build-receipt.properties"))
         val localizeRoot = storage.rootPath().replace('\\', '/').trimEnd('/')
         val inputs = manifest.entries.filterNot { com.example.limbuszhcn.translation.NoticeTexts.isResource(it.targetPath) }.mapNotNull { entry ->
@@ -172,14 +176,16 @@ class ContainerPatchInstaller(
         val expectedOriginalPaths = localizedInputs.map { it.originalPath }
         fun sourceReader(): (String, Int) -> ByteArray? = (storage as? ContainerWorkspaceStorage)?.indexSourceReader(expectedOriginalPaths)
             ?: storage::readAtMost
-        val readOriginal = sourceReader()
+        val readOriginal by lazy {sourceReader()}
+        val originalHashes=if(forceRebuild) null else (storage as? ContainerWorkspaceStorage)
+            ?.indexSourceHashes(expectedOriginalPaths,memo::digest)
         val parallel = storage is ContainerWorkspaceStorage && inputs.size >= 128 &&
             Runtime.getRuntime().let { it.availableProcessors() >= 4 && it.maxMemory() >= 384L * 1024 * 1024 }
         // The catalogue and source snapshot only read immutable input files. Keep
         // the file-digest session on one worker; UI callbacks stay on this thread.
         val validationDone = java.util.concurrent.atomic.AtomicInteger()
         fun validateSources() = measureStartup("translation_input_validation") {
-            buildCache.fingerprint(identity, localizedInputs, storage, digests::sha256, readOriginal) { done, total ->
+            buildCache.fingerprint(identity, localizedInputs, storage, digests::sha256, {file,n -> readOriginal(file,n)}, originalHashes) { done, total ->
                 if (parallel) validationDone.set(done) else onCount("核对游戏原文", done, total)
             }
         }
@@ -210,6 +216,7 @@ class ContainerPatchInstaller(
         Files.deleteIfExists(activeRedirectFile())
         Files.deleteIfExists(pendingRedirectFile())
         if (!forceRebuild && buildCache.matches(fingerprint, active)) {
+            if(storage is ContainerWorkspaceStorage)memo.commit()
             return PatchInstallSummary(
                 version = active!!.getProperty("version"),
                 writtenFiles = active.getProperty("availableSourceFileCount").toInt(),
@@ -368,6 +375,7 @@ class ContainerPatchInstaller(
             ) }
             patchDirectory.resolve(ACTIVE_MARKER_FILE).writeText("runtime-index-jp-ui\n", Charsets.UTF_8)
             store.activeManifest()?.let { buildCache.save(fingerprint, it) }
+            if(!forceRebuild && storage is ContainerWorkspaceStorage)memo.commit()
             store.clearBootstrap()
             measureStartup("translation_pair_prune") { pairCache.use { it.prune() } }
         } else if (!resourcesReady) {

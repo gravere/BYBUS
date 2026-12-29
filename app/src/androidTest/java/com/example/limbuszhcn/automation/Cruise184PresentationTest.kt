@@ -33,11 +33,11 @@ class Cruise184PresentationTest {
             FormationNameChoice(FormationNamePart(0,101),"李箱"),FormationNameChoice(FormationNamePart(0,102),"浮士德"),
             FormationNameChoice(FormationNamePart(0,103),"唐吉诃德")))))
         compose.setContent {LimbusZhCNTheme {Surface(color=MaterialTheme.colorScheme.background) {BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
-            if(stage==0)CruiseLibraryPage(emptyList(),null,true,maxWidth>=840.dp&&maxWidth>maxHeight,
-                selectedTab=0,onSelect={},onDelete={},onImport={},onFile={},onCode={},onExport={},onEdit={},
+            if(stage==0)CruiseLibraryPage(CruiseLibraryIndex.empty,null,true,maxWidth>=840.dp&&maxWidth>maxHeight,
+                canImport=true,importing=null,onSelect={},onDelete={},onImport={},onFile={},onCode={},onExport={},onEdit={},
                 onGameSync={stage=1},onGameRefresh={},onClear={},onRemark={})
-            else if(stage==2)CruiseLibraryPage(samples,"0",true,maxWidth>=840.dp&&maxWidth>maxHeight,
-                selectedTab=0,onSelect={},onDelete={},onImport={},onFile={},onCode={},onExport={},onEdit={},
+            else if(stage==2)CruiseLibraryPage(CruiseLibraryIndex.build(samples),"0",true,maxWidth>=840.dp&&maxWidth>maxHeight,
+                canImport=true,importing=null,onSelect={},onDelete={},onImport={},onFile={},onCode={},onExport={},onEdit={},
                 onGameSync={},onGameRefresh={},onClear={},onRemark={})
             else if(stage==3)com.example.limbuszhcn.BybusDialog({stage=2},
                 title={Text("确认导入")},text={
@@ -59,10 +59,10 @@ class Cruise184PresentationTest {
                 else compose.onRoot().captureToImage().asAndroidBitmap()
             file.outputStream().use{bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}
         }
-        compose.onNodeWithText("添加第一支队伍").assertIsDisplayed()
+        compose.onNodeWithText("从游戏同步，或新建第一支队伍。").assertIsDisplayed()
         compose.onNodeWithText("游戏内第 1 队").assertDoesNotExist()
-        compose.onNodeWithText("导入编队码").assertIsDisplayed();capture("empty-library")
-        compose.onNodeWithText("同步游戏队伍").performClick()
+        compose.onNodeWithText("导入").assertIsDisplayed();capture("empty-library")
+        compose.onNodeWithText("同步").performClick()
         compose.onNodeWithText("开始巡航").assertIsNotEnabled()
         capture("start-steps")
         listOf("选择队伍","配置任务","开始巡航").forEach {label->
@@ -80,6 +80,6 @@ class Cruise184PresentationTest {
         compose.onNodeWithContentDescription("导出流血 · 呼吸").assertIsDisplayed()
         capture("team-library")
         compose.runOnIdle{stage=3}
-        compose.onNodeWithText("6 人出战").assertIsDisplayed();capture("import-preview")
+        compose.onNodeWithText("6 人编队").assertIsDisplayed();capture("import-preview")
     }
 }

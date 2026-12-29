@@ -281,6 +281,24 @@ class SkinPackTest {
         assertEquals(name,p.assets.single().target)
     }
 
+    // Lossless-only imports must still reject unsupported changes atomically.
+    // The user-facing picker can return a separate, labelled visual conversion.
+    private fun readVisualPack(store:ModStore, source:File):ModStore.Package {
+        try {
+            return source.inputStream().use { store.import(it,source.name).item }
+        } catch (incomplete:PortableSkin.Incomplete) {
+            assertTrue(store.list().isEmpty())
+            assertFalse(Files.exists(store.root.resolve("active.json")))
+            val batch=source.inputStream().use{store.importForGame(it,source.name,{emptyList()})}
+            assertTrue(batch.skipped.isEmpty())
+            val pack=batch.items.single().item
+            assertEquals(ModStore.ARTWORK,pack.format)
+            assertTrue(requireNotNull(pack.artworkNote).contains("未转换"))
+            assertFalse(pack.enabled)
+            return pack
+        }
+    }
+
     // Original Windows package with a reused prefab/controller, duplicate
     // idle names, and a negative X on the motion renderer, not on the atlas.
     @Test fun sharedRigFlipSurvivesPoseDeduplicationAndActivation() {
@@ -288,7 +306,7 @@ class SkinPackTest {
         Assume.assumeTrue(archive?.isFile==true)
         val store=ModStore(tmp.newFolder().toPath())
         val source=checkNotNull(archive)
-        val item=store.import(source.inputStream(),source.name).item
+        val item=readVisualPack(store,source)
         val frames=item.assets.filter { it.kind==ModStore.Kind.FRAME }
         val style=item.assets.single { it.kind==ModStore.Kind.STYLE }
         val data=ModStore.readObject(store.assetPath(item,style)).getJSONObject("frame")
@@ -399,22 +417,43 @@ class SkinPackTest {
         val archive=System.getenv("BYBUS_PORTABLE_PACK")?.let(::File)
         Assume.assumeTrue(archive?.isFile==true)
         val store=ModStore(tmp.newFolder().toPath())
-        val item=store.import(archive!!.inputStream(),archive.name).item
+        val item=readVisualPack(store,requireNotNull(archive))
         assertEquals(setOf(ModStore.Kind.FRAME,ModStore.Kind.STYLE),item.kinds)
         val frames=item.assets.filter { it.kind==ModStore.Kind.FRAME }
         assertTrue(frames.any { it.target.endsWith("/Default.png") })
-        assertTrue(frames.any { ',' in it.target })
-        assertTrue(frames.any {
+        val style=ModStore.readObject(store.assetPath(item,item.assets.single{it.kind==ModStore.Kind.STYLE}))
+        val tracks=style.optJSONArray("motionTracks")
+        val large=frames.maxOf {
             val (w,h)=SkinPixels.size(store.assetPath(item,it),false)
-            w*h>ModPortraitImage.MAX_PIXELS
-        })
+            w*h
+        }
+        // Flattened imports may still encode groups in the filename. A
+        // retimed conversion must bind the motion intervals instead. Each
+        // interval is sampled against the real runtime resolver below.
+        if(item.format!=ModStore.ARTWORK)assertTrue(frames.any { ',' in it.target })
+        else assertTrue(requireNotNull(tracks).length()>0)
+        assertTrue(large>ModPortraitImage.MAX_PIXELS)
         store.select(item.id,true)
         ModActivation(store).prepare(emptyMap(),"509")
         val runtime=ModRuntime.open(store.root)!!.skins
         val unit=frames.first().target.substringBefore('/')
         assertEquals(unit,runtime.request("skin-units",""))
+        if(tracks!=null) {
+            val linked=mutableSetOf<String>()
+            for(i in 0 until tracks.length()) {
+                val row=tracks.getJSONArray(i)
+                val time=(row.getDouble(2)+row.getDouble(3))/2.0
+                val expected=row.getString(4)
+                val live=runtime.request("skin-motion","$unit/${row.getString(0)}|${row.getString(1)}|$time")
+                assertEquals(expected,live)
+                assertNotNull(runtime.request("skin-frame","$unit/$expected"))
+                linked+=expected
+            }
+            val timed=frames.map{it.target.substringAfter('/').removeSuffix(".png")}.filter{it.startsWith("motion_")}
+            assertTrue(linked.containsAll(timed))
+        }
         val effectNodes=runtime.request("skin-fx-index",unit)?.lines().orEmpty()
-        println("portable particle nodes="+effectNodes.size)
+        assertTrue(effectNodes.isNotEmpty())
         for (line in effectNodes) {
             assertTrue(line.startsWith("S|") || line.startsWith("E|"))
             assertNotNull(runtime.request("skin-fx-spec",unit+"/"+line.split('|')[1]))
@@ -549,7 +588,8 @@ class SkinPackTest {
             assertTrue(cache.name.startsWith(".visual-"))
             assertEquals(data,r.request("skin-raw",file.name))
             val (w,h)=data.split('|').drop(1).map(String::toInt)
-            assertTrue(w in 1..512 && h in 1..512)
+            assertTrue(w in 1..minOf(2048,sw) && h in 1..minOf(2048,sh))
+            if("Kanade" in pack.name)assertEquals(sw to sh,w to h)
             assertEquals(w*h*4L,cache.length())
             bytes+=cache.length()
         }
@@ -594,5 +634,15 @@ class SkinPackTest {
             finally { dir.deleteRecursively() }
         }
         assertEquals(emptyList<String>(),errors)
+    }
+
+    @Test fun uploadBudgetCountsRealPixelsAndBoundsLargerCollections() {
+        val source=List(39){2047 to 1152}
+        assertEquals(2048,SkinBattleFrames.edgeLimit(source,2_000_000_000L))
+        val group=List(128){2048 to 2048}
+        val cap=SkinBattleFrames.edgeLimit(group,2_000_000_000L)
+        assertTrue(cap in 513..2047)
+        assertTrue(128L*cap*cap<=96L*1024*1024)
+        assertTrue(SkinBattleFrames.edgeLimit(group,12L*1024*1024)<=128)
     }
 }

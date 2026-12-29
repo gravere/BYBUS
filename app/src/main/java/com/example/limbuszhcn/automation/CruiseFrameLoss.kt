@@ -4,6 +4,8 @@ import org.json.JSONObject
 
 /** No usable game surface must become a resumable pause, never a new launch. */
 internal object CruiseFrameLoss {
+    fun playable(raw: JSONObject) = com.lody.virtual.client.automation.LimbusPlayWindow.playable(raw)
+
     private const val KEY = "frameLossSince"
     private const val RENDER_FRESH_MS = 6_500L
     enum class Result { NONE, WAIT, RECOVER, PAUSE }

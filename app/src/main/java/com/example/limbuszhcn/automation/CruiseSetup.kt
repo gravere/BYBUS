@@ -1,10 +1,10 @@
 package com.example.limbuszhcn.automation
 
+import com.example.limbuszhcn.guideTarget
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -12,9 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.limbuszhcn.BybusDialog
-import com.example.limbuszhcn.SourceTabs
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 internal fun quickCruisePlan(mode:String)=when(mode) {
@@ -28,48 +26,33 @@ internal fun quickTemplate(name:String,current:CruisePlanSettings)=quickCruisePl
     strategy=current.strategy,battleOptions=current.battleOptions,expStage=current.expStage,threadStage=current.threadStage)
 internal fun quickDraftPlan(current:CruisePlanSettings,hasSaved:Boolean)=if(hasSaved)current else quickTemplate("每日",current)
 
-@OptIn(ExperimentalLayoutApi::class)
+/** Choosing a template is a preview. Only Apply replaces the draft. All editing stays on Tasks. */
 @Composable internal fun CruiseQuickSetup(onDismiss:()->Unit,onApply:(CruisePlanSettings)->Unit,
-    initial:CruisePlanSettings=CruisePlanSettings(),catalog:org.json.JSONObject?=null,
-    imported:Boolean=false,restored:Boolean=false,onReadCatalog:(CruisePlanSettings)->Unit={},
-    members:List<FormationMember> = emptyList(),teamHelm:CruiseBattleOptions?=null,teamSkips:Set<Int> = emptySet()) {
-    var draft by rememberSaveable(stateSaver=androidx.compose.runtime.saveable.Saver<CruisePlanSettings,String>(
-        save={it.json().toString()},restore={CruisePlanSettings.parse(org.json.JSONObject(it))})) {
-        mutableStateOf(quickDraftPlan(initial,imported||restored))
+    initial:CruisePlanSettings,recovered:CruisePlanSettings?) {
+    var chosen by rememberSaveable { mutableIntStateOf(if(recovered!=null)3 else if(initial.mirror)if(initial.hard)2 else 1 else 0) }
+    val choices=listOf("每日","普通镜像迷宫","困难镜像迷宫")
+    val draft=remember(initial,chosen,recovered){
+        if(chosen==3 && recovered!=null)recovered else quickTemplate(choices[chosen.coerceIn(0,2)],initial)
     }
-    var error by remember {mutableStateOf<String?>(null)}
-    var mirrorPage by rememberSaveable {mutableStateOf<MirrorPage?>(null)}
-    CruiseFullScreenDialog(onDismiss) {
-        Surface(Modifier.fillMaxSize(),color=C.Background,contentColor=C.Ink) {
-            BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
-                val wide=maxWidth>=840.dp&&maxWidth>maxHeight
-                Column(Modifier.widthIn(max=1040.dp).fillMaxSize()) {
-                    Box(Modifier.padding(horizontal=20.dp)){CruiseHeader(if(imported)"载入配置" else "快捷任务",onDismiss) {
-                        FilledTonalButton({runCatching{draft.plan();onApply(draft)}.onFailure{error=it.message}}){Text("保存",maxLines=1,softWrap=false)}
-                    }}
-                    LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Fixed(if(wide)2 else 1),modifier=Modifier.weight(1f),
-                        contentPadding=PaddingValues(20.dp),horizontalArrangement=Arrangement.spacedBy(16.dp),verticalItemSpacing=16.dp) {
-                        if(!imported)item("presets"){CruisePanel {
-                            Text("套用模板",style=MaterialTheme.typography.titleSmall)
-                            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                listOf("每日","普通镜像迷宫","困难镜像迷宫").forEach {preset->OutlinedButton({
-                                    draft=quickTemplate(preset,draft);error=null
-                                }){Text(preset,maxLines=1,softWrap=false)}}
-                            }
-                        }}
-                        item("summary"){CruisePanel {
-                            Text("本次执行",style=MaterialTheme.typography.titleSmall)
-                            CruisePlanSummary(draft)
-                            if(imported)Text("保存后替换任务、次数及消费上限，不会立即开始。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
-                            error?.let{Text(it,color=C.Error,style=MaterialTheme.typography.bodyMedium)}
-                        }}
-                        cruiseTaskOptions(draft,true,wide,catalog,{onReadCatalog(draft)},smartMembers=members,teamHelm=teamHelm,teamSkips=teamSkips,openMirrorPage={mirrorPage=it}){draft=it;error=null}
+    BybusDialog(guide="preset", onDismissRequest=onDismiss,title={Text("选择任务模板")},text={
+        Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            val names=listOf("每日采光","普通镜像迷宫","困难镜像迷宫")+listOfNotNull(recovered?.let{"上次未保存的草稿"})
+            names.forEachIndexed { index,name ->
+                Surface(onClick={chosen=index},modifier=Modifier.then(if(index==chosen)Modifier.guideTarget("任务模板") else Modifier),shape=RoundedCornerShape(16.dp),
+                    color=if(chosen==index)C.AccentSoft else C.Background) {
+                    Row(Modifier.fillMaxWidth().heightIn(min=52.dp).padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically) {
+                        CruiseGlyph(if(index==0)CruiseIcon.Daily else if(index==3)CruiseIcon.Plans else CruiseIcon.Maze,C.Accent,Modifier.size(20.dp))
+                        Text(name,Modifier.weight(1f).padding(horizontal=10.dp),style=MaterialTheme.typography.titleSmall)
+                        RadioButton(index==chosen,null)
                     }
                 }
             }
+            Text("将执行",Modifier.guideTarget("执行清单"),style=MaterialTheme.typography.labelLarge,color=C.Accent)
+            CruisePlanSummary(draft)
+            Text(if(chosen==3)"恢复草稿后可继续调整。" else "替换任务与预算，保留队伍、迷宫偏好和领航规则。应用后可再调整。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
         }
-    }
-    MirrorEditorPage(mirrorPage,draft,teamSkips,{mirrorPage=null}){draft=it;error=null}
+    },confirmButton={TextButton({onApply(draft)},Modifier.guideTarget("应用到下次任务")){Text("应用到下次任务")}},
+      dismissButton={TextButton(onDismiss){Text("取消")}})
 }
 
 @OptIn(ExperimentalLayoutApi::class)

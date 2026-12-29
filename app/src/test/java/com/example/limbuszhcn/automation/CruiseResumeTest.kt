@@ -173,6 +173,93 @@ class CruiseResumeTest {
         assertEquals("running",s.optString("status"))
     }
 
+    @Test fun energyAndModulesRecoverFromSelectedLobbyWithoutReplayingAnExchange() {
+        val tab=JSONObject().put("type","MainUI.LowerMenuButtonSlot")
+            .put("navigationPhase","Lobby").put("navigationSelected",true).put("instance",77)
+        val stamina=control("UI/[Script]LowerControlUIPanelLeftMenuView/[Button]Stamina",9)
+        val f=frame("lobby",stamina,models=listOf(tab)).also{it.raw.put("navigationSchema",1)}
+        for (job in listOf(AutomationJob.RefillEnergy,AutomationJob.MakeModules)) {
+            val s=task(job)
+            assertTrue(CruisePlanRunner.readyForPlan(s,f))
+            assertTrue(CruiseResume.begin(s,f,null,5000))
+            assertNull(stable(s,f))
+            assertEquals("running",s.getString("status"))
+            assertNull(CruisePlanRunner.next(s,f.copy(elapsed=6800),6800))
+            val entry=CruisePlanRunner.next(s,f.copy(generation=6,elapsed=8300),8300)
+            assertEquals(stamina,entry?.control)
+            assertEquals("plan_navigate",entry?.purpose)
+            assertEquals(1,s.getInt("completedInStep"))
+            assertEquals(26,s.getInt("lunacyUsed"))
+            assertFalse(s.has("planTransaction"))
+        }
+        assertFalse(CruiseEnergy.atEntry(task(),f,AutomationJob.Mirror))
+        assertFalse(CruiseEnergy.atEntry(task(),f.copy(controls=listOf(stamina,stamina)),AutomationJob.MakeModules))
+        f.raw.getJSONArray("models").put(JSONObject().put("type","MainUI.TextOkUIPopup"))
+        assertFalse(CruiseEnergy.atEntry(task(),f,AutomationJob.RefillEnergy))
+    }
+
+    @Test fun resumeAfterConvertingEnergyOnlyClosesTheCompletedStepsOwnPanel() {
+        val s=task().put("plan",AutomationPlan(listOf(
+            AutomationStep(AutomationJob.RefillEnergy,1),AutomationStep(AutomationJob.MakeModules,1),
+            AutomationStep(AutomationJob.Experience,1)),AutomationBudget(5,2)).json())
+            .put("planStep",2).put("completedInStep",0)
+        CruiseHistory.result(s,1,1,true)
+        val panel=JSONObject().put("type","MainUI.PurchaseEnkephalinModulePanel").put("owned",59)
+            .put("unitEnergy",20).put("energy",16).put("quantity",1)
+        val cancel=control("UI/[UIPanel]PurchaseEnkephalinUIPopup(Clone)/[Button]Cancel",29)
+        val f=frame("after-modules",cancel,models=listOf(panel))
+        f.raw.put("navigationSchema",1)
+        assertTrue(CruiseResume.begin(s,f,null,5000))
+        assertNull(stable(s,f))
+        assertEquals("running",s.optString("status"))
+        assertNull(CruisePlanRunner.next(s,f.copy(elapsed=6670),6670))
+        val action=CruisePlanRunner.next(s,f.copy(elapsed=8100,generation=9),8100)
+        assertEquals("plan_navigate",action?.purpose)
+        assertEquals(29,action?.control?.id)
+        assertEquals(2,s.getInt("planStep"))
+        assertEquals(1,s.getJSONObject("stepResults").getJSONObject("1").getInt("completed"))
+        for(key in listOf("pending","unconfirmedInput","shopTransaction","planTransaction","supplyTransaction","dailySkipTx","mirrorRewardTx"))
+            assertNull(key,CruiseEnergy.completedPanel(JSONObject(s.toString()).put(key,JSONObject()),f))
+        assertNull(CruiseEnergy.completedPanel(s,f.copy(controls=listOf(cancel,cancel.copy(id=80)))))
+        assertNull(CruiseEnergy.completedPanel(s,f.copy(controls=listOf(control("Dialog/[Button]Cancel")))))
+        assertNull(CruiseEnergy.completedPanel(s,f.copy(controls=listOf(cancel,control("UI/MirrorDungeonRewardPopup_Season4/[Button]Cancel")))))
+        assertNull(CruiseEnergy.completedPanel(JSONObject(s.toString()).also { it.remove("stepResults") },f))
+        val interrupted=JSONObject(s.toString())
+        CruiseHistory.result(interrupted,1,1,false)
+        assertNull(CruiseEnergy.completedPanel(interrupted,f))
+        val modal=JSONObject().put("type","MainUI.TextOkUIPopup")
+        f.raw.getJSONArray("models").put(modal)
+        assertNull(CruiseEnergy.completedPanel(s,f))
+    }
+
+    @Test fun onlyTheMatchingFinishedEnergyTabCanBeDismissedAfterAWindowChange() {
+        val sources=listOf(
+            AutomationStep(AutomationJob.RefillEnergy,1) to "MainUI.ChargeEnkephalinByLunacyPanel",
+            AutomationStep(AutomationJob.RefillEnergy,1,JSONObject().put("source","boxes")) to "MainUI.ChargeEnkephalinByEnkephalinBoxPanel",
+            AutomationStep(AutomationJob.MakeModules,1) to "MainUI.PurchaseEnkephalinModulePanel")
+        val cancel=control("UI/[Popup]PurchaseEnkephalinUIPopup(Clone)/[Button]Cancel",29)
+        val buy=control("UI/[Popup]PurchaseEnkephalinUIPopup(Clone)/[Button]Confirm",30)
+        for ((step,model) in sources) {
+            val s=task().put("plan",AutomationPlan(listOf(step,AutomationStep(AutomationJob.Experience,1)),
+                AutomationBudget(0,0)).json()).put("planStep",1).put("completedInStep",0)
+            CruiseHistory.result(s,0,1,true)
+            for ((_,tab) in sources) {
+                val dialog=frame("resumed",buy,cancel,models=listOf(JSONObject().put("type",tab)))
+                assertEquals(tab,if(model==tab)cancel else null,CruiseEnergy.completedPanel(s,dialog))
+                assertNull(CruiseEnergy.completedPanel(s,dialog.copy(controls=listOf(buy))))
+                if(tab!=model)continue
+                for(flag in listOf("truncated","touchActive","displayTransition")) {
+                    dialog.raw.put(flag,true)
+                    assertNull(flag,CruiseEnergy.completedPanel(s,dialog))
+                    dialog.raw.remove(flag)
+                }
+                assertNull(CruiseEnergy.completedPanel(JSONObject(s.toString()).put("completedInStep",1),dialog))
+                dialog.raw.getJSONArray("models").put(JSONObject().put("type",model))
+                assertNull(CruiseEnergy.completedPanel(s,dialog))
+            }
+        }
+    }
+
     @Test fun selectedLobbyCanResumeOnlyItsOwnRewardEntry() {
         val lobby=JSONObject().put("type","MainUI.LowerMenuButtonSlot")
             .put("navigationPhase","Lobby").put("navigationSelected",true).put("instance",77)

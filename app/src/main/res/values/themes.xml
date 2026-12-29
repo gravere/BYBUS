@@ -10,4 +10,5 @@
     </style>
     <style name="Theme.LimbusZhCN.Base" parent="Theme.LimbusZhCN.Core" />
     <style name="Theme.LimbusZhCN" parent="Theme.LimbusZhCN.Base" />
+    <style name="Theme.LimbusZhCN.Home" parent="Theme.LimbusZhCN" />
 </resources>

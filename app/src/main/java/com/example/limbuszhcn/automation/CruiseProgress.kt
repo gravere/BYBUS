@@ -112,11 +112,27 @@ internal object CruiseProgress {
         return "镜像迷宫 · 第 ${floor + 1} 层" + if (total > floor && total <= 100) " / 共 $total 层" else ""
     }
 
+    fun currentScene(source:JSONObject?):SmartVenue? {
+        if(source==null || source.optString("status")!="running")return null
+        val name=source.optString("helmDetectedScene")
+        if(name.isEmpty())return null
+        // Project only the active fight. A compact UI snapshot contains no checkpoint.
+        if(source.has("helmDetectedController")){
+            val live=source.optJSONObject("checkpoint")
+            if(live!=null && (live.opt("battleActive")==false ||
+                    live.optInt("battle")!=source.optInt("helmDetectedController")))return null
+            if(live==null && !source.optBoolean("smartOnly"))return null
+        }
+        return HelmScene.choices.firstOrNull{it.name==name}
+    }
+
     fun uiSnapshot(source: JSONObject) = JSONObject().apply {
+        currentScene(source)?.let{put("helmDetectedScene",it.name)}
         if(source.has(CruiseTeamRestoration.KEY))put("teamRestoreOnly",true)
         CruiseInactiveMirrorMigration.project(source,this)
-        listOf("status", "label", "turns", "modulesUsed", "lunacyUsed", "plan", "planStep",
-            "completedInStep", "policy", "battleOptions", "smartNext", "smartOnly", "mirrorFloor", "mirrorFloors", "mirrorProgressStale",
+        CruiseShelf.project(source,this)
+        listOf(CruiseCompletion.EXIT, "status", "label", "turns", "modulesUsed", "lunacyUsed", "plan", "planStep",
+            "completedInStep", "policy", "battleOptions", "smartNext", "smartOnly", "autoHelmTeam", "helmMatchName", "helmSceneName", "mirrorFloor", "mirrorFloors", "mirrorProgressStale",
             "teamSyncOnly","teamRestoreOnly","smartBetweenBattles","syncOnly","catalogOnly","inventoryOnly","teamDuplicate","refillsUsed","boxesUsed","supplyBoxesUsed","supplyRefillsUsed","supplyLunacyUsed","id","earningsStart","earningsNow","earningsReceipts","earningsInterrupted",
             "mirrorEarnings","weeklyProjection","weeklyBonusesUsed","mirrorRoundsDone","latestStarlight","observationSpent","stepResults").forEach { key ->
             if (source.has(key)) put(key, source.get(key))
@@ -135,6 +151,15 @@ internal object CruiseProgress {
         if(step!=null&&step.count>1)return step.count to state.optInt("completedInStep").coerceIn(0,step.count)
         val tasks=tasks(state)
         return tasks.size to tasks.count{it.state=="done"}
+    }
+
+    /** The panel already shows the live action and a separate progress control. */
+    fun panelTitle(state:JSONObject):String {
+        if(location(state)==null)return notificationTitle(state)
+        val prefix=if(state.optString("status")=="paused")"暂停" else "巡航"
+        val (total,floor)=notificationProgress(state)
+        val round=state.optInt("completedInStep")+1
+        return "$prefix · ${floor}/${total} 层"+if(round>1)" · 第 $round 轮" else ""
     }
 
     fun notificationTitle(state: JSONObject): String {

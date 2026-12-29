@@ -110,12 +110,24 @@ internal fun TranslationSourcesPane(state: LauncherUiState, actions: Translation
         if (state.busy && state.taskPage == "translation") DetailCard {
             OperationProgress(state)
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            TranslationSourceIcon(selected)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(selected.name, style = MaterialTheme.typography.titleMedium)
-                Text(if (selected.isOfficial) state.translation?.version ?: if (state.sources.officialDownloaded) "已下载" else "启动时下载"
-                    else selected.label, color = C.Muted, style = MaterialTheme.typography.bodySmall)
+        WorkspaceSheet(highlighted=true) {
+            BoxWithConstraints(Modifier.padding(16.dp)) {
+                val narrow=maxWidth<266.dp*androidx.compose.ui.platform.LocalDensity.current.fontScale
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TranslationSourceIcon(selected)
+                        Column(Modifier.weight(1f).guideTarget("当前汉化包"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(selected.name, style = MaterialTheme.typography.titleMedium)
+                            Text(if (selected.isOfficial) state.translation?.version ?: if (state.sources.officialDownloaded) "已下载" else "启动时下载"
+                                else selected.label, color = C.OnAccentSoft, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if(!narrow)TextButton(onClick=onProject){Text("翻译项目",Modifier.guideTarget("翻译项目"))}
+                    }
+                    if(narrow)TextButton(onClick=onProject,modifier=Modifier.align(Alignment.End)){
+                        Text("翻译项目",Modifier.guideTarget("翻译项目"))
+                        LauncherGlyph(Glyph.Chevron,C.Accent,Modifier.size(14.dp))
+                    }
+                }
             }
         }
         CoverageSummary(state, onCoverage, actions.inspectCoverage)
@@ -183,7 +195,7 @@ internal fun TranslationSourcesPane(state: LauncherUiState, actions: Translation
     if (updateLink) SourceUpdateLinkDialog(selected, !state.busy, { updateLink = false }) { url, automatic ->
         updateLink = false; actions.saveUpdateLink(selected.id, url, automatic)
     }
-    if (restoreImported) BybusDialog(onDismissRequest = { restoreImported = false }, title = { Text("恢复导入原包？") },
+    if (restoreImported) BybusDialog(guide="local-source", onDismissRequest = { restoreImported = false }, title = { Text("恢复导入原包？") },
         text = { Text("将关闭游戏，移除此包中零协补齐的内容。导入的原始译文、图标和更新链接会保留。") },
         confirmButton = { TextButton({ restoreImported = false; actions.restoreImported(selected.id) }, enabled = !state.busy) { Text("恢复") } },
         dismissButton = { TextButton({ restoreImported = false }) { Text("取消") } })
@@ -202,7 +214,7 @@ internal fun TranslationSourcesPane(state: LauncherUiState, actions: Translation
         text = { Text("将移除此来源的自定义图标，汉化内容会保留。") },
         confirmButton = { TextButton({ resetIcon = false; actions.resetIcon(selected.id) }, enabled = !state.busy) { Text("恢复") } },
         dismissButton = { TextButton({ resetIcon = false }) { Text("取消") } })
-    if (rename) BybusDialog(onDismissRequest = { rename = false }, title = { Text("汉化名称") },
+    if (rename) BybusDialog(guide="local-source", onDismissRequest = { rename = false }, title = { Text("汉化名称") },
         text = { OutlinedTextField(name, { if (it.length <= 64) name = it }, singleLine = true) },
         confirmButton = { TextButton({ rename = false; actions.rename(selected.id, name) }, enabled = !state.busy && name.isNotBlank()) { Text("保存") } },
         dismissButton = { TextButton({ rename = false }) { Text("取消") } })
@@ -211,7 +223,7 @@ internal fun TranslationSourcesPane(state: LauncherUiState, actions: Translation
 @Composable
 internal fun TranslationSourceSwitchDialog(source: TranslationSource, enabled: Boolean,
     onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    BybusDialog(onDismissRequest = onDismiss, title = { Text("切换汉化源？") },
+    BybusDialog(guide="translation", onDismissRequest = onDismiss, title = { Text("切换汉化源？") },
         text = { Text("将关闭游戏，下次启动使用“${source.name}”。游戏资源和账号会保留。") },
         confirmButton = { TextButton(onConfirm, enabled = enabled) { Text("切换") } },
         dismissButton = { TextButton(onDismiss) { Text("取消") } })

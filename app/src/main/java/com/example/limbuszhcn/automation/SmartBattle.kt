@@ -19,13 +19,14 @@ internal object SmartBattle {
     // intent or replay commands from an already submitted turn.
     fun applyChange(s:JSONObject) {
         val change=s.optJSONObject("smartNext")?:return
-        if(s.has("pending")||s.has("egoIntent")||s.has(CruiseBattleReceipt.KEY)||s.has("smartInput"))return
+        if(s.has("pending")||s.has("egoIntent")||s.has(HelmBough.INTENT)||s.has(CruiseBattleReceipt.KEY)||s.has("smartInput"))return
         finished(s)
         s.put("battleOptions",explicit(s).copy(smart=SmartPolicy.parse(change)).json())
-        s.remove("smartNext");s.remove("helmBase");s.remove("helmFloor");s.remove("floorReadAt")
+        s.remove("smartNext");HelmFloor.forget(s)
     }
     fun finished(s:JSONObject) {
         clear(s)
+        s.remove("boughFreePick")
         s.remove(ThrillTempo.KEY)
         if(s.has("smartGenerated")) {
             s.put("battleOptions",explicit(s).json())
@@ -64,7 +65,7 @@ internal object SmartBattle {
         OrdinaryLink.forgetSample(hand)
         hand.put("resumedAt",now)
         // Continue grants a new readback window, never another input or retry.
-        for(key in listOf("guardFinalSince","guardAudit"))if(hand.has(key))hand.put(key,now)
+        for(key in listOf("guardFinalSince","guardAudit","focusWait"))if(hand.has(key))hand.put(key,now)
         hand.optJSONObject(ORDER_CARD_RETRY)?.put("waitSince",now)
         rows(hand,"moves").forEach { move ->
             for(key in listOf("targetReadSince","controlsSince"))if(move.has(key))move.put(key,now)
@@ -114,6 +115,7 @@ internal object SmartBattle {
     }
 
     fun rejected(s:JSONObject,p:JSONObject,r:JSONObject):Boolean {
+        if(InterruptedLink.record(s,p,r))return true
         if(p.optString("purpose")!=PURPOSE||p.optString("id")!=r.optString("id")||r.optBoolean("delivered")||
             !r.has("attempted")||r.optBoolean("attempted"))return false
         val hand=s.optJSONObject(KEY)?:return false
@@ -126,6 +128,17 @@ internal object SmartBattle {
         if(OrdinaryLink.rejected(hand,input))return true
         val transient=r.optString("reason") in setOf("occluded","target_missing","target_unlocated",
             "target_disabled","battle_hand_changed","hit_test_pending","capture_incomplete","skill_slot_changed")
+        if(input?.optBoolean("pairPicker")==true)return transient && FocusedPicker.rejected(hand,input,p)
+        if(transient && input?.optBoolean("focusSwap")==true) {
+            val move=hand.optJSONArray("moves")?.optJSONObject(hand.optInt("at"))?:return false
+            if(move.optInt("action")!=input.optInt("action")||move.optInt("control")!=p.optInt("control")||
+                input.optInt("slotEnd")!=p.optInt("slotEnd")||move.optBoolean("splitOnly"))return false
+            // Neither end was touched. Let the existing, camera-aware split
+            // path reacquire the exact live card and target once.
+            move.put("splitOnly",true)
+            hand.put("retry",true).put("retryAt",hand.optInt("at"))
+            return true
+        }
         if (input?.optBoolean("repairLink")==true && transient) {
             // Nothing reached DOWN. Re-resolve the pair once, never replay a delivered gesture.
             val key=input.optInt("action").toString()
@@ -218,7 +231,7 @@ internal object SmartBattle {
         val rules=explicit(s).egoRules
         if(rules.isEmpty())return emptySet()
         val round=b.optInt("round")
-        val scope=listOf(s.optInt("planStep"),s.optInt("completedInStep"),f.pid,b.optInt("controllerId")).joinToString(":")
+        val scope=CruiseEgo.scope(s,f.pid,b.optInt("controllerId"))
         val ledger=s.optJSONObject("egoLedger")?.takeIf{it.optString("scope")==scope&&it.optInt("round")<=round}
         val focused=ego.takeIf{it.optBoolean("encounterKnown")}?.optBoolean("focused")
         val theme=ego.takeIf{it.has("theme")&&!SmartVenue.Outside.accepts(b)}?.optInt("theme")
@@ -242,6 +255,18 @@ internal object SmartBattle {
         // Unity pools action views. Its backing list may have a different order than
         // the chain (especially at equal speed). Never edit to the left of an earlier edit.
         val raw=rows(b,"defenseSlots")
+        // A card's vertical position is read only to tell top from bottom.
+        // Match both live controls by ID, never use the order of a pooled list.
+        for(row in raw)if(row.optInt("identity")==11018){
+            row.remove("frontSkill")
+            val cards=rows(row,"hand")
+            val positions=cards.mapNotNull{card->
+                f.controls.singleOrNull{it.id==card.optInt("id")&&it.role in setOf("battle_smart_skill","battle_ego_slot")}
+                    ?.let{it.y to it.id}
+            }
+            if(cards.size==2&&positions.size==2&&kotlin.math.abs(positions[0].first-positions[1].first)>1.0)
+                row.put("frontSkill",positions.maxBy{it.first}.second)
+        }
         val portraits=f.controls.filter{it.role=="battle_defense_portrait"}.groupBy{it.id}
         val located=raw.mapNotNull{slot->
             portraits[slot.optInt("portrait")]?.singleOrNull()?.x?.let{it to slot}
@@ -253,6 +278,8 @@ internal object SmartBattle {
             located.sortedBy{it.first}.map{it.second}+inactive else null
         val held=if(p.scripted)emptySet() else reserved(s,f,b)
         val orders=mutableMapOf<Int,SmartPlanner.Pick>()
+        var helpers=emptyList<JSONObject>()
+        var minWin=0
         val videoRules=p.rules.filter{p.enabled&&it.enabled&&it.family==SmartFamily.Spider&&it.spiderVideo}
         val spiderRule=videoRules.singleOrNull()
         val videoOrder=visual?:if(spiderRule!=null&&!b.optBoolean("focused"))SpiderVideoHelm.visualOrder(f,raw)else null
@@ -266,7 +293,10 @@ internal object SmartBattle {
                 // An explicitly enabled video rule may not fall back to an unverified
                 // ally sacrifice when its formation/encounter inputs are missing.
                 val other=if(videoRules.isEmpty())p else p.copy(rules=p.rules.filterNot{it.family==SmartFamily.Spider})
-                SmartPlanner.plan(b,other,visual,held,orders).filterNot{it.action in held}
+                SmartPlanner.plan(b,other,visual,held,orders) { eligible,threshold->
+                    helpers=eligible
+                    minWin=threshold
+                }.filterNot{it.action in held}
             }
         }
         val slots=((if(spider!=null)videoOrder else visual)?:raw).associateBy{it.optInt("action")}
@@ -289,6 +319,7 @@ internal object SmartBattle {
             }?:continue
             plan.put(JSONObject().put("action",m.action).put("identity",m.identity).put("skill",m.skill)
                 .put("control",m.control).put("guard",m.guard).put("source",m.source)
+                .put("unit",row.optInt("unit"))
                 .put("ordered",action in orders).put("requireGuard",m.requireGuard)
                 .put("preferred",m.target).put("cover",m.cover).put("original",row.optInt("targetAction")))
         }
@@ -336,6 +367,15 @@ internal object SmartBattle {
                 .distinct().take(8)
             runCatching{com.example.limbuszhcn.PersistentDiagnosticLog.info("BybusCruise",
                 "Helm read "+received+" book="+book.skills.size+
+                    HelmMapping.receipt(b,raw,moves.count{it.source.startsWith("映射 · ")})+
+                    (if(SmartVenue.Mapping.accepts(b)) {
+                        val live=b.optJSONObject("ego")?.let{rows(it,"slots")}.orEmpty().flatMap{rows(it,"candidates")}
+                        val awake=live.mapNotNull{it.optJSONObject("awakening")}
+                        " auto="+s.optInt("smartGenerated")+" ready="+awake.count{it.optBoolean("available")}+
+                            " rolls="+awake.count{it.has("roll")}+" wounded="+raw.count{
+                                it.optInt("maxHp")>0&&it.optInt("hp")*4L<it.optInt("maxHp")*3L}+
+                            " pressure="+raw.count{ally->rows(ally,"effects").any{it.optString("key")=="Laceration"&&it.optInt("stack")>=8}}
+                    }else "")+
                     " joint="+moves.count{it.source==SmartFamily.Allies.title}+
                     " unmodeled="+hints.joinToString(","))}
             received
@@ -343,6 +383,7 @@ internal object SmartBattle {
         return JSONObject().put("scope",scope(f,b)).put("focused",b.optBoolean("focused")).put("links",links).put("orders",orders.size).put("moves",plan).put("observation",summary).put("at",0)
             .also {
                 BattleSlotTopology.seed(it,f,b,now)
+                if(recovery==null&&spider==null)FocusedCover.seed(it,f,b,helpers,minWin,now)
                 // A confirmed different layout invalidates the previous video
                 // count/target proof. Never make the new board satisfy old S3
                 // or guard duties. Generic recovery still preserves exact picks.
@@ -364,6 +405,7 @@ internal object SmartBattle {
     // Stage candidates only. Consent remains specific to the active rule and is rechecked on live input.
     fun prepareEgos(s:JSONObject,b:JSONObject,opts:CruiseBattleOptions):Boolean {
         if(!opts.smart.enabled||s.has("egoIntent"))return false
+        if(HelmSupport.observe(s,b,opts))return true
         val deployed=rows(b,"defenseSlots")
         val ids=deployed.map{it.optInt("identity")}.toSet()
         val ryoshu=ids==setOf(10415)
@@ -454,7 +496,7 @@ internal object SmartBattle {
                 first.optInt("tier") in 1..3 && second.optInt("tier") in 1..3)return@any false
             policy.rules.any { rule -> rule.enabled && rule.explicitAttack &&
                 (rule.identity==0||rule.identity==row.optInt("identity")) &&
-                rule.venue.accepts(b) && b.optInt("round") in rule.from..rule.to &&
+                rule.venue.accepts(b) && rule.wave.accepts(b) && b.optInt("round") in rule.from..rule.to &&
                 (rule.encounter==CruiseEgoEncounter.Any ||
                     b.optBoolean("focused")== (rule.encounter==CruiseEgoEncounter.Focused)) &&
                 (if(rule.specificSkill!=0)first?.optInt("skill")!=rule.specificSkill
@@ -511,7 +553,9 @@ internal object SmartBattle {
             com.lody.virtual.client.automation.LimbusHelmCapture.needsHand(s.optJSONObject("battleOptions")?.optJSONObject("smart")) &&
                 it.optString("scope").substringAfter('/')=="${b.optInt("controllerId")}/${b.optInt("round")}"
         }
-        if(hand!=null&&OrdinaryGuardTransaction.tracked(hand))return false
+        if(hand!=null&&(hand.has("closingEdit")||OrdinaryGuardTransaction.tracked(hand)))return false
+        if(hand?.optBoolean("focused")==true && (hand.has("openPair") || b.optBoolean("guardDrawing") ||
+                (hand.optInt("at")>0 || hand.has("stage")) && b.opt("selectedAll")==false))return false
         if(hand?.has("spiderProof")==true&&!LimbusSpiderProof.matches(b,hand.optJSONObject("spiderProof")))return false
         if(hand!=null&&!b.optBoolean("focused")&&!OrdinaryLink.canSubmit(s,hand,b))return false
         val required=hand?.let {
@@ -619,6 +663,8 @@ internal object SmartBattle {
                 return wait("恢复当前守备目标")
             }
         }
+        if(InterruptedLink.waiting(s,hand,f,b,now))return CruiseDefense.Decision(true)
+        FocusedPicker.next(s,hand,f,b,now)?.let{return it}
         val moves=hand.getJSONArray("moves")
         val slots=rows(b,"defenseSlots")
         val focused=hand.optBoolean("focused")||b.optBoolean("focused")
@@ -693,6 +739,8 @@ internal object SmartBattle {
                 if (focused && live.optInt("targetAction")!=0) step.put("linkedTarget",live.optInt("targetAction"))
             }
             if(ok&&!focused&&live!=null)OrdinaryLink.rememberSelection(hand,step,live)
+            if(!ok && focused && !incomplete && !b.optBoolean("selectedAll"))
+                FocusedGuard.holdEdit(hand,step,live,now)
             val field=if(ok)"verified" else "skipped"
             hand.put(field,hand.optInt(field)+1).put("at",hand.optInt("at")+1)
             hand.remove("stage");hand.remove("skip");hand.remove("retry");s.remove("smartInput")
@@ -758,6 +806,8 @@ internal object SmartBattle {
             return wait("指定技能未确认，已保留连线，未重新自动选招")
         }
         while(true) {
+            if(focused && !incomplete && hand.has("closingEdit"))
+                FocusedGuard.finishEdit(s,f,b,hand,slots,targets,now)?.let{return it}
             if(hand.optInt("at")>=moves.length()) {
                 // A complete row of attacks can have the same selectedAll flag as
                 // the intended defense. An explicit guard must survive every edit.
@@ -823,6 +873,8 @@ internal object SmartBattle {
                     }
                     hand.remove("orderWait")
                 }
+                if(focused&&!incomplete&&b.optBoolean("selectedAll")&&
+                    FocusedCover.append(s,hand,f,b,slots,targets))continue
                 if(!focused||b.optBoolean("selectedAll")||moves.length()==0)break
                 if(hand.optBoolean("repaired"))break
                 for(link in rows(hand,"links")) {
@@ -909,6 +961,7 @@ internal object SmartBattle {
                 return wait("守备恢复未确认，已保留当前选招")
             }
             if(row==null||!row.optBoolean("playable")||hand.optBoolean("skip")){advance(false);continue}
+            if(m.optBoolean("cover")&&hand.optBoolean("retry")){advance(false);continue}
             if(hand.optBoolean("retry")) {
                 if(elapsed<450||f.generation<=hand.optLong("generation"))return wait("等待技能栏展开")
                 if(hand.optString("stage")=="target") {
@@ -934,7 +987,8 @@ internal object SmartBattle {
                 if(!b.optBoolean("selectedAll")||mask==null||mask.length()>24||
                     (0 until mask.length()).none{mask.optInt(it)==row.optInt("action")}||
                     !selected||row.optInt("incoming",-1)!=0||row.optInt("targetAction")!=m.optInt("original")||
-                    slots.any{it.optInt("targetAction")==preferred}){
+                    (if(m.has("assist"))!LimbusSmartInput.uncovered(b,m.optJSONObject("assist"))
+                        else slots.any{it.optInt("targetAction")==preferred})){
                     advance(false);continue
                 }
             }
@@ -945,14 +999,22 @@ internal object SmartBattle {
                 return holdOrder("核对鸡爸目标")
             val wanted=if(guard) {
                 if(expected!=0)enemy(expected)
+                // A sole shared enemy that this very slot already targeted is
+                // not a stolen link. A temporarily hidden second control does
+                // not count as a single-target encounter.
+                else if(b.optJSONArray("defenseTargets")?.length()==1&&
+                    targets.singleOrNull()?.optInt("action")==m.optInt("original"))targets.single()
                 else FocusedGuard.target(targets,m.optInt("original"),row) { id ->
                     // A temporarily missing enemy does not free a teammate's target.
-                    slots.any { it !== row && it.optInt("targetAction")==id } ||
-                        rows(hand,"links").any { it.optInt("original")==id || it.optInt("preferred")==id }
+                    slots.any { it!==row && it.optInt("targetAction")==id } ||
+                        rows(hand,"links").any { it.optInt("action")!=row.optInt("action")&&
+                            (it.optInt("original")==id || it.optInt("preferred")==id) } ||
+                        rows(hand,"moves").any { it!==m && it.optInt("action")!=row.optInt("action")&&
+                            (it.optInt("preferred")==id || it.optInt("aimedGuardTarget")==id) }
                 }
             } else if(m.has("tapAim"))enemy(m.getInt("tapAim"))
-            else enemy(preferred)?.takeIf{!m.optBoolean("cover")||
-                slots.none{other->other!==row&&other.optInt("targetAction")==preferred}}?:enemy(m.optInt("original"))
+            else if(m.optBoolean("cover"))enemy(preferred)
+            else enemy(preferred)?:enemy(m.optInt("original"))
             val linked=focused&&actual!=0&&(if(guard)targetOk
                 else stage!="target"||actual==s.optJSONObject("smartInput")?.optInt("target"))
             if(focused&&m.has("tapAim")&&stage=="card"&&!b.optBoolean("selectedAll")) {
@@ -971,6 +1033,15 @@ internal object SmartBattle {
                 }
                 if(elapsed<1800)return wait("核对选招")
                 advance(false);continue
+            }
+            if(m.optBoolean("cover")&&stage.isNotEmpty()) {
+                // A link receipt acknowledges dispatch, not the target. A stale
+                // complete hand can persist briefly. Never toggle this card or
+                // press P on an unconfirmed optional edit.
+                if(!incomplete&&b.optBoolean("selectedAll")&&selected&&targetOk)advance(true)
+                else if(elapsed<900)return wait("核对接招目标")
+                else advance(false)
+                continue
             }
             if(selected&&(!focused||linked||!guard&&b.optBoolean("selectedAll"))&&(targetOk||order==null&&stage.isNotEmpty())) {
                 if(order!=null) {
@@ -1011,7 +1082,16 @@ internal object SmartBattle {
                 // Opening a skill can move every enemy control. Select the card
                 // first on a live multi-target dashboard and resolve by action
                 // ID on a fresh frame. Leave direct repair of a linked card alone.
-                val tap=if(kind=="card" && !selected && !m.optBoolean("rearmed"))
+                val replacement=if(kind=="card" && focused && order==null && !guard && !selected &&
+                    !m.optBoolean("repair") && !m.optBoolean("cover") && !m.optBoolean("splitOnly") &&
+                    !m.optBoolean("rearmed") && wanted!=null && m.optInt("original")==wanted.optInt("action") &&
+                    m.optInt("unit")==row.optInt("unit") && targets.size>1)
+                    FocusedPicker.replacement(f,b,row,s.getJSONObject("smartInput"),wanted) else null
+                if(replacement!=null) {
+                    s.put("smartInput",replacement)
+                    hand.put("pairedSwaps",hand.optInt("pairedSwaps")+1)
+                }
+                val tap=if(replacement==null && kind=="card" && !selected && !m.optBoolean("rearmed"))
                     FocusedGuard.tapTarget(f,b,targets,wanted) else null
                 if(tap!=null) {
                     m.put("splitOnly",true).put("tapAim",wanted!!.getInt("action"))
@@ -1038,14 +1118,31 @@ internal object SmartBattle {
                     m.put("aimedGuardTarget",input.optInt("target"))
                 if(focused && order!=null && kind=="target")
                     input.put("sourceControl",m.optInt("control"))
-                if(focused && order!=null && kind=="card" && wanted!=null && tap==null && !order.optBoolean("openFirst")) {
+                if(focused && order!=null && kind=="card" && wanted!=null && tap==null && !order.optBoolean("openFirst") && !m.optBoolean("interruptionChecked")) {
                     // Link two live controls in one gesture. The guest probes both
                     // centres again in the DOWN frame, including the exact target.
-                    input.put("slotEnd",wanted.optInt("control"))
+                    input.put("slotEnd",wanted.optInt("control")).put("unit",row.optInt("unit"))
                     if(!LimbusSmartInput.canLink(f.raw,input))input.remove("slotEnd")
                 }
                 s.put("label",(if(s.optBoolean("smartOnly"))"" else "领航 · ")+m.getString("source")).put("phaseSince",now)
                 return CruiseDefense.Decision(true,CruiseBattle.Action(control,PURPOSE))
+            }
+            if(m.optBoolean("cover")) {
+                // Retarget only the already selected skill to its exact action.
+                // A tap would toggle the source off if the paired input expired.
+                val id=m.optInt("control")
+                val control=f.controls.singleOrNull{it.id==id&&it.role in setOf("battle_smart_skill","battle_ego_slot")}
+                val pair=JSONObject().put("stage","card").put("action",m.optInt("action")).put("cover",true)
+                    .put("identity",m.optInt("identity")).put("picked",id).put("control",id)
+                    .put("skill",m.optInt("skill")).put("target",preferred).put("slotEnd",wanted?.optInt("control")?:0)
+                    .put("unit",m.optInt("unit",row.optInt("unit"))).put("fromTarget",m.optInt("original"))
+                m.optJSONObject("assist")?.let{pair.put("assist",it)}
+                if(focused&&control!=null&&selected&&wanted!=null&&LimbusSmartInput.canLink(f.raw,pair)) {
+                    hand.put("stage","card").put("since",now).put("generation",f.generation)
+                    s.put("smartInput",pair).put("label",(if(s.optBoolean("smartOnly"))"" else "领航 · ")+m.getString("source")).put("phaseSince",now)
+                    return CruiseDefense.Decision(true,CruiseBattle.Action(control,PURPOSE))
+                }
+                advance(false);continue
             }
             if(order!=null && stage.isEmpty()) {
                 val id=bindOrder(m,row)
@@ -1154,7 +1251,10 @@ internal object SmartBattle {
                 }
             }
             if(stage=="card"||stage=="target"||guardPending) {
-                if((stage=="card"||stage=="open"&&guardPending)&&focused&&!b.optBoolean("selectedAll")&&
+                // A delivered replacement owns its own picker. Do not issue a
+                // bare target tap after its proof expired or the board changed.
+                if(source?.optBoolean("focusSwap")!=true &&
+                    (stage=="card"||stage=="open"&&guardPending)&&focused&&!b.optBoolean("selectedAll")&&
                     wanted!=null&&elapsed>=260 && (order==null || selected ||
                         s.optJSONObject("smartInput")?.has("slotEnd")!=true && row.optInt("targetAction")==0 &&
                         (row.optInt("picked")==0 || row.optInt("picked")==s.optJSONObject("smartInput")?.optInt("picked"))))
@@ -1305,16 +1405,17 @@ internal object SmartBattle {
                     }
                     OrdinaryLink.relocation(s,f,b,hand,link,control,now)?:return wait("核对原技能槽的新位置")
                 } else null
-                val gap=if(alternate!=null) {
+                // A refusal before DOWN never selected a card. Expanding an ordinary
+                // hand moves its tail: obtain two fresh samples of the same first gap
+                // again, instead of turning both remaining sends into identical holds.
+                val gap=if(alternate!=null || currentPlan && !correction && !needsRelocation) {
                     val stable=OrdinaryLink.stableGap(s,hand,f,b,row,control,now)
-                    if(stable==null){
-                        if(s.optString("status")!="paused")hand.put("retryLink",true)
+                    if(stable==null) {
+                        if(retry && s.optString("status")!="paused")hand.put("retryLink",true)
                         return CruiseDefense.Decision(true)
                     }
-                    OrdinaryLink.commitFiller(hand,link,alternate)
+                    if(alternate!=null)OrdinaryLink.commitFiller(hand,link,alternate)
                     stable
-                } else if(currentPlan&&!correction&&!retry&&!needsRelocation) {
-                    OrdinaryLink.stableGap(s,hand,f,b,row,control,now)?:return CruiseDefense.Decision(true)
                 } else null
                 OrdinaryLink.clearRelocationWait(link)
                 link.put("control",id).put("repairTouched",true)
@@ -1359,6 +1460,17 @@ internal object SmartBattle {
             return wait("核对指定守备与目标，已保留当前选招")
         }
         hand.remove("guardFinalSince")
+        // A target tap can unequip an optional attack. Keep the hand lease until
+        // the dashboard has really settled. Logging it as done drops tactics data.
+        if(focused&&moves.length()>0&&b.opt("selectedAll")==false&&!hand.optBoolean("partial")) {
+            if(!hand.has("focusWait"))hand.put("focusWait",now)
+            if(CruiseWaitClock.elapsed(s,hand.getLong("focusWait"),now)>6500) {
+                s.put("status","paused")
+                return wait("集中战仍有空槽，已保留其他连线")
+            }
+            return wait("核对集中战剩余连线")
+        }
+        hand.remove("focusWait")
         if(!hand.optBoolean("logged")) {
             hand.put("logged",true)
             // Check the *final* board as well as each individual receipt. Re-selecting
@@ -1376,7 +1488,7 @@ internal object SmartBattle {
             val note="turn="+b.optInt("round")+
                 " slots="+slots.size+" controllable="+slots.count{it.optBoolean("playable")}+
                 " cards="+slots.sumOf{rows(it,"hand").size}+" planned="+moves.length()+
-                " orders="+orders.size+" partial="+hand.optBoolean("partial")+" confirmed="+verified+" skipped="+(moves.length()-verified)+" repaired="+hand.optBoolean("repaired")
+                " orders="+orders.size+" partial="+hand.optBoolean("partial")+" assists="+hand.optInt("assists")+" confirmed="+verified+" skipped="+(moves.length()-verified)+" repaired="+hand.optBoolean("repaired")
             s.put("smartEvidence",note)
             runCatching{com.example.limbuszhcn.PersistentDiagnosticLog.info("BybusCruise","SmartP "+note)}
         }

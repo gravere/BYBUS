@@ -373,13 +373,18 @@ public final class LimbusAppleAuthActivity extends Activity {
                     com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_CALLBACK_REJECTED.record(2);
                     return true;
                 }
-                int code = VActivityManager.get().startActivity(result, 0);
+                Bundle route = getIntent().getExtras();
+                android.os.IBinder owner = route == null ? null : route.getBinder(LimbusAppleAuthPolicy.RETURN_OWNER);
+                // Do not launch another Firebase activity if the initiating game
+                // has gone away. The SDK owns the original event and sign-in.
+                int code = owner == null ? -1 : VActivityManager.get().startActivity(
+                        result, null, owner, null, LimbusAppleAuthPolicy.RETURN_OWNER, -1, 0);
                 android.util.Log.i("LimbusVA", "Apple OAuth return forwarded result=" + code);
                 (result.hasExtra("firebaseError")
                         ? com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_ERROR_RETURN
                         : com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_RETURN).record(code);
                 if (code == 0) { delivered = true; view.stopLoading(); finish(); }
-                else status.setText("未能返回游戏，请返回后重试");
+                else status.setText("原登录窗口已关闭，请返回游戏重新发起授权");
             } catch (Exception ignored) { status.setText("登录结果无效，请返回后重试"); }
             return true;
         }

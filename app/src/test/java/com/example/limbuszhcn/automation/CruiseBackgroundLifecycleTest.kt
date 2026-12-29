@@ -7,6 +7,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CruiseBackgroundLifecycleTest {
+    @Test fun onlyOneFailedResumeCanRebuildTheStalledBackgroundPresentation(){
+        assertTrue(LimbusCruiseLifecycle.rebuildStalled(false,1,753L,3890505501L,3890548809L))
+        assertFalse(LimbusCruiseLifecycle.rebuildStalled(true,1,753L,3890505501L,3890548809L))
+        assertFalse(LimbusCruiseLifecycle.rebuildStalled(false,0,10L,1000L,20000L))
+        assertFalse(LimbusCruiseLifecycle.rebuildStalled(false,1,10L,1000L,5000L))
+        assertFalse(LimbusCruiseLifecycle.rebuildStalled(false,2,10L,1000L,20000L))
+    }
     @Test fun displayRepairRequiresStoppedOwnerAndHasBoundedAttempts() {
         assertTrue(LimbusCruiseLifecycle.canRepair(true,true,false,false,0,3000,2000))
         assertFalse(LimbusCruiseLifecycle.canRepair(true,true,true,false,0,3000,2000))

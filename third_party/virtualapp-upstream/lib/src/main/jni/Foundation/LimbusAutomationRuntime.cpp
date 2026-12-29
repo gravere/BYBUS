@@ -6,10 +6,12 @@
 #include "LimbusManagedState.h"
 #include "LimbusSpiderExecutionWitness.h"
 #include "LimbusSkinMetrics.h"
+#include "LimbusSkinPng.h"
 #include "LimbusCaptureBudget.h"
 #include "LimbusCruiseOutputs.h"
 #include <time.h>
 #include "LimbusModRuntime.h"
+#include "LimbusTranslationRuntime.h"
 #if defined(BYBUS_LOCAL_TITLE_MUSIC) || defined(BYBUS_LOCAL_LOBBY_MUSIC)
 #include "LimbusMusicPlayback.h"
 #endif
@@ -67,6 +69,7 @@ CaptureWalkBudget control_walk_budget;
 bool initialized = false;
 std::mutex initialization_lock;
 limbus_runtime::Symbols deferred_symbols;
+std::atomic<bool> refresh_extensions{false};
 
 struct Api {
 #if defined(BYBUS_LOCAL_BATTLE_SIDECAR)
@@ -659,6 +662,7 @@ bool navigation_close_name(const std::string &name) {
 #include "LimbusAutomationDefense.inc"
 #include "LimbusAutomationSpiderExecution.inc"
 #include "LimbusAutomationEgo.inc"
+#include "LimbusAutomationBranches.inc"
 bool card_graphic_hit(void *card,Vector2 &point,int width,int height,int &samples,int64_t started,std::string &hit_path) {
     if(!get_children||millis()-started>20)return false;
     void *graphic=api.klass("UnityEngine.UI.Graphic");if(!graphic)return false;
@@ -1042,6 +1046,16 @@ void capture() {
         const auto hand_started=millis();
         defense_json+=capture_defense(controller,selected_all,active_slots,emit,(battle_features.load()&1)!=0,hit_end,width,height);
         defense_json+=capture_ego(controller,emit,ego_action);
+        if(smart_observation.load()&kHelmBranches){
+            if(!ego_action)defense_json+=branches::capture();
+            else {
+                auto *stage=defense_stage();
+                auto *mgr=get_ref(stage,"get_DanteAbilityManager","DanteAbilityManager");
+                bool free_cast=false;
+                if(get_bool(mgr,"IsEgoSkillFree",free_cast))
+                    defense_json+=free_cast?",\"sapling\":{\"free\":true}":",\"sapling\":{\"free\":false}";
+            }
+        }
         hand_ms=millis()-hand_started;
         auto announcers=objects(api.klass("BattleUI.Announcer.AnnouncerUIController"));Root hold_announcers(announcers);
         if(hold_announcers.valid()&&length(announcers)<=2)for(int i=0;i<length(announcers);++i) {
@@ -1251,12 +1265,13 @@ void capture() {
             }
         }
     }
-    if(visible_paths.find("EgoGiftUpgradePanelUI")!=std::string::npos) {
-        auto panels=objects(api.klass("EGOGift.EgoGiftUpgradePanelUI"));Root hold_panels(panels);
+    for(bool sale:{false,true}) {
+        if(visible_paths.find(sale?"EgoGiftSellPanelUI":"EgoGiftUpgradePanelUI")==std::string::npos)continue;
+        auto panels=objects(api.klass(sale?"EGOGift.EgoGiftSellPanelUI":"EGOGift.EgoGiftUpgradePanelUI"));Root hold_panels(panels);
         if(hold_panels.valid()&&length(panels)<=4)for(int i=0;i<length(panels);++i) {
             void *panel=element(panels,i);if(!visible(panel))continue;
-            void *scroll=shop_upgrade_scroll(panel),*viewport=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");
-            if(scroll&&viewport)emit(scroll,true,"shop_upgrade_scroll",viewport);
+            void *scroll=shop_gift_scroll(panel,sale),*viewport=get_ref(scroll,"get_viewport","UnityEngine.RectTransform");
+            if(scroll&&viewport)emit(scroll,true,sale?"shop_sell_scroll":"shop_upgrade_scroll",viewport);
         }
     }
     if(visible_paths.find("Combine")!=std::string::npos) {
@@ -1488,6 +1503,23 @@ void render(Method method) {
     const bool mute=background_muted.load();
     const int64_t now=millis();
     apply_frame_limit(now,mute);
+    const bool changed=refresh_extensions.exchange(false);
+    if(changed) {
+        if(limbus_mods::active()) {
+            // This is Unity's player loop, never the file observer's thread.
+            limbus_runtime::Symbols symbols;
+            {std::lock_guard<std::mutex> guard(initialization_lock);symbols=deferred_symbols;}
+            if(symbols.ready())limbus_mods::initialize(symbols);
+        }
+        hot_portrait::next=0;
+#if defined(BYBUS_LOCAL_TITLE_MUSIC) || defined(BYBUS_LOCAL_LOBBY_MUSIC)
+        title_music::next=0;
+        title_music::titleConfig.lastConfig=title_music::lobbyConfig.lastConfig=0;
+        if(!limbus_mods::active())title_music::poll(now,true);
+#endif
+    }
+    static bool rebinding_fonts=false;
+    if(changed || rebinding_fonts)rebinding_fonts=update_limbus_font_selection(changed);
     if(limbus_mods::active()) {
         hot_portrait::releaseReusedCards(now);
         if(now>=input_until.load())hot_portrait::draw(now);
@@ -1513,6 +1545,8 @@ void render(Method method) {
             battle_bundle_trace::poll(now,limbus_mods::observedBattleOpens(),limbus_mods::observedBattleSidecars());
 #endif
     } else {
+        if(changed || !hot_portrait::owned.empty() || hot_portrait::scene_detail::lease.gradient || hot_portrait::inline_status::holding())
+            hot_portrait::draw(now,{},true);
         skin_visual::suspend();
 #if defined(BYBUS_LOCAL_TITLE_MUSIC) || defined(BYBUS_LOCAL_LOBBY_MUSIC)
         skin_voice::suspend(now);
@@ -1566,6 +1600,15 @@ void configure(bool enabled) {
     if(symbols.ready())initialize(symbols);
     else publish("{\"schema\":1,\"status\":\"engine_symbols_pending\"}");
 }
+void refresh_mod_resources() {
+    limbus_runtime::Symbols symbols;
+    {std::lock_guard<std::mutex> guard(initialization_lock);symbols=deferred_symbols;}
+    if(!symbols.ready())return; // Normal startup will read the committed configuration.
+    refresh_extensions.store(true);
+    // Share the same deferred renderer as frame-rate changes. Do not enable
+    // cruise, request gameplay observations or acquire an input lease.
+    if(limbus_mods::active()) initialize(symbols);
+}
 void request_frame_limit(int limit) {
     if(limit!=0&&limit!=30&&limit!=60&&limit!=90&&limit!=120)return;
     const int previous=requested_fps.exchange(limit);
@@ -1577,7 +1620,7 @@ void request_frame_limit(int limit) {
 void background_audio(bool muted) {background_muted.store(muted&&available.load());}
 void battle_feature_flags(int flags,const std::vector<int32_t> &rules) {
     {std::lock_guard<std::mutex> lock(ego_rules_lock);ego_requested_rules=rules.size()<=48?rules:std::vector<int32_t>{};}
-    smart_observation.store(available.load()&&(flags&4)?(flags&(28|512|kHelmLinksOnly|kHelmSpiderVideo|limbus_spider_execution::kObserverMask)):0);
+    smart_observation.store(available.load()&&(flags&4)?(flags&(28|512|kHelmBranches|kHelmLinksOnly|kHelmSpiderVideo|limbus_spider_execution::kObserverMask)):0);
     battle_features.store(available.load()?(flags&(3|32)):0);if(!(flags&2))ego_animation_id=0;
 }
 int64_t link_point(int64_t capture,int controller,int round,int action,int rect,int64_t min_frame) {
