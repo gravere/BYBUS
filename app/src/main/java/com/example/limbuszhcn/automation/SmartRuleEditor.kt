@@ -49,16 +49,40 @@ internal fun SmartRuleEditor(r: SmartRule, members: List<FormationMember>, battl
 @Composable internal fun RuleThen(r:SmartRule,book:SmartSkillBook.Book,change:(SmartRule)->Unit) {
     val moves=SmartRuleGuide.basicMoves.take(4)
     val others=SmartMove.values().filter{it !in moves && (it!=SmartMove.Adaptive||r.family!=SmartFamily.Personal)}
-    val skillOptions=remember(r.identity,r.specificSkill,book){
+    val skillOptions=remember(r.identity,r.specificSkill,r.guardOn,book){
         if(r.family!=SmartFamily.Personal || r.identity==0)emptyList()
-        else (book.skills.keys.filter{it/100==r.identity&&it%100>0}+r.specificSkill).filter{it>0}.distinct().sorted()
+        else (book.skills.keys.filter{it/100==r.identity&&it%100>0}+r.specificSkill+r.guardOn).filter{it>3}.distinct().sorted()
     }
     var more by rememberSaveable{mutableStateOf(r.move !in moves || r.specificSkill!=0 || r.target!=SmartTarget.Game)}
     fun move(m:SmartMove) {
-        change(r.copy(move=m,specificSkill=0,color=if(m==SmartMove.Affinity && r.color==0)7 else r.color))
+        change(r.copy(move=m,specificSkill=0,color=if(m==SmartMove.Affinity && r.color==0)7 else r.color,
+            guardOn=if(m==SmartMove.Defense)r.guardOn else 0,guardIfInHand=m==SmartMove.Defense&&r.guardIfInHand))
     }
     Text("执行动作",style=MaterialTheme.typography.titleMedium)
     CruiseSegments(moves.map{it.title},if(r.specificSkill==0)moves.indexOf(r.move)else -1){ move(moves[it]) }
+    val conditional=r.family==SmartFamily.Personal && r.move==SmartMove.Defense
+    if(conditional){
+        Text("哪些技能转守备",style=MaterialTheme.typography.titleSmall)
+        CruiseSegments(listOf("不限","一技能","二技能","三技能"),if(r.guardOn<=3)r.guardOn else -1){tier->
+            change(r.copy(guardOn=tier,guardIfInHand=tier!=0&&r.guardIfInHand))
+        }
+        if(r.guardOn!=0){
+            CruiseSegments(listOf("已选中时","当前槽有这张牌"),if(r.guardIfInHand)1 else 0){
+                change(r.copy(guardIfInHand=it==1))
+            }
+        }
+        if(skillOptions.isNotEmpty()){
+            var exact by rememberSaveable(r.identity){mutableStateOf(r.guardOn>3)}
+            RuleDisclosure(CruiseIcon.More,"指定招式",if(r.guardOn>3)book.skills[r.guardOn]?.label?:"已选招式" else "",exact){exact=!exact}
+            if(exact)LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                items(skillOptions){id->
+                    FilterChip(r.guardOn==id,{change(r.copy(guardOn=id))},{
+                        Text(book.skills[id]?.label?.takeIf(String::isNotBlank)?.take(20)?:"招式 "+id%100)
+                    })
+                }
+            }
+        }
+    }
     if(SmartRuleGuide.contradictory(r))Text("手牌里缺少这张牌，请更换动作或调整手牌条件。",color=C.Error)
     RuleDisclosure(CruiseIcon.More,"更多动作与目标",when {
         r.specificSkill>0 -> book.skills[r.specificSkill]?.label?:"指定招式"
@@ -69,12 +93,12 @@ internal fun SmartRuleEditor(r: SmartRule, members: List<FormationMember>, battl
     if(!more)return
     ChoiceChips("选招依据",others.map{it.title},if(r.specificSkill==0)others.indexOf(r.move)else -1){move(others[it])}
     if(r.move==SmartMove.Affinity)ChoiceChips("优先罪孽",smartColors.drop(1),r.color-1){change(r.copy(color=it+1))}
-    if(skillOptions.isNotEmpty()){
+    if(!conditional && skillOptions.isNotEmpty()){
         Text("指定招式",style=MaterialTheme.typography.titleSmall)
         LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             item{FilterChip(r.specificSkill==0,{change(r.copy(specificSkill=0))},{Text("按动作")})}
             items(skillOptions){id->
-                FilterChip(r.specificSkill==id,{change(r.copy(move=SmartMove.Keep,specificSkill=id))},{
+                FilterChip(r.specificSkill==id,{change(r.copy(move=SmartMove.Keep,specificSkill=id,guardOn=0,guardIfInHand=false))},{
                     Text("＃"+id%100+" "+(book.skills[id]?.label?.take(20)?:"已保存招式"))
                 })
             }
@@ -135,7 +159,9 @@ internal fun RuleActor(r: SmartRule, actors: List<Int>, book: SmartSkillBook.Boo
                             else->Modifier
                         }
                         Surface(modifier=mark,onClick = {
-                            change(r.copy(identity = id, specificSkill = if (r.identity == id) r.specificSkill else 0))
+                            val keep=r.identity==id || r.guardOn<=3
+                            change(r.copy(identity=id,specificSkill=if(r.identity==id)r.specificSkill else 0,
+                                guardOn=if(keep)r.guardOn else 0,guardIfInHand=keep&&r.guardIfInHand))
                             open = false
                         }, color = if (r.identity == id) C.AccentSoft else C.Panel, shape = MaterialTheme.shapes.medium) {
                             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,

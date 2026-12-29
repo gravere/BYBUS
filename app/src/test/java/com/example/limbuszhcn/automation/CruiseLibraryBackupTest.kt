@@ -11,6 +11,12 @@ import org.junit.rules.TemporaryFolder
 class CruiseLibraryBackupTest {
     @get:Rule val temp=TemporaryFolder()
     private fun empty()=AutomationStore(temp.newFolder())
+
+    @Test fun legacyDeletedPresetMarkerDoesNotLeakIntoNewBackup() {
+        val draft=CruisePresetSelection.Draft(null,"winrate",CruisePlanSettings(daily=true),"gone")
+        val saved=CruiseLibraryBackup.capture(empty(),draft,null)
+        assertEquals(draft.copy(presetId=null),saved.draft)
+    }
     private val plan=CruisePlanSettings(mirror=true,battle=false)
     private fun example(s:AutomationStore):CruiseLibraryBackup.Snapshot {
         s.syncGameTeams(JSONArray().put(CruiseTestTeams.row(2)).put(CruiseTestTeams.row(7,CruiseTestTeams.code(2))))

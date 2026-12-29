@@ -72,6 +72,20 @@ internal object SmartPlanner {
             SmartThreat.Outnumbered->all.filter{it.optInt("unit")==slot.optInt("unit")}.let{group->
                 group.sumOf{it.optInt("incoming").coerceIn(0,40)}<=group.size}
         })return false
+        if(r.guardOn!=0) {
+            // Resolve against the original, per-action dashboard. A neighbouring
+            // slot of the same unit, an E.G.O or an already selected guard is not a match.
+            val pile=cards(slot)
+            val picked=slot.optInt("picked")
+            if(!slot.optBoolean("playable")||slot.optBoolean("selectedDefense") || picked==0 ||
+                pile.map{it.optInt("id")}.distinct().size!=pile.size)return false
+            val selected=pile.singleOrNull{it.optInt("id")==picked}?:return false
+            fun matchesCard(card:JSONObject):Boolean {
+                if(CruiseSmartClash.forbidden(card) || card.optInt("skill")/100!=slot.optInt("identity"))return false
+                return if(r.guardOn in 1..3)card.optInt("tier")==r.guardOn else card.optInt("skill")==r.guardOn
+            }
+            if(!(if(r.guardIfInHand)pile.any(::matchesCard) else matchesCard(selected)))return false
+        }
         if (r.missing > 0) {
             // Only a pair of distinct, known cards proves absence. Check the initial hand
             // before editing any slot; the execution queue retains this decision.

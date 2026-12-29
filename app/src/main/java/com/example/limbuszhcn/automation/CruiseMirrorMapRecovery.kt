@@ -232,16 +232,40 @@ internal object CruiseMirrorMapRecovery {
         anchor.put(REQUEST,confirmed)
     }
 
+    private val handOnly=setOf("select","start","battle_defense",SmartBattle.PURPOSE,
+        "battle_ego_open","battle_ego_choice","battle_ego_hold","battle_ego_confirm",
+        "battle_ego_restore","battle_ego_select","battle_ego_speed","battle_ego_slot","battle_ego_target")
+
+    // A stale hand gesture cannot be retried on a map. Keep requiring evidence
+    // for the exact previous task, host and controller. A monetary journal or
+    // a navigation request has to be reconciled by its own owner.
+    private fun retiredHand(s:JSONObject,anchor:JSONObject,f:CruiseFrame):String? {
+        val input=s.optJSONObject("unconfirmedInput")?:return null
+        val id=input.optString("id")
+        val issued=number(input,"createdAt")?:return null
+        val expiry=number(input,"expires")?:return null
+        val captured=number(f.raw,"capturedElapsed")?:return null
+        if(id.isBlank() || id.length>100 || s.optString("id").isBlank() || input.opt("task")!=s.opt("id") ||
+            input.optString("purpose") !in handOnly || input.opt("pid")!=f.pid ||
+            input.optInt("battleController")==0 || number(input,"battleController")!=number(anchor,"battle") ||
+            input.has("battleRound") && input.optInt("battleRound",-1)!=anchor.optInt("battleRound",-2) ||
+            issued<=0 || expiry<issued || captured<=expiry || issued>=s.optLong("resumeStartedAt") ||
+            input.optLong("generation") !in 1 until f.generation || anchor.has("startCheck") ||
+            anchor.has("uncertain") && anchor.optJSONObject("uncertain")?.optString("id")!=id)return null
+        return id
+    }
+
     /** A direct return must match both the save and the visible map.
      * This does not grant any authority to rebind a cold-started game. */
     fun liveReturn(s:JSONObject,anchor:JSONObject,f:CruiseFrame,map:JSONObject):String? {
         val dungeon=anchor.optInt("mirrorDungeon")
         val run=anchor.optString("mirrorRun")
         val save=f.models(SAVE).singleOrNull()?:return null
+        val retired=if(s.has("unconfirmedInput"))retiredHand(s,anchor,f)?:return null else null
         if (dungeon<=0 || run.isBlank() || anchor.optInt("pid")!=f.pid || anchor.optInt("battle")==0 ||
             anchor.opt("battleActive")!=true || !s.optBoolean("seenBattle") ||
             anchor.has("directoryRefresh") || anchor.has("visited") || anchor.has(REQUEST) ||
-            s.has("pending") || s.has("shopTransaction") || s.has("unconfirmedInput") ||
+            s.has("pending") || s.has("shopTransaction") ||
             s.has(CruiseBattleReceipt.KEY) || save.opt("running")!=true ||
             save.opt("ended")!=false || save.opt("cleared")!=false ||
             s.has("expectedBattleEntry") || moneyJournals.any(s::has) ||
@@ -258,7 +282,11 @@ internal object CruiseMirrorMapRecovery {
             CruiseShop.present(f) -> "shop"
             else -> "node:" + (reachableNode(f) ?: return null)
         }
-        return "live-map:$run:$dungeon:" + map.getInt("instance") + ":" + owner
+        // For an unacknowledged gesture only a reachable, unblocked map node
+        // proves the picker went away. Do not apply this to rewards or shops.
+        if(retired!=null && (!owner.startsWith("node:") || CruiseMirrorScenes.rewardPresent(f) ||
+            CruiseMirrorScenes.floorRewardPresent(f) || f.models("MainUI.BattleResultUIPanel").isNotEmpty()))return null
+        return "live-map:$run:$dungeon:" + map.getInt("instance") + ":" + owner + ":" + (retired?:"")
     }
 
     private fun reachableNode(f:CruiseFrame):Int? = f.models(NODE).firstNotNullOfOrNull {

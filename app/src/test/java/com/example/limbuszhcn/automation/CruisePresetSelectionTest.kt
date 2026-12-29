@@ -66,11 +66,26 @@ class CruisePresetSelectionTest {
         assertNull(current.presetId)
     }
 
+    @Test fun deleteOnlyClearsMatchingSourceAndPreservesTheLoadedPlan() {
+        val recorder=PreferencesRecorder()
+        val draft=CruisePresetSelection.Draft("t","winrate",CruisePlanSettings(daily=true,exp=5),"old")
+        CruisePresetSelection.write(recorder.preferences,draft)
+        CruisePresetSelection.forgetDeleted(recorder.preferences,"other")
+        assertEquals(draft,CruisePresetSelection.read(recorder.values))
+        assertEquals(1,recorder.writes)
+        CruisePresetSelection.forgetDeleted(recorder.preferences,"old")
+        assertEquals(draft.copy(presetId=null),CruisePresetSelection.read(recorder.values))
+        assertFalse(recorder.values.containsKey("selected_preset_context"))
+        CruisePresetSelection.forgetDeleted(recorder.preferences,"old")
+        assertEquals(2,recorder.writes)
+    }
+
     private class PreferencesRecorder {
         val values=mutableMapOf<String,Any>()
         var writes=0
         val preferences=Proxy.newProxyInstance(SharedPreferences::class.java.classLoader,
-            arrayOf(SharedPreferences::class.java)) { _,method,_ ->
+            arrayOf(SharedPreferences::class.java)) { _,method,inputs ->
+            if(method.name=="getString")return@newProxyInstance values[inputs!![0]]?:inputs[1]
             check(method.name=="edit")
             val pending=values.toMutableMap()
             Proxy.newProxyInstance(SharedPreferences.Editor::class.java.classLoader,

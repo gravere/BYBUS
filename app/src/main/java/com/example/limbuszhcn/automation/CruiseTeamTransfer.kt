@@ -30,6 +30,10 @@ internal object CruiseTeamTransfer {
         val old=s.optJSONObject("teamTransfer")
         val profile=list.firstOrNull{it.id==old?.optString("profile")}?:list.first()
         val tx=old?.takeIf{it.optString("profile")==profile.id}?:JSONObject().put("profile",profile.id).put("at",now).also{s.put("teamTransfer",it)}
+        // The observer caches the roster separately from the controls. Never
+        // reserve a possibly occupied slot based on a pre-task catalogue.
+        if(f.raw.optJSONArray("formations")!=null && f.raw.has("formationsAt") && CruiseTeamSync.freshRows(s,f.raw)==null)
+            return wait(s,tx,now,"等待本次编队数据")
         val all=rows(f)
         if(all.isEmpty()) {
             wait(s,tx,now,"等待游戏编队加载")
@@ -56,16 +60,23 @@ internal object CruiseTeamTransfer {
                 return null
             }
             val reserved=profiles.flatMap{p->listOf("_gameFormationId","_gameTargetId").mapNotNull{k->p.configuration.optInt(k,-1).takeIf{n->n>=0}}}.toSet()
-            val available=JSONArray(all.map {row->JSONObject(row.toString()).apply {
-                if(localCreation && !CruiseTeamBinding.unused(row))put("empty",false)
-                else if(optJSONArray("nameParts")?.length()==0 && optString("defaultCode").isNotBlank())
-                    put("empty",CruiseTeamBinding.sameCode(optString("code"),optString("defaultCode")))
-            }})
+            val source=f.raw.getJSONArray("formations")
+            val ids=(0 until source.length()).map{source.optJSONObject(it)?.optInt("id",-1)?:-1}
+            if(ids.any{it !in 0..39} || ids.distinct().size!=ids.size || f.raw.optBoolean("truncated"))
+                return wait(s,tx,now,"正在重新核对编队栏")
+            val available=JSONArray(all.map {row->
+                val verified=CruiseTeamBinding.writableDefault(row) && (!localCreation || CruiseTeamBinding.unused(row))
+                if(row.optBoolean("empty")==verified)row else JSONObject(row.toString()).put("empty",verified)
+            })
             val chosen=CruiseTeamBinding.freeSlot(available,if(tx.has("findAnother"))reserved+tx.getInt("findAnother") else reserved)
-            val occupied=if(localCreation)all.filterNot(CruiseTeamBinding::unused) else all
+            val occupied=all.filterNot{CruiseTeamBinding.writableDefault(it) ||
+                (localCreation && CruiseTeamBinding.unused(it))}
             val exact=CruiseTeamDuplicates.matches(profile,occupied)
             val useDeployment=(localCreation || chosen==null) && exact.isEmpty()
             val matches=if(useDeployment)CruiseTeamDuplicates.deploymentMatches(CruiseTeams.resolve(profile),occupied) else exact
+            runCatching{
+                CruiseDecisionTrail.roster(s,f.raw,SmartPlanner.rows(available),reserved,chosen?.optInt("id"),matches,now)
+            }
             if(tx.optString("duplicateChoice")=="reuse") {
                 val reused=matches.singleOrNull{it.optInt("id",-1)==tx.optInt("reuseSlot",-2)&&
                     CruiseTeamBinding.sameCode(it.optString("code"),tx.optString("reuseCode"))}
@@ -89,17 +100,50 @@ internal object CruiseTeamTransfer {
                     return null
                 }
             }
-            if(localCreation && chosen==null) {
-                CruiseTeamDuplicates.request(s,profile,emptyList(),full=true,conflict=CruiseTeamDuplicates.FULL)
-                return null
-            }
             if(chosen==null) {
+                val blocked=all.count { it.optInt("id",-1) in reserved && CruiseTeamBinding.writableDefault(it) }
+                // A read-only empty roster with an unknown label or incomplete
+                // equipment is not a full library, for local or imported drafts.
+                val incomplete=all.any { CruiseTeamBinding.unused(it) && !CruiseTeamBinding.writableDefault(it) }
+                if(incomplete || all.size!=source.length()){
+                    if(!tx.has("rereadSince"))tx.put("rereadSince",now)
+                    if(CruiseWaitClock.elapsed(s,tx.getLong("rereadSince"),now)<5500){
+                        wait(s,tx,now,"正在核对空编队栏")
+                        return if(s.optString("status")=="paused")null else CruiseTeamSync.navigate(s,f,now)
+                    }
+                    return CruisePlanRunner.stop(s,"暂未核实空栏名称或阵容，请在编队页重试，未覆盖现有队伍")
+                }
+                if(blocked>0)return CruisePlanRunner.stop(s,"空编队栏已被本机队伍占用，请先同步编队或解除原绑定")
+                if(localCreation) {
+                    CruiseTeamDuplicates.request(s,profile,emptyList(),full=true,conflict=CruiseTeamDuplicates.FULL)
+                    return null
+                }
                 // The player may deliberately have declined an exact match. Never reuse
                 // that team implicitly or tell them no matching team exists.
                 val create=tx.optString("duplicateChoice")=="new"
                 return CruisePlanRunner.stop(s,if(create)"已选择新建，请在游戏中留出一个空编队栏后继续"
                     else "没有匹配队伍，请在游戏中留出一个空编队栏后继续")
             }
+            val live=all.single{it.optInt("id")==chosen.getInt("id")}
+            if(!live.optBoolean("empty") && CruiseTeamBinding.stockWithoutTemplate(live)){
+                val sampled=f.raw.optLong("formationsAt")
+                val proof=tx.optJSONObject("candidate")
+                val slotId=live.getInt("id")
+                if(sampled<=0 || f.raw.optBoolean("touchActive") || f.raw.optBoolean("displayTransition") ||
+                    all.size!=40 || all.count{it.opt("current")==true}!=1) {
+                    tx.remove("candidate")
+                    return wait(s,tx,now,"等待完整编队和当前栏位")
+                }
+                if(proof==null || proof.optInt("slot",-1)!=slotId || proof.optInt("pid")!=f.pid ||
+                    !CruiseTeamBinding.sameCode(proof.optString("code"),live.getString("code"))) {
+                    tx.put("candidate",JSONObject().put("slot",slotId).put("pid",f.pid)
+                        .put("sample",sampled).put("code",live.getString("code")))
+                    return wait(s,tx,now,"正在复核第 "+(slotId+1)+" 个空栏")
+                }
+                if(sampled<=proof.optLong("sample"))return wait(s,tx,now,"等待游戏重新读取空栏")
+                tx.put("stockFallback",true)
+            }
+            tx.remove("candidate")
             tx.remove("findAnother")
             slot=chosen.getInt("id");tx.put("slot",slot).put("beforeCode",chosen.getString("code")).put("beforeName",chosen.optJSONArray("nameParts")?:JSONArray())
             reserve(profile.id,slot,chosen.getString("code"))
@@ -122,6 +166,7 @@ internal object CruiseTeamTransfer {
         val same=(!profile.configuration.optBoolean("_gameCreatePending")&&!restoring)||CruiseTeamBinding.sameCode(wanted.optString("team_code"),row.optString("code"))
         if(restoring&&!same&&!CruiseTeamBinding.sameCode(profile.configuration.getString(CruiseTeamChanges.RESTORE),row.optString("code")))
             return CruisePlanRunner.stop(s,"游戏编队再次变化，未覆盖；请返回 BYBUS 重新确认")
+        tx.put("rosterMatched",same)
         // A matching roster does not grant permission to rename a slot which changed before confirmation.
         val desired=profile.configuration.optJSONArray("_pendingGameNameParts")
         if(localCreation && same && desired!=null && !tx.optBoolean("nameConfirmed")) {
@@ -134,6 +179,9 @@ internal object CruiseTeamTransfer {
         if(profile.configuration.optBoolean("_gameCreatePending")&&!same&&tx.has("beforeCode")) {
             val parts=row.optJSONArray("nameParts")
             val unchanged=CruiseTeamBinding.sameCode(tx.getString("beforeCode"),row.optString("code"))
+            if(tx.optBoolean("stockFallback") && unchanged && parts?.length()==0 &&
+                !CruiseTeamBinding.stockWithoutTemplate(row,allowSelected=true))
+                return wait(s,tx,now,"等待原空栏阵容重新确认")
             s.put("teamTransferCheck",JSONObject().put("slot",slot).put("namesReadable",parts!=null)
                 .put("originalCodeMatches",unchanged).put("requestedCodeMatches",same)
                 .put("nameParts",parts?.length()?:-1))
@@ -152,6 +200,7 @@ internal object CruiseTeamTransfer {
         val windows=CruisePlanRunner.data(f,NAME)
         if(windows.size>1)return wait(s,tx,now,"等待名称窗口稳定")
         val namePopup=windows.singleOrNull()
+        tx.put("editorVisible",namePopup!=null)
         if(same&&!codePopup&&namePopup==null&&(desired==null||
                 row.optJSONArray("nameParts")!=null&&FormationNameCatalog.parts(desired)==FormationNameCatalog.parts(row.optJSONArray("nameParts")))) {
             finish(s,bind(profile.id,row))
@@ -182,13 +231,13 @@ internal object CruiseTeamTransfer {
         if(CruisePlanRunner.data(f,"LimbusCompany.Formation.DeckCode.FormationDeckCodeUIPopup").isNotEmpty())
             return wait(s,tx,now,"等待编队导入完成")
         if(desired!=null) {
-            if(row.optJSONArray("nameParts")==null)return wait(s,tx,now,"等待游戏名称读取")
             // The background formatter can emit valid names but no filter catalogue.
             // The selected deck's actual dialog owns its current terms and limit.
             val want=runCatching {FormationNameCatalog.parts(CruiseConfigExport.nameParts(desired))}
                 .getOrElse{return CruisePlanRunner.stop(s,"名称词条无效，请重新选择")}
             val portable=profile.configuration.optBoolean("_gameCreatePending") &&
                 profile.configuration.optJSONArray("_bybus_name_parts")?.let{FormationNameCatalog.parts(it)}==want
+            tx.put("portableLabel",portable)
             fun localLabel():CruiseBattle.Action? {
                 if(!portable || (namePopup!=null && tx.optBoolean("nameConfirmed")))
                     return CruisePlanRunner.stop(s,"编队已核对，游戏名称词条无法匹配，请重新选择名称")
@@ -204,6 +253,19 @@ internal object CruiseTeamTransfer {
                 return null
             }
             if(tx.has("cancelName"))return localLabel()
+            // Missing name tokens do not invalidate a verified full roster.
+            // An imported label can be kept locally, but an explicit rename
+            // still needs the selected game's own name editor and readback.
+            if(namePopup==null && row.optJSONArray("nameParts")==null && portable && same){
+                if(!tx.has("nameUnavailableAt")){
+                    tx.put("nameUnavailableAt",now).put("nameSample",f.raw.optLong("formationsAt",f.generation))
+                }
+                val fresh=f.raw.optLong("formationsAt",f.generation)>tx.optLong("nameSample")
+                if(fresh && !f.raw.optBoolean("truncated") &&
+                    CruiseWaitClock.elapsed(s,tx.optLong("nameUnavailableAt"),now)>=2500)return localLabel()
+                return wait(s,tx,now,"编队已匹配，核对名称")
+            }
+            tx.remove("nameUnavailableAt");tx.remove("nameSample")
             if(namePopup!=null) {
                 val current=namePopup.optJSONArray("nameParts")?:return wait(s,tx,now,"等待名称读取")
                 val have=FormationNameCatalog.parts(current)
@@ -231,7 +293,7 @@ internal object CruiseTeamTransfer {
                 tx.put("at",now);s.remove("planNavigation")
                 return CruisePlanRunner.send(s,f,control,"选择名称词条 ${have.size+1}/${want.size}",now)
             }
-            if(FormationNameCatalog.parts(row.optJSONArray("nameParts"))!=FormationNameCatalog.parts(desired)) {
+            if(row.optJSONArray("nameParts")==null || FormationNameCatalog.parts(row.optJSONArray("nameParts"))!=want) {
                 if(tx.optBoolean("nameConfirmed")){
                     // The roster has been read back in the selected slot and the
                     // name dialog has closed. Some clients retain the old name.

@@ -56,7 +56,12 @@ internal object CruiseLibraryBackup {
         val library=store.read("profiles.json")?:empty("profiles")
         val profiles=library.getJSONArray("profiles")
         for(i in 0 until profiles.length())portable(profiles.getJSONObject(i))
-        Snapshot(library,store.read("presets.json")?:empty("items"),draft,helm)
+        val presets=store.read("presets.json")?:empty("items")
+        val rows=presets.getJSONArray("items")
+        val active=draft.presetId?.takeIf { id ->
+            (0 until rows.length()).any { rows.optJSONObject(it)?.optString("id")==id }
+        }
+        Snapshot(library,presets,draft.copy(presetId=active),helm)
     }
 
     private fun digest(raw:ByteArray)=MessageDigest.getInstance("SHA-256").digest(raw).toLowerHex()

@@ -95,6 +95,13 @@ internal object CruisePresetSelection {
     fun saveDraft(context: Context, draft: Draft): Draft =
         write(CruiseSettings(context).preferences, draft.copy(presetId = null))
 
+    // Deleting a template must not undo the settings the user just loaded,
+    // or detach a different template selected while the dialog was open.
+    internal fun forgetDeleted(preferences: SharedPreferences, id: String) {
+        if (preferences.getString(PRESET, null) == id)
+            preferences.edit().remove(PRESET).remove(PRESET_CONTEXT).apply()
+    }
+
     internal fun write(preferences: SharedPreferences, draft: Draft): Draft {
         stage(preferences,draft).apply()
         return draft

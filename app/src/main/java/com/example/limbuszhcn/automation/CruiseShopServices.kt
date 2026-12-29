@@ -107,9 +107,44 @@ internal object CruiseShopServices {
     }
     private fun send(s:JSONObject,f:CruiseFrame,m:JSONObject?,key:String,label:String,now:Long,purpose:String="plan_navigate")=
         Step(CruisePlanRunner.send(s,f,CruisePlanRunner.button(f,m,key),label,now,purpose))
+    // The service panel continues selecting more items after a settlement.
+    // Do not let the last quote keep owning the next panel or shop visit.
+    private fun closeQuote(tx:JSONObject,balance:Int) {
+        for(field in listOf("gift","generation","price","target","inspectAfterRestart","enhancementWindow",
+            "saleWindow","feeWindow","readbackAt","priorTouch","shopLoadingAt","refundEligible","singleGrade",
+            "saleQuote","salePick","saleSelectionRejected","tryAlternateSale"))tx.remove(field)
+        tx.put("before",balance)
+    }
+
+    /** Older tasks persisted the quote after a confirmed upgrade. A later
+     * resume can advance tx.at, but it cannot change the originating request.
+     * Match the exact request and both typed grade records, never money alone. */
+    internal fun retireConfirmedQuote(s:JSONObject) {
+        val tx=s.optJSONObject("shopTransaction")?:return
+        if(tx.optString("kind")!="enhance" || tx.optString("phase")!="select" || tx.has("gift") ||
+            s.has("pending") || s.has("unconfirmedInput"))return
+        val receipt=s.optJSONObject(LAST_ENHANCEMENT_READBACK)?:return
+        val window=tx.optJSONObject("enhancementWindow")?:return
+        val before=tx.optInt("before",-1)
+        val after=receipt.optInt("afterCost",-1)
+        val paid=tx.optInt("price",-1)
+        val generation=tx.optLong("generation",-1)
+        val target=tx.optInt("target",-1)
+        if(generation<1 || paid<=0 || after<0 || before-after!=paid || target !in 1..2 ||
+            receipt.opt("inventoryTarget")!=true || receipt.opt("slotTarget")!=true ||
+            receipt.optLong("requestGeneration",-1)!=generation || receipt.optLong("observedGeneration",-1)<=generation ||
+            receipt.optInt("gift")<=0 || receipt.optInt("pid")<=0 || receipt.optInt("beforeCost",-1)!=before ||
+            receipt.optInt("target",-1)!=target || receipt.optLong("at") !in 1..tx.optLong("at") ||
+            window.optInt("pid",-1)!=receipt.optInt("pid") || window.optInt("gift",-1)!=receipt.optInt("gift") ||
+            window.optInt("target",-1)!=target || window.optInt("before",-1)!=before ||
+            window.optInt("after",-1)!=after || window.optInt("price",-1)!=paid ||
+            window.optLong("generation",-1)!=generation)return
+        closeQuote(tx,after)
+    }
     // A blocked quote is not a payment. Never retry or discard a sent
     // transaction here, even if the player has since left the panel.
     internal fun discardOnMap(s:JSONObject) {
+        retireConfirmedQuote(s)
         val tx=s.optJSONObject("shopTransaction")?:return
         if(tx.optString("kind") !in setOf("enhance","sell")||
             tx.optString("phase") !in setOf("enter","select","selected","cancel","closing")||
@@ -360,7 +395,8 @@ internal object CruiseShopServices {
                 } else p.put("spent",p.optInt("spent")+tx.getInt("price"))
                 if(kind in setOf("skill","skillSearch"))return finish(s,f,p,tx,panel,now)
                 if(kind=="enhance")noteEnhancementReadback(s,f,tx,shop,inventory,upgradedSlot.takeIf{panel!=null},now)
-                tx.put("phase","select").put("at",now);tx.remove("gift");s.remove("planNavigation");return Step(null)
+                closeQuote(tx,shop.getInt("cost"))
+                tx.put("phase","select").put("at",now);s.remove("planNavigation");return Step(null)
             }
             // A swallowed confirm can leave the original dialog on top indefinitely.
             // Do not retry a debit. Cancel only the same unchanged offer, then stop

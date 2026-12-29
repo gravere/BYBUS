@@ -80,7 +80,9 @@ internal data class SmartRule(
     val raidMechanics:Boolean=true,val smallEvade:Int=1,val evadeOpening:Boolean=true,
     val techniques:Boolean=true,val conserveStacks:Boolean=false,
     val avoidSurge:Boolean=false,val avoidExplosion:Boolean=false,val retreat:Boolean=false,
-    val recoveryEgo:Boolean=false
+    val recoveryEgo:Boolean=false,
+    // 1..3 are skill tiers; a full skill id additionally pins an identity/variant.
+    val guardOn:Int=0,val guardIfInHand:Boolean=false
 ) {
     init {
         require(targetEffect.matches(Regex("[A-Za-z0-9_]{0,72}"))&&targetStacks in 0..999)
@@ -88,6 +90,9 @@ internal data class SmartRule(
         require(family==SmartFamily.Personal||wave==SmartWave.Any&&targetEffect.isEmpty())
         require(smallEvade in 0..3)
         require(!wholeHand || missing>0)
+        require(!guardIfInHand || guardOn!=0)
+        require(guardOn==0 || (family==SmartFamily.Personal && move==SmartMove.Defense &&
+            (guardOn in 1..3 || (identity!=0 && guardOn/100==identity && guardOn%100>0))))
         require(!spiderVideo || family==SmartFamily.Spider)
         require(!soloUnstable||family==SmartFamily.Rabbit&&soloBurst||family==SmartFamily.Solo)
         require(specificSkill==0||(family==SmartFamily.Personal&&identity!=0&&specificSkill/100==identity&&
@@ -127,14 +132,29 @@ internal data class SmartRule(
         put("venue",venue.name);put("soloBurst",soloBurst)
         put("cover",cover);put("family",family.name);put("enabled",enabled);put("threshold",threshold)
         put("limit",limit);put("release",release);put("threat",threat.name)
-        put("identity",identity);put("move",move.name);put("target",target.name)
+        // Older parsers must reject this new action instead of dropping its
+        // condition and converting every skill to defense.
+        put("identity",identity);put("move",if(guardOn==0)move.name else "DefenseOnSkill");put("target",target.name)
+        if(guardOn!=0)put("guardOn",guardOn).put("guardIfInHand",guardIfInHand)
         put("from",from);put("to",to);put("every",every);put("slot",slot);put("solo",solo)
         put("minSanity",minSanity);put("maxSanity",maxSanity);put("hpAtMost",hpAtMost)
         put("color",color);put("need",need);put("missing",missing);put("encounter",encounter.name)
         put("effect",effect);put("minStacks",minStacks);put("minCount",minCount)
     }
     companion object {
-        fun parse(o:JSONObject)=SmartRule(o.getInt("identity"),SmartMove.valueOf(o.getString("move")),
+        private fun guardCondition(o:JSONObject):Int {
+            if(o.getString("move")!="DefenseOnSkill"){
+                require(!o.has("guardOn")&&!o.has("guardIfInHand"))
+                return 0
+            }
+            val value=o.get("guardOn")
+            require(value is Int || value is Long)
+            require((value as Number).toLong() in 1L..Int.MAX_VALUE.toLong())
+            require(!o.has("guardIfInHand") || o.get("guardIfInHand") is Boolean)
+            return value.toInt()
+        }
+        fun parse(o:JSONObject)=SmartRule(o.getInt("identity"),
+            if(o.getString("move")=="DefenseOnSkill")SmartMove.Defense else SmartMove.valueOf(o.getString("move")),
             SmartTarget.valueOf(o.getString("target")),o.getInt("from"),o.getInt("to"),o.getInt("slot"),
             o.getInt("minSanity"),o.getInt("maxSanity"),o.getInt("hpAtMost"),o.getInt("color"),
             o.getInt("need"),o.getInt("missing"),o.getBoolean("solo"),CruiseEgoEncounter.valueOf(o.getString("encounter")),
@@ -152,7 +172,7 @@ internal data class SmartRule(
             SmartWave.valueOf(o.optString("wave","Any")),o.optString("targetEffect"),o.optInt("targetStacks"),
             o.optBoolean("raidMechanics",true),o.optInt("smallEvade",1),o.optBoolean("evadeOpening",true),
             o.optBoolean("techniques",true),o.optBoolean("conserveStacks"),o.optBoolean("avoidSurge"),o.optBoolean("avoidExplosion"),o.optBoolean("retreat"),
-            o.opt("recoveryEgo")==true)
+            o.opt("recoveryEgo")==true,guardCondition(o),o.opt("guardIfInHand")==true)
     }
 }
 

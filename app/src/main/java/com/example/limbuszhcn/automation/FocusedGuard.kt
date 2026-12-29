@@ -45,6 +45,31 @@ internal object FocusedGuard {
             .firstNotNullOfOrNull{find(it.optInt("action"))}?:rows.singleOrNull()?.let{find(it.optInt("action"))}
     }
 
+    /** A focused hand can have more friendly slots than targets. A target
+     * already shared by this slot in the complete pre-edit board is still its
+     * own target. Never infer permission to borrow some other occupied slot. */
+    fun sharedTarget(battle:JSONObject,slots:Collection<JSONObject>,owner:JSONObject):Int {
+        val action=owner.optInt("targetAction")
+        if(action==0 || !battle.optBoolean("focused") || !battle.optBoolean("selectedAll") ||
+            battle.optBoolean("guardDrawing") || !battle.optBoolean("defenseComplete") ||
+            slots.size!=battle.optInt("slotCount") || owner.optInt("unit")==0 ||
+            owner.optInt("action")==0 || owner.optInt("identity")==0 || owner.optInt("picked")==0 ||
+            owner.optBoolean("selectedDefense") || !owner.optBoolean("playable"))return 0
+        if(SmartPlanner.rows(owner.optJSONArray("hand")).singleOrNull{
+                it.optInt("id")==owner.optInt("picked") && it.optInt("skill")>0}==null)return 0
+        val enemies=SmartPlanner.rows(battle.optJSONArray("defenseTargets"))
+        if(enemies.count{it.optInt("action")==action}!=1)return 0
+        return action.takeIf{slots.any{other->
+            other.optInt("action")!=owner.optInt("action") && other.optInt("action")!=0 &&
+                other.optInt("targetAction")==action && other.optInt("picked")!=0
+        }}?:0
+    }
+
+    fun mayReuseTarget(step:JSONObject,slot:JSONObject):Boolean =
+        step.optInt("sharedGuardTarget")!=0 && step.optInt("original")==step.optInt("sharedGuardTarget") &&
+            step.optInt("unit")!=0 && slot.optInt("unit")==step.optInt("unit") &&
+            slot.optInt("identity")==step.optInt("identity") && slot.optInt("action")==step.optInt("action")
+
     fun missing(rows:List<JSONObject>):JSONObject? = rows.singleOrNull { row ->
         row.optBoolean("playable")&&row.optInt("action")!=0&&row.optInt("picked",-1)==0&&
             row.optInt("targetAction",-1)==0&&!row.optBoolean("selectedDefense")

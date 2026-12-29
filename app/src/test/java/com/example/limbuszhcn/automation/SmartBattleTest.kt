@@ -2296,4 +2296,109 @@ class SmartBattleTest {
         left.put("selectedDefense",true).put("picked",201)
         assertEquals(21,step(4))
     }
+
+    @Test fun conditionalDefenseUsesThePickedCardPerSlotNotTheWholeSinnerOrAnotherTurn() {
+        val left=row(10315,1,1)
+        val right=row(10315,2,1).put("picked",22)
+        val bystander=row(10415,3,2)
+        for(focused in listOf(false,true)){
+            val game=board(left,right,bystander).put("focused",focused)
+            fun affected(rule:SmartRule) = SmartPlanner.plan(game,SmartPolicy(true,listOf(rule)))
+                .filter{it.guard && it.requireGuard}.map{it.action}
+            val skill1=SmartRule(identity=10315,move=SmartMove.Defense,guardOn=1)
+            assertEquals(listOf(1),affected(skill1))
+            assertEquals(listOf(2),affected(skill1.copy(guardOn=2)))
+            assertTrue(affected(skill1.copy(guardOn=3)).isEmpty())
+            assertEquals(listOf(1,2),affected(skill1.copy(guardOn=1031502,guardIfInHand=true)))
+            assertEquals(listOf(2),affected(skill1.copy(guardOn=1031502)))
+            assertTrue(affected(skill1.copy(from=2)).isEmpty())
+            assertEquals(listOf(1,3),affected(skill1.copy(identity=0)))
+            left.put("picked",777)
+            assertTrue(affected(skill1).isEmpty())
+            left.put("picked",11)
+            val card=left.getJSONArray("hand").getJSONObject(1)
+            card.put("id",11)
+            assertTrue(affected(skill1).isEmpty())
+            card.put("id",12)
+        }
+    }
+
+    @Test fun conditionalGuardSurvivesSharingAndMalformedConditionsCannotTurnIntoBlanketDefense() {
+        val r=SmartRule(identity=10315,move=SmartMove.Defense,guardOn=1031502,guardIfInHand=true)
+        val tier=r.copy(guardOn=1,guardIfInHand=false)
+        val policy=SmartPolicy(true,listOf(r,tier),scenes=mapOf(SmartVenue.Mirror to SmartPolicy(true,listOf(tier))))
+        assertEquals(policy,SmartRuleShare.preview(SmartRuleShare.export(policy),SmartPolicy(true)))
+        assertEquals(policy,SmartPolicy.parse(policy.json()))
+        val blank=SmartRule(move=SmartMove.Defense)
+        assertEquals("Defense",blank.json().getString("move"))
+        assertFalse(blank.json().has("guardOn"))
+        assertEquals("DefenseOnSkill",r.json().getString("move"))
+        for(invalid in listOf(0,-1,4,1010102,1.4,"1",1L shl 33)) {
+            assertThrows(IllegalArgumentException::class.java){SmartRule.parse(r.json().put("guardOn",invalid))}
+        }
+        assertThrows(IllegalArgumentException::class.java){SmartRule.parse(r.json().put("move","Defense"))}
+        assertThrows(IllegalArgumentException::class.java){SmartRule.parse(r.json().put("guardIfInHand","true"))}
+        assertFalse(SmartRuleGuide.sameConditions(tier,r))
+        assertFalse(SmartRuleGuide.sameConditions(tier,blank))
+        assertTrue(SmartRuleGuide.contradictory(tier.copy(missing=1)))
+        assertFalse(SmartRuleGuide.simple(r))
+        assertTrue(SmartRuleGuide.sentence(tier,SmartSkillBook.current).contains("已选中一技能"))
+    }
+
+    @Test fun sevenFriendlyActionsFourEnemiesRestoreOnlyTheGuardsOwnSharedAction() {
+        val owner=row(10617,1,1).put("targetAction",52)
+        val shared=row(10117,2,2).put("targetAction",52)
+        val rest=(3..7).map{i->row(10001+i*100,i,i).put("targetAction",53+(i%3))}
+        val game=board(owner,shared,*rest.toTypedArray()).put("focused",true).put("guardDrawing",false)
+            .put("round",3).put("endEnabled",true).put("defenseTargets",JSONArray((52..55).map{
+                JSONObject().put("action",it).put("control",350+it)
+            }))
+        val rule=SmartRule(identity=10617,move=SmartMove.Defense,guardOn=1)
+        val task=state(SmartPolicy(true,listOf(rule))).put("status","running")
+        fun tick(gen:Long,now:Long):Int? {
+            val f=liveFrame(game,gen)
+            val extra=listOf(CruiseControl(404,"enemy3",emptyList(),820.0,210.0,"battle_defense_target"),
+                CruiseControl(405,"enemy4",emptyList(),920.0,220.0,"battle_defense_target"))
+            f.raw.put("capturedElapsed",now).put("displayEpoch",1)
+            return SmartBattle.next(task,f.copy(controls=f.controls+extra),now).action?.control?.id
+        }
+        assertEquals(101,tick(940,100))
+        owner.put("equipped",true)
+        assertEquals(201,tick(942,340))
+        assertEquals(52,task.getJSONObject("smartInput").getInt("target"))
+        owner.put("picked",0).put("targetAction",0)
+        shared.put("targetAction",0)
+        game.put("selectedAll",false).put("guardDrawing",true)
+        assertEquals(402,tick(945,642))
+        assertEquals("target",task.getJSONObject("smartInput").getString("stage"))
+        assertEquals(52,task.getJSONObject("smartInput").getInt("target"))
+        owner.put("selectedDefense",true).put("picked",201).put("targetAction",52)
+        shared.put("targetAction",52)
+        game.put("guardDrawing",false).put("selectedAll",true)
+        val next=tick(949,3275)
+        assertTrue(next==null || next==500)
+        assertNotEquals("paused",task.optString("status"))
+        assertEquals(21,shared.getInt("picked"))
+        assertEquals(52,shared.getInt("targetAction"))
+        assertTrue(SmartBattle.canSubmit(task,game))
+    }
+
+    @Test fun sharedTargetNeedsAnActualOriginalPairAndTheSameUnit() {
+        val first=row(10315).put("targetAction",52)
+        val other=row(10213,2).put("targetAction",52)
+        val live=listOf(first,other)
+        val b=board(first,other).put("focused",true).put("guardDrawing",false)
+            .put("defenseTargets",focusedTargets(52,53))
+        fun witness()=FocusedGuard.sharedTarget(b,live,first)
+        assertEquals(52,witness())
+        first.put("picked",0);assertEquals(0,witness());first.put("picked",11)
+        other.put("targetAction",53);assertEquals(0,witness());other.put("targetAction",52)
+        b.put("selectedAll",false);assertEquals(0,witness());b.put("selectedAll",true)
+        b.put("defenseTargets",focusedTargets(52,52));assertEquals(0,witness())
+        val step=JSONObject().put("sharedGuardTarget",52).put("original",52).put("action",1)
+            .put("unit",1).put("identity",10315)
+        assertTrue(FocusedGuard.mayReuseTarget(step,first))
+        first.put("unit",2)
+        assertFalse(FocusedGuard.mayReuseTarget(step,first))
+    }
 }

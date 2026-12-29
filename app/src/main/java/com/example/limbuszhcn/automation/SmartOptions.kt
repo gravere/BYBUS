@@ -377,7 +377,9 @@ internal fun ruleSummary(r:SmartRule)=buildList {
     if(r.family!=SmartFamily.Personal)add("已微调")
     if(r.missing>0)add(SmartRuleGuide.condition(r))
     if(r.soloUnstable)add("单人可不稳定超频")
-    if(r.specificSkill!=0)add("手牌出现时使用 · "+r.specificSkill)
+    if(r.specificSkill!=0)add("手牌出现时使用 · "+(SmartSkillBook.current.skills[r.specificSkill]?.label?:"指定招式"))
+    if(r.guardOn!=0)add((if(r.guardIfInHand)"当前槽有" else "选中")+
+        (SmartRuleGuide.skills.getOrNull(r.guardOn)?:SmartSkillBook.current.skills[r.guardOn]?.label?:"指定招式")+"转守备")
     if(r.venue!=SmartVenue.Any)add(r.venue.title)
     if(r.atLeast>0)add("指定阵容 ≥ ${r.atLeast} 人")
     if(r.from!=1||r.to!=99)add("第 ${r.from}–${r.to} 回合")

@@ -166,4 +166,74 @@ class ShopEnhancementReadbackTest {
         assertEquals(setOf("gift","target","inventoryTarget"),o.keySet())
         assertFalse(o.toString().contains("PRIVATE"));assertEquals(original,s.toString())
     }
+
+    @Test fun paidUpgradeDoesNotLeaveAnOutstandingQuoteForTheNextShop() {
+        val c=case("prompt-observed")
+        val s=state(c)
+        val m=shop(after(c),owned(gift(c),target(c)))
+        val f=frame(issued+c.getLong("journalAgeMs"),11,m)
+        assertNull(tick(s,f,m))
+        assertEquals(1,progress(s).getInt("enhanced"))
+        assertEquals("select",journal(s).getString("phase"))
+        assertFalse(CruiseShop.saleMayHaveBeenSubmitted(journal(s)))
+        assertEquals(after(c),journal(s).getInt("before"))
+        CruiseShopServices.discardOnMap(s)
+        assertFalse(s.has("shopTransaction"))
+        assertEquals(1,progress(s).getInt("enhanced"))
+        assertEquals(gift(c),s.getJSONObject(key).getInt("gift"))
+    }
+
+    private fun settledLegacy():JSONObject {
+        val quote=JSONObject().put("price",300).put("target",2).put("before",594).put("after",294)
+            .put("pid",pid).put("gift",9070).put("generation",1748)
+        val journal=JSONObject().put("phase","select").put("kind","enhance").put("price",300).put("target",2)
+            .put("before",594).put("generation",1748).put("at",40000).put("enhancementWindow",quote)
+        val receipt=JSONObject().put("pid",pid).put("gift",9070).put("target",2).put("beforeCost",594)
+            .put("afterCost",294).put("requestGeneration",1748).put("observedGeneration",1753)
+            .put("inventoryTarget",true).put("slotTarget",true).put("at",20000)
+        return JSONObject().put("status","running").put("shopTransaction",journal).put(key,receipt)
+            .put("shopVisit","4:2:7:0").put("completedInStep",0)
+            .put("shopProgress",JSONObject().put("key","7:3:1:4:0:7").put("spent",315).put("enhanced",1))
+    }
+
+    @Test fun oldSavedUpgradeIsRetiredOnlyWithAnExactMatchingLedger(){
+        val s=settledLegacy()
+        CruiseShopServices.discardOnMap(s)
+        assertFalse(s.has("shopTransaction"))
+        assertEquals(315,progress(s).getInt("spent"))
+        assertEquals(1,progress(s).getInt("enhanced"))
+        for(field in listOf("gift","pid","target","beforeCost","afterCost","requestGeneration","observedGeneration","inventoryTarget","slotTarget")){
+            val changed=settledLegacy()
+            changed.getJSONObject(key).remove(field)
+            CruiseShopServices.discardOnMap(changed)
+            assertTrue(field,changed.has("shopTransaction"))
+        }
+        for(variant in 0..4){
+            val changed=settledLegacy()
+            when(variant){
+                0->journal(changed).put("phase","sent")
+                1->journal(changed).put("gift",9070)
+                2->changed.put("pending",JSONObject())
+                3->changed.put("unconfirmedInput",JSONObject())
+                4->journal(changed).getJSONObject("enhancementWindow").put("gift",9000)
+            }
+            CruiseShopServices.discardOnMap(changed)
+            assertTrue(changed.has("shopTransaction"))
+        }
+    }
+
+    @Test fun resumeOnAChangedShopNeverReplaysAnAlreadySettledUpgrade(){
+        val s=settledLegacy()
+        val shop=shop(760).put("shopMode",true).put("instance",123)
+        val action=CruiseShop.next(s,frame(41000,2250,shop),MirrorStrategy(),41000)
+        assertNotEquals("商店已变化，上一笔结果需要确认",s.optString("label"))
+        assertFalse(s.has("shopTransaction"))
+        assertNotEquals("plan_shop_service",action?.purpose)
+        assertEquals(0,s.getJSONObject("shopProgress").optInt("spent"))
+        val outstanding=settledLegacy()
+        journal(outstanding).put("phase","sent").put("gift",9070)
+        assertNull(CruiseShop.next(outstanding,frame(41000,2250,shop),MirrorStrategy(),41000))
+        assertEquals("paused",outstanding.getString("status"))
+        assertTrue(outstanding.has("shopTransaction"))
+    }
 }

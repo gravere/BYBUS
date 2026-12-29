@@ -32,14 +32,16 @@ internal object SmartRuleGuide {
     }
 
     fun sameConditions(a: SmartRule,b:SmartRule):Boolean {
-        if(a.family!=SmartFamily.Personal || b.family!=SmartFamily.Personal)return false
-        fun condition(r:SmartRule)=r.copy(enabled=true,move=SmartMove.Keep,specificSkill=0,
+        if(a.family!=SmartFamily.Personal || b.family!=SmartFamily.Personal ||
+            a.guardOn!=b.guardOn || a.guardIfInHand!=b.guardIfInHand)return false
+        fun condition(r:SmartRule)=r.copy(enabled=true,move=SmartMove.Keep,specificSkill=0,guardOn=0,guardIfInHand=false,
             target=SmartTarget.Game,color=if(r.need==0)0 else r.color)
         return condition(a)==condition(b)
     }
 
     fun contradictory(r: SmartRule) = r.family == SmartFamily.Personal && r.missing > 0 &&
-        r.move == listOf(SmartMove.Keep, SmartMove.First, SmartMove.Second, SmartMove.Third)[r.missing]
+        (r.guardOn==r.missing ||
+            r.move == listOf(SmartMove.Keep, SmartMove.First, SmartMove.Second, SmartMove.Third)[r.missing])
 
     fun condition(r: SmartRule) = when {
         r.missing == 0 -> skills.first()
@@ -60,6 +62,11 @@ internal object SmartRuleGuide {
             if (r.solo) add("单通")
             if (r.slot > 0) add("第 ${r.slot} 个槽")
             if (r.missing > 0) add(condition(r))
+            if(r.guardOn!=0){
+                val card=skills.getOrNull(r.guardOn) ?: book.skills[r.guardOn]?.label?.takeIf(String::isNotBlank)
+                    ?: "指定招式 "+(r.guardOn%100)
+                add((if(r.guardIfInHand)"当前槽有" else "已选中")+card)
+            }
             if (r.threat != SmartThreat.Any) add(r.threat.title)
             if (r.wave != SmartWave.Any) add(r.wave.title)
             if (r.targetEffect.isNotEmpty()) add("当前目标有" + (book.statuses[r.targetEffect]?.name ?: r.targetEffect) +
@@ -81,7 +88,7 @@ internal object SmartRuleGuide {
         return "$whenTo → $then$target"
     }
 
-    fun simple(r: SmartRule) = r.family == SmartFamily.Personal && r.move in basicMoves &&
+    fun simple(r: SmartRule) = r.family == SmartFamily.Personal && r.guardOn==0 && r.move in basicMoves &&
         r.copy(identity = 0, from = 1, to = 99, enabled = true, missing = 0, wholeHand = false,
             move = SmartMove.Third, specificSkill = 0, venue = SmartVenue.Any,
             encounter = CruiseEgoEncounter.Any, threat = SmartThreat.Any,

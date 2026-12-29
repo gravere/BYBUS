@@ -148,6 +148,41 @@ internal class AutomationStore(private val directory: File) {
         }
         read("snapshot.json")?.let {it.remove("formations");it.remove("formationNames");write("snapshot.json",it)}
     }
+    private fun retireUnusedCopies(all:MutableList<AutomationProfile>,unused:Map<Int,String>):Boolean {
+        if(unused.isNotEmpty()) {
+            val stale=all.filter{CruiseTeamBinding.unmodifiedCopy(it,unused)}
+            if(stale.isNotEmpty()) {
+                val references=listOf("plan.json","presets.json","task.json","cruise.json").mapNotNull{read(it)?.toString()}
+                val removable=stale.filterNot{p->references.any{p.id in it}}
+                if(removable.isNotEmpty()){
+                    write("unused-defaults.json",profileDocument(removable))
+                    return all.removeAll(removable.toSet())
+                }
+            }
+        }
+        return false
+    }
+
+    /** Imported drafts can reach the game before the first full sync. Retire
+     * only untouched auto-copies that still match a verified stock roster.
+     * Every user edit, reference or pending reservation keeps the slot. */
+    fun transferProfiles(rows:JSONArray?):List<AutomationProfile> = synchronized(lock) {
+        val profiles=profiles()
+        if(rows==null || rows.length() !in 1..40 || profiles.none{it.configuration.optBoolean("_gameCreatePending") &&
+                !it.configuration.has("_gameTargetId")})return@synchronized profiles
+        val candidates=mutableMapOf<Int,String>()
+        val seen=mutableSetOf<Int>()
+        for(i in 0 until rows.length()){
+            val row=rows.optJSONObject(i)?:return@synchronized profiles
+            val slot=row.optInt("id",-1)
+            if(slot !in 0..39 || !seen.add(slot))return@synchronized profiles
+            if(CruiseTeamBinding.writableDefault(row)&&CruiseTeamBinding.unused(row))
+                candidates[slot]=row.getString("code")
+        }
+        val retained=profiles.toMutableList()
+        if(retireUnusedCopies(retained,candidates))saveProfiles(retained)
+        retained
+    }
     fun syncGameTeams(rows:org.json.JSONArray,now:Long=System.currentTimeMillis(),
                       incomplete:(List<Int>)->Unit={}):Int = synchronized(lock) {
         require(rows.length() in 1..40) {"尚未读到游戏内编队，请先进入游戏首页"}
@@ -175,17 +210,7 @@ internal class AutomationStore(private val directory: File) {
             else "第 ${skipped.joinToString("、")} 队数据不完整，已保留原队伍"
         }
         val all=profiles().toMutableList()
-        if(unused.isNotEmpty()) {
-            val stale=all.filter{CruiseTeamBinding.unmodifiedCopy(it,unused)}
-            if(stale.isNotEmpty()) {
-                val references=listOf("plan.json","presets.json","task.json","cruise.json").mapNotNull{read(it)?.toString()}
-                val removable=stale.filterNot{p->references.any{p.id in it}}
-                if(removable.isNotEmpty()){
-                    write("unused-defaults.json",profileDocument(removable))
-                    all.removeAll(removable.toSet())
-                }
-            }
-        }
+        retireUnusedCopies(all,unused)
         for((slot,code) in incoming) {
             // A newly imported slot may be visible before its creator saves the binding.
             // Leave that reservation to the transfer reconciler instead of adding a second profile.
@@ -388,6 +413,13 @@ internal class AutomationStore(private val directory: File) {
         require(bytes.size <= 4 * AalcImport.MAX_BYTES)
         java.io.FileOutputStream(temp).use { it.write(bytes); it.fd.sync() }
         Files.move(temp.toPath(), target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        if(name=="cruise.json" && value.optString("status")=="paused" &&
+            (previous?.optString("status")!="paused" || previous.optString("id")!=value.optString("id")))runCatching{
+            // An ended or replaced task must not erase the last interruption.
+            // Only the bounded, allowlisted projection is persisted here.
+            val trace=CruiseDecisionTrail.export(value.optJSONArray(CruiseDecisionTrail.KEY))
+            if(trace.length()>0)write(CruiseDecisionTrail.FILE,JSONObject().put("schema",1).put(CruiseDecisionTrail.KEY,trace))
+        }
         if(name=="cruise.json")CruiseUiSignal.committed(previous,value)
         if(name=="profiles.json")CruiseUiSignal.teamsChanged()
         if(name=="cruise.json")runCatching {
@@ -400,7 +432,7 @@ internal class AutomationStore(private val directory: File) {
     }
     companion object {
         private val lock = Any()
-        private val ALLOWED = setOf("unused-defaults.json","profiles.json", "presets.json", "task.json", "observe.json", "plan.json", "snapshot.json",
+        private val ALLOWED = setOf(CruiseDecisionTrail.FILE,"unused-defaults.json","profiles.json", "presets.json", "task.json", "observe.json", "plan.json", "snapshot.json",
             "cruise.json", "task-history.json", "input.json", "input-result.json", "routes.json", "enabled.json", "display-command.json", "window.json", "formations.json", "formation-names.json", "daily-catalog.json", "inventory.json", "observation-catalog.json", "process-binding.json", CruiseEntranceTrial.FILE)
     }
 }

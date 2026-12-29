@@ -12,11 +12,16 @@ internal object CruiseTargetFusion {
         val old=s.optJSONObject("targetFusion")
         return old?.takeIf{it.optString("scope")==scope}?:JSONObject().put("scope",scope).also{s.put("targetFusion",it)}
     }
-    fun credited(s:JSONObject,tx:JSONObject,shop:JSONObject?) {
-        if(!tx.has("fusionGoal")||tx.optBoolean("preparingMaterial"))return
-        val goal=tx.getInt("fusionGoal");val progress=ledger(s)
+    fun reserveAttempt(s:JSONObject,tx:JSONObject):Int? {
+        val goal=tx.optInt("fusionGoal")
+        if(goal<=0||tx.optBoolean("preparingMaterial"))return null
+        val progress=ledger(s)
         progress.put("attempts_$goal",progress.optInt("attempts_$goal")+1)
-        if(rows(shop?.optJSONArray("inventory")).any{it.optInt("gift")==goal})progress.put("done_$goal",true)
+        return goal
+    }
+    fun credited(s:JSONObject,tx:JSONObject,shop:JSONObject?) {
+        val goal=reserveAttempt(s,tx)?:return
+        if(rows(shop?.optJSONArray("inventory")).any{it.optInt("gift")==goal})ledger(s).put("done_$goal",true)
     }
     fun nextGoal(s:JSONObject,items:List<JSONObject>,strategy:MirrorStrategy,excluded:Set<Int> = emptySet()):CruiseFusionGoal? {
         val p=ledger(s)

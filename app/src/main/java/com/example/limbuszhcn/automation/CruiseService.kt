@@ -483,7 +483,8 @@ class CruiseService : Service() {
                             else if(CruiseExistingMirror.pending(state))CruiseExistingMirror.next(state,frame,now)
                             else if(state.optBoolean("prepareTeams")) {
                                 val library=AutomationStore(File(filesDir,"automation"))
-                                val profiles=library.profiles()
+                                val rows=CruiseTeamSync.freshRows(state,frame.raw)
+                                val profiles=library.transferProfiles(rows?.takeUnless{frame.raw.optBoolean("truncated")})
                                 val selectedProfileId=state.optString("profileId").takeUnless{state.optBoolean("teamSyncOnly")}
                                 if(CruiseTeamTransfer.pending(profiles,selectedProfileId).none{selectedProfileId==null||it.id==selectedProfileId}) {
                                     state.remove("prepareTeams")

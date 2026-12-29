@@ -123,6 +123,44 @@ internal object CruiseTeamBinding {
             })return null
         return team.members.map{it.order}
     }
+    // The game may encode starter identities/E.G.O as zero and return their
+    // explicit ids from equippedIds. Compare the actual per-slot template,
+    // preserving all deployment ranks. Do not relax matching for custom teams.
+    private fun matchesDefault(row:JSONObject,allowImplicit:Boolean=true):Boolean {
+        val code=row.optString("code")
+        val stock=row.optString("defaultCode")
+        if(stock.isBlank())return false
+        if(sameCode(code,stock))return true
+        if(!allowImplicit)return false
+        val order=initial(code)?:return false
+        return order==initial(stock)
+    }
+
+    // Some builds have no callable default-formation factory. An entirely
+    // undeployed team with an explicitly empty name, all 12 stock identities
+    // confirmed via the separate equipment list, and no custom E.G.O is the
+    // only fallback. The transfer also requires two independent samples.
+    internal fun stockWithoutTemplate(row:JSONObject,allowSelected:Boolean=false):Boolean {
+        val slot=row.optInt("id",-1)
+        val title=(row.opt("name") as? String)?.trim()?:return false
+        if(slot !in 0..39 || !(row.opt("current")==false || allowSelected && row.opt("current")==true) || row.opt("namesReady")!=true ||
+            row.optJSONArray("nameParts")?.length()!=0 || !generic(title,slot) ||
+            !row.isNull("defaultCode") || row.optString("rosterCheck") !in setOf("confirmed","filled"))return false
+        val equipped=row.optJSONArray("equippedIds")?:return false
+        if(equipped.length()!=12 || (0 until 12).any{equipped.optInt(it)!=10101+100*it})return false
+        return initial(row.optString("code"))?.all{it==0}==true
+    }
+
+    // Only the strong subset of read-only unused slots is writable. Never
+    // assume that a blank label or an unselected team alone means "empty".
+    fun writableDefault(row:JSONObject):Boolean {
+        if(row.optInt("id",-1) !in 0..39 || row.optBoolean("current") ||
+            row.optString("rosterCheck")=="conflict" || row.optString("code").isBlank() ||
+            row.optJSONArray("nameParts")?.length()!=0)return false
+        if(row.optBoolean("namesReady") && !generic(row.optString("name"),row.getInt("id")))return false
+        if(row.optString("defaultCode").isBlank())return row.optBoolean("empty") || stockWithoutTemplate(row)
+        return matchesDefault(row, generic(row.optString("name"),row.getInt("id")))
+    }
     fun unused(row:JSONObject):Boolean {
         if(row.optBoolean("current") || row.optString("rosterCheck")=="conflict")return false
         if(!row.isNull("nameParts") && row.optJSONArray("nameParts")?.length()!=0)return false
@@ -130,11 +168,10 @@ internal object CruiseTeamBinding {
         if(!generic(row.optString("name"),row.optInt("id",-1)))return false
         val code=row.optString("code")
         val stock=row.optString("defaultCode")
-        if(stock.isNotBlank() && sameCode(code,stock))return true
+        if(stock.isNotBlank())return matchesDefault(row)
         // The native roster check may have filled implicit starter IDs. Preserve all
         // custom deployment orders, non-starter identities and additional E.G.O.
         val order=initial(code)?:return false
-        if(stock.isNotBlank())return order==initial(stock)
         return (row.has("nameParts") || row.optString("name").trim()=="编队") && order.all{it==0}
     }
     private val autoFields=setOf("_gameFormationId","_gameSyncedAt","_gameName","_gameNameParts",
@@ -162,10 +199,7 @@ internal object CruiseTeamBinding {
     }
     fun freeSlot(rows:JSONArray,reserved:Set<Int>):JSONObject?=(0 until rows.length()).mapNotNull(rows::optJSONObject)
         .filter { row ->
-            row.optBoolean("empty") && row.optInt("id",-1) in 0..39 && row.optInt("id") !in reserved &&
-                !row.optBoolean("current") && row.optString("rosterCheck")!="conflict" &&
-                (row.isNull("nameParts") || row.optJSONArray("nameParts")?.length()==0) &&
-                (row.optString("defaultCode").isBlank() || sameCode(row.optString("code"),row.optString("defaultCode")))
+            row.optBoolean("empty") && row.optInt("id",-1) !in reserved && writableDefault(row)
         }
         .minByOrNull{it.getInt("id")}
 }

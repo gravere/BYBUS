@@ -8,9 +8,31 @@ void *formation_list(void *owner,const char *getter,const char *element) {
 void *formation_item(void *list,int32_t index,const char *type) {
     void *args[]={&index};return list?api.call(api.method(api.object_class(list),"get_Item","System.Int32",type),list,args):nullptr;
 }
-std::string formation_name_parts(void *data) {
-    void *list=formation_list(data,"get_KeywordsList","Server.FormationNameElement");int32_t n=0;
-    if(!get_int(list,"get_Count",n)||n<0||n>12)return "null";
+// The name model can expose an interface instead of a concrete List. The
+// independent count also works before the game materializes an empty list.
+void *formation_tags(void *data,void *formation=nullptr) {
+    constexpr auto element="Server.FormationNameElement";
+    void *list=formation_list(data,"get_KeywordsList",element);
+    if(!list)list=list_field(data,"_keywordsList",element);
+    if(!list)list=formation_list(formation,"GetNameTagList",element);
+    if(!list)for(const char *type:{
+        "System.Collections.Generic.IReadOnlyList<Server.FormationNameElement>",
+        "System.Collections.Generic.IReadOnlyList`1<Server.FormationNameElement>",
+        "System.Collections.Generic.IList<Server.FormationNameElement>",
+        "System.Collections.Generic.IList`1<Server.FormationNameElement>"}) {
+        list=get_ref(data,"get_KeywordsList",type);
+        if(!list)list=get_ref(formation,"GetNameTagList",type);
+        if(list)break;
+    }
+    return list;
+}
+std::string formation_name_parts(void *data,void *formation=nullptr) {
+    int32_t declared=-1,n=-1;
+    const bool counted=get_int(data,"KeywordCounts",declared);
+    if(counted&&(declared<0||declared>12))return "null";
+    void *list=formation_tags(data,formation);
+    if(!get_int(list,"get_Count",n))return counted&&declared==0?"[]":"null";
+    if(n<0||n>12||(counted&&declared!=n))return "null";
     std::ostringstream out;out<<'[';
     for(int32_t i=0;i<n;++i){void *entry=formation_item(list,i,"Server.FormationNameElement");int32_t k=0,v=0;
         if(!int_field(entry,"k",k)||!int_field(entry,"v",v))return "null";
@@ -129,7 +151,13 @@ std::string capture_formations() {
         auto codeJson=managed_json(code,8192);
         if(emitted++)out<<',';
         out<<"{\"id\":"<<id<<",\"code\":"<<codeJson<<",\"current\":"<<(id==current?"true":"false");
-        void *nameData=ref_field(formation,"_nameData","FormationNameData");auto parts=formation_name_parts(nameData);
+        // A typed, null backing field denotes an unnamed formation. A missing
+        // field or a failed list read is unknown and must never authorize a write.
+        const auto nameField=typed_field(formation,"_nameData","FormationNameData");
+        void *nameData=nullptr;
+        if(nameField)api.field_value(formation,nameField,&nameData);
+        auto parts=formation_name_parts(nameData,formation);
+        if(nameField&&!nameData&&textsReady&&parts=="null")parts="[]";
         out<<",\"nameParts\":"<<parts<<",\"namesReady\":"<<(formatter?"true":"false");
         if(formatter&&nameData) {
             void *nameArgs[]={nameData};void *text=api.call(nameMethod,formatter,nameArgs);Root nameRoot(text);
@@ -138,7 +166,10 @@ std::string capture_formations() {
         // Compare the actual game-generated default; no identity IDs or slot contents guessed.
         bool empty=false;
         if(defaults) {
+            // GetDefaultFormation takes List<T>, so do not pass it an
+            // arbitrary interface implementation returned by a read-only getter.
             void *tags=formation_list(nameData,"get_KeywordsList","Server.FormationNameElement");
+            if(!tags)tags=list_field(nameData,"_keywordsList","Server.FormationNameElement");
             void *defaultArgs[]={&id,tags};void *base=api.call(defaults,nullptr,defaultArgs);Root baseRoot(base);
             void *baseUnits=formation_list(base,"GetFormationDetailInfos","FormationDetailInfo");
             if(baseRoot.valid()&&baseUnits){void *baseArgs[]={baseUnits};void *baseCode=api.call(encode,nullptr,baseArgs);Root codeRoot(baseCode);

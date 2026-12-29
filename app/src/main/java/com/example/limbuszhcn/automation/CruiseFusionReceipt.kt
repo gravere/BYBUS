@@ -5,6 +5,66 @@ import org.json.JSONObject
 
 /** Inventory is authoritative; pooled UI slots and newly available recipes are not receipts. */
 internal object CruiseFusionReceipt {
+    private const val RUN="Dungeon.Mirror.MirrorDungeonUIManager"
+    private const val NODE="Dungeon.Mirror.Map.UI.MirrorDungeonNodeUI"
+    const val DEPARTED="departedFusion"
+
+    // A dispatched fusion belongs to the shop where it was made. After the
+    // player has left, inventory can contain unrelated rewards, so do not
+    // reconcile the old payment against a later shop or replay it there.
+    internal fun retireDeparted(s:JSONObject,f:CruiseFrame,now:Long,shop:JSONObject?=null):Boolean {
+        val tx=s.optJSONObject("shopTransaction")?:return false
+        if(tx.optString("kind")!="fusion" || tx.optString("phase")!="sent" ||
+            s.optString("status") !in setOf("running","recovering") ||
+            s.has("pending") || s.has("unconfirmedInput") || s.has("mirrorRewardTx") ||
+            f.pid<=0 || f.generation<=0 || now-f.elapsed !in 0..2500L ||
+            f.raw.optBoolean("truncated") || f.raw.optBoolean("displayTransition") ||
+            f.raw.optBoolean("touchActive") || f.raw.optJSONObject("battle")?.optBoolean("active")==true ||
+            f.models("EGOGift.EgoGiftCombinePanelUI").isNotEmpty() ||
+            f.models("EGOGift.EgoGiftCombineConfirmUI").isNotEmpty())return false
+        val progress=s.optJSONObject("shopProgress")?:return false
+        val old=progress.optString("key").split(':').map { it.toIntOrNull()?:return false }
+        val live=s.optString("shopVisit").split(':').map { it.toIntOrNull()?:return false }
+        val sent=tx.optLong("generation",-1)
+        if(old.size!=6 || live.size!=4 || old[0]<=0 || old[5]==0 || old[1] !in 0..14 ||
+            old[2]<0 || old[3]<0 || old[4]<0 || live[3]!=old[4] || live[3]!=s.optInt("completedInStep") ||
+            sent<=0 || old[0]==f.pid && f.generation<=sent)return false
+        val run=f.models(RUN).singleOrNull()?:return false
+        val floor=run.optInt("floor",-1)
+        if(floor !in 0..14 || run.opt("running")!=true || run.opt("ended")!=false ||
+            run.opt("cleared")!=false || run.optInt("dungeon")<=0)return false
+        val nodes=f.models(NODE)
+        if(shop==null) {
+            if(CruiseShop.present(f) || live!=old.subList(1,5))return false
+            // A reachable, bound map button plus a changed floor or a spent
+            // shop node. A panel disappearing by itself proves nothing.
+            if(nodes.none{it.opt("next")==true && it.opt("interactable")==true && it.opt("shown")==true &&
+                    CruisePlanRunner.button(f,it,"enter")!=null})return false
+            if(floor==old[1] && nodes.count{it.optInt("sector",-1)==old[2] && it.optInt("room",-1)==old[3] &&
+                    it.optString("encounterName")=="MIRROR_SHOP" && it.opt("visited")==true && it.opt("next")==false}!=1)return false
+        } else {
+            // A saved task may first be resumed directly in a new shop. A
+            // new PID/controller never establishes a new visit on its own.
+            if(live==old.subList(1,5) || live[0]!=floor || live[1]<0 || live[2]<0 ||
+                shop.opt("shopMode")!=true || shop.optInt("instance")==0 || shop.optInt("cost",-1)<0 ||
+                shop.has("confirm") || CruiseShopServices.present(f) ||
+                f.models("Dungeon.Shop.EgoGiftPurchasePopupUI").isNotEmpty())return false
+            if(floor==old[1] && nodes.count{it.optInt("sector",-1)==live[1] && it.optInt("room",-1)==live[2] &&
+                    it.optString("encounterName")=="MIRROR_SHOP" && it.opt("visited")==true && it.opt("next")==true}!=1)return false
+        }
+        // Count the reserved attempt once. Never credit a result or release
+        // the stars held at dispatch in the absence of a verified receipt.
+        CruiseTargetFusion.reserveAttempt(s,tx)
+        s.put(DEPARTED,JSONObject().put("generation",sent).put("observedGeneration",f.generation)
+            .put("fromFloor",old[1]).put("floor",floor).put("shop",shop!=null)
+            .put("reserved",s.optInt("fusionStarsSpent")).put("materials",tx.optJSONArray("gifts")?.length()?:0))
+        s.remove("shopTransaction")
+        s.remove("fusionKeywordState")
+        s.remove("planNavigation")
+        s.remove(CruiseShopWatchdog.KEY)
+        return true
+    }
+
     private data class Gift(val id:Int,val grade:Int)
     private fun inventory(a:JSONArray?):List<Gift>? {
         if(a==null||a.length() !in 1..300)return null

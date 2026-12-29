@@ -156,6 +156,27 @@ internal object CruiseShop {
         val items=CruisePlanRunner.data(f,ITEM)
         val key="${f.pid}:${s.optString("shopVisit")}:${shop?.optInt("instance")?:s.optJSONObject("shopProgress")?.optInt("instance")}"
         val previous=s.optJSONObject("shopProgress")
+        if(previous!=null && previous.optString("key")!=key && shop!=null && shop.optBoolean("shopMode") &&
+            shop.has("cost") && shop.has("instance") && !shop.has("confirm") && !s.has("pending") &&
+            !s.has("unconfirmedInput") && !f.raw.optBoolean("truncated") &&
+            !f.raw.optBoolean("touchActive") && !f.raw.optBoolean("displayTransition")) {
+            if(CruiseFusionReceipt.retireDeparted(s,f,now,shop)) {
+                s.put("label","已离开原商店，未重复合成")
+                return null
+            }
+            // Also support opening the next shop directly from a saved map.
+            val tx=s.optJSONObject("shopTransaction")
+            if(tx?.optString("kind")=="enhance" && tx.optString("phase")=="select" && !tx.has("gift") &&
+                CruisePlanRunner.data(f,CruiseShopServices.UPGRADE_CONFIRM).isEmpty() &&
+                CruisePlanRunner.data(f,CruiseShopServices.UPGRADE).isEmpty()) {
+                CruiseShopServices.retireConfirmedQuote(s)
+                if(!saleMayHaveBeenSubmitted(tx) && !sameSavedVisit(s,f,previous) &&
+                    savedVisitChanged(s,previous)) {
+                    s.remove("shopTransaction")
+                    s.remove("planNavigation")
+                }
+            }
+        }
         var pending=s.optJSONObject("shopTransaction")
         // A dismissed sell panel can strand its unsubmitted selection and mask the
         // shop exit. A sent sale still owns the flow until its receipt is reconciled.
@@ -434,6 +455,13 @@ internal object CruiseShop {
         shop?.optBoolean("shopMode")==true&&shop.has("instance")&&CruiseFusionReceipt.inspectable(tx,shop)&&sameSavedVisit(s,f,p)
 
     private fun owned(f:CruiseFrame)=CruisePlanRunner.data(f,OWNED).filter{it.optBoolean("owned")}
+    private fun savedVisitChanged(s:JSONObject,p:JSONObject):Boolean {
+        val live=s.optString("shopVisit").split(':')
+        val old=p.optString("key").split(':')
+        if(live.size!=4 || old.size!=6 || (live+old.subList(1,5)).any{it.toIntOrNull()==null})return false
+        return live.last().toInt()==s.optInt("completedInStep") && live!=old.subList(1,5)
+    }
+
     private fun sameSavedVisit(s:JSONObject,f:CruiseFrame,p:JSONObject):Boolean {
         val visit=s.optString("shopVisit").split(':').mapNotNull{it.toIntOrNull()}
         val old=p.optString("key").split(':')

@@ -21,6 +21,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 @Composable internal fun CruisePresetDialog(presets:CruisePresets,profiles:List<AutomationProfile>,active:Boolean,
     appliedDraft:CruisePresetSelection.Draft,onDismiss:()->Unit,onSave:(String)->String?,onChoose:(CruisePreset)->Unit,
     onBind:(CruisePreset,AutomationProfile)->String?) {
+    val context=androidx.compose.ui.platform.LocalContext.current
     var rows by remember(presets,appliedDraft.presetId){mutableStateOf(presets.list())}
     val teams=profiles.filter(CruiseTeamBinding::real)
     var binding by remember{mutableStateOf<CruisePreset?>(null)}
@@ -59,7 +60,12 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         },confirmButton={TextButton({binding=null},Modifier.bybusTrailingAction()){Text("取消")}})
     }
     deleting?.let{p->BybusDialog(onDismissRequest={deleting=null},title={Text("删除「${p.name}」？")},
-        confirmButton={TextButton({presets.delete(p.id);rows=presets.list();deleting=null}){Text("删除",color=C.Error)}},
+        confirmButton={TextButton({
+            presets.delete(p.id)
+            CruisePresetSelection.forgetDeleted(CruiseSettings(context).preferences,p.id)
+            rows=presets.list()
+            deleting=null
+        }){Text("删除",color=C.Error)}},
         dismissButton={TextButton({deleting=null}){Text("取消")}})}
 }
 

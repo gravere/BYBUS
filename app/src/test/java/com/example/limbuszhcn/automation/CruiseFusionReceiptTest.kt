@@ -71,6 +71,82 @@ class CruiseFusionReceiptTest {
             .put(JSONObject().put("type","Dungeon.Mirror.MirrorDungeonUIManager").put("running",true).put("floor",3))
             .put(JSONObject().put("type","Dungeon.Mirror.Map.UI.MirrorDungeonNodeUI").put("sector",5).put("room",1)
                 .put("visited",true).put("next",true).put("encounterName","MIRROR_SHOP"))))
+    private fun departed()=JSONObject().put("status","running").put("shopVisit","0:5:1:0")
+        .put("fusionStarsSpent",20).put("completedInStep",0)
+        .put("shopProgress",JSONObject().put("key","22:3:5:1:0:40").put("fused",1).put("spent",406))
+        .put("shopTransaction",captured().put("generation",5824).put("fusionGoal",9065).put("targetTier",4))
+        .put("shopWatchdog",JSONObject().put("since",10))
+    private fun nextVisit():CruiseFrame {
+        val f=restartFrame().copy(generation=8073)
+        f.raw.getJSONArray("models").getJSONObject(2).put("floor",0)
+            .put("ended",false).put("cleared",false).put("dungeon",8)
+        return f
+    }
+    @Test fun oldDispatchedFusionDoesNotOwnFirstFloorOfAnotherVisitOrDoubleChargeIt() {
+        val s=departed()
+        val f=nextVisit()
+        assertNull(CruiseShop.next(s,f,MirrorStrategy(),3000))
+        assertEquals("running",s.getString("status"))
+        assertFalse(s.has("shopTransaction"))
+        assertFalse(s.has("shopWatchdog"))
+        assertEquals(20,s.getInt("fusionStarsSpent"))
+        assertEquals(1,s.getJSONObject("shopProgress").getInt("fused"))
+        assertEquals(1,s.getJSONObject("targetFusion").getInt("attempts_9065"))
+        assertFalse(s.getJSONObject("targetFusion").has("done_9065"))
+        assertEquals(3,s.getJSONObject(CruiseFusionReceipt.DEPARTED).getInt("fromFloor"))
+        assertFalse(CruiseFusionReceipt.retireDeparted(s,f,3000,f.models("Dungeon.Shop.MirrorDungeonShopUIController").single()))
+        assertEquals(1,s.getJSONObject("targetFusion").getInt("attempts_9065"))
+    }
+    @Test fun sameShopUnclearSceneAndOtherPaymentsKeepTheirReceipts() {
+        val changes=listOf<(JSONObject,CruiseFrame)->Unit>(
+            {s,_->s.put("shopVisit","3:5:1:0")},
+            {s,_->s.put("unconfirmedInput",JSONObject())},
+            {s,_->s.put("pending",JSONObject())},
+            {s,_->s.put("completedInStep",1)},
+            {s,_->s.getJSONObject("shopProgress").put("key","22::40")},
+            {s,_->s.getJSONObject("shopTransaction").put("generation",8073)},
+            {s,_->s.getJSONObject("shopTransaction").put("kind","buy")},
+            {s,_->s.getJSONObject("shopTransaction").put("phase","select")},
+            {_,f->f.raw.put("touchActive",true)},
+            {_,f->f.raw.put("truncated",true)},
+            {_,f->f.raw.put("displayTransition",true)},
+            {_,f->f.raw.getJSONArray("models").getJSONObject(2).remove("ended")},
+            {_,f->f.raw.getJSONArray("models").getJSONObject(2).put("floor",1)},
+            {_,f->f.raw.getJSONArray("models").put(JSONObject().put("type","EGOGift.EgoGiftCombineConfirmUI"))},
+            {_,f->f.raw.getJSONArray("models").getJSONObject(0).put("confirm",73)}
+        )
+        for((index,change) in changes.withIndex()){
+            val s=departed();val f=nextVisit()
+            change(s,f)
+            val before=s.toString()
+            assertFalse("case $index",CruiseFusionReceipt.retireDeparted(s,f,3000,f.raw.getJSONArray("models").getJSONObject(0)))
+            assertEquals(before,s.toString())
+        }
+    }
+    @Test fun onlyAProvenMapDepartureCanDetachTheExpiredWorkbench() {
+        val s=departed().put("shopVisit","3:5:1:0")
+        val f=nextVisit()
+        val rows=f.raw.getJSONArray("models")
+        rows.remove(1);rows.remove(0)
+        val node=rows.getJSONObject(1)
+        node.put("shown",true).put("interactable",true)
+        assertFalse(CruiseFusionReceipt.retireDeparted(s,f,3000))
+        node.put("enter",90)
+        rows.getJSONObject(0).put("floor",3)
+        assertFalse(CruiseFusionReceipt.retireDeparted(s,f,3000))
+        rows.getJSONObject(0).put("floor",4)
+        assertTrue(CruiseFusionReceipt.retireDeparted(s,f,3000))
+        assertFalse(s.has("shopTransaction"))
+        assertEquals(20,s.getInt("fusionStarsSpent"))
+    }
+    @Test fun sameFloorNeedsDifferentVerifiedShopCoordinatesNotAnotherInstance() {
+        val s=departed().put("shopVisit","3:7:1:0")
+        val f=nextVisit();val rows=f.raw.getJSONArray("models")
+        rows.getJSONObject(2).put("floor",3)
+        assertFalse(CruiseFusionReceipt.retireDeparted(s,f,3000,rows.getJSONObject(0)))
+        rows.getJSONObject(3).put("sector",7)
+        assertTrue(CruiseFusionReceipt.retireDeparted(s,f,3000,rows.getJSONObject(0)))
+    }
     @Test fun legacyRestartOnlyOpensReadPageAtTheSameShopNeverResendsFusion() {
         val s=JSONObject().put("status","running").put("shopVisit","3:5:1:0")
             .put("shopProgress",JSONObject().put("key","12:3:5:1:0:40").put("fused",2))

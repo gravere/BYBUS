@@ -72,6 +72,7 @@ internal object CruiseDiagnostics {
         var malformed=0;var invalidSlot=0;var emptySlot=0;var missingCode=0
         var unrecognizedCode=0;var inactiveRoster=0;var eligible=0;var duplicateEligible=0
         var confirmed=0;var filled=0;var conflicts=0
+        var unreadableNames=0;var verifiedDefaults=0
         val checked=rows?.let{org.json.JSONArray(it.toString())}
         EquippedRoster.check(checked)
         val slots=HashSet<Int>()
@@ -85,6 +86,8 @@ internal object CruiseDiagnostics {
             }
             val slot=row.optInt("id",-1)
             if(slot !in 0..39){invalidSlot++;continue}
+            if(row.optJSONArray("nameParts")==null)unreadableNames++
+            if(CruiseTeamBinding.writableDefault(row))verifiedDefaults++
             if(CruiseTeamBinding.unused(row)){emptySlot++;continue}
             val code=row.optString("code")
             if(code.isBlank()){missingCode++;continue}
@@ -97,6 +100,7 @@ internal object CruiseDiagnostics {
         return out.put("directConfirmed",confirmed).put("directFilled",filled).put("directConflict",conflicts)
             .put("malformedRows",malformed).put("invalidSlots",invalidSlot).put("emptySlots",emptySlot)
             .put("missingCodes",missingCode).put("unrecognizedCodes",unrecognizedCode)
+            .put("readableDefaults",verifiedDefaults).put("unknownNameLists",unreadableNames)
             .put("inactiveRosters",inactiveRoster).put("eligible",eligible).put("duplicateEligible",duplicateEligible)
     }
 
@@ -296,7 +300,11 @@ internal object CruiseDiagnostics {
             "pid at retryAt retries freeStage generation seenGeneration seenAt originFloor dungeon","delivered recheck",""))
         task?.optJSONObject("smartHand")?.let { hand ->
             val current=hand.optJSONArray("moves")?.optJSONObject(hand.optInt("at",-1))
-            out.put("aimCheck",select(current,"retargets","rearmed guard"))
+            out.put("aimCheck",select(current,"retargets","rearmed guard")
+                .put("sharedOrigin",current?.has("sharedGuardTarget")==true)
+                .put("hadOriginal",(current?.optInt("original")?:0)!=0)
+                .put("pinned",(current?.optInt("aimedGuardTarget")?:0)!=0)
+                .put("hadPreferred",(current?.optInt("preferred")?:0)!=0))
             out.put("handCheck",select(hand,"at preparing generation linkAt linkRetries waitingSince",
                 "retry retryLink repaired prepared").put("step",when(hand.optString("stage")) {
                     "open" -> 1
@@ -414,6 +422,9 @@ internal object CruiseDiagnostics {
         }
         out.put("shopTransaction",select(task?.optJSONObject("shopTransaction"),"at generation gift price before from to currencySwitchAt fusionGoal targetTier target",
             "","kind phase"))
+        task?.optJSONObject(CruiseFusionReceipt.DEPARTED)?.let { old ->
+            out.put("departedFusion",select(old,"generation observedGeneration fromFloor floor reserved materials","shop"))
+        }
         task?.optJSONObject("lastBough")?.let{ability->
             val id=ability.optInt("key")
             val count=ability.optInt("remaining",-1)
@@ -618,6 +629,7 @@ internal object CruiseDiagnostics {
         }
     }
     internal fun noteTransition(task:JSONObject,raw:JSONObject?,now:Long) {
+        runCatching{CruiseDecisionTrail.note(task,raw,now)}
         val status=task.optString("status")
         val history=task.optJSONArray(SWITCHES)
         val last=history?.optJSONObject(history.length()-1)
@@ -679,6 +691,12 @@ internal object CruiseDiagnostics {
         val task=read("cruise.json")
         return snapshot(task,frame,read("window.json"),read("input-result.json"),now)
             .put(SWITCHES,exportSwitches(task))
+            .apply {
+                val current=CruiseDecisionTrail.export(task?.optJSONArray(CruiseDecisionTrail.KEY))
+                if(current.length()>0)put("decisions",current)
+                val previous=CruiseDecisionTrail.export(read(CruiseDecisionTrail.FILE)?.optJSONArray(CruiseDecisionTrail.KEY))
+                if(previous.length()>0 && previous.toString()!=current.toString())put("lastPausedDecisions",previous)
+            }
             .put("backgroundFrameEvidence",CruiseBackgroundEvidence.classify(
                 frame,File(root,"snapshot.json").lastModified(),installedAt,now).name.lowercase(java.util.Locale.ROOT))
             .apply { CruiseGiftRegistryDiagnostics.export(frame,read(CruiseGiftRegistryDiagnostics.CACHE_FILE),observer,now)?.let{put("rawGiftRegistry",it)} }

@@ -299,4 +299,61 @@ class CruiseMirrorMapRecoveryTest {
             assertTrue(copy.has(k));assertFalse(copy.has("pending"))
         }
     }
+
+    @Test fun aLateHandOnlyGestureNoLongerParksTheSameLiveMapForever() {
+        for(purpose in listOf("battle_ego_speed","battle_smart","select","start")){
+            val s=task()
+            val anchor=s.getJSONObject("battleRejoin").put("pid",pid)
+            anchor.remove("directoryRefresh")
+            val expired=JSONObject().put("task",id).put("id","expired").put("battleController",anchor.getInt("battle"))
+                .put("pid",pid).put("battleRound",2).put("generation",131).put("createdAt",1200L)
+                .put("expires",2600L).put("purpose",purpose)
+            anchor.put("uncertain",expired)
+            s.put("unconfirmedInput",expired)
+            fun sample(gen:Long,at:Long,draw:Long)=map(gen,at).also{
+                it.raw.put("privateDisplay",true).put("displayFrames",draw).put("displayLastFrameElapsed",at-12)
+            }
+            assertNull(poll(s,sample(441,3000,101)))
+            assertNull(poll(s,sample(442,3480,101)))
+            assertEquals("recovering",s.getString("status"));assertTrue(s.has("unconfirmedInput"))
+            assertNull(poll(s,sample(445,3600,105)))
+            assertEquals("running",s.getString("status"))
+            assertFalse(s.has("unconfirmedInput"));assertFalse(s.has("battleRejoin"))
+            assertFalse(s.has("pending"))
+            assertEquals(1,s.getInt("turns"));assertEquals(0,s.getInt("completedInStep"))
+            assertEquals(70,s.getInt("observationSpent"));assertEquals(0,s.getInt("modulesUsed"))
+        }
+    }
+
+    @Test fun aForeignOrUnresolvedOperationCannotBeDiscardedForAMap(){
+        for(reason in listOf("task","pid","controller","round","pending","expired","purchase","feed","covered","generation","noID")){
+            val s=task()
+            val owner=s.getJSONObject("battleRejoin").put("pid",pid)
+            owner.remove("directoryRefresh")
+            val op=JSONObject().put("task",id).put("id","expired").put("battleController",owner.getInt("battle"))
+                .put("pid",pid).put("battleRound",2).put("generation",131).put("createdAt",1200L)
+                .put("expires",2600L).put("purpose","battle_ego_speed")
+            s.put("unconfirmedInput",op)
+            when(reason){
+                "task"->op.put("task","different")
+                "pid"->op.put("pid",oldPid)
+                "controller"->op.put("battleController",99)
+                "round"->op.put("battleRound",1)
+                "expired"->op.put("expires",4000L)
+                "pending"->s.put("shopTransaction",JSONObject().put("phase","sent"))
+                "purchase"->op.put("purpose","plan_shop_service")
+                "feed"->op.put("purpose","plan_refill")
+                "generation"->op.put("generation",441)
+                "noID"->op.remove("id")
+            }
+            for((g,t) in listOf(441L to 3000L,445L to 3500L)){
+                val frame=map(g,t)
+                if(reason=="covered")frame.raw.getJSONArray("models").put(JSONObject().put("type","MirrorDungeonExitPopup"))
+                assertNull(poll(s,frame))
+            }
+            assertNotEquals(reason,"running",s.getString("status"))
+            assertTrue(s.has("unconfirmedInput"))
+            assertFalse(s.has("pending"))
+        }
+    }
 }

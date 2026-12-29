@@ -650,6 +650,9 @@ internal object CruiseResume {
             // its owner without booking a victory, reward, turn or new entry.
             CruiseMirrorMapRecovery.liveReturn(s,anchor,f,map)?.let { key ->
                 if (!stable(key)) return wait(s,"正在核对战后地图")
+                // liveReturn verified only an expired hand input, never an
+                // economic action. Do not synthesize a receipt or replay it.
+                s.remove("unconfirmedInput")
                 CruiseReopenedHand.forgetOldHand(s)
                 s.remove("defenseStarted")
                 s.remove("egoIntent")

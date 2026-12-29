@@ -321,7 +321,13 @@ internal object SmartBattle {
                 .put("control",m.control).put("guard",m.guard).put("source",m.source)
                 .put("unit",row.optInt("unit"))
                 .put("ordered",action in orders).put("requireGuard",m.requireGuard)
-                .put("preferred",m.target).put("cover",m.cover).put("original",row.optInt("targetAction")))
+                .put("preferred",m.target).put("cover",m.cover).put("original",row.optInt("targetAction")).apply {
+                    if(m.guard && m.target==0 && !f.raw.optBoolean("truncated") && !f.raw.optBoolean("touchActive") &&
+                        !f.raw.optBoolean("displayTransition")) {
+                        val shared=FocusedGuard.sharedTarget(b,slots.values,row)
+                        if(shared!=0)put("sharedGuardTarget",shared)
+                    }
+                })
         }
         // Keep the original attack and its enemy action together. Re-running P to
         // repair a focused selection would also replace already equipped guards.
@@ -999,6 +1005,7 @@ internal object SmartBattle {
                 return holdOrder("核对鸡爸目标")
             val wanted=if(guard) {
                 if(expected!=0)enemy(expected)
+                else if(FocusedGuard.mayReuseTarget(m,row))enemy(m.getInt("sharedGuardTarget"))
                 // A sole shared enemy that this very slot already targeted is
                 // not a stolen link. A temporarily hidden second control does
                 // not count as a single-target encounter.
@@ -1017,6 +1024,20 @@ internal object SmartBattle {
             else enemy(preferred)?:enemy(m.optInt("original"))
             val linked=focused&&actual!=0&&(if(guard)targetOk
                 else stage!="target"||actual==s.optJSONObject("smartInput")?.optInt("target"))
+            if(focused && guard && m.has("sharedGuardTarget") && stage=="card" && !b.optBoolean("selectedAll")) {
+                val sameSlot=FocusedGuard.mayReuseTarget(m,row)
+                val drawing=b.optJSONObject("drawingFrom")
+                val otherSource=drawing!=null && (listOf("action","unit","identity").any{
+                    drawing.has(it) && drawing.optInt(it)!=m.optInt(it)
+                } || drawing.has("control") && drawing.optInt("control")!=row.optInt("defense"))
+                if(!sameSlot || otherSource || wanted==null || f.raw.optBoolean("truncated") ||
+                    f.raw.optBoolean("touchActive") || f.raw.optBoolean("displayTransition") ||
+                    f.raw.optJSONObject("lastUserInput")?.optLong("at")?.let{it>=since}==true ||
+                    (!selected && row!==FocusedGuard.missing(slots))) {
+                    if(CruiseWaitClock.elapsed(s,since,now)>=3500)s.put("status","paused")
+                    return wait("正在核对原守备目标")
+                }
+            }
             if(focused&&m.has("tapAim")&&stage=="card"&&!b.optBoolean("selectedAll")) {
                 val aim=wanted?.let{t->f.controls.singleOrNull{it.id==t.optInt("control")&&it.role=="battle_defense_target"}}
                 val changed=f.raw.optJSONObject("lastUserInput")?.optLong("at")?.let{it>=since}==true
