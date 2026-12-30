@@ -51,7 +51,7 @@ internal fun GameOrientationPane() {
             if(mode==2)home?.choosePortrait(false)
         }.isFailure
     }
-    Column(verticalArrangement=Arrangement.spacedBy(16.dp)) {
+    val modeCard:@Composable ()->Unit={
         DetailCard {
             Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -68,6 +68,8 @@ internal fun GameOrientationPane() {
                 else -> "在悬浮窗的「游戏画面」里可切换系统支持的窗口。"
             },color=if(windowError)C.Error else C.Muted,style=MaterialTheme.typography.bodyMedium)
         }
+    }
+    val renderCard:@Composable ()->Unit={
         DetailCard {
             Text("渲染分辨率",Modifier.guideTarget("渲染分辨率"),style=MaterialTheme.typography.titleMedium)
             SourceTabs(listOf(100,75,50),resolution.percent,{ "$it%" },"分辨率",{ percent ->
@@ -89,6 +91,8 @@ internal fun GameOrientationPane() {
             }
             if(frameRateError)Text("保存失败，请重试",color=C.Error)
         }
+    }
+    val directionCard:@Composable ()->Unit={
         DetailCard {
             Text("游戏方向",Modifier.guideTarget("游戏方向"),style=MaterialTheme.typography.titleMedium)
             WorkspaceChoices(GameScreenOrientation.entries,selected,2,{it.title}) { value->
@@ -96,6 +100,22 @@ internal fun GameOrientationPane() {
             }
             Text(if(error)"保存失败，请重试" else "重新启动游戏后生效",color=if(error)C.Error else C.Muted,
                 style=MaterialTheme.typography.bodyMedium)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val font=androidx.compose.ui.platform.LocalDensity.current.fontScale
+        if(maxWidth>=740.dp && maxWidth>=608.dp*font) {
+            Row(horizontalArrangement=Arrangement.spacedBy(16.dp)) {
+                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+                    modeCard()
+                    directionCard()
+                }
+                Box(Modifier.weight(1f)){renderCard()}
+            }
+        } else Column(verticalArrangement=Arrangement.spacedBy(16.dp)) {
+            modeCard()
+            renderCard()
+            directionCard()
         }
     }
 }

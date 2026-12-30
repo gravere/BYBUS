@@ -153,8 +153,8 @@ internal fun ColumnScope.LauncherPager(
         val artwork=remember(native.density,native.fontScale,width) {
             androidx.compose.ui.unit.Density(native.density*(width/390f).coerceIn(.90f,1f),native.fontScale)
         }
-        val compact=remember(native,geometry?.scale) {
-            androidx.compose.ui.unit.Density(native.density*(geometry?.scale?:1f),native.fontScale)
+        val compact=remember(native,geometry) {
+            androidx.compose.ui.unit.Density(native.density*(geometry?.scale?:1f)*(geometry?.panelScale?:1f),native.fontScale)
         }
         Box(railFrame,contentAlignment=Alignment.Center) {
         CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides artwork) {
@@ -256,16 +256,17 @@ internal fun ColumnScope.LauncherPager(
                     BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter) {
                     // The primary action stays sticky only if there is space for both
                     // the full action and the editor above it. A short sheet scrolls as one.
-                    val short=maxHeight<660.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale>1.12f
+                    val pageWidth=if(page==LauncherPage.Orientation && maxWidth>=740.dp)1060.dp else 680.dp
+                            val short=maxHeight<660.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale>1.12f
                     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Column(Modifier.weight(1f).widthIn(max = 680.dp).fillMaxWidth()
+                        Column(Modifier.weight(1f).widthIn(max = pageWidth).fillMaxWidth()
                             .verticalScroll(rememberScrollState()).padding(vertical=10.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             WorkspaceTitle(page.icon,page.label,guide=GuideBook.quick(page))
                             pageBody(if(page==LauncherPage.Google)"game-accounts" else page.id)
                             if(short)footer(page.id)
                         }
-                        if(!short)Box(Modifier.widthIn(max = 680.dp).fillMaxWidth()) { footer(page.id) }
+                        if(!short)Box(Modifier.widthIn(max = pageWidth).fillMaxWidth()) { footer(page.id) }
                     }
                     }
                 }

@@ -29,7 +29,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     var selected by remember(choices){mutableStateOf(choices.firstOrNull()?.first)}
     val notice=when(conflict) {
         CruiseTeamDuplicates.NAME -> "已有同名队伍" to "名称相同，阵容不同。可以另用空位，原队伍不变。"
-        CruiseTeamDuplicates.TAKEN -> "预留位置已被改动" to "未覆盖游戏里的修改。可以换一个空位。"
+        CruiseTeamDuplicates.TAKEN -> "编队与预期不一致" to "游戏里的人格、E.G.O、顺序或名称有变。已保留这支队伍，可以改用其他空位。"
         CruiseTeamDuplicates.FULL -> "游戏编队已满" to "新队伍已留在本机。请先在游戏中留出空位。"
         else -> null
     }

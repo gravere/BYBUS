@@ -12,6 +12,15 @@ internal object CruisePlanRunner {
     }.getOrNull()
     fun hasPlan(s:JSONObject)=s.optJSONObject("plan")!=null &&
         runCatching {AutomationPlan.parse(s.getJSONObject("plan")).steps.any {it.job!=AutomationJob.Battle}}.getOrDefault(false)
+    // A failed decode must not silently demote a saved route to combat only.
+    // The review and the running task use the very same explicit Battle step.
+    fun battleOnly(s:JSONObject):Boolean {
+        val steps=s.optJSONObject("plan")?.optJSONArray("steps")?:return false
+        return steps.length()==1 && steps.optJSONObject(0)?.optString("job")==AutomationJob.Battle.name
+    }
+    fun invalidPlan(s:JSONObject)=s.has("plan") && runCatching {
+        AutomationPlan.parse(s.getJSONObject("plan"))
+    }.isFailure
     fun ready(f:CruiseFrame)=f.controls.size>2 && !CruiseLogin.present(f)
 
     /** Only normal task startup gains the sparse-frame path. Login, read-only
@@ -251,7 +260,7 @@ internal object CruisePlanRunner {
         CruiseHistory.result(s,s.optInt("planStep"),done,done>=step.count&&!step.options.optBoolean("repeatUntilNoReward"))
         if(done>=step.count && !step.options.optBoolean("repeatUntilNoReward"))s.put("planStep",s.optInt("planStep")+1).put("completedInStep",0)
         else s.put("completedInStep",done)
-        for(k in listOf("planNavigation","jobState","planTransaction","jobScene","jobSceneSince","seenBattle","battlePhase","selectedCost","selectedStage","selectedAt","selectedPid","claimSent","claimObserved","passClaim","rewardSection","rewardTab","rewardMission","rewardViewport","eventState","eventSince","eventGeneration","observedConstraintScore","refillConfirmed","selectedBatch","resultCount","dailyCounterState","dailyScrollState","teamApplyWait","appliedTeamCode")) {
+        for(k in listOf("planNavigation","jobState","planTransaction","jobScene","jobSceneSince","seenBattle","battlePhase","selectedCost","selectedStage","selectedAt","selectedPid","claimSent","claimObserved","passClaim","mailClaim","rewardSection","rewardTab","rewardMission","rewardViewport","eventState","eventSince","eventGeneration","observedConstraintScore","refillConfirmed","selectedBatch","resultCount","dailyCounterState","dailyScrollState","teamApplyWait","appliedTeamCode")) {
             if(keepScene&&done<step.count&&k in setOf("jobScene","jobSceneSince"))continue
             s.remove(k)
         }

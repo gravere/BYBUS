@@ -68,7 +68,8 @@ internal object CruiseGiftCatalog {
     internal fun matchesFusionQuery(gift:CruiseGift,query:String):Boolean =
         query.isBlank()||gift.name.contains(query,true)||gift.english.contains(query,true)||
             gift.id.toString().contains(query)||gift.aliases.any{if(it.all(Char::isDigit))it==query else it.contains(query,true)}||
-            (gift.id==9070&&"明镜止水".contains(query,true))
+            (gift.id==9070&&"明镜止水".contains(query,true))||
+            (query.length>=2 && gift.name.contains('的') && gift.name.replace("的","").contains(query,true))
     fun parse(o:JSONObject):List<CruiseGift> {
         val a=o.getJSONArray("gifts");require(a.length() in 1..2000)
         return (0 until a.length()).map {i->val r=a.getJSONObject(i)

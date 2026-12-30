@@ -17,7 +17,7 @@ import org.json.JSONObject
 /** A review of the frozen next run. Resource consent stays visible and explicit. */
 @Composable internal fun CruiseStartDialog(plan: CruisePlanSettings, profile: AutomationProfile?,
     inventory: JSONObject?, dismiss: () -> Unit, start: (Boolean) -> Unit,
-    openingWarning:String?=null, settlementLimit:Int=0,onLimit:((Int)->Unit)?=null,replacesSolo:Boolean=false) {
+    openingWarning:String?=null, settlementLimit:Int=0,onLimit:((Int)->Unit)?=null,replacesSolo:Boolean=false,editTasks:(()->Unit)?=null) {
     var exit by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     BybusDialog(guide="start", onDismissRequest = dismiss,
         title = {
@@ -38,7 +38,14 @@ import org.json.JSONObject
                         }
                     }
                 }
-                if(replacesSolo)Text("确认后将结束独立领航，按这支队伍的规则巡航。",color=C.Accent)
+                if(plan.isBattleOnly()) {
+                Text("请手动进入关卡，BYBUS 只负责选招。要自动进关，请先设置采光或镜像迷宫。",
+                    style=MaterialTheme.typography.bodyMedium,color=C.Ink)
+                if(editTasks!=null)OutlinedButton(editTasks,Modifier.fillMaxWidth().heightIn(min=48.dp)){
+                    Text("选择队伍与任务")
+                }
+            }
+            if(replacesSolo)Text("确认后将结束独立领航，按这支队伍的规则巡航。",color=C.Accent)
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     plan.plan().steps.forEach { step ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,

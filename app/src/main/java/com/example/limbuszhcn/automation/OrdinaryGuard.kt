@@ -16,17 +16,59 @@ internal object OrdinaryGuard {
             slots.any{it.optBoolean("playable")&&!it.optBoolean("selectedDefense")}
     }
 
-    fun startKey(s:JSONObject,b:JSONObject):String? {
-        val schedule=SmartBattle.schedule(s)?:return null
-        if(schedule.guardIdentity!=0||schedule.guardThisTurn(b)!=true||!SmartBattle.canSubmit(s,b))return null
-        return com.lody.virtual.client.automation.LimbusSmartInput.guardChain(b)
+    fun startKey(s:JSONObject,b:JSONObject,pid:Int=0):String? {
+        val signature=com.lody.virtual.client.automation.LimbusSmartInput.guardChain(b)?:return null
+        if(!SmartBattle.canSubmit(s,b))return null
+        val schedule=SmartBattle.schedule(s)
+        if(schedule!=null && schedule.guardIdentity==0 && schedule.guardThisTurn(b)==true)return signature
+
+        // A custom rule for turns 1..5 can produce exactly the same full
+        // guard board as the schedule. Require the finished planner hand for
+        // every live slot, not just a count or the current selectedAll bit.
+        val hand=s.optJSONObject("smartHand")?:return null
+        if(!SmartBattle.enabled(s) || pid<=0 || b.opt("active")!=true || b.opt("turnKnown")!=true ||
+            b.optInt("controllerId")==0 || b.optInt("round")<=0 || b.optBoolean("guardDrawing") ||
+            hand.optString("scope")!="${pid}/${b.getInt("controllerId")}/${b.getInt("round")}" ||
+            hand.optBoolean("partial") || hand.optBoolean("focused") || hand.has("stage") || hand.has("skip"))return null
+        val moves=SmartPlanner.rows(hand.optJSONArray("moves"))
+        val live=SmartPlanner.rows(b.optJSONArray("defenseSlots")).filterNot{it.optBoolean("unableToAct")}
+        if(moves.isEmpty() || hand.optInt("at")!=moves.size || moves.size!=live.size || live.any{row->
+            row.opt("equipped")!=true || row.optInt("picked")==0 || row.optInt("defense")==0 ||
+            row.optInt("unit")==0 || moves.count{m->m.opt("guard")==true &&
+                m.optInt("action")==row.optInt("action") && m.optInt("identity")==row.optInt("identity") &&
+                m.optInt("unit")==row.optInt("unit")}!=1
+        })return null
+        return signature
     }
 
-    fun rejected(hand:JSONObject,input:JSONObject?,transient:Boolean):Boolean {
+    fun rejected(hand:JSONObject,input:JSONObject?,transient:Boolean,request:JSONObject,receipt:JSONObject):Boolean {
         val cursor=hand.optJSONObject("ordinaryCursor")?:return false
         if(input==null||!listOf("action","identity","control").all{cursor.optInt(it)==input.optInt(it)})return false
         cursor.put("rejected",true)
-        if(!transient)cursor.put("blocked",true)
+        // On slower devices a queued card can expire before DOWN. Keep
+        // the per-slot cap, but allow the live planner to resolve it again
+        // after the same turn, topology, selection and display are proven.
+        if(!transient) {
+            val sent=request.optJSONObject("smartInput")
+            val scope="${request.optInt("pid")}/${request.optInt("battleController")}/${request.optInt("battleRound",-1)}"
+            val expiry=request.optLong("expires")
+            val expired=receipt.optString("reason")=="expired" && receipt.opt("attempted")==false &&
+                receipt.opt("delivered")==false && request.optString("id").isNotBlank() &&
+                request.optLong("createdAt") in 1 until expiry && receipt.optLong("at")>=expiry &&
+                request.optInt("control")==cursor.optInt("control") && request.optLong("generation")>0 &&
+                request.optLong("generation")==hand.optLong("generation") &&
+                request.optLong("displayEpoch",-1)>=0 && request.optInt("battleWave",-1)>=0 &&
+                request.optInt("battleWave")==hand.optInt("slotWave",-1) &&
+                request.optString("slotTopology").isNotBlank() &&
+                request.optString("slotTopology")==hand.optString("slotTopology") &&
+                hand.optString("slotScope")==scope && hand.optString("scope")==scope && hand.opt("focused")==false &&
+                sent!=null && sent.optString("stage") in setOf("card","open") &&
+                !sent.has("ordinaryGuardReopen") && !sent.has("ordinaryGuardCommit") &&
+                listOf("action","identity","control","stage","picked","skill","attempt").all{
+                    sent.has(it)&&sent.opt(it)==input.opt(it)&&sent.opt(it)==cursor.opt(it)}
+            if(expired)cursor.put("refreshAfter",receipt.getLong("at")).put("epoch",request.getLong("displayEpoch"))
+            else cursor.put("blocked",true)
+        }
         return true
     }
 
@@ -132,6 +174,12 @@ internal object OrdinaryGuard {
         }
         if(recovery==null&&last!=null&&last.optInt("action")==row.optInt("action")){
             if(last.optBoolean("blocked"))return wait("核对守备按钮")
+            if(last.has("refreshAfter") && (s.has("pending") || b.opt("focused")!=false ||
+                last.optLong("epoch")!=f.raw.optLong("displayEpoch",-1) ||
+                !BattleSlotTopology.confirmedAfter(hand,f,b,now,last.getLong("refreshAfter")) ||
+                last.optInt("identity")!=row.optInt("identity") || last.optInt("picked",-1)!=picked ||
+                last.optString("stage")!=stage || live.id!=last.optInt("control")))
+                return wait("核对上次未送达的守备槽")
             if(last.optString("stage")==stage){
                 if(!last.optBoolean("rejected")&&last.optInt("control")!=live.id)return wait("守备技能已变化")
                 if(elapsed<(if(last.optBoolean("rejected"))300 else if(equipped&&picked==0)560 else 1050))

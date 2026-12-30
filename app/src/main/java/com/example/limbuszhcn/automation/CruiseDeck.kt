@@ -137,7 +137,7 @@ internal object CruisePaging {
 
 /** Keep an icon and its action together. Four columns only when the
  * longest caption fits, even at a larger system font setting. */
-@Composable internal fun GameDeckActions(cruise:Boolean,mods:Boolean,
+@Composable internal fun GameDeckActions(cruise:Boolean,mods:Boolean,vertical:Boolean,
     tasks:()->Unit,helm:()->Unit,status:()->Unit,library:()->Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val font=androidx.compose.ui.platform.LocalDensity.current.fontScale
@@ -165,7 +165,10 @@ internal object CruisePaging {
             if(mods)add(Triple(CruiseIcon.Music,"Mod 与音乐",library))
         }
         Column(Modifier.fillMaxWidth()) {
-            options.chunked(columns).forEachIndexed { index,line->
+            if(vertical)options.forEachIndexed { index,(icon,title,click)->
+                if(index!=0)DeckLine()
+                DeckRow(icon,title,action=click)
+            } else options.chunked(columns).forEachIndexed { index,line->
                 if(index!=0)DeckLine()
                 DeckActions {
                     line.forEach { (icon,title,action)->entry(icon,title,action) }

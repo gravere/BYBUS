@@ -118,7 +118,8 @@ internal class TicketEntry(val preparing:Boolean,val covering:Boolean,private va
                 pending=item to exit
                 permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
             }else depart(item.portrait,item,exit)
-        },openingWarning=item.warning,settlementLimit=request.settlementLimit,onLimit={limit->
+        },editTasks={review=null;context.startActivity(Intent(context,AutomationActivity::class.java))},
+            openingWarning=item.warning,settlementLimit=request.settlementLimit,onLimit={limit->
             review=item.copy(request=request.withSettlementLimit(limit))
         })
     }

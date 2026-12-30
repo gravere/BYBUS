@@ -546,6 +546,10 @@ internal class HomeGame(private val owner:MainActivity,private val link:ResultRe
             val fit=PlayerFit.measure(constraints.maxWidth,constraints.maxHeight,density.density,density.fontScale,streamWidth,streamHeight)
             val available=with(density){fit.width.toDp()}
             val screenHeight=with(density){fit.height.toDp()}
+            val railWidth=maxWidth-available-with(density){fit.gutter.toDp()}
+            val tallRail=fit.sideBySide && maxHeight>=540.dp && railWidth>=320.dp
+            val railScale=if(tallRail && density.fontScale<=1.15f)
+                minOf(railWidth.value/305f,maxHeight.value/528f).coerceIn(1f,1.15f) else 1f
             val screen:@Composable ColumnScope.()->Unit={
                 Box(Modifier.size(available,screenHeight).guideTarget("实时游戏画面")
                     .graphicsLayer {
@@ -565,7 +569,7 @@ internal class HomeGame(private val owner:MainActivity,private val link:ResultRe
                         else CircularProgressIndicator(color=Color.White,modifier=Modifier.size(28.dp))
                     }
                 }
-                Row(stub.widthIn(max=680.dp).fillMaxWidth().guideTarget("游戏控制区").padding(vertical=8.dp),
+                Row(stub.widthIn(max=if(tallRail)available else 680.dp).fillMaxWidth().guideTarget("游戏控制区").padding(vertical=8.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                     TextButton({
                         if(menu==Panel.Control && !hasPage)menu=Panel.Display
@@ -597,7 +601,7 @@ internal class HomeGame(private val owner:MainActivity,private val link:ResultRe
                         Panel.Display -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom=16.dp),
                             verticalArrangement=Arrangement.spacedBy(12.dp)) { DisplaySettings(::back) }
                         Panel.Control -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                            .padding(bottom=6.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+                            .padding(bottom=6.dp),verticalArrangement=Arrangement.spacedBy(if(tallRail)14.dp else 7.dp)) {
                                 val parked=task?.let { CruiseInactiveMirrorMigration.visibleOffer(it,SystemClock.elapsedRealtime()) }
                                 Surface(Modifier.fillMaxWidth(),color=C.Panel,shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp)){
                                   Column(Modifier.padding(horizontal=13.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -684,7 +688,7 @@ internal class HomeGame(private val owner:MainActivity,private val link:ResultRe
                                   }
                                 }
                                 if(enabled || BuildConfig.MODS_AVAILABLE)DeckGroup {
-                                    GameDeckActions(enabled,BuildConfig.MODS_AVAILABLE,
+                                    GameDeckActions(enabled,BuildConfig.MODS_AVAILABLE,vertical=tallRail,
                                         tasks={menu=Panel.Quick},helm={openWorkspace(3)},
                                         status={openWorkspace(2)},library={menu=Panel.Mods})
                                     if(enabled && CruiseShade.active(task)) {
@@ -716,7 +720,10 @@ internal class HomeGame(private val owner:MainActivity,private val link:ResultRe
             }
             if(fit.sideBySide)Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.spacedBy(with(density){fit.gutter.toDp()})) {
                 Column(Modifier.width(available),horizontalAlignment=Alignment.CenterHorizontally,content=screen)
-                Box(Modifier.weight(1f)){panel()}
+                Box(Modifier.weight(1f)){
+                    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                        androidx.compose.ui.unit.Density(density.density*railScale,density.fontScale)){ panel() }
+                }
             } else Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally) {
                 screen()
                 Box(Modifier.weight(1f).widthIn(max=680.dp).fillMaxWidth()){panel()}

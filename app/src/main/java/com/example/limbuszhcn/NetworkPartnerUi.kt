@@ -134,7 +134,7 @@ private object PartnerArt {
                 .then(if(focused) Modifier.border(1.dp,focusColor,RoundedCornerShape(13.dp)) else Modifier)
                 .clickable(interactionSource=touch,indication=null,enabled=!still,role=Role.Button,
                     onClickLabel="查看外星仔加速器介绍",onClick=open)
-                .semantics { contentDescription="外星仔加速器，合作推广" },
+                .semantics { contentDescription="外星仔加速器，查看介绍" },
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceEvenly) {
                 JointMark(if(compact)10.dp else 12.dp,C.Muted.copy(.76f))
                 PartnerEmblem(emblem,Modifier.graphicsLayer {
@@ -173,12 +173,19 @@ private object PartnerArt {
         .background(Brush.linearGradient(listOf(Color(0xff122a29),Color(0xff1b1832),Color(0xff39246c))))
         .border(1.dp,Brush.linearGradient(listOf(Color.White.copy(.33f),Color.White.copy(.04f),Violet.copy(.7f))),plate)
         .guideTarget("联动标识")) {
-        val compact = maxWidth < 302.dp
-        val logo = if(compact) 50.dp else 58.dp
-        val textWidth=minOf(if(compact)126.dp else 167.dp,(maxWidth-logo-72.dp).coerceAtLeast(1.dp))
+        val tablet=PassModel.tablet(androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp)
+        val compact=maxWidth<302.dp
+        val side=tablet && maxWidth>=354.dp
+        val fontScale=androidx.compose.ui.platform.LocalDensity.current.fontScale
+        val largeCaption=side && maxWidth>=440.dp && (maxWidth-76.dp)/2>=140.dp*fontScale
+        val inset=if(compact)12.dp else 18.dp
+        val wordWidth=if(side)minOf(184.dp,(maxWidth-inset*2-40.dp)/2)
+            else minOf(if(compact)144.dp else 166.dp,(maxWidth-inset*2).coerceAtLeast(1.dp))
+        val logo=when{side->76.dp;compact->54.dp;else->62.dp}
         Canvas(Modifier.matchParentSize().drawWithCache {
             val glow=Brush.radialGradient(listOf(Color(0xff8555ef).copy(.57f),Color.Transparent),
-                Offset(this.size.width*.82f,this.size.height*.7f),this.size.width*.57f)
+                Offset(this.size.width*(if(side).755f else .5f),this.size.height*(if(side).47f else .64f)),
+                this.size.width*(if(side).44f else .58f))
             val lines=Path().apply {
                 val w=this@drawWithCache.size.width
                 val h=this@drawWithCache.size.height
@@ -193,22 +200,48 @@ private object PartnerArt {
                 drawPath(lines,ink,alpha=motion.value,style=Stroke(.75.dp.toPx()))
             }
         }) {}
-        Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=14.dp),
-            horizontalAlignment=Alignment.CenterHorizontally) {
-            Text("合作推广",color=Color(0xffe2d8ff),style=MaterialTheme.typography.labelMedium,letterSpacing=2.sp)
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.graphicsLayer {translationY=10.dp.toPx()*(1-motion.value)},
-                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(11.dp)) {
-                BybusSignature(Modifier.width(textWidth).height(45.dp),reverse=true)
-                JointMark(15.dp,gold)
-                PartnerEmblem(logo,Modifier.graphicsLayer {
+        val word:@Composable ()->Unit={
+            BybusSignature(Modifier.width(wordWidth).height(wordWidth*.27f).testTag("partner-word"),reverse=true)
+        }
+        // The caption travels with its mark, including through the entrance.
+        // It must not be centered on the entire two-brand lockup.
+        val partner:@Composable ()->Unit={
+            Column(Modifier.graphicsLayer {
+                translationY=8.dp.toPx()*(1-motion.value)
+                alpha=.6f+.4f*motion.value
+            }.semantics(mergeDescendants=true){},
+                horizontalAlignment=Alignment.CenterHorizontally,
+                verticalArrangement=Arrangement.spacedBy(if(side)10.dp else 7.dp)) {
+                PartnerEmblem(logo,Modifier.testTag("partner-logo").graphicsLayer {
                     val scale=.88f+.12f*motion.value
                     scaleX=scale;scaleY=scale;rotationZ=-7f*(1-motion.value)
                 },motion.asState())
+                Text(NetworkPartner.NAME,Modifier.testTag("partner-caption"),
+                    textAlign=androidx.compose.ui.text.style.TextAlign.Center,
+                    color=Color.White,fontWeight=FontWeight.SemiBold,letterSpacing=.6.sp,
+                    style=if(largeCaption)MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
             }
-            Spacer(Modifier.height(12.dp))
-            Text(NetworkPartner.NAME,color=Color.White,fontWeight=FontWeight.SemiBold,
-                style=MaterialTheme.typography.titleLarge,letterSpacing=1.sp)
+        }
+        if(side) {
+            Row(Modifier.fillMaxWidth().padding(horizontal=inset,vertical=28.dp).testTag("partner-horizontal"),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.weight(1f),contentAlignment=Alignment.Center){word()}
+                JointMark(20.dp,gold)
+                Box(Modifier.weight(1f),contentAlignment=Alignment.Center){partner()}
+            }
+        } else {
+            Column(Modifier.fillMaxWidth().padding(horizontal=inset,vertical=if(compact)14.dp else 18.dp)
+                .testTag("partner-vertical"),horizontalAlignment=Alignment.CenterHorizontally,
+                verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                word()
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+                    val glint=gold.copy(.54f)
+                    Spacer(Modifier.size(34.dp,1.dp).background(Brush.horizontalGradient(listOf(Color.Transparent,glint))))
+                    JointMark(13.dp,gold)
+                    Spacer(Modifier.size(34.dp,1.dp).background(Brush.horizontalGradient(listOf(glint,Color.Transparent))))
+                }
+                partner()
+            }
         }
     }
 }
@@ -216,7 +249,7 @@ private object PartnerArt {
 @Composable internal fun PartnerPage(onLink:(String)->Unit) {
     Column(Modifier.fillMaxWidth().testTag("partner-page"),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         PartnerTicket()
-        Text("外星仔为 BYBUS 提供网络加速。遇到下载缓慢或连接超时，可以这样试试。",
+        Text("外星仔是一款免费游戏加速器，已支持 BYBUS。遇到下载慢或连接超时，可以试试以下步骤。",
             color=C.Ink,style=MaterialTheme.typography.bodyLarge)
         DetailCard(Modifier.guideTarget("加速步骤")) {
             listOf("打开外星仔，搜索「BYBUS」。","开启加速，返回 BYBUS 重试。").forEachIndexed { i,line ->
@@ -238,7 +271,7 @@ private object PartnerArt {
             }
             LauncherGlyph(Glyph.External,LocalContentColor.current,Modifier.size(20.dp))
         }
-        Text("服务可按需使用，效果取决于网络环境。",
+        Text("免费时长可通过观看广告领取，具体规则以外星仔为准。",
             style=MaterialTheme.typography.bodyMedium,color=C.Muted)
     }
 }

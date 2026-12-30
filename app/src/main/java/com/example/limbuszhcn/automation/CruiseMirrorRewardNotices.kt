@@ -63,12 +63,26 @@ internal object CruiseMirrorRewardNotices {
         val root=(0 until parts.length()).joinToString("/") {parts.optString(it)}
         if(!root.startsWith(POPUP_ROOT) || modalRoot(root)!=root ||
             !root.substringAfterLast('/').substringAfterLast(']').removeSuffix("(Clone)").contains("BattlePass"))return null
+        return overPanel(f,root)
+    }
+
+    fun receiptOver(f:CruiseFrame,panel:JSONObject,field:String):CruiseControl? {
+        if(f.raw.optBoolean("truncated") || f.raw.optBoolean("displayTransition") ||
+            f.raw.optBoolean("touchActive") || panel.optInt("instance")==0)return null
+        val pieces=panel.optJSONArray(field)?:return null
+        val root=(0 until pieces.length()).joinToString("/"){pieces.optString(it)}
+        if(!root.startsWith(POPUP_ROOT) || modalRoot(root)!=root)return null
+        return overPanel(f,root)
+    }
+
+    private fun overPanel(f:CruiseFrame,root:String):CruiseControl? {
         val sheet=f.models("ElementListUIPopup").singleOrNull()?:return null
         if(sheet.opt("confirmReachable")!=true)return null
         val candidate=CruisePlanRunner.button(f,sheet,"confirm")?:return null
         if(receiptOwner(f,candidate)!==sheet || rootSegment(candidate.path)?.substringAfterLast(']')?.removeSuffix("(Clone)") !in variants)
             return null
         val sheetRoot=modalRoot(candidate.path)?:return null
+        if(sheetRoot==root||!sheetRoot.startsWith(POPUP_ROOT))return null
         if(f.controls.any { c->
             val owner=modalRoot(c.path)
             owner!=null && owner!=root && (owner!=sheetRoot ||

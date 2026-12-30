@@ -255,6 +255,34 @@ internal object CruiseMirrorMapRecovery {
         return id
     }
 
+    /** Only the same live run may retire a stale battle gesture. The ordinary
+     * reward reader owns selection, confirmation and accounting on the next frame. */
+    fun postBattleChoice(s:JSONObject,anchor:JSONObject,f:CruiseFrame):String? {
+        if(!s.has("unconfirmedInput") || s.has("pending") || s.has(CruiseBattleReceipt.KEY) ||
+            !s.optBoolean("seenBattle") || anchor.opt("battleActive")!=true || anchor.optInt("battle")==0 ||
+            anchor.optInt("pid")!=f.pid || anchor.optInt("step",-1)!=s.optInt("planStep") ||
+            anchor.optInt("completed",-1)!=s.optInt("completedInStep") ||
+            anchor.has("directoryRefresh") || anchor.has("visited") || anchor.has(REQUEST) ||
+            s.has("expectedBattleEntry") || s.has("shopTransaction") || moneyJournals.any(s::has) ||
+            f.raw.optBoolean("truncated") || f.raw.optBoolean("touchActive") || f.raw.optBoolean("displayTransition") ||
+            f.raw.optJSONObject("battle")?.let { it.optInt("controllerId")!=0 || it.optBoolean("outroPlaying") ||
+                it.optBoolean("outroTouch") }==true || f.models("MainUI.BattleResultUIPanel").isNotEmpty() ||
+            f.models(ENTRANCE).isNotEmpty() || f.models("MainUI.FormationUIPanel").isNotEmpty() ||
+            opening.any{f.models(it).isNotEmpty()} || CruiseMirrorSummary.present(f) ||
+            CruiseMirrorRewards.present(s,f) || CruiseLogin.present(f) || CruiseShop.present(f) ||
+            CruiseMirrorScenes.eventPresent(f) || CruiseMirrorScenes.giftNoticePresent(f))return null
+        val save=f.models(SAVE).singleOrNull()?:return null
+        val run=CruiseNavigation.mirrorRun(save)?:return null
+        val dungeon=anchor.optInt("mirrorDungeon")
+        if(dungeon<=0 || save.opt("dungeon")!=dungeon || save.opt("running")!=true ||
+            save.opt("ended")!=false || save.opt("cleared")!=false || anchor.optString("mirrorRun")!=run)return null
+        val maps=f.models(MAP)
+        if(maps.size>1 || maps.any{it.opt("dungeon")!=dungeon||CruiseNavigation.mirrorRun(it)!=run})return null
+        val id=retiredHand(s,anchor,f)?:return null
+        val choice=CruiseMirrorScenes.rewardChoiceKey(f)?:return null
+        return "post-choice:$run:$dungeon:$id:$choice"
+    }
+
     /** A direct return must match both the save and the visible map.
      * This does not grant any authority to rebind a cold-started game. */
     fun liveReturn(s:JSONObject,anchor:JSONObject,f:CruiseFrame,map:JSONObject):String? {

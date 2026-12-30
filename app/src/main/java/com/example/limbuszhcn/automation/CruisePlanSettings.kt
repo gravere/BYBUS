@@ -200,6 +200,7 @@ internal data class CruisePlanSettings(
 }
 
 internal fun AutomationStep.cruiseSummary():String = when(job) {
+    AutomationJob.Battle -> "仅协助当前战斗 · 手动进关"
     AutomationJob.MakeModules -> when {
         options.optBoolean("makeAll") -> "制作模块 · 当前体力全部兑换"
         options.optInt("targetStock")>0 -> "补足模块 · 库存 $count 个"

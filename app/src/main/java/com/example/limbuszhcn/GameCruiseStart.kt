@@ -96,7 +96,7 @@ import org.json.JSONObject
                     permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 } else start(item,exit)
             }
-        },openingWarning=item.warning,settlementLimit=req.settlementLimit,
+        },editTasks={review=null;openTasks()},openingWarning=item.warning,settlementLimit=req.settlementLimit,
           onLimit={review=item.copy(request=req.withSettlementLimit(it))},replacesSolo=req.replacesSolo)
     }
     error?.let{message->

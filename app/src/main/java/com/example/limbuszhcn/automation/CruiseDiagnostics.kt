@@ -107,7 +107,14 @@ internal object CruiseDiagnostics {
     fun snapshot(task:JSONObject?,frame:JSONObject?,window:JSONObject?,receipt:JSONObject?,now:Long):JSONObject {
         val out=JSONObject().put("schema",2).put("collectedElapsed",now)
             .put("task",select(task,"startedAt updatedAt planStep completedInStep mirrorFloor mirrorFloors turns",
-                "takeoverRequested verifyOpeningHand checkAfterBattle checkTeamChange","status"))
+                "takeoverRequested verifyOpeningHand checkAfterBattle checkTeamChange prepareTeams teamSyncOnly smartOnly","status"))
+        if(task!=null) {
+            val mode=out.getJSONObject("task")
+            val steps=task.optJSONObject("plan")?.optJSONArray("steps")
+            val job=steps?.optJSONObject(task.optInt("planStep"))?.optString("job")
+            AutomationJob.entries.firstOrNull{it.name==job}?.let{mode.put("job",it.name)}
+            mode.put("battleOnly",CruisePlanRunner.battleOnly(task))
+        }
         task?.optJSONObject("shopTransaction")?.takeIf{it.optString("kind") in setOf("refresh","keywordRefresh")}?.let { tx ->
             val models=frame?.optJSONArray("models")
             val rows=(0 until minOf(models?.length()?:0,512)).mapNotNull{models?.optJSONObject(it)}

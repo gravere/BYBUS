@@ -36,7 +36,8 @@ internal fun OriginalGameRecovery(state: LauncherUiState, onUpdates: () -> Unit)
         title = { Text("游戏在加载中文前退出") },
         text = {
             androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.verticalScroll(rememberScrollState())) {
-                Text(error ?: "系统记录了信号 9，已保留 BYBUS 数据。可以先核对游戏本体的版本与来源。")
+                Text(error ?: LaunchProblems.sourceHint(state.independent,state.installedVersion,installed)
+                    ?: "系统记录了信号 9，已保留 BYBUS 数据。可以先核对游戏本体的版本与来源。")
                 TextButton(enabled = !opening, onClick = { show = false; onUpdates() }) {
                     Text(if (hasUpdate) "有新版可用 · 查看游戏更新" else "检查游戏更新")
                 }

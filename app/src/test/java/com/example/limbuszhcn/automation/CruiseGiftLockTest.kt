@@ -74,4 +74,14 @@ class CruiseGiftLockTest {
         assertTrue(state.optString("label").contains("已锁定"))
         assertEquals("select",transaction.optString("phase"))
     }
+
+    @Test fun entangledFateIsFindableAndProtectedAcrossFloorsAndShopActions(){
+        val fate=CruiseGift(9208,"纠缠的缘分","Entangled Fate","","None",2)
+        assertTrue(CruiseGiftCatalog.matchesFusionQuery(fate,"纠缠缘分"))
+        val rule=MirrorStrategy.parse(strategy.copy(fusion=FusionPolicy.Aggressive,
+            protectedGifts=setOf(fate.id)).json())
+        val items=listOf(gift(fate.id),gift(fate.id,313,1),gift(spare))
+        assertTrue(CruiseShop.ingredients(items,null,rule,3).isEmpty())
+        assertEquals(spare,CruiseShopServices.sale(items,rule)?.optInt("gift"))
+    }
 }

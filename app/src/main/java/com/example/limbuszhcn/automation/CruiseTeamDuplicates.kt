@@ -46,7 +46,7 @@ internal object CruiseTeamDuplicates {
         state.remove("duplicatePromptShown")
         state.put("status","paused").put("label",when(conflict){
             NAME->"游戏里有同名队伍，未改动原编队"
-            TAKEN->"预留位置已有改动，请重新选择空位"
+            TAKEN->"预留位置有变化，未覆盖原编队，请选择其他空位"
             FULL->"游戏中没有可用空位，队伍已保存在本机"
             else->if(full)"游戏编队已满，请确认是否沿用已有编队" else "游戏已有相同编队，请选择沿用或新建"
         })
@@ -64,7 +64,8 @@ internal object CruiseTeamDuplicates {
                 val unavailable=tx.getInt("slot")
                 tx.keys().asSequence().toList().filterNot{it=="profile"||it=="at"}.forEach(tx::remove)
                 tx.put("findAnother",unavailable)
-                state.remove("transferTeamSnapshot")
+                listOf("transferTeamSnapshot","teamTransferCheck","teamApplyWait","appliedTeamCode",
+                    "verifiedGameSlot","teamCodeInput","teamReveal").forEach(state::remove)
             }
             if(conflict==NAME)tx.put("confirmedNameCollision",true)
         } else require(slot!=null||!question.optBoolean("full"))

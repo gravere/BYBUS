@@ -51,4 +51,22 @@ class WorkspaceGeometryTest {
         assertTrue(tablet.width in 850..990)
         assertTrue(1590-tablet.width-tablet.gutter>=470)
     }
+
+    @Test fun threeByTwoTabletGivesTheGameItsSpareWidthWithoutStretching() {
+        val ui=WorkspaceGeometry.forWindow(1238f,776f,1f)
+        assertTrue(ui.ticketScale in 1.3f..1.4f && ui.panelScale>1f)
+        val span=((ui.width-2*ui.margin)*2.5f).roundToInt()
+        val game=PlayerFit.measure(span,1640,2.5f,1f,3096,2064)
+        assertTrue(game.sideBySide && game.width>=2000)
+        assertTrue(abs(game.width*2.0/3-game.height)<=1)
+        assertTrue(span-game.width-game.gutter>=800)
+        val dock=SplitDeckFit.measure(1238f,826f,1f,3096,2064)
+        assertTrue(dock.left>=820 && dock.right>=340)
+        assertTrue(dock.height-2*dock.edge-dock.screen-dock.gap-2*dock.row-18 in 0f..64f)
+        for ((w,h) in listOf(390f to 822f, 822f to 390f, 630f to 700f)) {
+            val phone=WorkspaceGeometry.forWindow(w,h,1f)
+            assertEquals(1f,phone.ticketScale,0f)
+            assertEquals(1f,phone.panelScale,0f)
+        }
+    }
 }

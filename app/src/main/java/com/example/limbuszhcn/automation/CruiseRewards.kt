@@ -30,14 +30,17 @@ internal object CruiseRewards {
     fun next(s:JSONObject,f:CruiseFrame,step:AutomationStep,now:Long):CruiseBattle.Action? {
         val mail=step.job==AutomationJob.ClaimMail
         val panel=if(mail)mailPanel(f) else CruisePlanRunner.data(f,"MainUI.BattlePassUIPopup").singleOrNull()
-        val acquired=CruiseMirrorRewardNotices.dismissal(f)
-            ?:if(!mail && panel!=null && s.optBoolean("claimSent") && !s.has("pending"))
-                CruiseMirrorRewardNotices.passDismissal(f,panel) else null
+        val acquired=CruiseMirrorRewardNotices.dismissal(f) ?: when {
+            panel==null || !s.optBoolean("claimSent") || s.has("pending")->null
+            !mail->CruiseMirrorRewardNotices.passDismissal(f,panel)
+            mailProof(s,f,panel)!=null->CruiseMirrorRewardNotices.receiptOver(f,panel,"mailRoot")
+            else->null
+        }
         if(acquired!=null&&s.optBoolean("claimSent")) {
             s.put("claimObserved",true)
             return CruiseMirrorRewardNotices.acknowledge(s,f,acquired,now,"确认已领取奖励")
         }
-        if(!mail && s.optBoolean("claimSent") && f.models("ElementListUIPopup").isNotEmpty())
+        if(s.optBoolean("claimSent") && f.models("ElementListUIPopup").isNotEmpty())
             return CruisePlanRunner.waitOrPause(s,now,"等待奖励确认按钮可用")
         CruiseMirrorRewardNotices.clear(s)
         if(panel!=null) {
@@ -54,6 +57,16 @@ internal object CruiseRewards {
                 // is visible. An unavailable claim button alone could mean loading,
                 // an obscured panel, or a transition after a sent action.
                 val empty=panel.optString("empty").isNotBlank()
+                if(s.optBoolean("claimSent") && !s.optBoolean("claimObserved")) {
+                    val proof=mailProof(s,f,panel)
+                    if(proof!=null && empty && claim==null && panel.opt("closeReachable")==true &&
+                        CruisePlanRunner.button(f,panel,"close")!=null && f.models(MAIL_PANEL).size==1 &&
+                        !f.raw.optBoolean("truncated") && !f.raw.optBoolean("displayTransition") &&
+                        !f.raw.optBoolean("touchActive") && !CruisePopups.present(f)) {
+                        if(!proof.has("emptySince"))proof.put("emptySince",f.elapsed)
+                        if(f.elapsed-proof.getLong("emptySince")>=900)s.put("claimObserved",true)
+                    } else s.optJSONObject("mailClaim")?.remove("emptySince")
+                }
                 if(empty||(claim==null&&s.optBoolean("claimObserved"))) {
                     if(s.optBoolean("claimSent")&&!s.optBoolean("claimObserved"))
                         return CruisePlanRunner.waitOrPause(s,now,"等待邮件领取回执")
@@ -84,6 +97,9 @@ internal object CruiseRewards {
                 if(s.optBoolean("claimSent"))return CruisePlanRunner.waitOrPause(s,now,"等待领取结果")
                 val action=CruisePlanRunner.send(s,f,claim,step.job.title,now,"plan_reward") ?: return null
                 s.put("claimSent",true)
+                if(mail && panel.optInt("instance")!=0)
+                    s.put("mailClaim",JSONObject().put("pid",f.pid).put("panel",panel.getInt("instance"))
+                        .put("button",claim.id).put("sentFrame",f.elapsed))
                 if(!mail && panel.optBoolean("claimEnabled") && panel.optInt("instance")!=0)
                     s.put("passClaim",JSONObject().put("pid",f.pid).put("panel",panel.getInt("instance"))
                         .put("button",claim.id).put("sentFrame",f.elapsed))
@@ -100,6 +116,18 @@ internal object CruiseRewards {
         val entry=lobbyEntry(f,mail)
         return if(entry!=null)CruisePlanRunner.send(s,f,entry,"打开${if(mail)"邮件" else "通行证"}",now)
             else CruisePlanRunner.goHome(s,f,now)
+    }
+
+    // Empty text alone cannot acknowledge mail. Tie it to the exact claim
+    // and mailbox on a subsequent capture from the same game process.
+    private fun mailProof(s:JSONObject,f:CruiseFrame,panel:JSONObject):JSONObject? {
+        val proof=s.optJSONObject("mailClaim")?:return null
+        val last=s.optJSONObject("lastInput")?:return null
+        return proof.takeIf{!s.has("pending") && f.pid==it.optInt("pid") &&
+            panel.optInt("instance")==it.optInt("panel") && panel.optInt("claim")==it.optInt("button") &&
+            f.elapsed>it.optLong("sentFrame") && last.opt("delivered")==true &&
+            last.optString("purpose")=="plan_reward" && last.optInt("pid")==f.pid &&
+            last.optLong("at") in it.optLong("sentFrame")..f.elapsed}
     }
 
     // Some pass levels post no item sheet. Require an enabled -> disabled

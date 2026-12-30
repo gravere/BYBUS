@@ -302,7 +302,11 @@ class CruiseService : Service() {
         val shopAlarm=!state.optBoolean("smartOnly")&&quotePreview==null&&!teamChangeBlocked&&frame!=null&&executable(frame)&&
             CruiseShopWatchdog.observe(state,frame,CruiseShop.present(frame),
                 CruisePopups.networkErrorPresent(frame)||touching||frame.raw.optBoolean("displayTransition"),now)
-        if(shopAlarm) {
+        if(status=="waiting" && !state.has("pending") && !state.optBoolean("smartOnly") &&
+            CruisePlanRunner.invalidPlan(state)) {
+            state.put("status","paused").put("label","未能读取任务步骤，请重新选择任务")
+            invalidate(this)
+        } else if(shopAlarm) {
             invalidate(this)
         } else if(quotePreview!=null) {
             if(status in setOf("waiting","running","recovering")) {
@@ -327,6 +331,11 @@ class CruiseService : Service() {
                         CruisePlanRunner.hasPlan(state)->"准备执行任务"
                         else->"等待进入战斗"
                     })
+            } else if(frame!=null && executable(frame) && CruisePlanRunner.battleOnly(state) &&
+                !state.optBoolean("prepareTeams") && !state.has(CruiseTeamRestoration.KEY) &&
+                !CruiseEntranceSafety.activeBattle(frame) && (CruiseEntranceTargets.hasTypedTabs(frame) ||
+                    frame.models("MainUI.FormationUIPanel").isNotEmpty())) {
+                state.put("label",CruiseBattle.standbyLabel(frame))
             } else if(frame!=null && executable(frame) && !CruisePlanRunner.navigationBattleReady(state,frame)) {
                 CruisePlanRunner.waitOrPause(state,now,"当前战斗不属于这项巡航任务，已保留进度")
             } else if(frame!=null && executable(frame) && CruiseEntranceTargets.hasTypedTabs(frame) &&
@@ -505,6 +514,7 @@ class CruiseService : Service() {
                                 }
                                 if(state.optString("status")=="running"&&frame.raw.optJSONArray("formations")==null)CruiseTeamSync.navigate(state,frame,now) else null
                             } else if(CruisePlanRunner.hasPlan(state))CruisePlanRunner.next(state,frame,now)
+                            else if(!CruisePlanRunner.battleOnly(state)&&CruisePlanRunner.invalidPlan(state))CruisePlanRunner.stop(state,"任务配置无法读取，请重新选择任务")
                             else CruiseBattle.next(state, frame, now))?.let { send(state, frame, it.control, it.purpose,it.dragY,it.dragX,it.holdMs) }
                     }
                 }
@@ -783,14 +793,14 @@ class CruiseService : Service() {
                 hand.optString("scope")=="${frame.pid}/${request.optInt("battleController")}/${request.optInt("battleRound")}")
                 request.put("verifySkillOrders",true)
             val battle=frame.raw.getJSONObject("battle")
-            val linked=OrdinaryGuard.startKey(state,battle)
+            val linked=OrdinaryGuard.startKey(state,battle,frame.pid)
             if(linked!=null)request.put("guardChain",linked)
             val mixed=if(SmartBattle.canSubmit(state,battle))
                 com.lody.virtual.client.automation.LimbusBattleStartEvidence.mixedChain(battle) else null
             if(mixed!=null)request.put("selectionChain",mixed)
             if(state.optString("battlePhase")=="await_transition"&&(linked!=null||mixed!=null)) {
                 request.put("guardStartRetry",true)
-                if(mixed!=null&&state.optString("battleStartReplannedRound")==
+                if(state.optString("battleStartReplannedRound")==
                     "${frame.pid}:${request.optInt("battleController")}:${request.optInt("battleRound")}")
                     request.put("selectionUnchangedSince",state.optLong("battleStartReplanOriginalAt"))
             }

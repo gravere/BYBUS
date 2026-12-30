@@ -108,4 +108,24 @@ class CruiseBattleTest {
         assertNull(CruiseBattle.next(state,map,3200))
         assertEquals("done",state.getString("status"))
     }
+
+    @Test fun combatOnlyAtFormationPageDoesNotPauseOrStartAPaidStage() {
+        val step=AutomationStep(AutomationJob.Battle,1)
+        val state=JSONObject().put("status","running").put("plan",AutomationPlan(listOf(step),AutomationBudget()).json())
+        val screen=frame(false).copy(controls=emptyList(),raw=JSONObject().put("battle",JSONObject().put("active",false))
+            .put("models",org.json.JSONArray().put(JSONObject().put("type","MainUI.FormationUIPanel").put("battle",false))))
+        assertTrue(CruisePlanRunner.battleOnly(state))
+        assertFalse(CruisePlanRunner.invalidPlan(state))
+        assertTrue(step.cruiseSummary().contains("手动进关"))
+        assertNull(CruiseBattle.next(state,screen,2000L))
+        assertTrue(state.getString("label").contains("退出编队页"))
+        assertNull(CruiseBattle.next(state,screen.copy(generation=200L,elapsed=18000L),18000L))
+        assertEquals("running",state.getString("status"))
+        val report=CruiseDiagnostics.snapshot(state,screen.raw,null,null,2000L).getJSONObject("task")
+        assertTrue(report.getBoolean("battleOnly"))
+        assertEquals("Battle",report.getString("job"))
+        state.getJSONObject("plan").getJSONArray("steps").getJSONObject(0).put("job","unknown")
+        assertTrue(CruisePlanRunner.invalidPlan(state))
+        assertFalse(CruisePlanRunner.battleOnly(state))
+    }
 }

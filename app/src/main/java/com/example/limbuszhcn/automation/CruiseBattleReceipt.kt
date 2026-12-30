@@ -86,7 +86,7 @@ internal object CruiseBattleReceipt {
             f.controls.any{it.path.contains("Popup(Clone)")||it.role=="battle_description"})return discard()
         val sameHand=if(p.has("selectionChain")) SmartBattle.canSubmit(s,b)&&
             com.lody.virtual.client.automation.LimbusBattleStartEvidence.mixedChain(b)==p.optString("selectionChain")
-            else OrdinaryGuard.startKey(s,b)==p.optString("guardChain")
+            else OrdinaryGuard.startKey(s,b,f.pid)==p.optString("guardChain")
         if(!sameHand)return discard()
         val start=CruiseNavigation.battleControl(f,s.optString("policy","winrate"),true)
             ?.takeIf{it.id==p.optInt("control")&&it.path==p.optString("path")}?:return discard()

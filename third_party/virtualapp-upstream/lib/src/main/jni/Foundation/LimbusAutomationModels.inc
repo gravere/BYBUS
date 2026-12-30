@@ -1821,10 +1821,13 @@ std::string capture_models(const std::string &paths,const ThreadPickerView &thre
     if(element_receipt)visible_models(out,"ElementListUIPopup",[](std::ostringstream &s,void *o){
         auto *view=model_field(o,"scrollView","ElementListScrollView");Root hold(view);
         auto *ok=button_field(o,"btn_ok");
-        if(!hold.valid()||!visible(view)||!owned_by(view,o)||!ok||!visible(ok)||!owned_by(ok,o))return;
+        if(!ok||!visible(ok)||!owned_by(ok,o))return;
         s<<",\"root\":"<<path(o)<<",\"confirm\":"<<id_of(ok)
-         <<",\"confirmReachable\":"<<(control_reachable(ok,true)?"true":"false")
-         <<",\"items\":"<<reward_receipt_items(view);
+         <<",\"confirmReachable\":"<<(control_reachable(ok,true)?"true":"false");
+        // A one-item receipt may not use its scroll view. Its own OK is
+        // still identifiable, but never estimate item counts from the title.
+        if(hold.valid()&&visible(view)&&owned_by(view,o))
+            s<<",\"items\":"<<reward_receipt_items(view);
     });
     if(paths.find("Finished")!=std::string::npos||element_receipt) {
         visible_models(out,"MainUI.MirrorDungeonFinishedPanel",[](std::ostringstream &s,void *o){
@@ -1843,7 +1846,28 @@ std::string capture_models(const std::string &paths,const ThreadPickerView &thre
     visible_models(out,"MainUI.MailUIPopup",[](std::ostringstream &s,void *o){
         add_button(s,o,"btn_receiveAll","claim");add_button(s,o,"btn_close","close");
         add_text(s,o,"tmp_empty_mailbox_notice","empty");
+        s<<",\"mailRoot\":"<<path(o);
+        auto close=button_field(o,"btn_close");
+        if(close&&visible(close)&&owned_by(close,o))
+            s<<",\"closeReachable\":"<<(control_reachable(close,true)?"true":"false");
     });
+    // Login events use several yearly prefabs. Inspect only the inherited
+    // close button. The paid make-up panel is a separate, blocking owner.
+    if(element_receipt || paths.find("Attendance")!=std::string::npos ||
+       paths.find("DailyLogin")!=std::string::npos || paths.find("PopupRoot")!=std::string::npos) {
+        bool attendance=false;
+        auto capture=[&attendance](std::ostringstream &s,void *o){
+            attendance=true;
+            s<<",\"attendanceRoot\":"<<path(o);
+            auto close=button_field(o,"btn_close");
+            if(close&&visible(close)&&owned_by(close,o))
+                s<<",\"close\":"<<id_of(close)<<",\"closeReachable\":"<<(control_reachable(close,true)?"true":"false");
+            add_active_object(s,o,"_rewardClaimBlocker","claimBlocked");
+        };
+        visible_models(out,"MainUI.DailyLoginEventPopupBase",capture);
+        visible_models(out,"MainUI.DailyLoginCumulativeEventPopup",capture);
+        if(attendance)visible_models(out,"MainUI.Xmas26AttendanceMakeupPopup",[](std::ostringstream &,void *){});
+    }
     if(paths.find("BattlePass")!=std::string::npos)visible_models(out,"MainUI.BattlePassUIPopup",[](std::ostringstream &s,void *o){
         add_active_object(s,o,"passMissionRoot","missionsVisible");add_active_object(s,o,"battlePassInfoRoot","passVisible");
         add_button(s,o,"btn_getAllReward","claim");add_button(s,o,"backButton","close");

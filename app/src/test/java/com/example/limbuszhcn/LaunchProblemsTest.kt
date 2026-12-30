@@ -43,4 +43,15 @@ class LaunchProblemsTest {
         assertEquals(StartAction.Return,LaunchProblems.embedded(99,true).action)
         assertNotEquals(LaunchProblems.host(99).id,LaunchProblems.embedded(99,true).id)
     }
+
+    @Test fun independentCopyCanDifferFromTheDesktopWithoutSilentlySwitchingSources(){
+        val message=LaunchProblems.sourceHint(true,514,509)!!
+        assertTrue(message.contains("b514") && message.contains("b509") && message.contains("较旧"))
+        assertNull(LaunchProblems.sourceHint(false,514,509))
+        assertNull(LaunchProblems.sourceHint(true,514,null))
+        assertNull(LaunchProblems.sourceHint(true,514,514))
+        assertEquals(StartAction.Update,LaunchProblems.failed(90,2,IllegalStateException("signal 9"))!!.action)
+        assertEquals(StartAction.Update,LaunchProblems.interrupted(
+            RuntimeLaunchStatus(startedAtMillis=99,earlyGameExit=true),false,200,0)!!.action)
+    }
 }

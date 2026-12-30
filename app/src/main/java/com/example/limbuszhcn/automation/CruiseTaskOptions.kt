@@ -68,6 +68,9 @@ internal fun LazyGridScope.cruiseTaskOptions(value:CruisePlanSettings, editable:
             DeckTabs(listOf("挑战","路线","结算"),section){selected=it}
             if(section==1) {
                 ImportedGuideSettings(value,smartMembers,editable,teamHelm?.helmMode==HelmMode.Follow,onChange)
+                CruiseGiftLockOption(value.strategy.protectedGifts,editable) {
+                    onChange(value.copy(strategy=value.strategy.copy(protectedGifts=it)))
+                }
                 MirrorPickOptions(value.strategy,editable,CruiseFloorThemes.maximum(value.hard),teamSkips,
                     {openMirrorPage(MirrorPage.Shop)}){onChange(value.copy(strategy=it))}
                 OutlinedButton({openMirrorPage(MirrorPage.Packs)},Modifier.fillMaxWidth().guideTarget("逐层卡包与通用备选"),enabled=editable){Text("逐层卡包与通用备选")}

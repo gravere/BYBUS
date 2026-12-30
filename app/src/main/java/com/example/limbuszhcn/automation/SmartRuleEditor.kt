@@ -67,7 +67,7 @@ internal fun SmartRuleEditor(r: SmartRule, members: List<FormationMember>, battl
             change(r.copy(guardOn=tier,guardIfInHand=tier!=0&&r.guardIfInHand))
         }
         if(r.guardOn!=0){
-            CruiseSegments(listOf("已选中时","当前槽有这张牌"),if(r.guardIfInHand)1 else 0){
+            CruiseSegments(listOf("只看已选技能","槽中有牌就守备"),if(r.guardIfInHand)1 else 0){
                 change(r.copy(guardIfInHand=it==1))
             }
         }

@@ -32,7 +32,7 @@ internal object CruisePopups {
 
     fun present(f: CruiseFrame) = models(f).any {
         it.optString("type") in generic + informational || networkActive(it)
-    } || CruiseNotices.present(f)
+    } || CruiseNotices.present(f) || CruiseAttendance.present(f)
 
     /** The connection spinner is not a dialog. This permission is for
      * observation only, never for dispatching through an overlay. */
@@ -44,7 +44,7 @@ internal object CruisePopups {
             network.opt("quitVisible")==false && network.opt("retryReachable")==false &&
             network.opt("updateReachable")==false && !network.optBoolean("retryTimer") &&
             !network.optBoolean("retryEnabled") && all.none { it.optString("type") in generic + informational } &&
-            !CruiseNotices.present(f)
+            !CruiseNotices.present(f) && !CruiseAttendance.present(f)
     }
 
     // A pending gesture must never hide the start of a genuine network wait.
@@ -65,6 +65,8 @@ internal object CruisePopups {
         // A retry claims foreground only when its exact native control is in this
         // frame. A stale or omitted control must not starve a reachable game alert.
         if (panels.any { liveRetry(f, it) }) return network(s,f,panels,now)
+        if(panels.isEmpty() && CruiseAttendance.purchasing(f))
+            return stop(s,"签到补签需要手动确认，未购买")
         val dialogs = all.filter { it.optString("type") in generic + informational &&
             (reachable(it,"confirm")||it.optInt("cancel")!=0&&reachable(it,"cancel")) }
         // Task-specific confirmations still belong to their resource/selection reconciler.
@@ -111,6 +113,8 @@ internal object CruisePopups {
         for (k in listOf("popupKey", "popupSeenAt", "popupAck", "popupWaitAt", "popupInputRetries","popupAckAttempts")) s.remove(k)
         if (CruiseNotices.present(f)) return Decision(true, CruiseNotices.next(s, f, now))
         CruiseNotices.cleared(s, now)
+        if(panels.isEmpty() && CruiseAttendance.present(f))return CruiseAttendance.next(s,f,now)
+        if(!CruiseAttendance.present(f))s.remove(CruiseAttendance.KEY)
         return network(s, f, panels, now)
     }
 
@@ -259,6 +263,7 @@ internal object CruisePopups {
     }
 
     fun resumed(s: JSONObject, now: Long) {
+        s.remove(CruiseAttendance.KEY)
         for (k in listOf("popupAck", "popupWaitAt", "popupNetworkAmbiguousAt", "popupKey", "popupSeenAt", "popupInputRetries", "networkInputRetries", "popupBlockedAt", "popupPaused","popupAckAttempts")) s.remove(k)
         if(s.optJSONObject("giftNoticeState")?.optInt("attempts")==3)s.remove("giftNoticeState")
         // The user's explicit Continue starts a new retry budget after the limit, not a service restart.

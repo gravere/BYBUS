@@ -69,6 +69,27 @@ class GameDriveUiTest {
         ui.runOnIdle{assertTrue(task&&helm);assertEquals(3,changes)}
     }
 
+    @Test fun tallEmbeddedRailKeepsAllDestinationsVisibleAndIndependent(){
+        val opened=mutableListOf<String>()
+        ui.setContent { LimbusZhCNTheme {
+            Box(Modifier.width(300.dp)){
+                DeckGroup {
+                    GameDeckActions(true,true,true,{opened.add("task")},{opened.add("helm")},
+                        {opened.add("status")},{opened.add("library")})
+                }
+            }
+        } }
+        val entries=listOf("快捷任务","领航规则","状态与收益","Mod 与音乐")
+        val bounds=entries.map{ name->
+            val entry=ui.onNodeWithText(name).assertIsDisplayed().assertHasClickAction()
+            val rect=entry.fetchSemanticsNode().boundsInRoot
+            entry.performClick()
+            rect
+        }
+        assertTrue(bounds.zipWithNext().all{(a,b)->a.bottom<=b.top+1 && kotlin.math.abs(a.left-b.left)<=1})
+        ui.runOnIdle{assertEquals(listOf("task","helm","status","library"),opened)}
+    }
+
     @Test fun simultaneousNavigationAndCombatKeepBothCommandsOnTheSameSurface(){
         var smart by mutableStateOf(true)
         var paused by mutableStateOf(false)
@@ -85,7 +106,7 @@ class GameDriveUiTest {
                         }
                     }
                     DeckGroup {
-                        GameDeckActions(true,true,{},{},{},{})
+                        GameDeckActions(true,true,false,{},{},{},{})
                         DeckLine()
                         DeckRow(CruiseIcon.Pause,"息屏挂机","双击返回"){}
                     }

@@ -177,6 +177,7 @@ internal fun HomeTicket(state:LauncherUiState, tracking:ProjectTrackingState, pi
     val band=if(dark)Color(0xffe5ebe2).copy(.045f) else Color(0xff1f3329).copy(.035f)
     val hairline=if(dark)Color.White.copy(.085f) else Color(0xff1b2f27).copy(.085f)
     val fx=requireNotNull(LocalHomeFx.current)
+    val roomy=split && androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp>=600
     var stubHeight by remember { mutableIntStateOf(0) }
     var choose by remember {mutableStateOf(false)}
     val radius=RoundedCornerShape(28.dp)
@@ -190,7 +191,7 @@ internal fun HomeTicket(state:LauncherUiState, tracking:ProjectTrackingState, pi
             val wash=Brush.radialGradient(listOf(if(dark)Color(0xffa0c6aa).copy(.11f) else Color(0xff386654).copy(.075f),
                 Color.Transparent),center=Offset(size.width*.5f,-size.height*.08f),radius=size.height*.49f)
             onDrawBehind {scale(size.width*1.2f/(size.height*.72f),1f,Offset(center.x,0f)){drawRect(wash)}}
-        }.padding(horizontal=inset).padding(top=if(split)2.dp else 9.dp,bottom=if(split)10.dp else 18.dp)) {
+        }.padding(horizontal=inset).padding(top=if(roomy)14.dp else if(split)2.dp else 9.dp,bottom=if(split&&!roomy)10.dp else 18.dp)) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 // Reserve separate space for replay, the partner action and More.
                 val statusWidth=(maxWidth - 172.dp).coerceAtLeast(66.dp)
@@ -216,13 +217,13 @@ internal fun HomeTicket(state:LauncherUiState, tracking:ProjectTrackingState, pi
                     }
                 }
             }
-            Spacer(Modifier.height(if(split)2.dp else 11.dp))
+            Spacer(Modifier.height(if(split&&!roomy)2.dp else 11.dp))
             val checking=preparing && state.launchStep==1
             VersionRoute(if(checking)"校验中" else localValue,channel,remote,if(checking)"校验中" else route,Modifier.spot("route").craftPress(PressKind.Row,shape=RoundedCornerShape(14.dp))
                 .clickable(role=Role.Button,onClickLabel="查看汉化源状态",onClick=action))
-            Spacer(Modifier.height(if(split)10.dp else 20.dp))
+            Spacer(Modifier.height(if(split&&!roomy)10.dp else 20.dp))
             HorizontalDivider(color=hairline)
-            Row(Modifier.fillMaxWidth().spot("meta").padding(top=if(split)8.dp else 16.dp,bottom=if(split)10.dp else 19.dp), horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            Row(Modifier.fillMaxWidth().spot("meta").padding(top=if(split&&!roomy)8.dp else 16.dp,bottom=if(split&&!roomy)10.dp else 19.dp), horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 PassMetric("游戏",state.installedVersionName ?: state.installedVersion?.toString() ?: if(state.container==null)"检测中" else "未安装",
                     Alignment.Start,status,state.gameUpdate.newerSources(state.installedVersionName).isNotEmpty())
                 PassMetric("上次启动",if(preparing)"启动中" else PassModel.time(state.runtimeStatus.startedAtMillis,true),Alignment.CenterHorizontally,status)
@@ -273,7 +274,7 @@ internal fun HomeTicket(state:LauncherUiState, tracking:ProjectTrackingState, pi
     if(split) {
         Row(moving,verticalAlignment=Alignment.CenterVertically) {
             // Keep the launch action in the first viewport even on short landscape phones.
-            Row(Modifier.weight(1f).then(envelope).heightIn(min=264.dp).drawBehind {
+            Row(Modifier.weight(1f).then(envelope).heightIn(min=if(roomy)300.dp else 264.dp).drawBehind {
                 val x=size.width-stubWidth.toPx()-8.dp.toPx()
                 val radiusPx=7.dp.toPx()
                 drawRect(bg.copy(alpha=.48f),Offset(x,0f),Size(size.width-x,size.height))

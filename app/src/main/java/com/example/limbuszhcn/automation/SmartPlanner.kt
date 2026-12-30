@@ -11,7 +11,8 @@ internal object SmartPlanner {
         slot.optInt("unit")!=0 && slot.optInt("hp")>0
     val middle=setOf(10306,10507,10715,10814,11012,11115)
     data class Pick(val action:Int,val identity:Int,val skill:Int=0,val guard:Boolean=false,
-        val target:Int=0,val source:String="",val slot:Int=0,val control:Int=0,val cover:Boolean=false,val requireGuard:Boolean=false)
+        val target:Int=0,val source:String="",val slot:Int=0,val control:Int=0,val cover:Boolean=false,val requireGuard:Boolean=false,
+        val guardOn:Int=0,val guardIfInHand:Boolean=false)
     fun rows(a:JSONArray?)=(0 until (a?.length()?:0)).mapNotNull{a?.optJSONObject(it)}
     private fun effects(row:JSONObject)=rows(row.optJSONArray("effects"))
     private fun has(row:JSONObject,key:String)=effects(row).any{it.optString("key")==key}
@@ -37,7 +38,8 @@ internal object SmartPlanner {
         return card.optInt("power").coerceIn(0,200)*100+
             card.optInt("coins").coerceIn(0,50)*card.optInt("scale").coerceIn(-100,100)*heads
     }
-    internal fun matches(r:SmartRule,slot:JSONObject,b:JSONObject,order:Int,one:Boolean,all:List<JSONObject>):Boolean {
+    internal fun matches(r:SmartRule,slot:JSONObject,b:JSONObject,order:Int,one:Boolean,all:List<JSONObject>,
+        checkCard:Boolean=true):Boolean {
         val round=b.optInt("round")
         if(r.identity!=0&&slot.optInt("identity")!=r.identity||r.solo&&!one||r.slot>0&&order!=r.slot||
             round !in r.from..r.to||(round-r.from)%r.every!=0)return false
@@ -72,7 +74,7 @@ internal object SmartPlanner {
             SmartThreat.Outnumbered->all.filter{it.optInt("unit")==slot.optInt("unit")}.let{group->
                 group.sumOf{it.optInt("incoming").coerceIn(0,40)}<=group.size}
         })return false
-        if(r.guardOn!=0) {
+        if(checkCard && r.guardOn!=0) {
             // Resolve against the original, per-action dashboard. A neighbouring
             // slot of the same unit, an E.G.O or an already selected guard is not a match.
             val pile=cards(slot)
@@ -236,7 +238,15 @@ internal object SmartPlanner {
             }
             val bestClash by lazy(LazyThreadSafetyMode.NONE){clashes.maxByOrNull{it.second}}
             val echo=enemies.firstOrNull{has(it,"SojiRyoshuEchoFuture")}?.optInt("action")?:0
+            // A conditional personal defense also limits automatic evasion and
+            // counters for this slot. Do not let a built-in response turn a
+            // nonmatching attack into defense. Other explicit user rules keep
+            // their order. A different wave, slot or turn is unaffected.
+            val limited=rules.any { (_,rule) -> rule.guardOn!=0 &&
+                matches(rule,row,b,ordinal,one,all,checkCard=false) }
+            val prescribed=limited && rules.any{(_,rule)->rule.guardOn!=0 && matches(rule,row,b,ordinal,one,all)}
             for((n,r) in rules) {
+                if(prescribed && r.family!=SmartFamily.Personal)continue
                 if(!matches(r,row,b,ordinal,one,all))continue
                 if(unknown&&r.family!=SmartFamily.Personal&&r.family!=SmartFamily.Response)continue
                 var guard=false
@@ -399,8 +409,11 @@ internal object SmartPlanner {
                     r.family==SmartFamily.Personal->"规则 "+(n+1)
                     else->r.family.title
                 }
-                if(r.move==SmartMove.Defense||(r.move==SmartMove.Adaptive||r.move==SmartMove.Response)&&guard)
-                    return@mapIndexedNotNull base.copy(guard=true,source=why,target=t,requireGuard=r.move==SmartMove.Defense)
+                if(r.move==SmartMove.Defense||(r.move==SmartMove.Adaptive||r.move==SmartMove.Response)&&guard) {
+                    if(limited && r.family!=SmartFamily.Personal)continue
+                    return@mapIndexedNotNull base.copy(guard=true,source=why,target=t,requireGuard=r.move==SmartMove.Defense,
+                        guardOn=r.guardOn,guardIfInHand=r.guardIfInHand)
+                }
                 val c=when(r.move) {
                     SmartMove.Adaptive,SmartMove.Response->choice
                     SmartMove.Keep->if(r.specificSkill==0)picked else

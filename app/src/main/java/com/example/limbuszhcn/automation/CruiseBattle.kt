@@ -11,6 +11,14 @@ internal object CruiseBattle {
         return frame.controls.singleOrNull {it.role=="battle_description"&&it.labels.any(String::isNotBlank)}
     }
 
+    fun standbyLabel(frame:CruiseFrame):String = when {
+        frame.models("MainUI.FormationUIPanel").any{it.opt("battle")==false} ->
+            "仅协助战斗 · 请先退出编队页并进入关卡"
+        frame.models("MainUI.FormationUIPanel").any{it.opt("battle")==true} ->
+            "仅协助战斗 · 请确认编队并开始战斗"
+        else -> "仅协助战斗 · 手动进关后自动选招"
+    }
+
     fun readyToBegin(frame: CruiseFrame, policy: String): Boolean =
         CruiseNavigation.battleControl(frame, policy, false) != null || manualStep(frame) != null
 
@@ -181,6 +189,11 @@ internal object CruiseBattle {
             HelmBough.begin(state,frame,battle,now)?.let{return it}
         val decision=HelmBattle.turn(state,frame,now,battle,phase)
         if(decision.handled)return decision.action
+        if(!active && CruisePlanRunner.battleOnly(state) && !state.optBoolean("seenBattle") &&
+            frame.controls.none{it.path.contains("BattleUI",true)}) {
+            state.put("label",standbyLabel(frame))
+            return null
+        }
         val manual = manualStep(frame)
         if (manual != null) {
             // Scene construction briefly exposes pooled panels before the map finishes loading.

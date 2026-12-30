@@ -495,6 +495,17 @@ public final class LimbusSmartInput {
                 JSONArray slots=b.optJSONArray("defenseSlots");
                 if (slots==null || slots.length()!=b.optInt("slotCount") || b.optBoolean("guardDrawing") ||
                         !b.has("selectedAll") || row.optInt("targetAction",-1)!=input.optInt("fromTarget",-2)) return false;
+                if (input.optBoolean("vacantGuard")) {
+                    if (b.optBoolean("selectedAll",true) || b.optJSONObject("drawingFrom")!=null ||
+                            b.optInt("egoAnimation")!=0 || b.optJSONObject("ego")!=null && b.optJSONObject("ego").optBoolean("open") ||
+                            input.optInt("unit")==0 || input.optInt("unit")!=row.optInt("unit")) return false;
+                    for (int i=0;i<slots.length();i++) {
+                        JSONObject other=slots.optJSONObject(i);
+                        if (other==null || unique(b,"defenseSlots","action",other.optInt("action"))!=other ||
+                                other!=row && !other.optBoolean("unableToAct") &&
+                                (other.optInt("picked")==0 || other.optInt("targetAction")==0)) return false;
+                    }
+                }
                 int picked=row.optInt("picked",-1);
                 if (b.optBoolean("selectedAll")) {
                     // Replacing an ordinary attack is valid only if it is still the same card.
@@ -762,6 +773,8 @@ public final class LimbusSmartInput {
                 desired.optBoolean("vacantAttack")!=input.optBoolean("vacantAttack") ||
                 input.optBoolean("vacantAttack") && desired.optInt("unit")!=input.optInt("unit") ||
                 desired.optBoolean("guardPair")!=input.optBoolean("guardPair") ||
+                desired.optBoolean("vacantGuard")!=input.optBoolean("vacantGuard") ||
+                input.optBoolean("vacantGuard") && (!input.optBoolean("guardPair") || desired.optInt("unit")!=input.optInt("unit")) ||
                 (input.optBoolean("repairLink") || input.optBoolean("guardPair")) && input.optInt("slotEnd")==0 ||
                 input.optBoolean("guardPair") && (desired.optInt("fromTarget")!=input.optInt("fromTarget") ||
                         desired.optInt("fromSkill")!=input.optInt("fromSkill"))) return false;

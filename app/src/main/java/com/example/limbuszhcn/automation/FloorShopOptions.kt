@@ -31,9 +31,9 @@ internal enum class MirrorPage { Packs, Shop, Events }
         }
         MirrorPage.Packs->CruiseThemePicker(plan.strategy,dismiss){change(plan.copy(strategy=it))}
         MirrorPage.Shop->FloorShopEditor(plan.strategy,CruiseFloorThemes.maximum(plan.hard),teamSkips,
-            onTeamSkips!=null,dismiss){picks,skips->
+            onTeamSkips!=null,dismiss){picks,skips,locked->
             if(skips!=teamSkips)onTeamSkips?.invoke(skips)
-            change(plan.copy(strategy=plan.strategy.copy(picks=picks)))
+            change(plan.copy(strategy=plan.strategy.copy(picks=picks,protectedGifts=locked)))
             dismiss()
         }
     }
@@ -102,10 +102,11 @@ internal enum class MirrorPage { Packs, Shop, Events }
 }
 
 @Composable private fun FloorShopEditor(value:MirrorStrategy,maxFloor:Int,teamSkips:Set<Int>,editTeam:Boolean,
-    dismiss:()->Unit,apply:(MirrorPicks,Set<Int>)->Unit) {
+    dismiss:()->Unit,apply:(MirrorPicks,Set<Int>,Set<Int>)->Unit) {
     var floor by rememberSaveable(maxFloor){mutableIntStateOf(1)}
     var draft by rememberSaveable(maxFloor){mutableStateOf(IntArray(15){value.picks.shops[it+1]?:-1})}
     var skipped by rememberSaveable(maxFloor){mutableStateOf(teamSkips.toIntArray())}
+    var locks by rememberSaveable { mutableStateOf(value.protectedGifts.toIntArray()) }
     var targets by rememberSaveable(maxFloor){mutableStateOf(intArrayOf())}
     val picks=remember(draft,value.picks){value.picks.copy(shops=draft.indices.filter{draft[it]>=0}.associate{it+1 to draft[it]})}
     val skip=floor in skipped
@@ -117,7 +118,7 @@ internal enum class MirrorPage { Packs, Shop, Events }
             Box(Modifier.fillMaxSize().safeDrawingPadding(),contentAlignment=Alignment.TopCenter) {
                 Column(Modifier.widthIn(max=720.dp).fillMaxSize().padding(horizontal=16.dp)) {
                     CruiseHeader("分层商店",dismiss) {
-                        FilledTonalButton({apply(picks,skipped.toSet())}){Text("完成",maxLines=1)}
+                        FilledTonalButton({apply(picks,skipped.toSet(),locks.toSet())}){Text("完成",maxLines=1)}
                     }
                     Surface(color=C.Panel,shape=RoundedCornerShape(18.dp),border=BorderStroke(1.dp,C.Line)){
                         Box(Modifier.padding(horizontal=16.dp,vertical=10.dp)){ShopSummary("第 $floor 层",preview)}
@@ -132,6 +133,7 @@ internal enum class MirrorPage { Packs, Shop, Events }
                             }
                             FloorKeys(maxFloor,{it==floor}) {floor=it;targets=intArrayOf()}
                         }
+                        CruiseGiftLockOption(locks.toSet(),true,allFloors=true){locks=it.toIntArray()}
                         CruisePanel {
                             if(editTeam){
                                 ToggleOption("这支队伍始终跳过本层",skip,true){on->

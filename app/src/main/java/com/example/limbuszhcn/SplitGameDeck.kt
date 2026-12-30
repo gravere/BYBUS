@@ -90,6 +90,8 @@ private val LocalDeckInMotion=staticCompositionLocalOf { false }
     tab:Boolean=false, picked:Boolean=false, primary:Boolean=false, danger:Boolean=false,
     onClick:()->Unit
 ) {
+    val window=androidx.compose.ui.platform.LocalConfiguration.current
+    val spacious=window.screenHeightDp>=600 && window.screenWidthDp>=900 && !iconOnly
     val source=remember{MutableInteractionSource()}
     val shape=RoundedCornerShape(if(primary)14.dp else 11.dp)
     val focus by animateFloatAsState(if(picked)1f else 0f,tween(175,easing=CraftEase),label="当前页")
@@ -109,12 +111,12 @@ private val LocalDeckInMotion=staticCompositionLocalOf { false }
         .clickable(source,null,enabled,role=if(tab)Role.Tab else Role.Button,onClick=onClick),
         contentAlignment=Alignment.Center) {
         if(primary && !iconOnly)Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            LauncherGlyph(glyph,fg,Modifier.size(19.dp))
+            LauncherGlyph(glyph,fg,Modifier.size(if(spacious)24.dp else 19.dp))
             ControlText(text,modifier=Modifier.weight(1f,fill=false),color=fg,
-                style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.SemiBold)
-        } else Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(2.dp)){
-            LauncherGlyph(glyph,fg,Modifier.size(if(iconOnly)22.dp else 18.dp))
-            if(!iconOnly)Text(text,color=fg,fontSize=13.sp,lineHeight=15.sp,fontWeight=FontWeight.Medium,maxLines=1)
+                style=if(spacious)MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,fontWeight=FontWeight.SemiBold)
+        } else Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(if(spacious)6.dp else 2.dp)){
+            LauncherGlyph(glyph,fg,Modifier.size(if(spacious)24.dp else if(iconOnly)22.dp else 18.dp))
+            if(!iconOnly)Text(text,color=fg,fontSize=if(spacious)15.sp else 13.sp,lineHeight=if(spacious)19.sp else 15.sp,fontWeight=FontWeight.Medium,maxLines=1)
         }
         if(tab && focus>0f) Box(Modifier.align(Alignment.BottomCenter).width(20.dp*focus).height(2.5.dp)
             .clip(RoundedCornerShape(2.dp)).background(brass))
@@ -224,10 +226,15 @@ private val LocalDeckInMotion=staticCompositionLocalOf { false }
         val videoShape=RoundedCornerShape(16.dp)
         // The matrices are read during draw. Unity keeps the same buffer
         // even while the clip and the paper slide to their final positions.
+        val wide=fit.width+safeLeft+safeRight
+        val full=minOf(wide/fit.left,fit.height/fit.screen)
+        // Both neighboring panels follow the same moving edges as the video.
+        // Sampling at draw time also keeps the reverse animation in phase.
+        val rightTravel=((wide+fit.left*full)/2-safeLeft-fit.edge-fit.left).coerceAtLeast(0f)
+        val bottomTravel=((fit.height+fit.screen*full)/2-fit.edge-fit.screen).coerceAtLeast(0f)
+        fun videoInset()=1f-fly.transform(PassModel.range(player.motionProgress(),0f,.9f))
         Box(Modifier.zIndex(1f).offset(pad,pad).width(x).height(screenH).graphicsLayer {
-            val u=fly.transform(PassModel.range(player.motionProgress(),0f,.9f))
-            val wide=fit.width+safeLeft+safeRight
-            val full=minOf(wide/fit.left,fit.height/fit.screen)
+            val u=1f-videoInset()
             transformOrigin=TransformOrigin(0f,0f)
             scaleX=1+(full-1)*(1-u);scaleY=scaleX
             translationX=((wide-fit.left*full)/2-safeLeft-fit.edge).dp.toPx()*(1-u)
@@ -245,9 +252,24 @@ private val LocalDeckInMotion=staticCompositionLocalOf { false }
             Column(Modifier.offset(pad,pad+screenH+fit.gap.dp).width(x).height(available-screenH-fit.gap.dp)
                 .graphicsLayer{
                     val u=CraftEase.transform(PassModel.range(player.motionProgress(),.14f,1f))
-                    translationY=14.dp.toPx()*(1-u);alpha=u
+                    translationY=maxOf(14.dp.toPx()*(1-u),bottomTravel.dp.toPx()*videoInset());alpha=u
                 }.clip(RoundedCornerShape(18.dp)).background(Brush.linearGradient(listOf(Color(0xff214c41),pine,Color(0xff102f2a))))
                 .guideTarget("游戏控制区").padding(vertical=6.dp),verticalArrangement=Arrangement.Center) {
+                // At reduced video sizes the spare band shows actual session
+                // information. Collapse it before either control row would shrink.
+                val extra=available-screenH-fit.gap.dp-(2*fit.row+18).dp
+                if(extra>=60.dp && x>=460.dp) {
+                    Row(Modifier.fillMaxWidth().height(minOf(62.dp,extra)).padding(horizontal=18.dp),
+                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+                        LauncherGlyph(Glyph.Gamepad,brass,Modifier.size(22.dp))
+                        ControlText(when {
+                            !ready->"画面连接中"
+                            active->task?.optString("label")?.ifBlank{null} ?: "巡航运行中"
+                            else->"游戏画面"
+                        },modifier=Modifier.weight(1f),color=dockInk,style=MaterialTheme.typography.titleMedium)
+                        Text("$streamWidth × $streamHeight",color=dockInk,style=MaterialTheme.typography.bodyMedium)
+                    }
+                }
                 val scroll=x<322.dp
                 val row=if(scroll)Modifier.horizontalScroll(rememberScrollState()).width(322.dp)else Modifier.fillMaxWidth()
                 Row(row.padding(horizontal=7.dp).height(fit.row.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
@@ -277,7 +299,7 @@ private val LocalDeckInMotion=staticCompositionLocalOf { false }
         Column(Modifier.offset(x+pad+gap,pad).width(fit.right.dp).height(available).guideTarget("分栏工具页")
             .graphicsLayer {
                 val u=CraftEase.transform(PassModel.range(player.motionProgress(),.1f,.96f))
-                translationX=22.dp.toPx()*(1-u);alpha=u
+                translationX=maxOf(22.dp.toPx()*(1-u),rightTravel.dp.toPx()*videoInset());alpha=u
             }.clip(RoundedCornerShape(18.dp)).background(paper).imePadding()) {
             Row(Modifier.fillMaxWidth().height(46.dp).padding(horizontal=14.dp),
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -373,10 +395,10 @@ private val LocalDeckInMotion=staticCompositionLocalOf { false }
                         }
                         Row(Modifier.fillMaxWidth().padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically) {
                             ControlText(title,Modifier.weight(1f),C.Ink,MaterialTheme.typography.titleLarge,FontWeight.Bold)
-                            if(rows.isNotEmpty()&&!solo)ControlText("已完成 ${rows.count{it.state=="done"}} / ${rows.size}",
+                            if(rows.isNotEmpty()&&!solo&&active)ControlText("已完成 ${rows.count{it.state=="done"}} / ${rows.size}",
                                 color=C.Accent,style=MaterialTheme.typography.titleMedium)
                         }
-                        if(rows.isNotEmpty()&&!solo) {
+                        if(rows.isNotEmpty()&&!solo&&active) {
                             RenderProgressBar(rows.count{it.state=="done"}.toFloat()/rows.size)
                         }
                         if(reviewNeeded)Button(reviewTeam,Modifier.fillMaxWidth()){Text("核对编队")}
@@ -422,9 +444,11 @@ private val LocalDeckInMotion=staticCompositionLocalOf { false }
                         }
                         val revenue=remember(task){task?.let{CruiseEarnings.summary(it)}.orEmpty()}
                         if(revenue.isNotEmpty()) {
-                            Text("本次收益",style=MaterialTheme.typography.titleMedium)
+                            Text(if(active)"本次收益" else "上次收益",style=MaterialTheme.typography.titleMedium)
                             revenue.forEach{(label,value)->
-                                Row(Modifier.fillMaxWidth().padding(vertical=2.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                Row(Modifier.fillMaxWidth().heightIn(min=if(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp>=600)42.dp else 0.dp)
+                                .padding(vertical=2.dp),verticalAlignment=Alignment.CenterVertically,
+                                horizontalArrangement=Arrangement.spacedBy(8.dp)){
                                     ControlText(label,Modifier.weight(1f),color=C.Muted)
                                     ControlText(value,color=C.Accent,fontWeight=FontWeight.SemiBold)
                                 }

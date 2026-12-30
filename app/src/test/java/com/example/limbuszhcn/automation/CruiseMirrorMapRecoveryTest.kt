@@ -356,4 +356,50 @@ class CruiseMirrorMapRecoveryTest {
             assertFalse(s.has("pending"))
         }
     }
+
+    @Test fun liveBattleRewardRetiresOnlyTheSameExpiredGestureAfterTwoDraws() {
+        fun sample(g:Long,t:Long,draw:Long)=map(g,t).also {
+            it.raw.put("privateDisplay",true).put("displayFrames",draw).put("displayLastFrameElapsed",t-12)
+            val models=it.raw.getJSONArray("models")
+            models.put(JSONObject().put("type","MirrorDungeonBattleRewardPopup")
+                .put("instance",2458904).put("selectedCount",0).put("maximum",1)
+                .put("rewardTypes",JSONArray(listOf("EGOSTOCK","COST"))))
+            for(i in 0..1)models.put(JSONObject().put("type","MirrorDungeonBattleRewardCardUI")
+                .put("selected",false).put("index",i).put("select",if(i==0)node.id else 913))
+        }
+        for(why in listOf("valid","task","pid","controller","round","live","shop","purchase","wrongRun","pending","differentHand","stale")) {
+            val s=task()
+            val owner=s.getJSONObject("battleRejoin").put("pid",pid)
+            owner.remove("directoryRefresh")
+            val op=JSONObject().put("task",id).put("id","old-hold").put("battleController",owner.getInt("battle"))
+                .put("pid",pid).put("battleRound",2).put("generation",131).put("createdAt",1200L)
+                .put("expires",2600L).put("purpose","battle_ego_speed")
+            owner.put("uncertain",op)
+            s.put("unconfirmedInput",op)
+            when(why) {
+                "task"->op.put("task","foreign")
+                "pid"->op.put("pid",oldPid)
+                "controller"->op.put("battleController",22)
+                "round"->op.put("battleRound",4)
+                "live"->op.put("expires",5000L)
+                "shop"->s.put("shopTransaction",JSONObject())
+                "purchase"->op.put("purpose","plan_shop_buy")
+                "wrongRun"->owner.put("mirrorRun","1:0:1:false:false")
+                "pending"->s.put("pending",JSONObject())
+                "differentHand"->owner.put("uncertain",JSONObject().put("id","foreign"))
+            }
+            assertNull(poll(s,sample(441,3000,101)))
+            assertTrue(s.has("unconfirmedInput"))
+            assertNull(poll(s,sample(445,3600,if(why=="stale")101 else 105)))
+            assertEquals(why,why=="valid",s.optString("status")=="running")
+            assertEquals(why,why!="valid",s.has("unconfirmedInput"))
+            if(why=="valid"){
+                assertFalse(s.has("pending")||s.has("battleRejoin")||s.has("smartHand"))
+                assertEquals(0,s.getInt("modulesUsed"))
+                assertEquals(70,s.getInt("observationSpent"))
+                assertEquals(1,s.getInt("turns"))
+                assertEquals(0,s.getInt("completedInStep"))
+            }
+        }
+    }
 }

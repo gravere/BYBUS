@@ -101,7 +101,9 @@ internal object SmartBattle {
     private fun interruptedPortrait(hand:JSONObject,input:JSONObject,p:JSONObject,r:JSONObject):Boolean {
         val sent=p.optJSONObject("smartInput")?:return false
         val scope="${p.optInt("pid")}/${p.optInt("battleController")}/${p.optInt("battleRound")}"
-        return r.optString("reason")=="session_or_frame_changed" && r.opt("attempted")==false &&
+        val expired=r.optString("reason")=="expired" && p.optLong("expires")>p.optLong("createdAt") &&
+            r.optLong("at")>=p.optLong("expires")
+        return (r.optString("reason")=="session_or_frame_changed" || expired) && r.opt("attempted")==false &&
             r.opt("delivered")==false && p.optString("id").isNotBlank() && p.optLong("createdAt")>0 &&
             r.optLong("at")>=p.optLong("createdAt") && p.optLong("generation")>0 &&
             p.optLong("generation")==hand.optLong("generation") && p.optLong("displayEpoch",-1)>=0 &&
@@ -159,7 +161,7 @@ internal object SmartBattle {
             hand.remove("stage");s.remove("smartInput")
             return true
         }
-        if(OrdinaryGuard.rejected(hand,input,transient))return true
+        if(OrdinaryGuard.rejected(hand,input,transient,p,r))return true
         if(transient && input?.optString("stage")=="card" && input.optInt("skill")>0 && hand.optInt("orders")>0) {
             val order=rows(hand,"links").singleOrNull { it.optBoolean("ordered") &&
                 it.optInt("action")==input.optInt("action") && it.optInt("identity")==input.optInt("identity") &&
@@ -322,6 +324,12 @@ internal object SmartBattle {
                 .put("unit",row.optInt("unit"))
                 .put("ordered",action in orders).put("requireGuard",m.requireGuard)
                 .put("preferred",m.target).put("cover",m.cover).put("original",row.optInt("targetAction")).apply {
+                    if(m.guardOn>0) {
+                        val original=rows(row,"hand").singleOrNull{it.optInt("id")==row.optInt("picked")}
+                        put("ruleTier",m.guardOn.takeIf{it in 1..3}?:0)
+                        put("ruleHand",m.guardIfInHand)
+                        put("priorTier",original?.optInt("tier")?:0)
+                    }
                     if(m.guard && m.target==0 && !f.raw.optBoolean("truncated") && !f.raw.optBoolean("touchActive") &&
                         !f.raw.optBoolean("displayTransition")) {
                         val shared=FocusedGuard.sharedTarget(b,slots.values,row)
@@ -1093,6 +1101,7 @@ internal object SmartBattle {
                     if(order.optInt("sends")>=2)return holdOrder("核对指定技能")
                     order.put("sends",order.optInt("sends")+1)
                 }
+                if(focused && guard && !m.has("guardBeganAt"))m.put("guardBeganAt",now)
                 if(focused&&guard&&kind=="card"&&!m.has("guardControl"))m.put("guardControl",id)
                 hand.put("stage",kind).put("since",now).put("generation",f.generation)
                 val quick=gap!=null||kind=="card"&&b.has("focused")&&!b.optBoolean("focused")&&b.optBoolean("selectedAll")&&
@@ -1213,7 +1222,33 @@ internal object SmartBattle {
                     val own=prior!=null&&prior.optString("stage")=="target"&&
                         prior.optInt("action")==row.optInt("action")&&prior.optInt("identity")==row.optInt("identity")&&
                         prior.optInt("target")==wanted.optInt("action")&&prior.optInt("skill",-1)==0&&
-                        (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:-1)<hand.optLong("since")
+                        (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:-1)<m.optLong("guardBeganAt",hand.optLong("since"))
+                    // The picker can disappear after a delivered target tap.
+                    // Retapping the enemy without a source cannot repair this.
+                    // Relink once from the exact vacant card to its own proven
+                    // shared target. Never aim a neighbouring action by position.
+                    if(own && m.optBoolean("splitOnly") && !m.optBoolean("paired") && !m.optBoolean("rearmed") &&
+                        m.optLong("guardBeganAt")>0 &&
+                        m.optInt("retargets")==1 && !s.has("pending") && !moving && elapsed>=500 &&
+                        f.generation>hand.optLong("generation")+1 && f.raw.optLong("capturedElapsed")>hand.optLong("since") &&
+                        b.opt("guardDrawing")==false && b.optJSONObject("drawingFrom")==null &&
+                        b.optInt("egoAnimation")==0 && b.optJSONObject("ego")?.optBoolean("open")!=true &&
+                        row.optInt("defense")!=0 && row.optInt("defense")==m.optInt("guardControl") &&
+                        enemyControl.id==prior?.optInt("control") && FocusedGuard.mayReuseTarget(m,row) &&
+                        m.optInt("sharedGuardTarget")==wanted.optInt("action") && m.optInt("preferred")==0 &&
+                        slots.all { it===row || it.optBoolean("unableToAct") ||
+                            (it.optInt("picked")!=0 && it.optInt("targetAction")!=0) }) {
+                        val pair=FocusedGuard.pair(f,row,wanted)
+                        val card=FocusedGuard.control(f,row)
+                        if(pair!=null && card!=null) {
+                            pair.put("unit",row.getInt("unit")).put("vacantGuard",true)
+                            m.put("paired",true)
+                            hand.put("stage","card").put("since",now).put("generation",f.generation)
+                                .put("guardPairs",hand.optInt("guardPairs")+1)
+                            s.put("smartInput",pair).put("label","重新连接原守备槽和目标").put("phaseSince",now)
+                            return CruiseDefense.Decision(true,CruiseBattle.Action(card,PURPOSE))
+                        }
+                    }
                     if (own && !m.optBoolean("paired") && !m.optBoolean("splitOnly") &&
                         !moving && elapsed>=450 && b.opt("guardDrawing")==false &&
                         row.optInt("defense")!=0 && row.optInt("defense")==m.optInt("guardControl") &&

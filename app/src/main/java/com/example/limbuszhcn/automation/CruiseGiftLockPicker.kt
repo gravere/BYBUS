@@ -19,10 +19,10 @@ import kotlinx.coroutines.withContext
 
 /** A per-team lock covers all copies of the selected gift ID, regardless of enhancement. */
 @Composable
-internal fun CruiseGiftLockOption(locked:Set<Int>,editable:Boolean,onChange:(Set<Int>)->Unit) {
+internal fun CruiseGiftLockOption(locked:Set<Int>,editable:Boolean,allFloors:Boolean=false,onChange:(Set<Int>)->Unit) {
     var open by remember { mutableStateOf(false) }
     OutlinedButton({open=true},Modifier.fillMaxWidth(),enabled=editable) {
-        Text("E.G.O 饰品锁定",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
+        Text(if(allFloors)"饰品锁定 · 全部楼层" else "E.G.O 饰品锁定",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
         Text(if(locked.isEmpty())"未锁定" else "${locked.size} 件",style=MaterialTheme.typography.bodyMedium)
     }
     if(open)CruiseGiftLockPicker(locked,{open=false}){onChange(it);open=false}

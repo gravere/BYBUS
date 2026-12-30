@@ -15,7 +15,7 @@ internal object CruiseDecisionTrail {
     private const val CAPACITY = 8
     private val phases = setOf("roster","name","confirm","pick","open","card","target","readback","complete")
     private val flags = listOf("paused","touched","truncated","transition","all","drawing","complete",
-        "popup","same","attempted","delivered","bound","matching","portable","assigned","missingTeam")
+        "popup","same","attempted","delivered","bound","matching","portable","assigned","missingTeam","ruleHand")
     private val metrics = listOf("ms","generation","round","cursor","attempt","clock","sample","total")
     private val refs = listOf("slot","owner","from","wanted","aim","linked","source","tip")
     private val groups = listOf("available","reserved","current","unknownNames","customNames","conflicts",
@@ -29,6 +29,7 @@ internal object CruiseDecisionTrail {
         val safe=JSONObject().put("phase",phase)
         for(k in flags)(row.opt(k) as? Boolean)?.let{safe.put(k,it)}
         for(k in metrics)number(row.opt(k),if(k=="ms"||k=="sample")Long.MAX_VALUE else Int.MAX_VALUE.toLong())?.let{safe.put(k,it)}
+        for(k in listOf("priorTier","ruleTier"))number(row.opt(k),3)?.let{safe.put(k,it)}
         for(k in refs)number(row.opt(k),64)?.let{safe.put(k,it)}
         for(k in groups){
             val a=row.optJSONArray(k)?:continue
@@ -198,6 +199,10 @@ internal object CruiseDecisionTrail {
             .put("attempt",step?.optInt("retargets")?:0)
             .put("enemySlots",JSONArray(enemyRows.map{ref(it.optInt("action"))}))
             .put("visibleTargets",JSONArray(enemyRows.filter{touchable[it.optInt("control")]==1}.map{ref(it.optInt("action"))}))
+        if(step?.has("ruleTier")==true) {
+            data.put("ruleTier",step.optInt("ruleTier")).put("ruleHand",step.optBoolean("ruleHand"))
+                .put("priorTier",step.optInt("priorTier"))
+        }
         val details=JSONArray()
         for(slot in all){
             val pick=slot.optInt("picked")

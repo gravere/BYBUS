@@ -219,4 +219,43 @@ class TeamTransferReadbackTest {
         tick(s,store,frame(rows,6700,7),6701)
         assertEquals(2,store.profiles().single().configuration.getInt("_gameTargetId"))
     }
+
+    @Test fun reservedImportAcceptsVerifiedStarterEncodingButRejectsDifferentEquipment()=sandbox{store->
+        val profile=incoming(store)
+        store.reserve(profile.id,13,team)
+        val desired=CruiseTeamChanges.known(CruiseTestTeams.code(3))!!
+        val game=desired.copy(members=desired.members.map{it.copy(egos=List(5){0})})
+        val row=CruiseTestTeams.row(13,FormationCode.write(game)).put("rosterCheck","confirmed")
+            .put("equippedIds",JSONArray(game.members.map {it.identity}))
+        val wanted=CruiseTeams.resolve(profile).put("_gameFormationId",13)
+        assertTrue(CruiseTeamBinding.importedReceipt(wanted,row))
+        val other=game.copy(members=game.members.map{
+            if(it.sinner==2)it.copy(egos=listOf(0,20202,0,0,0))else it})
+        assertFalse(CruiseTeamBinding.importedReceipt(wanted,JSONObject(row.toString())
+            .put("code",FormationCode.write(other))))
+        assertFalse(CruiseTeamBinding.importedReceipt(wanted,JSONObject(row.toString()).put("equippedIds",JSONArray())))
+        val s=start()
+        assertNull(tick(s,store,frame(JSONArray().put(row))))
+        assertEquals(13,store.profiles().single().configuration.getInt("_gameFormationId"))
+        assertFalse(s.has("teamTransfer"))
+    }
+
+    @Test fun nonMatchingImportCanChooseAnotherVerifiedVacancyWithoutRepastingOverTheFirst()=sandbox{store->
+        val profile=incoming(store)
+        store.reserve(profile.id,3,team)
+        val taken=CruiseTestTeams.row(3,CruiseTestTeams.code(2))
+        val observed=JSONArray().put(taken).put(stock(7))
+        val s=start().put("teamApplyWait",JSONObject().put("phase","confirm").put("at",1000))
+            .put("appliedTeamCode",CruiseTestTeams.code(3)).put("verifiedGameSlot","9:3")
+        assertNull(tick(s,store,frame(observed),1200))
+        assertFalse(s.has("teamDuplicate"))
+        assertNull(tick(s,store,frame(observed,5200,6),5300))
+        assertEquals("taken",s.getJSONObject("teamDuplicate").getString("conflict"))
+        assertEquals(3,store.profiles().single().configuration.getInt("_gameTargetId"))
+        CruiseTeamDuplicates.choose(s,profile.id,null)
+        assertFalse(s.has("appliedTeamCode")||s.has("verifiedGameSlot")||s.has("teamApplyWait"))
+        tick(s,store,frame(observed,5400,7),5500)
+        assertEquals(7,store.profiles().single().configuration.getInt("_gameTargetId"))
+        assertEquals(CruiseTestTeams.code(2),taken.getString("code"))
+    }
 }

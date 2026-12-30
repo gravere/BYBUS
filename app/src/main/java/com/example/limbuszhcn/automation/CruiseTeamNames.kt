@@ -110,6 +110,28 @@ internal object CruiseTeamBinding {
         val second=(FormationCode.read(b) as? FormationRead.Known)?.formation?:return false
         return first.members==second.members
     }
+    // A reserved slot may serialize starter equipment as either an implicit
+    // zero or a full ID. This is a receipt only, never permission to write.
+    fun importedReceipt(wanted:JSONObject,row:JSONObject):Boolean {
+        if(row.optString("rosterCheck") !in setOf("confirmed","filled") ||
+            row.optInt("id",-1)!=wanted.optInt("_gameFormationId",-2))return false
+        val requested=CruiseTeamChanges.known(code(wanted))?:return false
+        val observed=CruiseTeamChanges.known(row.optString("code"))?:return false
+        val equipped=row.optJSONArray("equippedIds")?:return false
+        if(equipped.length()!=12)return false
+        fun normalize(m:FormationMember)=m.copy(
+            identity=if(m.identity==0)10001+m.sinner*100 else m.identity,
+            egos=m.egos.mapIndexed { index,id->if(index==0 && id==0)20001+m.sinner*100 else id })
+        val expected=requested.members.map(::normalize)
+        val actual=observed.members.map(::normalize)
+        if(expected.zip(actual).any{(x,y)->x.copy(order=y.order)!=y ||
+                equipped.optInt(y.sinner-1)!=y.identity})return false
+        if(expected==actual)return true
+        // Game can keep just a stage-limited prefix. A changed order or a
+        // bench variant is never evidence of this transfer.
+        val team=JSONObject(wanted.toString()).put("team_code",FormationCode.write(requested.copy(members=expected)))
+        return CruiseTeamChanges.deploymentOnly(team,FormationCode.write(observed.copy(members=actual)))
+    }
     // Read-only sync policy. Never infer that a game slot is safe to overwrite.
     private val generatedName=Regex("""(?:编队|編隊|队伍|隊伍|预设|編成|Team|Formation|팀)\s*#?\s*0*(\d+)""",RegexOption.IGNORE_CASE)
     private fun generic(name:String,slot:Int)=name.isBlank() || name.trim()=="编队" ||

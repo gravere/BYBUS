@@ -287,7 +287,7 @@ internal fun LauncherScreen(
             val workspace=WorkspaceGeometry.forWindow(usableWidth,usableHeight,LocalDensity.current.fontScale)
             val homeScroll = rememberScrollState()
             val playerDensity = LocalDensity.current
-            val ticketWidth=((minOf(layout.contentMaxWidth,usableWidth)-2*layout.margin).coerceAtLeast(1f)*playerDensity.density)
+            val ticketWidth=((minOf(maxOf(layout.contentMaxWidth,workspace.width),usableWidth)-2*layout.margin).coerceAtLeast(1f)*playerDensity.density)
             val railFrame=Modifier.widthIn(max=layout.contentMaxWidth.dp).fillMaxWidth().padding(horizontal=layout.margin.dp)
             val footer: @Composable (String) -> Unit = { active -> when (active) {
                 "app-update" -> if (appUpdateState.publicChannel) AppUpdateControls(appUpdateState, state, onDownloadAppUpdate, onInstallAppUpdate, onCancelAppUpdate, layout.detailPadding.dp)
@@ -423,16 +423,21 @@ internal fun LauncherScreen(
                         }
                     }
                     if (homeGame?.entered!=true) {
-                        val paperWidth=with(LocalDensity.current){ticketWidth.toDp()}
-                        val split=PassModel.tablet(androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp) && paperWidth>=606.dp
-                        Column(Modifier.align(Alignment.TopCenter).widthIn(max=paperWidth).fillMaxSize().verticalScroll(homeScroll).heightIn(min=bodyHeight),
-                            horizontalAlignment=Alignment.CenterHorizontally,
-                            verticalArrangement=if(split)Arrangement.Center else Arrangement.Top) {
-                            Box(Modifier.widthIn(max=if(split)940.dp else if(layout.centeredDetails)468.dp else 340.dp).fillMaxWidth()) {
-                                HomeTicket(presented,projectState,homeProjectSourceId,onHomeProjectSource,
-                                    status={open("status")},project={open("project")},sources={open("translation")},
-                                    ai={id->open("translation");openAiEntries(id)},refresh=onRefreshProject,
-                                    ready=state.launchReady(),split=split,game=homeGame,reviewing=launchWhenReady.covering,primary=run)
+                        val bodyPixels=with(LocalDensity.current){bodyHeight.toPx()}
+                        val paperDensity=if(workspace.ticketScale>1f) androidx.compose.ui.unit.Density(
+                            playerDensity.density*workspace.ticketScale,playerDensity.fontScale) else LocalDensity.current
+                        CompositionLocalProvider(LocalDensity provides paperDensity) {
+                            val paperWidth=with(LocalDensity.current){ticketWidth.toDp()}
+                            val split=PassModel.tablet(androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp) && paperWidth>=606.dp
+                            Column(Modifier.align(Alignment.TopCenter).widthIn(max=paperWidth).fillMaxSize().verticalScroll(homeScroll).heightIn(min=with(LocalDensity.current){bodyPixels.toDp()}),
+                                horizontalAlignment=Alignment.CenterHorizontally,
+                                verticalArrangement=if(split)Arrangement.Center else Arrangement.Top) {
+                                Box(Modifier.widthIn(max=if(split)940.dp else if(layout.centeredDetails)468.dp else 340.dp).fillMaxWidth()) {
+                                    HomeTicket(presented,projectState,homeProjectSourceId,onHomeProjectSource,
+                                        status={open("status")},project={open("project")},sources={open("translation")},
+                                        ai={id->open("translation");openAiEntries(id)},refresh=onRefreshProject,
+                                        ready=state.launchReady(),split=split,game=homeGame,reviewing=launchWhenReady.covering,primary=run)
+                                }
                             }
                         }
                         if(homeGame!=null)Box(Modifier.matchParentSize().pointerInput(homeGame) {
@@ -477,7 +482,9 @@ internal fun LauncherScreen(
     }
     // Keep the launch warning pending while its optional networking page is open.
     warning?.takeUnless { sheet == NetworkPartner.PAGE }?.let {problem->
-        LaunchProblemDialog(problem,openPartner=::openPartner,close={
+        val source=if(state.runtimeStatus.earlyGameExit && problem.action==StartAction.Update)
+            LaunchProblems.sourceHint(state.independent,state.installedVersion,state.desktopVersion) else null
+        LaunchProblemDialog(if(source!=null)problem.copy(hint=source) else problem,openPartner=::openPartner,close={
             if(currentFailure!=null)onAcknowledgeProblem(problem) else homeGame?.acknowledgeDisplay(problem.id)
         },retry={
             when(problem.action){

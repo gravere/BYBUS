@@ -130,6 +130,7 @@ internal class CruiseWindowReview(
             })
         }
         rows.addView(team,LayoutParams(-1,-2).apply{bottomMargin=dp(6)})
+        if(req.settings.isBattleOnly())note("请手动进关。需要自动进关时，点调整设置采光或镜像迷宫。",true)
         if(req.replacesSolo)note("确认后结束独立领航，使用这支队伍的巡航规则。",true)
         val missing=CruiseInventory.missing(CruiseTeams.resolve(item.team),item.inventory).size
         if(missing>0)note("有 $missing 个人格未拥有，本次用初始人格替代。",true)

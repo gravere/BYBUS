@@ -30,8 +30,14 @@ internal object LaunchProblems {
     fun interrupted(status:RuntimeLaunchStatus, running:Boolean, now:Long, handled:Long):LaunchProblem? {
         val t=status.startedAtMillis?:return null
         if(running || !recent(t,now,handled) || !status.earlyGameExit)return null
-        return LaunchProblem(t,"游戏启动中断","系统记录到游戏在加载中文前收到信号 9。"
-            ,"请核对游戏本体的版本和安装来源。已有账号和下载资源保留。",StartAction.Retry,t)
+        return LaunchProblem(t,"游戏启动中断","游戏在加载中文前退出，系统记录了信号 9。",
+            "请先核对当前游戏来源和版本。已有账号、编队和资源均保留。",StartAction.Update,t)
+    }
+
+    fun sourceHint(independent:Boolean,current:Long?,desktop:Long?):String? {
+        if(!independent || current==null || desktop==null || current<=0 || desktop<=0 || current==desktop)return null
+        val rank=if(desktop<current)"桌面原版较旧，请先更新它再考虑切换。" else "可在游戏更新中核对桌面原版后同步。"
+        return "当前使用独立副本 b$current，桌面原版为 b$desktop。$rank"
     }
 
     fun embedded(id:Long,exited:Boolean)=if(exited)
@@ -61,7 +67,8 @@ internal object LaunchProblems {
                 issue("没有找到完整的游戏本体。","检查桌面原版，或在独立模式下选择完整的安装包。",StartAction.Import)
             contains("签名","校验未通过","不兼容","游戏版本","ABI","未适配","暂不支持","架构不匹配")->
                 issue("游戏版本、来源或兼容性检查未通过。","在游戏更新中检查当前来源，使用兼容的原版安装包。",StartAction.Update)
-            contains("信号 9","signal 9")->issue("游戏进程在启动时中断。","先核对游戏版本和来源，再尝试重新启动。")
+            contains("信号 9","signal 9")->issue("游戏在启动时退出，系统记录了信号 9。",
+                "请先核对当前游戏来源和版本。无需清除数据或反复重试。",StartAction.Update)
             contains("未及时打开","启动超时","timed out")->
                 issue("等待游戏打开超时。","先确认游戏是否已经打开，重试时会先尝试返回原进程。")
             contains("权限","permission denied")->

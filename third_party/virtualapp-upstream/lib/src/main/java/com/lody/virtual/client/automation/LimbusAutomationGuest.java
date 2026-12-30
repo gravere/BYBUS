@@ -646,13 +646,15 @@ public final class LimbusAutomationGuest {
                         rejection="battle_guard_changed";
                         if (!request.optString("guardChain").equals(LimbusSmartInput.guardChain(battle))) return;
                     }
-                    if (request.has("selectionChain")) {
+                    if (request.has("selectionChain") || request.has("guardChain") && request.optBoolean("guardStartRetry")) {
                         rejection="user_input";
                         long originalAt=LimbusBattleStartEvidence.unchangedSince(request);
                         if(originalAt<=0 || !gestures.canBeginAutomatic(originalAt))return;
                         synchronized (LimbusAutomationGuest.class) {
                             if(lastUserInput!=null && lastUserInput.optLong("at")>=originalAt)return;
                         }
+                    }
+                    if (request.has("selectionChain")) {
                         rejection="battle_selection_changed";
                         if (!request.optString("selectionChain").equals(LimbusBattleStartEvidence.mixedChain(battle))) return;
                     }

@@ -17,7 +17,9 @@ internal data class SplitDeckFit(
             val ratio=sourceW.coerceAtLeast(1).toFloat()/sourceH.coerceAtLeast(1)
             val minSide=minOf(span*.46f,if(font>1.15f)312f else 286f)
             val minVideo=minOf(318f,span*.54f)
-            val idealWidth=minOf(span-minSide,maxOf(span*.576f,span-436f))
+            val tablet=height>=520f && width>=900f
+            val rail=if(tablet)(span*.30f).coerceIn(if(font>1.15f)380f else 344f,464f) else 436f
+            val idealWidth=minOf(span-minSide,maxOf(span*.576f,span-rail))
             val idealDock=if(height<335)116f else if(height<460)130f else 144f
             val fromHeight=(available-idealDock-gap)*ratio
             // Resizing changes the two panels, never the producer or render quality.
@@ -26,7 +28,7 @@ internal data class SplitDeckFit(
             val left=smallest+(largest-smallest)*(extent.coerceIn(0f,2f)*.5f)
             val right=(span-left).coerceAtLeast(1f)
             val screen=minOf(left/ratio,(available-gap-114).coerceAtLeast(available*.44f))
-            val row=((available-screen-gap-18)/2).coerceIn(48f,62f)
+            val row=((available-screen-gap-18)/2).coerceIn(48f,if(tablet)84f else 62f)
             return SplitDeckFit(width,height,edge,gutter,gap,left,right,screen,row,
                 font>1.24f || left<315f || row<49f && font>1.06f)
         }

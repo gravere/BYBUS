@@ -357,6 +357,9 @@ internal object CruiseResume {
         if (typed) {
             // A pass remains visible behind its item receipt. Navigating Back
             // here would discard the only proof and reopen it in a loop.
+            if(!battle && job==AutomationJob.ClaimMail && s.optBoolean("claimSent") &&
+                f.models("MainUI.MailUIPopup").size==1 && f.models("ElementListUIPopup").size==1)
+                return ready(s,f)
             if (!battle && (job==AutomationJob.ClaimPass || job==AutomationJob.ClaimMissions) &&
                 f.models("MainUI.BattlePassUIPopup").size==1 &&
                 (!CruiseEntranceSafety.protectedSurface(f) ||
@@ -612,6 +615,17 @@ internal object CruiseResume {
         val save=f.models("Cruise.MirrorSave").singleOrNull()
         val run=CruiseNavigation.mirrorRun(save)
         val rewardPage=CruiseMirrorScenes.floorRewardPresent(f) || CruiseMirrorScenes.rewardPresent(f)
+        if(rewardPage && sameProcess && manual<=anchor.optLong("lastInputAt")) {
+            CruiseMirrorMapRecovery.postBattleChoice(s,anchor,f)?.let { key ->
+                if(!stable(key))return wait(s,"正在核对战后奖励页面")
+                s.remove("unconfirmedInput")
+                CruiseReopenedHand.forgetOldHand(s)
+                s.remove("defenseStarted")
+                s.remove("egoIntent")
+                s.remove("outroSent")
+                return ready(s,f,"已接回战后奖励选择")
+            }
+        }
         // The boss can advance clearedFloor before the reward overlay is gone.
         // Only the immediately preceding state of the very same floor qualifies.
         val justCleared=if(rewardPage && save!=null && run!=null && save.optInt("clearedFloor")==save.optInt("floor")) {

@@ -254,7 +254,7 @@ internal object CruiseReceipts {
                 }
             }
             if(pending.optString("purpose")=="plan_reward") {
-                state.remove("rewardMission"); state.remove("claimSent"); state.remove("claimObserved"); state.remove("passClaim")
+                state.remove("rewardMission"); state.remove("claimSent"); state.remove("claimObserved"); state.remove("passClaim"); state.remove("mailClaim")
             }
         }
         state.remove("pending")

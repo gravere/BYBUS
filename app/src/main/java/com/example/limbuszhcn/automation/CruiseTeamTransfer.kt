@@ -43,7 +43,7 @@ internal object CruiseTeamTransfer {
         if(profile.configuration.has("_gameTargetBeforeCode")&&!tx.has("beforeCode"))tx.put("beforeCode",profile.configuration.getString("_gameTargetBeforeCode"))
         val localCreation=profile.configuration.optBoolean("_gameCreatePending") &&
             profile.configuration.optBoolean("_gameCreatedHere")
-        if(localCreation && tx.has("findAnother") && !tx.has("slot"))slot= -1
+        if(tx.has("findAnother") && !tx.has("slot"))slot= -1
         if(localCreation) {
             val raw=f.raw.optJSONArray("formations")
             val uncertain=(0 until (raw?.length()?:0)).mapNotNull{raw?.optJSONObject(it)}
@@ -163,7 +163,9 @@ internal object CruiseTeamTransfer {
         // Preserve the normal task's frozen team; the guest paste gate uses this dedicated snapshot.
         s.put("transferTeamSnapshot",wanted)
         val restoring=profile.configuration.has(CruiseTeamChanges.RESTORE)
-        val same=(!profile.configuration.optBoolean("_gameCreatePending")&&!restoring)||CruiseTeamBinding.sameCode(wanted.optString("team_code"),row.optString("code"))
+        val creating=profile.configuration.optBoolean("_gameCreatePending")
+        val same=(!creating&&!restoring)||CruiseTeamBinding.sameCode(wanted.optString("team_code"),row.optString("code")) ||
+            (creating && !restoring && tx.has("beforeCode") && CruiseTeamBinding.importedReceipt(wanted,row))
         if(restoring&&!same&&!CruiseTeamBinding.sameCode(profile.configuration.getString(CruiseTeamChanges.RESTORE),row.optString("code")))
             return CruisePlanRunner.stop(s,"游戏编队再次变化，未覆盖；请返回 BYBUS 重新确认")
         tx.put("rosterMatched",same)
@@ -185,11 +187,20 @@ internal object CruiseTeamTransfer {
             s.put("teamTransferCheck",JSONObject().put("slot",slot).put("namesReadable",parts!=null)
                 .put("originalCodeMatches",unchanged).put("requestedCodeMatches",same)
                 .put("nameParts",parts?.length()?:-1))
-            if(!unchanged||parts!=null&&FormationNameCatalog.parts(parts)!=FormationNameCatalog.parts(tx.optJSONArray("beforeName")?:JSONArray()))
-                return if(localCreation) {
-                    CruiseTeamDuplicates.request(s,profile,listOf(row),conflict=CruiseTeamDuplicates.TAKEN)
-                    null
-                } else CruisePlanRunner.stop(s,"目标编队已被修改，未覆盖新的配置")
+            if(!unchanged || parts!=null && FormationNameCatalog.parts(parts)!=FormationNameCatalog.parts(tx.optJSONArray("beforeName")?:JSONArray())) {
+                // A confirm event and the full equipment list arrive on different frames.
+                // Do not resend the code or bind a transient partial roster.
+                val pending=s.optJSONObject("teamApplyWait")
+                if(pending?.optString("phase")=="confirm" && s.optString("appliedTeamCode")==wanted.optString("team_code") &&
+                    now-pending.optLong("at") in 0..3000L) {
+                    s.put("label","正在核对导入后的人格和 E.G.O")
+                    return null
+                }
+                if(CruiseTeamChanges.known(row.optString("code"))==null)
+                    return wait(s,tx,now,"等待目标编队完整读取")
+                CruiseTeamDuplicates.request(s,profile,listOf(row),conflict=CruiseTeamDuplicates.TAKEN)
+                return null
+            }
             // Missing metadata is not evidence that the user renamed this slot.
             if(parts==null) {
                 wait(s,tx,now,"等待目标编队名称加载")

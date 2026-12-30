@@ -73,6 +73,50 @@ class NetworkPartnerDeviceTest {
         if(child)ui.onNodeWithContentDescription("返回上一页").assertIsDisplayed()
     }
 
+    private fun checkLockup(horizontal:Boolean) {
+        val axis=if(horizontal)"partner-horizontal" else "partner-vertical"
+        ui.onNodeWithTag(axis,true).assertIsDisplayed()
+        val word=ui.onNodeWithTag("partner-word",true).fetchSemanticsNode().boundsInRoot
+        val emblem=ui.onNodeWithTag("partner-logo",true).fetchSemanticsNode().boundsInRoot
+        val caption=ui.onNodeWithTag("partner-caption",true).fetchSemanticsNode().boundsInRoot
+        assertTrue("logo and caption share an axis", kotlin.math.abs(emblem.center.x-caption.center.x)<2f)
+        assertTrue(caption.top>=emblem.bottom-1 && caption.height>0)
+        if(horizontal){
+            assertTrue(word.right<minOf(emblem.left,caption.left))
+            assertTrue(word.center.y in emblem.top..caption.bottom)
+        } else {
+            assertTrue(word.bottom<emblem.top)
+            assertTrue(kotlin.math.abs(word.center.x-emblem.center.x)<2f)
+        }
+    }
+
+    @Test fun partnerLayoutTracksTheWindowAndKeepsCaptionAttached() {
+        var tablet by mutableStateOf(false)
+        ui.setContent {
+            val conf=androidx.compose.ui.platform.LocalConfiguration.current
+            val simulated=android.content.res.Configuration(conf).apply {smallestScreenWidthDp=if(tablet)826 else 390}
+            val density=LocalDensity.current
+            CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalConfiguration provides simulated,
+                LocalDensity provides Density(if(tablet)density.density*.62f else density.density,1f)
+            ) {
+                LimbusZhCNTheme(false) {
+                    Box(Modifier.width(if(tablet)512.dp else 288.dp)){PartnerPage{}}
+                }
+            }
+        }
+        settle(2200)
+        checkLockup(false)
+        ui.onNodeWithText("合作推广").assertDoesNotExist()
+        ui.onNodeWithText("外星仔是一款免费",substring=true).assertIsDisplayed()
+        ui.runOnIdle {tablet=true}
+        settle(1600)
+        checkLockup(true)
+        ui.runOnIdle {tablet=false}
+        settle(1600)
+        checkLockup(false)
+    }
+
     @Test fun ticketTitleAndPartnerAreSeparate() {
         launch()
         capture("ticket")
