@@ -118,6 +118,10 @@ class MainActivity : ComponentActivity() {
         expandingGame=true
         lifecycleScope.launch {
             try {
+                fun valid()=homeGame===current && !isChangingConfigurations && !isFinishing && !isDestroyed &&
+                    !current.returning && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                if(tablet && TabletLayoutSwap.show(this@MainActivity,current,split,::valid))return@launch
+                if(!valid())return@launch
                 current.joinTicket(end=false)
                 if(homeGame!==current || isChangingConfigurations || isFinishing)return@launch
                 current.changeLayout(split)

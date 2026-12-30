@@ -117,13 +117,16 @@ internal class HomeGame(private val owner:MainActivity,private val link:ResultRe
     private val preferredExtent by lazy { mutableIntStateOf(layoutOptions.getInt("extent",2).coerceIn(0,2)) }
     internal val splitExtent get()=preferredExtent.intValue
 
-    fun changeLayout(wide:Boolean) {
+    private var layoutChanging=false
+    fun changeLayout(wide:Boolean,inPlace:Boolean=false) {
         disconnect()
-        split=wide
+        layoutChanging=inPlace
         returning=false
-        entered=false
-        transition=0f
+        entered=inPlace
+        transition=if(inPlace)1f else 0f
+        split=wide
     }
+    fun finishLayoutChange(){layoutChanging=false}
     private var video:TextureView?=null
     private var attachedTexture:SurfaceTexture?=null
     private var ticket = 0L
@@ -289,7 +292,7 @@ internal class HomeGame(private val owner:MainActivity,private val link:ResultRe
     private fun createVideo():GameStreamView {
         if(attached)disconnect()
         return GameStreamView(owner,streamWidth,streamHeight,this,
-            { video===it && attached && playing && entered && !returning && shown },
+            { video===it && attached && playing && entered && !returning && !layoutChanging && shown },
             { event -> send(Link.TOUCH) { putParcelable(Link.INPUT,event) } }
         ).also {output->
             video=output.texture
@@ -517,7 +520,7 @@ internal class HomeGame(private val owner:MainActivity,private val link:ResultRe
         }
         val firstFrame=remember { Animatable(if(playing)1f else 0f) }
         LaunchedEffect(playing) {
-            if(playing && !entered && motionProgress()<.18f)firstFrame.snapTo(1f)
+            if(playing && (layoutChanging || !entered && motionProgress()<.18f))firstFrame.snapTo(1f)
             else if(playing)firstFrame.animateTo(1f,tween(330,easing=CraftEase))
             else firstFrame.snapTo(0f)
         }
