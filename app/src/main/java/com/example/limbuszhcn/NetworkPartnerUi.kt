@@ -181,10 +181,15 @@ private object PartnerArt {
         val inset=if(compact)12.dp else 18.dp
         val wordWidth=if(side)minOf(184.dp,(maxWidth-inset*2-40.dp)/2)
             else minOf(if(compact)144.dp else 166.dp,(maxWidth-inset*2).coerceAtLeast(1.dp))
-        val logo=when{side->76.dp;compact->54.dp;else->62.dp}
+        val logo=when{side->76.dp;compact->40.dp;else->44.dp}
+        val labelStyle=when {
+            largeCaption -> MaterialTheme.typography.titleLarge
+            side || compact || fontScale>1.4f -> MaterialTheme.typography.titleMedium
+            else -> MaterialTheme.typography.titleMedium.copy(fontSize=18.sp)
+        }
         Canvas(Modifier.matchParentSize().drawWithCache {
             val glow=Brush.radialGradient(listOf(Color(0xff8555ef).copy(.57f),Color.Transparent),
-                Offset(this.size.width*(if(side).755f else .5f),this.size.height*(if(side).47f else .64f)),
+                Offset(this.size.width*(if(side).755f else .37f),this.size.height*(if(side).47f else .74f)),
                 this.size.width*(if(side).44f else .58f))
             val lines=Path().apply {
                 val w=this@drawWithCache.size.width
@@ -203,44 +208,49 @@ private object PartnerArt {
         val word:@Composable ()->Unit={
             BybusSignature(Modifier.width(wordWidth).height(wordWidth*.27f).testTag("partner-word"),reverse=true)
         }
-        // The caption travels with its mark, including through the entrance.
-        // It must not be centered on the entire two-brand lockup.
-        val partner:@Composable ()->Unit={
-            Column(Modifier.graphicsLayer {
-                translationY=8.dp.toPx()*(1-motion.value)
-                alpha=.6f+.4f*motion.value
-            }.semantics(mergeDescendants=true){},
-                horizontalAlignment=Alignment.CenterHorizontally,
-                verticalArrangement=Arrangement.spacedBy(if(side)10.dp else 7.dp)) {
-                PartnerEmblem(logo,Modifier.testTag("partner-logo").graphicsLayer {
-                    val scale=.88f+.12f*motion.value
-                    scaleX=scale;scaleY=scale;rotationZ=-7f*(1-motion.value)
-                },motion.asState())
-                Text(NetworkPartner.NAME,Modifier.testTag("partner-caption"),
-                    textAlign=androidx.compose.ui.text.style.TextAlign.Center,
-                    color=Color.White,fontWeight=FontWeight.SemiBold,letterSpacing=.6.sp,
-                    style=if(largeCaption)MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
-            }
+        // Keep the partner name attached to its icon throughout the reveal.
+        val emblem:@Composable ()->Unit={
+            PartnerEmblem(logo,Modifier.testTag("partner-logo").graphicsLayer {
+                val scale=.88f+.12f*motion.value
+                scaleX=scale;scaleY=scale;rotationZ=-7f*(1-motion.value)
+            },motion.asState())
         }
+        val caption:@Composable ()->Unit={
+            Text(NetworkPartner.NAME,Modifier.testTag("partner-caption"),style=labelStyle,
+                textAlign=androidx.compose.ui.text.style.TextAlign.Center,
+                color=Color.White,fontWeight=FontWeight.SemiBold,letterSpacing=.6.sp)
+        }
+        val partner=Modifier.graphicsLayer {
+            translationY=8.dp.toPx()*(1-motion.value)
+            alpha=.6f+.4f*motion.value
+        }.semantics(mergeDescendants=true){}
         if(side) {
             Row(Modifier.fillMaxWidth().padding(horizontal=inset,vertical=28.dp).testTag("partner-horizontal"),
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.weight(1f),contentAlignment=Alignment.Center){word()}
                 JointMark(20.dp,gold)
-                Box(Modifier.weight(1f),contentAlignment=Alignment.Center){partner()}
+                Column(Modifier.weight(1f).then(partner),horizontalAlignment=Alignment.CenterHorizontally,
+                    verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                    emblem()
+                    caption()
+                }
             }
         } else {
-            Column(Modifier.fillMaxWidth().padding(horizontal=inset,vertical=if(compact)14.dp else 18.dp)
+            Column(Modifier.fillMaxWidth().padding(horizontal=inset,vertical=if(compact)12.dp else 14.dp)
                 .testTag("partner-vertical"),horizontalAlignment=Alignment.CenterHorizontally,
-                verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 word()
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                     val glint=gold.copy(.54f)
                     Spacer(Modifier.size(34.dp,1.dp).background(Brush.horizontalGradient(listOf(Color.Transparent,glint))))
-                    JointMark(13.dp,gold)
+                    JointMark(11.dp,gold)
                     Spacer(Modifier.size(34.dp,1.dp).background(Brush.horizontalGradient(listOf(glint,Color.Transparent))))
                 }
-                partner()
+                Row(partner,verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(11.dp)) {
+                    emblem()
+                    caption()
+                }
             }
         }
     }

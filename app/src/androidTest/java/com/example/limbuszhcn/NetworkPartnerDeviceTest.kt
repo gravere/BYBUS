@@ -79,14 +79,19 @@ class NetworkPartnerDeviceTest {
         val word=ui.onNodeWithTag("partner-word",true).fetchSemanticsNode().boundsInRoot
         val emblem=ui.onNodeWithTag("partner-logo",true).fetchSemanticsNode().boundsInRoot
         val caption=ui.onNodeWithTag("partner-caption",true).fetchSemanticsNode().boundsInRoot
-        assertTrue("logo and caption share an axis", kotlin.math.abs(emblem.center.x-caption.center.x)<2f)
-        assertTrue(caption.top>=emblem.bottom-1 && caption.height>0)
+        assertTrue(caption.height>0 && emblem.height>0)
         if(horizontal){
+            assertTrue("tablet caption is centered below its icon", kotlin.math.abs(emblem.center.x-caption.center.x)<2f)
+            assertTrue(caption.top>=emblem.bottom-1)
             assertTrue(word.right<minOf(emblem.left,caption.left))
             assertTrue(word.center.y in emblem.top..caption.bottom)
         } else {
-            assertTrue(word.bottom<emblem.top)
-            assertTrue(kotlin.math.abs(word.center.x-emblem.center.x)<2f)
+            assertTrue(word.bottom<minOf(emblem.top,caption.top))
+            assertTrue("phone caption sits to the right",emblem.right<caption.left)
+            assertTrue(kotlin.math.abs(emblem.center.y-caption.center.y)<2f)
+            assertTrue(kotlin.math.abs(word.center.x-(emblem.left+caption.right)/2)<2f)
+            val rail=ui.onNodeWithTag(axis,true).fetchSemanticsNode().boundsInRoot
+            assertTrue("phone layout saves a full text row",rail.height<=emblem.height*2.85f)
         }
     }
 
