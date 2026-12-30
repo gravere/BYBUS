@@ -12,11 +12,12 @@ internal fun LauncherUiState.beginOperation(label: String, preserveFailure: Bool
     copy(busy = true, launchStep = -1, workProgress = WorkProgress(startedAt = startedAt),
         stage = if (preserveFailure && failed) stage else label,
         message = if (preserveFailure && failed) message else label,
-        failed = preserveFailure && failed)
+        failed = preserveFailure && failed, networkFailure = preserveFailure && failed && networkFailure)
 
 internal fun LauncherUiState.finishOperation(message: String, failed: Boolean,
     preserveFailure: Boolean): LauncherUiState = copy(busy = false, launchStep = -1, taskPage = null,
     failed = if (preserveFailure && this.failed) true else failed,
+    networkFailure = preserveFailure && this.failed && networkFailure,
     message = if (preserveFailure && this.failed) this.message else message)
 
 internal fun nextUiRequestId(previous: Long, clock: Long): Long = maxOf(previous + 1, clock)

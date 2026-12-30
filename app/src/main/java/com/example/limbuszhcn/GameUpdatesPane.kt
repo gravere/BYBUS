@@ -49,6 +49,10 @@ internal fun GameUpdatesPane(state: LauncherUiState, onCheck: () -> Unit,
         }
         if (state.failed) Text(state.message, color = C.Error, style = MaterialTheme.typography.bodyMedium)
         InstallConfirmation(state, onInstall, onCancel)
+        if (state.gameInstallReview == null && !state.gameInstallPending) {
+            if (state.failed && state.networkFailure) PartnerHelp(PartnerTip.Connection)
+            else if (!state.failed && (state.onlineDownloading || !state.busy)) PartnerHelp(PartnerTip.Download)
+        }
 
         GameSourceCard(state, onChangeMode, onImportPrivate,onRemoveIndependent) {
             if (state.independent && state.gameInstallReview == null && !state.gameInstallPending) {

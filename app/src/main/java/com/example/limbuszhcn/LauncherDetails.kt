@@ -90,6 +90,7 @@ internal fun LauncherDetails(page: String, state: LauncherUiState,
             "status" -> RuntimeStatusPane(state, onGameStore, onTranslation, onRefresh)
             "error" -> {
                 Text(state.message, modifier=Modifier.guideTarget("错误详情"), color = C.Muted, style = MaterialTheme.typography.bodyMedium)
+                if (state.failed && state.networkFailure) PartnerHelp(PartnerTip.Connection)
                 DetailActionSection("操作") {
                     SheetAction(Glyph.Refresh, "重新检测", enabled, onClick = onRefresh)
                     DetailActionDivider()

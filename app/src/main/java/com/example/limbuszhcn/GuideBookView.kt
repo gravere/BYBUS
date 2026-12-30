@@ -49,7 +49,7 @@ internal val LocalLessonRoute=staticCompositionLocalOf<((GuideEntry)->Boolean)?>
     val focus=LocalFocusManager.current
     DetailCard {
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
-            BybusSignature(Modifier.weight(1f).height(42.dp))
+            PartnerSignature(155.dp,42.dp,Modifier.weight(1f))
             Text(androidx.compose.ui.res.stringResource(R.string.app_version_name),color=C.Muted,
                 style=MaterialTheme.typography.bodyMedium)
         }
@@ -63,6 +63,7 @@ internal val LocalLessonRoute=staticCompositionLocalOf<((GuideEntry)->Boolean)?>
             Text("www.bybus.org",style=MaterialTheme.typography.titleMedium)
         }
     }
+    PartnerHelp(PartnerTip.Manual)
     Text("按功能回顾",style=MaterialTheme.typography.titleLarge,modifier=Modifier.guideTarget("按功能回顾").semantics{heading()})
     OutlinedTextField(query,{query=it.take(80)},Modifier.fillMaxWidth().guideTarget("搜索教程"),singleLine=true,
         shape=RoundedCornerShape(17.dp),placeholder={Text("搜索功能，例如守备、反馈")},

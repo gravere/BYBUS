@@ -190,28 +190,33 @@ internal fun HomeTicket(state:LauncherUiState, tracking:ProjectTrackingState, pi
             val wash=Brush.radialGradient(listOf(if(dark)Color(0xffa0c6aa).copy(.11f) else Color(0xff386654).copy(.075f),
                 Color.Transparent),center=Offset(size.width*.5f,-size.height*.08f),radius=size.height*.49f)
             onDrawBehind {scale(size.width*1.2f/(size.height*.72f),1f,Offset(center.x,0f)){drawRect(wash)}}
-        }.padding(horizontal=inset).padding(top=if(split)4.dp else 18.dp,bottom=if(split)10.dp else 18.dp)) {
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                Box(Modifier.weight(1f).padding(end=8.dp)) {
-                    BybusSignature(Modifier.widthIn(max=112.dp).fillMaxWidth().height(30.dp),still=game!=null||preparing,waitForTicket=true)
-                }
-                Row(Modifier.craftPress(PressKind.Chip,shape=CircleShape).background(mark.copy(.09f)).clickable(role=Role.Button,onClick=status)
-                    .padding(horizontal=9.dp,vertical=3.5.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Box(Modifier.size(6.dp).background(mark,CircleShape))
-                    Spacer(Modifier.width(6.dp))
-                    Text(label,color=mark,fontSize=14.sp,lineHeight=19.sp,fontWeight=FontWeight.Medium)
-                }
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.spot("more")) {
-                    Box(Modifier.size(28.dp).craftPress(PressKind.Icon).clip(CircleShape)
-                        .clickable(role=Role.Button){choose=true}.semantics {contentDescription="首页卡片显示"},
-                        contentAlignment=Alignment.Center) {
-                        LauncherGlyph(Glyph.More,C.Muted,Modifier.size(16.dp))
+        }.padding(horizontal=inset).padding(top=if(split)2.dp else 9.dp,bottom=if(split)10.dp else 18.dp)) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                // Reserve separate space for replay, the partner action and More.
+                val statusWidth=(maxWidth - 172.dp).coerceAtLeast(66.dp)
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f).padding(end=8.dp)) {
+                        PartnerSignature(112.dp,30.dp,Modifier.fillMaxWidth(),still=game!=null||preparing,waitForTicket=true)
                     }
-                    if(choose)HomeProjectDisplayPopup(state.sources,pinned,pin,details=action,refresh=refresh){choose=false}
+                    Row(Modifier.widthIn(max=statusWidth).craftPress(PressKind.Chip,shape=CircleShape).background(mark.copy(.09f)).clickable(role=Role.Button,onClick=status)
+                        .padding(horizontal=9.dp,vertical=3.5.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Box(Modifier.size(6.dp).background(mark,CircleShape))
+                        Spacer(Modifier.width(6.dp))
+                        ControlText(label,Modifier.weight(1f,fill=false),color=mark,
+                            style=MaterialTheme.typography.bodyMedium.copy(fontSize=14.sp,lineHeight=19.sp),fontWeight=FontWeight.Medium)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Box(Modifier.spot("more")) {
+                        Box(Modifier.size(28.dp).craftPress(PressKind.Icon).clip(CircleShape)
+                            .clickable(role=Role.Button){choose=true}.semantics {contentDescription="首页卡片显示"},
+                            contentAlignment=Alignment.Center) {
+                            LauncherGlyph(Glyph.More,C.Muted,Modifier.size(16.dp))
+                        }
+                        if(choose)HomeProjectDisplayPopup(state.sources,pinned,pin,details=action,refresh=refresh){choose=false}
+                    }
                 }
             }
-            Spacer(Modifier.height(if(split)8.dp else 20.dp))
+            Spacer(Modifier.height(if(split)2.dp else 11.dp))
             val checking=preparing && state.launchStep==1
             VersionRoute(if(checking)"校验中" else localValue,channel,remote,if(checking)"校验中" else route,Modifier.spot("route").craftPress(PressKind.Row,shape=RoundedCornerShape(14.dp))
                 .clickable(role=Role.Button,onClickLabel="查看汉化源状态",onClick=action))

@@ -1,5 +1,7 @@
 package com.example.limbuszhcn.selfupdate
 
+import com.example.limbuszhcn.NetworkPartner
+
 import android.app.Application
 import android.os.Handler
 import android.os.Looper
@@ -25,12 +27,12 @@ internal data class AppUpdateState(val installedCode: Long, val busy: Boolean = 
     val checkFailed: Boolean = false, val automaticUpdates: Boolean = false,
     val checkedAtMillis: Long = 0, val networkChecking: Boolean = false, val networkFailed: Boolean = false,
     val history: List<AppVersionNotes> = emptyList(), val historyFailed: Boolean = false,
-    val publicChannel: Boolean = true) {
+    val publicChannel: Boolean = true, val connectionIssue: Boolean = false) {
     val updateAvailable: Boolean get() = publicChannel && maxOf(knownVersionCode, release?.versionCode ?: 0) > installedCode
 
     fun withPublishedVersion(code: Long): AppUpdateState {
         if (!publicChannel) return this
-        if (checkFailed) return copy(error = null, checkFailed = false, retryAtElapsed = null,
+        if (checkFailed) return copy(error = null, checkFailed = false, connectionIssue = false, retryAtElapsed = null,
             message = if (code > installedCode) "有新版本可用" else "已是最新版本").withPublishedVersion(code)
         if (release?.versionCode == code) return copy(knownVersionCode = code)
         val withdrawn = ready && release != null && release.versionCode > code
@@ -108,7 +110,7 @@ internal class AppUpdateController(private val app: Application) {
         automaticPolicy.opened()
         if (automaticFailure) {
             automaticFailure = false
-            state = state.copy(error = null)
+            state = state.copy(error = null, connectionIssue = false)
         }
         openingGeneration++
     }
@@ -119,7 +121,7 @@ internal class AppUpdateController(private val app: Application) {
         state = state.copy(automaticUpdates = enabled)
         automaticPolicy.opened()
         if (!enabled) deferAutomaticUpdate() else {
-            if (automaticFailure) { automaticFailure = false; state = state.copy(error = null) }
+            if (automaticFailure) { automaticFailure = false; state = state.copy(error = null, connectionIssue = false) }
             noticeSession.opened()
             automaticNoticeVerified = false
             openingGeneration++
@@ -144,7 +146,7 @@ internal class AppUpdateController(private val app: Application) {
             noticeSession.opened()
             openingGeneration++
         }
-        state = state.copy(busy = false, checking = false, networkChecking = false, progress = null, error = null,
+        state = state.copy(busy = false, checking = false, networkChecking = false, connectionIssue = false, progress = null, error = null,
             message = "自动下载已暂停，可手动下载")
     }
 
@@ -173,7 +175,7 @@ internal class AppUpdateController(private val app: Application) {
         noticeSession.attempted()
         saveNotice(notice.attempted(System.currentTimeMillis()))
         checkingNotice = true
-        state = state.copy(networkChecking = true, networkFailed = false)
+        state = state.copy(networkChecking = true, networkFailed = false, connectionIssue = false)
         val id = generation.get()
         noticeTask = worker.submit {
             val result = runCatching { repository.check(force = true) }
@@ -191,13 +193,13 @@ internal class AppUpdateController(private val app: Application) {
                     saveNotice(notice.checked(code, System.currentTimeMillis()))
                     android.util.Log.i("BYBUSUpdate", "Notice checked: $code")
                     state = state.withPublishedVersion(code).copy(release = release, checked = true,
-                        checkedAtMillis = System.currentTimeMillis(), networkChecking = false, networkFailed = false,
+                        checkedAtMillis = System.currentTimeMillis(), networkChecking = false, networkFailed = false, connectionIssue = false,
                         history = history?.getOrNull() ?: state.history, historyFailed = history?.isFailure == true)
                     if (!state.ready) readyFile = null
                 }, onFailure = {
                     automaticNoticeVerified = false
                     if (it is Exception) checkPolicy.failed(it)
-                    state = state.copy(networkChecking = false, networkFailed = true)
+                    state = state.copy(networkChecking = false, networkFailed = true, connectionIssue = NetworkPartner.connectionFailed(it))
                 })
                 if (installRequested && state.ready) install()
                 else maybeAutomaticUpdate()
@@ -229,7 +231,7 @@ internal class AppUpdateController(private val app: Application) {
         automaticOperation = automatic
         automaticFailure = false
         automaticNoticeVerified = false
-        state = state.copy(busy = true, checking = true, networkChecking = true, networkFailed = false,
+        state = state.copy(busy = true, checking = true, networkChecking = true, networkFailed = false, connectionIssue = false,
             ready = false, progress = null, message = "正在检查版本", error = null, retryAtElapsed = null)
         task = worker.submit {
             try {
@@ -268,7 +270,7 @@ internal class AppUpdateController(private val app: Application) {
         if (closed || state.busy || !release.newerThan(state.installedCode)) return
         if (checkPolicy.beforeCheck(force = true) == UpdateCheckDecision.Wait) { showServerWait(); return }
         if (release.minSdk > android.os.Build.VERSION.SDK_INT) {
-            state = state.copy(error = "此版本需要 Android API ${release.minSdk} 或更高版本")
+            state = state.copy(connectionIssue = false, error = "此版本需要 Android API ${release.minSdk} 或更高版本")
             return
         }
         val id = generation.incrementAndGet()
@@ -278,7 +280,7 @@ internal class AppUpdateController(private val app: Application) {
         val installedCode = state.installedCode
         val selectedDelta = state.delta
         val selectedReuse = state.reuse
-        state = state.copy(busy = true, checking = false, networkChecking = false, ready = false, progress = null, message = "正在准备更新", error = null, retryAtElapsed = null)
+        state = state.copy(busy = true, checking = false, networkChecking = false, connectionIssue = false, ready = false, progress = null, message = "正在准备更新", error = null, retryAtElapsed = null)
         task = worker.submit {
             try {
                 val source = File(app.applicationInfo.sourceDir)
@@ -333,10 +335,10 @@ internal class AppUpdateController(private val app: Application) {
     }
     fun installationError() {
         installer.failed()
-        state = state.copy(error = "暂时无法打开系统安装程序，可在 GitHub 发行页面下载")
+        state = state.copy(connectionIssue = false, error = "暂时无法打开系统安装程序，可在 GitHub 发行页面下载")
     }
     fun releasePageError() {
-        state = state.copy(error = "暂时无法打开浏览器，请安装或启用浏览器后重试")
+        state = state.copy(connectionIssue = false, error = "暂时无法打开浏览器，请安装或启用浏览器后重试")
     }
     fun installationPermissionNeeded() {
         state = state.copy(message = "允许安装后，返回此页点击「安装更新」")
@@ -347,7 +349,7 @@ internal class AppUpdateController(private val app: Application) {
         installAfterNotice = false
         generation.incrementAndGet()
         task?.cancel(true)
-        state = state.copy(busy = false, checking = false, networkChecking = false, progress = null, message = "已取消，可重试", error = null)
+        state = state.copy(busy = false, checking = false, networkChecking = false, connectionIssue = false, progress = null, message = "已取消，可重试", error = null)
     }
     private fun publish(id: Long, action: () -> Unit) {
         main.post { if (!closed && id == generation.get()) action() }
@@ -356,7 +358,7 @@ internal class AppUpdateController(private val app: Application) {
         automaticFailure = automaticOperation
         automaticOperation = false
         if (error is java.util.concurrent.CancellationException) {
-            state = state.copy(busy = false, checking = false, networkChecking = false, progress = null, message = "已取消，可重试", error = null)
+            state = state.copy(busy = false, checking = false, networkChecking = false, connectionIssue = false, progress = null, message = "已取消，可重试", error = null)
             return
         }
         checkPolicy.failed(error)
@@ -368,11 +370,12 @@ internal class AppUpdateController(private val app: Application) {
             else -> "更新暂未完成，请重试或查看 GitHub 发行页面"
         }
         state = state.copy(busy = false, checking = false, checkFailed = state.checking,
-            networkChecking = false, networkFailed = state.checking || state.networkFailed, progress = null, error = message, message = "更新未完成",
+            networkChecking = false, networkFailed = state.checking || state.networkFailed,
+            connectionIssue = NetworkPartner.connectionFailed(error), progress = null, error = message, message = "更新未完成",
             retryAtElapsed = checkPolicy.retryAtElapsed)
     }
     private fun showServerWait() {
-        state = state.copy(error = "GitHub 暂时限制了请求", message = "等待 GitHub 恢复请求", retryAtElapsed = checkPolicy.retryAtElapsed)
+        state = state.copy(connectionIssue = false, error = "GitHub 暂时限制了请求", message = "等待 GitHub 恢复请求", retryAtElapsed = checkPolicy.retryAtElapsed)
     }
     fun close() { closed = true; generation.incrementAndGet(); task?.cancel(true); noticeTask?.cancel(true); worker.shutdownNow() }
 }

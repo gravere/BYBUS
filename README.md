@@ -39,9 +39,15 @@
 | 手机上有原版，想分开更新 | 打开「游戏更新与副本」，点 **从桌面创建副本** | 在 BYBUS 点「检查本体更新」，只更新独立副本 |
 | 手机上没有原版 | 从「维护与关于 → 数据迁移」导入 **完整游戏**，或在「游戏更新与副本」导入独立安装包 | 在 BYBUS 内更新，无需另装桌面原版 |
 
-按首页提示准备[都市零协会](https://github.com/LocalizeLimbusCompany/LocalizeLimbusCompany)中文包，点 **启动游戏**，登录后按游戏提示补齐资源。需要网络加速时，在加速器里选 **BYBUS**。
+按首页提示准备[都市零协会](https://github.com/LocalizeLimbusCompany/LocalizeLimbusCompany)中文包，点 **启动游戏**，登录后按游戏提示补齐资源。
 
 **只想用中文玩，到这里就可以了。** 不用注册 BYBUS 社区账号，车票下的四张纸条也可以都关着。
+
+<p>
+  <a href="docs/network-partner.md"><img align="left" src="app/src/main/res/drawable-nodpi/partner_et.png" width="48" height="48" alt="外星仔加速器"></a>
+  <strong><a href="docs/network-partner.md">BYBUS × 外星仔加速器</a></strong>　·　合作推广<br>
+  下载慢或连接超时？可在外星仔中选择 BYBUS，开启加速后重试。　<a href="https://www.et001.com/">外星仔官网</a>
+</p>
 
 ## 车票和游戏画面
 

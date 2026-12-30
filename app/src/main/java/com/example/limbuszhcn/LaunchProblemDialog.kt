@@ -15,7 +15,8 @@ import androidx.compose.ui.unit.dp
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 @Composable internal fun LaunchProblemDialog(
-    issue:LaunchProblem, close:()->Unit, retry:()->Unit, repair:()->Unit, feedback:()->Unit
+    issue:LaunchProblem, close:()->Unit, retry:()->Unit, repair:()->Unit, feedback:()->Unit,
+    openPartner:()->Unit=LocalPartnerPage.current
 ) {
     var consumed by remember(issue.id){mutableStateOf(false)}
     fun choose(next:()->Unit={}) {
@@ -33,6 +34,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Text(issue.reason,style=MaterialTheme.typography.bodyLarge,color=C.Ink)
             Text(issue.hint,style=MaterialTheme.typography.bodyMedium,color=C.Muted)
+            if (issue.networkHelp) PartnerHelp(PartnerTip.Connection, openPartner)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
                 FilledTonalButton({choose(repair)},Modifier.weight(1f).heightIn(min=48.dp),
                     contentPadding=PaddingValues(6.dp),shape=RoundedCornerShape(14.dp)){

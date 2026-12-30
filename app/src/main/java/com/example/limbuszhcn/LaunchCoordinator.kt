@@ -78,7 +78,8 @@ internal data class LauncherUiState(
     val message: String = "正在检测手机上的边狱巴士",
     val failed: Boolean = false,
     val exportRequest: File? = null,
-    val launchProblem:LaunchProblem?=null
+    val launchProblem:LaunchProblem?=null,
+    val networkFailure:Boolean=false
 ) {
     val canInspectCoverage: Boolean get() = !busy && !coverage.loading && coverage.language != null && container?.gameImported == true
     val canEditAiTranslations: Boolean get() = !busy && !ai.hasPendingTask && !gameInstallPending && gameInstallReview == null
@@ -209,7 +210,8 @@ internal class LaunchCoordinator private constructor(application: Application) {
         fun notice(current:LauncherUiState,error:Throwable?):LaunchProblem? {
             if(launchAction==null || error==null || error is java.util.concurrent.CancellationException)return current.launchProblem
             if(launchAction==StartAction.Check)return current.launchProblem ?: LaunchProblem(attempt,"启动检查未完成",
-                "BYBUS 没能读取游戏或汉化状态。","先重新检测。若仍然失败，请检查安装来源或反馈。",StartAction.Check)
+                "BYBUS 没能读取游戏或汉化状态。","先重新检测。若仍然失败，请检查安装来源或反馈。",
+                StartAction.Check, networkHelp=NetworkPartner.connectionFailed(error))
             val match=LaunchProblems.interrupted(current.runtimeStatus,current.canResumeGame,
                 System.currentTimeMillis(),HostLaunchHistory.lastGame(app))
             if(match!=null && current.launchStep==2)return match
@@ -275,7 +277,8 @@ internal class LaunchCoordinator private constructor(application: Application) {
                 val cancelled = error is java.util.concurrent.CancellationException
                 val finished = it.finishOperation(result.getOrElse { failure -> failure.userMessage() },
                     failed = result.isFailure && !cancelled && !(foregroundAi && preserveFailure), preserveFailure = preserveFailure)
-                    .copy(launchProblem=notice(it,error))
+                    .copy(launchProblem=notice(it,error), networkFailure=if(preserveFailure && it.failed) it.networkFailure
+                        else error!=null && !cancelled && NetworkPartner.connectionFailed(error))
                 if (foregroundAi && error != null) finished.copy(ai = it.ai.copy(running = false, stopping = false,
                     failed = !cancelled && foreground?.backgroundStopReason == null,
                     task = if (aiDiscarded.get()) null else aiTaskStore.latest() ?: it.ai.task,
@@ -1752,7 +1755,8 @@ internal class LaunchCoordinator private constructor(application: Application) {
         runCatching { app.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
     }
 
-    fun showError(error: Throwable) { state = state.copy(failed = true, message = error.userMessage()) }
+    fun showError(error: Throwable) { state = state.copy(failed = true, message = error.userMessage(),
+        networkFailure = NetworkPartner.connectionFailed(error)) }
 
     private class PendingAiTaskAction(val id: String, val resume: Boolean) {
         var loaded = false

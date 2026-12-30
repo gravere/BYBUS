@@ -229,6 +229,7 @@ private fun GitHubDetails(state: GitHubTrackerState, onOpenLink: (String) -> Uni
                 style = MaterialTheme.typography.bodySmall)
         }
     }
+    if (!state.loading && state.issue == ProjectIssue.Network) PartnerHelp(PartnerTip.Connection)
     val newer=(state.snapshot?.tag?.toLongOrNull() ?: 0L) > (launcher?.translation?.version?.toLongOrNull() ?: Long.MAX_VALUE)
     com.example.limbuszhcn.automation.CruiseActionPair({m->
         OutlinedButton({ onOpenLink(ZeroGitHub.RELEASES) },m){Text("前往 GitHub")}

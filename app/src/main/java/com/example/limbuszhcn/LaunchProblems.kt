@@ -1,8 +1,6 @@
 package com.example.limbuszhcn
 
 import com.example.limbuszhcn.container.RuntimeLaunchStatus
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 import java.util.concurrent.CancellationException
 
 /** Recovery is always initiated by the user. Never replay a paid job, upload,
@@ -14,7 +12,7 @@ internal enum class StartAction(val title:String) {
 
 internal data class LaunchProblem(
     val id:Long, val title:String, val reason:String, val hint:String,
-    val action:StartAction, val historyTime:Long=0L
+    val action:StartAction, val historyTime:Long=0L, val networkHelp:Boolean=false
 )
 
 internal object LaunchProblems {
@@ -55,8 +53,9 @@ internal object LaunchProblems {
         return when {
             contains("ENOSPC","空间不足","空间不够","no space left","not enough storage")->
                 issue("可用存储空间不足。","腾出空间后重试。无需清除账号或卸载应用。")
-            causes.any {it is UnknownHostException || it is SocketTimeoutException ||
-                it is java.net.ConnectException || it is java.net.NoRouteToHostException} || contains("网络不可用","无法连接","下载超时")->
+            NetworkPartner.connectionFailed(error) ->
+                issue("网络请求没有完成。","检查网络后重试，已下载的资源会保留。").copy(networkHelp=true)
+            contains("网络不可用","无法连接","下载超时") ->
                 issue("网络请求没有完成。","检查网络后重试，已下载的资源会保留。")
             contains("未检测到","未安装","未导入","没有可用的游戏","找不到原版","缺少分包")->
                 issue("没有找到完整的游戏本体。","检查桌面原版，或在独立模式下选择完整的安装包。",StartAction.Import)

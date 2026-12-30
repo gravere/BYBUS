@@ -521,7 +521,7 @@ class MainActivity : ComponentActivity() {
                     homeProjectSourceId = model.homeProjectSourceId,
                     onHomeProjectSource = model::selectHomeProjectSource,
                     onOpenLink = { url ->
-                        if (url in setOf(PortalHttp.SITE, PortalHttp.SITE+"/privacy",
+                        if (url in setOf(NetworkPartner.URL, PortalHttp.SITE, PortalHttp.SITE+"/privacy",
                                 com.example.limbuszhcn.tracking.ZeroProject.URL,
                                 com.example.limbuszhcn.tracking.ZeroProject.SNAPSHOT_URL,
                                 com.example.limbuszhcn.tracking.ZeroGitHub.RELEASES)) {

@@ -101,6 +101,7 @@ internal fun LauncherDetailSurface(layout: LauncherLayout, page: String,
                 if (onBack != null) ActionIconButton(Glyph.Chevron, "返回上一页", onBack, rotation = 180f)
                 Crossfade(page, animationSpec = tween(180), modifier = Modifier.weight(1f).padding(end = 12.dp), label = "detail title") { active ->
                     ControlText(when (active) {
+                        NetworkPartner.PAGE -> "网络加速"
                         "portal" -> "BYBUS 账号"; "feedback" -> "问题反馈"
                         "maintenance" -> "维护与关于"; "accounts" -> "账号与后台"; "game-accounts" -> "游戏账号"; "mods" -> "Mod 与音乐"
                         "tools" -> "设置与工具"; "status" -> "运行状态"; "error" -> "准备未完成"
@@ -109,7 +110,7 @@ internal fun LauncherDetailSurface(layout: LauncherLayout, page: String,
                         "repair" -> "修复"; "resource-preparation" -> "准备游戏资源"; "google" -> "Google 账号与付款"; "desktop-icon" -> "桌面图标"; "game-orientation" -> "游戏画面"; else -> "使用说明与版本"
                     }, style = if(compact || layout.panelWidth<376) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
                 }
-                GuideButton(GuideBook.detail(page))
+                GuideButton(GuideBook.detail(page), automatic = page != NetworkPartner.PAGE)
                 ActionIconButton(Glyph.Close, "关闭面板", requestDismiss)
                 }
             }

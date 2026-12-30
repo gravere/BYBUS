@@ -24,7 +24,7 @@ internal object GuideRoutes {
     val panels=buildMap {
         for(id in listOf("tools","accounts","game-accounts","google","status","error","updates","game-orientation",
             "desktop-icon","maintenance","portal","feedback","resource-preparation","app-update","repair","clear-data",
-            "about","translation","project","coverage","ai-translation","ai-entries","ai-base-update","mods"))put(id,id)
+            "about","network-partner","translation","project","coverage","ai-translation","ai-entries","ai-base-update","mods"))put(id,id)
         put("background","accounts")
         put("migration","maintenance")
         put("local-source","translation")
@@ -48,6 +48,7 @@ internal object GuideRoutes {
         "status","error"->listOf("游戏与汉化","重新检测","游戏更新与安装")
         "updates"->listOf("运行方式","独立副本","更新渠道")
         "app-update"->listOf("检查应用更新","当前版本")
+        "network-partner"->listOf("联动标识","外星仔加速器","网络加速")
         "migration"->listOf("数据迁移","迁入","迁出")
         "background"->listOf("后台运行","电池优化")
         "music","fonts","mods"->listOf("背景音乐","Mod","导入","Mod 与音乐","启用 Mod")

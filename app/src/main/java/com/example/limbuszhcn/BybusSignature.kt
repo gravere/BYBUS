@@ -38,8 +38,9 @@ private object TicketLetters {
     val left=floatArrayOf(0f,58f,126f,190f,263f)
 }
 
-@Composable internal fun BybusSignature(modifier:Modifier,still:Boolean=false,waitForTicket:Boolean=false) {
-    val light=C.Background.luminance()>.5f
+@Composable internal fun BybusSignature(modifier:Modifier,still:Boolean=false,waitForTicket:Boolean=false,
+    reverse:Boolean=false,onReplay:()->Unit={}) {
+    val light=!reverse && C.Background.luminance()>.5f
     val ink=if(light)0xff163c34.toInt() else 0xfff4ebd5.toInt()
     val edge=if(light)0xff326253.toInt() else 0xfffffbec.toInt()
     val foil=if(light)0xffb97832.toInt() else 0xffedbb6c.toInt()
@@ -61,7 +62,7 @@ private object TicketLetters {
     }
     Canvas(modifier.semantics{contentDescription="BYBUS"}.clickable(
         interactionSource=source,indication=null,enabled=!still,
-        onClickLabel="重播字标动效",role=Role.Button){replay++}
+        onClickLabel="重播字标动效",role=Role.Button){replay++;onReplay()}
         .graphicsLayer{scaleX=scale.value;scaleY=scale.value}.drawWithCache {
             val master=TicketLetters
             val ratio=minOf(size.width/356f,size.height/92f)

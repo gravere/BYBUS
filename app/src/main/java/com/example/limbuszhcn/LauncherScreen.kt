@@ -136,6 +136,11 @@ internal fun LauncherScreen(
         sheet = page
     }
     fun openChild(page: String) { sheet?.let { parentSheets = parentSheets + it }; sheet = page }
+    fun openPartner() {
+        if (sheet == NetworkPartner.PAGE) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        openChild(NetworkPartner.PAGE)
+    }
     fun close() { parentSheets = emptyList(); sheet = null }
     fun openTask() {
         val destination = state.taskDestination()
@@ -262,7 +267,7 @@ internal fun LauncherScreen(
         !fx.locked && !state.busy && !state.rootImportOffer && state.importReview==null &&
         state.aiCancelPrompt==null && state.aiUpstreamOffer==null && confirmation==null && !confirmZeroSource
     CompositionLocalProvider(LocalHomeFx provides fx,LocalLessonRoute provides review,
-        LocalVisitVisible provides visitsAllowed) {
+        LocalVisitVisible provides visitsAllowed, LocalPartnerPage provides ::openPartner) {
     val night=C.Background.luminance()<.5f
     Surface(Modifier.fillMaxSize(), color=if(night)C.Background else Color(0xfff5f6f2)) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -298,7 +303,9 @@ internal fun LauncherScreen(
                     actionEnabled = !state.busy, onAction = { confirmZeroSource = true })
             } }
             val body: @Composable (String) -> Unit = { active ->
-                if (active == "mods") {
+                if (active == NetworkPartner.PAGE) {
+                    PartnerPage(onOpenLink)
+                } else if (active == "mods") {
                     com.example.limbuszhcn.mods.ModsEntry()
                 } else if (active == "coverage") {
                     TranslationCoveragePane(state, translationActions.inspectCoverage, translationActions.coverageEntries,
@@ -468,8 +475,9 @@ internal fun LauncherScreen(
         }
     }
     }
-    warning?.let {problem->
-        LaunchProblemDialog(problem,close={
+    // Keep the launch warning pending while its optional networking page is open.
+    warning?.takeUnless { sheet == NetworkPartner.PAGE }?.let {problem->
+        LaunchProblemDialog(problem,openPartner=::openPartner,close={
             if(currentFailure!=null)onAcknowledgeProblem(problem) else homeGame?.acknowledgeDisplay(problem.id)
         },retry={
             when(problem.action){

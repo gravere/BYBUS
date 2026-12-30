@@ -35,7 +35,7 @@ internal fun AppUpdatesPane(state: AppUpdateState, onCheck: () -> Unit, onOpenPa
         Row(verticalAlignment = Alignment.CenterVertically) {
             LauncherGlyph(Glyph.Mark, C.Accent, Modifier.size(36.dp))
             Column(Modifier.weight(1f).guideTarget("当前版本").padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                BybusSignature(Modifier.widthIn(max=118.dp).fillMaxWidth().height(31.dp))
+                PartnerSignature(118.dp,31.dp,Modifier.fillMaxWidth())
                 Text("当前 ${androidx.compose.ui.res.stringResource(R.string.app_version_name)}",
                     color = C.Muted, style = MaterialTheme.typography.bodySmall)
             }
@@ -58,6 +58,11 @@ internal fun AppUpdatesPane(state: AppUpdateState, onCheck: () -> Unit, onOpenPa
                 Text("自动下载", modifier = Modifier.weight(1f).guideTarget("自动下载"), style = MaterialTheme.typography.bodyLarge)
                 Switch(checked = state.automaticUpdates, onCheckedChange = null)
             }
+        }
+        if (!state.ready && state.retryAtElapsed == null) {
+            if (state.connectionIssue && !state.busy && !state.networkChecking)
+                PartnerHelp(PartnerTip.Connection)
+            else if (state.error == null && !state.networkFailed) PartnerHelp(PartnerTip.Download)
         }
         if (available) {
             Surface(color = C.AccentSoft, contentColor = C.OnAccentSoft, shape = RoundedCornerShape(20.dp)) {
