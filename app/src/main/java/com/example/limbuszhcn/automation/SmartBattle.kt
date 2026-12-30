@@ -122,6 +122,10 @@ internal object SmartBattle {
             !r.has("attempted")||r.optBoolean("attempted"))return false
         val hand=s.optJSONObject(KEY)?:return false
         if(OrdinaryGuardTransaction.rejected(s,hand,p))return true
+        if(p.optJSONObject("smartInput")?.has("guardBoard")==true) {
+            s.put("status","paused").put("label","守备栏已变化，已保留原选招")
+            return true
+        }
         // Link repair runs after the last move, so the ordinary card retry cursor
         // cannot see it. Re-arm only this verified, never-delivered link.
         val index=hand.optInt("linkAt",-1)
@@ -1140,6 +1144,7 @@ internal object SmartBattle {
                 val input=s.getJSONObject("smartInput")
                 if(gap!=null)input.put("ordinaryGap",gap)
                 if(kind=="card"&&guard&&!focused)OrdinaryGuardTransaction.sent(s,m,f,b,input,now)
+                if(guard && tap!=null)FocusedGuardCorrection.remember(f,m,input,now)
                 if(kind=="card" && order!=null && !focused && b.optBoolean("selectedAll"))
                     input.put("fromSkill",selectedOrdinarySkill(row))
                 // Opening the portrait or card may let the game keep its own
@@ -1192,6 +1197,9 @@ internal object SmartBattle {
                         return holdOrder("等待指定技能目标")
                 }
                 hand.remove("orderWait")
+            }
+            if(focused && guard && (stage=="card" || stage=="open")) {
+                FocusedGuardCorrection.next(s,hand,m,row,f,wanted,now)?.let{return it}
             }
             // A delivered slot-to-slot link must settle before ANY other edit.
             // Only an actual open picker can still need the second half of a drag.

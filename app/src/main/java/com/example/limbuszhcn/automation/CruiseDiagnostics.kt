@@ -312,7 +312,7 @@ internal object CruiseDiagnostics {
                 .put("hadOriginal",(current?.optInt("original")?:0)!=0)
                 .put("pinned",(current?.optInt("aimedGuardTarget")?:0)!=0)
                 .put("hadPreferred",(current?.optInt("preferred")?:0)!=0))
-            out.put("handCheck",select(hand,"at preparing generation linkAt linkRetries waitingSince",
+            out.put("handCheck",select(hand,"at preparing generation linkAt linkRetries waitingSince guardTapReopens guardTapLinks",
                 "retry retryLink repaired prepared").put("step",when(hand.optString("stage")) {
                     "open" -> 1
                     "card" -> 2
@@ -323,7 +323,15 @@ internal object CruiseDiagnostics {
         out.put("formation",select(task?.optJSONObject("formationCheck"),"maximum panelMaximum activeMaximum selected dataSelected displaySelected frontSelected blocked visible wanted","dailyBatonPass","dailyKind"))
         out.put("existingExploration",select(task?.optJSONObject("existingMirrorTx"),"pid at sentAt modulesBefore","hard","mode phase"))
         out.put("existingExplorationChecked",task?.optBoolean("existingMirrorChecked")==true)
-        out.put("teamTransfer",select(task?.optJSONObject("teamTransferCheck"),"slot nameParts","namesReadable originalCodeMatches requestedCodeMatches"))
+        val transfer=select(task?.optJSONObject("teamTransferCheck"),"slot nameParts",
+            "namesReadable originalCodeMatches requestedCodeMatches")
+        task?.optJSONObject("teamTransfer")?.let { tx ->
+            transfer.put("substitutionAccepted",tx.has("fallbackApproved")).put("confirmSampleSeen",tx.has("afterConfirm"))
+            for (k in listOf("missingIdentities","missingEgos")) {
+                if (tx.opt(k) is Number) transfer.put(k,tx.optInt(k).coerceIn(0,if(k=="missingEgos")60 else 12))
+            }
+        }
+        out.put("teamTransfer",transfer)
         out.put("openingDecision",select(task?.optJSONObject("openingCheck"),"maximum modelMaximum selected wanted","","action"))
         task?.optJSONObject("startBuffObservation")?.let {
             out.put("openingGrace",select(it,"points spent quotePoints quoteSpent starlightCost quoteStarlightCost configuredCount selectedCount configuredCost expectedExtra",

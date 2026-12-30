@@ -116,7 +116,7 @@ internal object CruiseTeamBinding {
         if(row.optString("rosterCheck") !in setOf("confirmed","filled") ||
             row.optInt("id",-1)!=wanted.optInt("_gameFormationId",-2))return false
         val requested=CruiseTeamChanges.known(code(wanted))?:return false
-        val observed=CruiseTeamChanges.known(row.optString("code"))?:return false
+        val observed=(FormationCode.read(row.optString("code")) as? FormationRead.Known)?.formation?:return false
         val equipped=row.optJSONArray("equippedIds")?:return false
         if(equipped.length()!=12)return false
         fun normalize(m:FormationMember)=m.copy(
@@ -126,6 +126,7 @@ internal object CruiseTeamBinding {
         val actual=observed.members.map(::normalize)
         if(expected.zip(actual).any{(x,y)->x.copy(order=y.order)!=y ||
                 equipped.optInt(y.sinner-1)!=y.identity})return false
+        if(!observed.copy(members=actual).usable)return false
         if(expected==actual)return true
         // Game can keep just a stage-limited prefix. A changed order or a
         // bench variant is never evidence of this transfer.

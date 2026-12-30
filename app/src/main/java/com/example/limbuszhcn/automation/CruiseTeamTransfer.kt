@@ -151,19 +151,55 @@ internal object CruiseTeamTransfer {
         val row=all.singleOrNull{it.optInt("id",-1)==slot}?:return wait(s,tx,now,"等待目标编队")
         tx.put("slot",slot)
         val inventory=f.raw.optJSONObject("inventory")
-        if(!tx.has("teamSnapshot")&&inventory!=null&&(!inventory.optBoolean("ready")||!inventory.optBoolean("complete")))
-            return wait(s,tx,now,"等待已拥有人格与 E.G.O")
-        val wanted=tx.optJSONObject("teamSnapshot") ?: runCatching {
-            val frozen=s.optJSONObject("teamSnapshot")?.takeIf{s.optString("profileId")==profile.id}
-            CruiseInventory.execution(frozen?:CruiseTeams.resolve(profile),f.raw.optJSONObject("inventory"),f.raw.optJSONArray("formations"))
-                .put("_gameFormationId",slot)
-        }.getOrElse{return CruisePlanRunner.stop(s,it.message?:"等待初始人格读取")}
-        // Keep the exact code sent to this reserved slot across pause and process restart.
-        tx.put("teamSnapshot",wanted)
-        // Preserve the normal task's frozen team; the guest paste gate uses this dedicated snapshot.
-        s.put("transferTeamSnapshot",wanted)
         val restoring=profile.configuration.has(CruiseTeamChanges.RESTORE)
         val creating=profile.configuration.optBoolean("_gameCreatePending")
+        val staged=tx.optJSONObject("teamSnapshot")
+        // Never change the code in the middle of pasting, or while waiting for its receipt.
+        val inFlight=s.has("appliedTeamCode") || s.has("teamCodeInput") || s.has("verifiedGameSlot")
+        val checkStock=creating && !restoring && tx.has("beforeCode") && !inFlight
+        if(checkStock && tx.has("fallbackSession") &&
+            tx.optString("fallbackProfileCode")!=CruiseTeams.displayCode(CruiseTeams.resolve(profile)))
+            return CruisePlanRunner.stop(s,"本地阵容已修改，请重新导入")
+        if((staged==null || checkStock) && (inventory!=null || tx.has("fallbackSession")) &&
+            (inventory==null || !inventory.optBoolean("ready") || !inventory.optBoolean("complete")))
+            return wait(s,tx,now,"等待已拥有人格与 E.G.O")
+        if(checkStock && inventory!=null &&
+            (CruiseInventory.ownedItems(inventory,"identities").isNullOrEmpty() ||
+             CruiseInventory.ownedItems(inventory,"egos").isNullOrEmpty()))
+            return wait(s,tx,now,"等待完整的人格与 E.G.O 库存")
+        val session=inventory?.optString("session").orEmpty()
+        if(creating && tx.has("fallbackApproved") && inFlight && session!=tx.optString("fallbackSession"))
+            return CruisePlanRunner.stop(s,"游戏账号或进程已变化，请重新核对替代阵容")
+        val refresh=checkStock && inventory!=null &&
+            (staged?.has("_requestedCode")!=true || tx.has("fallbackSession"))
+        val wanted=staged?.takeUnless{refresh} ?: runCatching {
+            val frozen=s.optJSONObject("teamSnapshot")?.takeIf{s.optString("profileId")==profile.id}
+            CruiseInventory.execution(staged?:frozen?:CruiseTeams.resolve(profile),inventory,f.raw.optJSONArray("formations"))
+                .put("_gameFormationId",slot)
+        }.getOrElse{return CruisePlanRunner.stop(s,it.message?:"等待初始人格读取")}
+        if(checkStock && inventory!=null && !wanted.has("_requestedCode") &&
+            CruiseInventory.missing(wanted,inventory).isNotEmpty())
+            return wait(s,tx,now,"缺少指定人格，等待核对初始阵容")
+        // Preserve the user's template and the frozen normal task.
+        tx.put("teamSnapshot",wanted)
+        val changes=if(checkStock)CruiseTeamSubstitution.changes(wanted) else null
+        if(changes!=null && session.isBlank())return wait(s,tx,now,"等待读取本次游戏的持有情况")
+        if(checkStock) {
+            tx.put("missingIdentities",changes?.sinners?.size?:0).put("missingEgos",changes?.egos?:0)
+            if(changes==null) {
+                tx.remove("fallbackSession")
+                tx.remove("fallbackApproved")
+                tx.remove("fallbackProfileCode")
+            }
+        }
+        if(changes!=null && (tx.optString("fallbackApproved")!=wanted.optString("team_code") ||
+                tx.optString("fallbackSession")!=session)) {
+            s.remove("transferTeamSnapshot")
+            s.remove("teamTransferCheck")
+            CruiseTeamSubstitution.ask(s,tx,profile,wanted,session,changes)
+            return null
+        }
+        s.put("transferTeamSnapshot",wanted)
         val same=(!creating&&!restoring)||CruiseTeamBinding.sameCode(wanted.optString("team_code"),row.optString("code")) ||
             (creating && !restoring && tx.has("beforeCode") && CruiseTeamBinding.importedReceipt(wanted,row))
         if(restoring&&!same&&!CruiseTeamBinding.sameCode(profile.configuration.getString(CruiseTeamChanges.RESTORE),row.optString("code")))
@@ -190,15 +226,17 @@ internal object CruiseTeamTransfer {
             if(!unchanged || parts!=null && FormationNameCatalog.parts(parts)!=FormationNameCatalog.parts(tx.optJSONArray("beforeName")?:JSONArray())) {
                 // A confirm event and the full equipment list arrive on different frames.
                 // Do not resend the code or bind a transient partial roster.
-                val pending=s.optJSONObject("teamApplyWait")
-                if(pending?.optString("phase")=="confirm" && s.optString("appliedTeamCode")==wanted.optString("team_code") &&
-                    now-pending.optLong("at") in 0..3000L) {
+                if(CruiseTeamSubstitution.awaitingReceipt(s,tx,f,row,wanted,now)) {
                     s.put("label","正在核对导入后的人格和 E.G.O")
                     return null
                 }
                 if(CruiseTeamChanges.known(row.optString("code"))==null)
                     return wait(s,tx,now,"等待目标编队完整读取")
                 CruiseTeamDuplicates.request(s,profile,listOf(row),conflict=CruiseTeamDuplicates.TAKEN)
+                val different=if(unchanged) "名称" else CruiseTeamChanges.differences(wanted,row.getString("code")).joinToString("、")
+                val after=tx.has("afterConfirm")
+                val message=if(after)"游戏返回的编队与导入目标不一致" else "预留的编队栏已变化"
+                s.getJSONObject("teamDuplicate").put("detail",message+"（"+different+"）。已保留当前阵容，可以改用其他空位。")
                 return null
             }
             // Missing metadata is not evidence that the user renamed this slot.

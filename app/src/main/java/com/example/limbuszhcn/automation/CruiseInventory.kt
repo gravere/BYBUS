@@ -49,23 +49,33 @@ internal object CruiseInventory {
     fun ownedItems(inventory:JSONObject?,key:String)=ids(inventory,key)
     fun owned(inventory:JSONObject?,id:Int):Boolean?=ids(inventory,"identities")?.contains(id)
     fun missing(team:JSONObject,inventory:JSONObject?):List<FormationMember> {
-        val own=ids(inventory,"identities")?:return emptyList()
+        val own=ids(inventory,"identities")?.takeIf { it.isNotEmpty() } ?:return emptyList()
         val formation=(FormationCode.read(team.optString("_requestedCode",team.optString("team_code"))) as? FormationRead.Known)?.formation?:return emptyList()
         return formation.members.filter{it.identity>0&&it.identity !in own}
     }
     fun execution(team:JSONObject,inventory:JSONObject?,rows:JSONArray?):JSONObject {
         val copy=JSONObject(team.toString())
-        val identities=ids(inventory,"identities")?:return copy
-        val egos=ids(inventory,"egos")?:return copy
+        val identities=ids(inventory,"identities")?.takeIf { it.isNotEmpty() } ?:return copy
+        val egos=ids(inventory,"egos")?.takeIf { it.isNotEmpty() } ?:return copy
         val requested=copy.optString("_requestedCode",copy.optString("team_code"))
         val original=(FormationCode.read(requested) as? FormationRead.Known)?.formation?:return copy
-        val default=(0 until (rows?.length()?:0)).firstNotNullOfOrNull {i->
-            (FormationCode.read(rows!!.optJSONObject(i)?.optString("defaultCode").orEmpty()) as? FormationRead.Known)?.formation
-        }?:return copy
+        val candidates=SmartPlanner.rows(rows).filterNot { it.optString("rosterCheck")=="conflict" }
+        val default=candidates.firstNotNullOfOrNull { row->
+            (FormationCode.read(row.optString("defaultCode")) as? FormationRead.Known)?.formation
+        } ?: candidates.firstOrNull { CruiseTeamBinding.stockWithoutTemplate(it,allowSelected=true) }
+            ?.let { CruiseTeamChanges.known(it.optString("code")) }
+            ?: return copy
         val members=original.members.map {member->
             val base=default.members.single{it.sinner==member.sinner}
-            val identity=if(member.identity>0&&member.identity !in identities)base.identity else member.identity
-            require(identity==0||identity in identities){"尚未读到初始人格，未应用替代编队"}
+            // A default deck can encode the starter as zero. A ranked member
+            // needs its explicit, owned identity to remain a usable formation.
+            val identity=if(member.identity>0 && member.identity !in identities) {
+                val starter=10001+member.sinner*100
+                require((base.identity==0 || base.identity==starter) && starter in identities) {
+                    "尚未读到初始人格，未应用替代编队"
+                }
+                starter
+            } else member.identity
             member.copy(identity=identity,egos=member.egos.mapIndexed {i,id->
                 if(id==0||id in egos)id else base.egos[i].takeIf{it==0||it in egos}?:0
             })

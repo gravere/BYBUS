@@ -2345,6 +2345,93 @@ class SmartBattleTest {
         assertTrue(SmartRuleGuide.sentence(tier,SmartSkillBook.current).contains("已选中一技能"))
     }
 
+    // Web 48: seven friendly actions, five enemies. Both a visible defense
+    // and a collapsed drawer can still be reporting the previous attack.
+    @Test fun focusedGuardAfterDeliveredTapChecksTheWholeBoardAndCorrectsOnlyThatSlot() {
+        for(case in listOf("equipped","collapsed","late","touch","peer","owner","epoch","retarget","stale","repeated","popup","undelivered","preDown","exhausted")) {
+            val owner=row(10101,1).put("equipped",true).put("targetAction",52)
+            val peers=(2..7).map { i ->
+                row(10001+100*i,i).put("equipped",i!=5).put("selectedDefense",i!=5)
+                    .put("picked",if(i==5)51 else 200+i).put("targetAction",if(i==2)53 else 52)
+            }
+            val b=board(owner,*peers.toTypedArray()).put("focused",true).put("guardDrawing",false)
+                .put("endEnabled",true).put("round",2).put("defenseTargets",JSONArray((52..56).map{
+                    JSONObject().put("action",it).put("control",350+it)
+                }))
+            val opts=SmartPolicy(true,emptyList(),guardTurns=-1,guardIdentity=10101)
+            val s=state(opts).put("status","running")
+            var manual=0L
+            var epoch=3
+            fun sample(gen:Long,ms:Long):CruiseFrame {
+                val f=liveFrame(b,gen)
+                f.raw.put("capturedElapsed",ms).put("generation",gen).put("displayEpoch",epoch).put("pid",12)
+                if(manual>0)f.raw.put("lastUserInput",JSONObject().put("at",manual))
+                return f.copy(elapsed=ms)
+            }
+            fun tick(gen:Long,ms:Long)=SmartBattle.next(s,sample(gen,ms),ms).action?.control?.id
+            fun ack(gen:Int,ms:Long) {
+                val input=s.getJSONObject("smartInput")
+                val pending=JSONObject().put("id","guard"+gen).put("pid",12).put("generation",gen)
+                    .put("createdAt",ms).put("displayEpoch",epoch).put("battleController",54)
+                    .put("battleRound",2).put("purpose",SmartBattle.PURPOSE).put("control",input.getInt("control"))
+                    .put("slotEnd",input.optInt("slotEnd")).put("smartInput",JSONObject(input.toString()))
+                s.put("pending",pending)
+                assertTrue(CruiseReceipts.settle(s,JSONObject().put("id","guard"+gen).put("at",ms+50)
+                    .put("attempted",true).put("delivered",true)))
+            }
+            assertEquals(case,201,tick(8025,1000))
+            assertFalse(s.getJSONObject("smartInput").has("slotEnd"))
+            if(case!="undelivered")ack(8025,1000)
+            if(case=="collapsed")owner.put("equipped",false)
+            assertNull(case,tick(8027,1270))
+            when(case) {
+                "late" -> owner.put("selectedDefense",true).put("picked",201)
+                "touch" -> manual=1450
+                "peer" -> peers[2].put("targetAction",53)
+                "owner" -> owner.put("unit",81)
+                "epoch" -> epoch=9
+                "retarget" -> owner.put("targetAction",54)
+                "popup" -> b.put("ego",JSONObject().put("open",true))
+            }
+            val result=tick(if(case=="repeated")8027 else 8031,if(case=="stale")5920 else 1790)
+            if(case !in setOf("equipped","collapsed","preDown","exhausted")) {
+                assertNull(case,result)
+                if(case!="late")assertFalse(case,SmartBattle.canSubmit(s,b))
+                continue
+            }
+            if(case=="collapsed") {
+                assertEquals(case,101,result)
+                val open=s.getJSONObject("smartInput")
+                assertTrue(open.has("guardBoard"))
+                ack(8031,1790)
+                assertNull(tick(8032,1960))
+                owner.put("equipped",true)
+                assertNull(tick(8033,2130))
+                assertEquals(case,201,tick(8034,2410))
+            } else assertEquals(case,201,result)
+            val pair=s.getJSONObject("smartInput")
+            assertEquals(402,pair.getInt("slotEnd"))
+            assertTrue(pair.getBoolean("guardPair"))
+            assertEquals(52,pair.getInt("target"))
+            val fresh=sample(8036,2550)
+            val guest=com.lody.virtual.client.automation.LimbusSmartInput.canLink(fresh.raw,pair)
+            assertTrue(case,guest)
+            if(case=="preDown") {
+                peers[3].put("targetAction",53)
+                assertFalse(com.lody.virtual.client.automation.LimbusSmartInput.canLink(fresh.raw,pair))
+            } else if(case=="exhausted") {
+                assertNull(tick(8037,5200))
+                assertEquals("paused",s.getString("status"))
+                assertFalse(SmartBattle.canSubmit(s,b))
+            } else {
+                owner.put("selectedDefense",true).put("picked",201)
+                assertNull(case,tick(8037,2830))
+                assertTrue(case,SmartBattle.canSubmit(s,b))
+                assertEquals(51,peers[3].getInt("picked"))
+            }
+        }
+    }
+
     @Test fun sevenFriendlyActionsFourEnemiesRestoreOnlyTheGuardsOwnSharedAction() {
         val owner=row(10617,1,1).put("targetAction",52)
         val shared=row(10117,2,2).put("targetAction",52)

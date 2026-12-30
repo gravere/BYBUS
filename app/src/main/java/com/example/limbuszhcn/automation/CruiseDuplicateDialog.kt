@@ -25,11 +25,14 @@ import com.example.limbuszhcn.BybusDialog
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 @Composable internal fun CruiseDuplicateDialog(name:String,game:Boolean=false,choices:List<Pair<Int,String>> = emptyList(),
-    busy:Boolean=false,dismiss:()->Unit,reuse:(Int?)->Unit,create:()->Unit,full:Boolean=false,deployment:Boolean=false,conflict:String="") {
+    busy:Boolean=false,dismiss:()->Unit,reuse:(Int?)->Unit,create:()->Unit,full:Boolean=false,deployment:Boolean=false,conflict:String="",detail:String="",missingIdentities:Int=0) {
     var selected by remember(choices){mutableStateOf(choices.firstOrNull()?.first)}
     val notice=when(conflict) {
         CruiseTeamDuplicates.NAME -> "已有同名队伍" to "名称相同，阵容不同。可以另用空位，原队伍不变。"
-        CruiseTeamDuplicates.TAKEN -> "编队与预期不一致" to "游戏里的人格、E.G.O、顺序或名称有变。已保留这支队伍，可以改用其他空位。"
+        CruiseTeamDuplicates.SUBSTITUTE -> (if(missingIdentities>0)"缺少指定人格" else "缺少指定 E.G.O") to detail
+        CruiseTeamDuplicates.TAKEN -> "编队与预期不一致" to detail.ifBlank {
+            "游戏里的人格、E.G.O、顺序或名称有变。已保留这支队伍，可以改用其他空位。"
+        }
         CruiseTeamDuplicates.FULL -> "游戏编队已满" to "新队伍已留在本机。请先在游戏中留出空位。"
         else -> null
     }
@@ -52,7 +55,12 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                     style=MaterialTheme.typography.bodyMedium,color=C.OnAccentSoft)
             }
             if(notice!=null) {
-                CruiseDialogChoice(if(full)"重新检查空位" else "使用其他空位",CruiseIcon.Plans,!busy,primary=true,onClick=create)
+                val action=when {
+                    conflict==CruiseTeamDuplicates.SUBSTITUTE -> if(missingIdentities>0)"使用初始人格继续" else "使用替代配置继续"
+                    full -> "重新检查空位"
+                    else -> "使用其他空位"
+                }
+                CruiseDialogChoice(action,CruiseIcon.Plans,!busy,primary=true,onClick=create)
             } else {
                 CruiseDialogChoice("沿用已有",CruiseIcon.Check,!busy,primary=true){reuse(selected)}
                 if(!full)CruiseDialogChoice("新建一份",CruiseIcon.Plans,!busy,onClick=create)
@@ -105,5 +113,6 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     CruiseDuplicateDialog(question.optString("name"),true,
         (0 until rows.length()).map{ rows.getJSONObject(it).let { r->r.getInt("id") to r.optString("name") } },
         busy=busy,dismiss={if(!busy){CruiseShelf.keep(app,key);dismiss(token)}},reuse={choose(it)},create={choose(null)},
-        full=question.optBoolean("full"),deployment=question.optBoolean("deployment"),conflict=question.optString("conflict"))
+        full=question.optBoolean("full"),deployment=question.optBoolean("deployment"),conflict=question.optString("conflict"),
+        detail=question.optString("detail"),missingIdentities=question.optInt("identityCount"))
 }

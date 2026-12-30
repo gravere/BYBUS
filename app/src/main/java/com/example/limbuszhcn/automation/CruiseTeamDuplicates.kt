@@ -25,6 +25,7 @@ internal object CruiseTeamDuplicates {
     const val NAME="name"
     const val TAKEN="taken"
     const val FULL="full"
+    const val SUBSTITUTE="substitute"
     fun nameClashes(profile:AutomationProfile, rows:List<JSONObject>):List<JSONObject> {
         if(!profile.configuration.optBoolean("_gameCreatedHere"))return emptyList()
         val target=FormationNameCatalog.parts(profile.configuration.optJSONArray("_pendingGameNameParts"))
@@ -48,6 +49,7 @@ internal object CruiseTeamDuplicates {
             NAME->"游戏里有同名队伍，未改动原编队"
             TAKEN->"预留位置有变化，未覆盖原编队，请选择其他空位"
             FULL->"游戏中没有可用空位，队伍已保存在本机"
+            SUBSTITUTE->"请确认导入时的替代阵容"
             else->if(full)"游戏编队已满，请确认是否沿用已有编队" else "游戏已有相同编队，请选择沿用或新建"
         })
     }
@@ -57,9 +59,16 @@ internal object CruiseTeamDuplicates {
         require(question.optString("profile")==profile){"编队确认已变化"}
         val tx=requireNotNull(state.optJSONObject("teamTransfer"))
         val conflict=question.optString("conflict")
-        require(tx.optString("profile")==profile && (!tx.has("slot") || conflict==TAKEN)){"编队已进入同步，请重新核对"}
+        require(tx.optString("profile")==profile && (!tx.has("slot") || conflict==TAKEN || conflict==SUBSTITUTE)){"编队已进入同步，请重新核对"}
         if(conflict.isNotBlank()) {
-            require(slot==null && conflict in setOf(NAME,TAKEN,FULL)){"不能覆盖冲突的游戏编队"}
+            require(slot==null && conflict in setOf(NAME,TAKEN,FULL,SUBSTITUTE)){"不能覆盖冲突的游戏编队"}
+            if(conflict==SUBSTITUTE) {
+                val team=requireNotNull(tx.optJSONObject("teamSnapshot")){"请重新核对阵容"}
+                require(tx.optInt("slot",-1)==question.optInt("slot",-2) &&
+                    team.optInt("_gameFormationId",-1)==tx.optInt("slot",-2) &&
+                    tx.has("fallbackSession") && CruiseTeamSubstitution.changes(team)!=null){"替代阵容已变化"}
+                tx.put("fallbackApproved",team.getString("team_code"))
+            }
             if(conflict==TAKEN) {
                 val unavailable=tx.getInt("slot")
                 tx.keys().asSequence().toList().filterNot{it=="profile"||it=="at"}.forEach(tx::remove)

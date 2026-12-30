@@ -141,7 +141,10 @@ internal object CruiseReceipts {
                     if (hand!=null && input!=null && input.optInt("control")==pending.optInt("control") &&
                         hand.optLong("generation")==pending.optLong("generation",-1) && at>=hand.optLong("since")) {
                         hand.put("since",at)
-                        if(receipt.opt("attempted")==true)FocusedPicker.delivered(hand,input,pending,at)
+                        if(receipt.opt("attempted")==true) {
+                            FocusedPicker.delivered(hand,input,pending,at)
+                            FocusedGuardCorrection.delivered(hand,input,pending,at)
+                        }
                         state.put("phaseSince",at)
                     }
                     OrdinaryLink.delivered(state,pending,receipt)

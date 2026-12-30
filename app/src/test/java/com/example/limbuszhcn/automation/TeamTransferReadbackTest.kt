@@ -35,6 +35,132 @@ class TeamTransferReadbackTest {
     private fun tick(state:JSONObject,store:AutomationStore,f:CruiseFrame,now:Long=1000) =
         CruiseTeamTransfer.next(state,f,now,store.profiles(),store::reserve,store::bind)
 
+    private fun ownedExcept(vararg missing:Int,session:String="9-1"):JSONObject {
+        val ids=(1..12).flatMap{listOf(10001+100*it,10003+100*it)}.filter{it !in missing}
+        return JSONObject().put("ready",true).put("complete",true).put("session",session)
+            .put("identities",JSONArray(ids)).put("egos",JSONArray((1..12).map{20001+it*100}))
+    }
+
+    @Test fun missingOwnedMemberRequiresChoiceAndPreservesRequestedTemplate()=sandbox { store->
+        val profile=incoming(store)
+        val rows=JSONArray().put(stock(3))
+        val task=start().put("profileId",profile.id).put("teamSnapshot",CruiseTeams.resolve(profile))
+        val own=ownedExcept(10103)
+        fun observed(now:Long)=frame(rows,now,now,3).apply{raw.put("inventory",own)}
+        assertNull(tick(task,store,observed(1000)))
+        val q=task.getJSONObject("teamDuplicate")
+        assertEquals("substitute",q.getString("conflict"))
+        assertTrue(q.getString("detail").contains("李箱"))
+        assertEquals(1,q.getInt("identityCount"))
+        assertFalse(task.has("transferTeamSnapshot"))
+        assertEquals("paused",task.getString("status"))
+        assertThrows(IllegalArgumentException::class.java){CruiseTeamDuplicates.choose(task,profile.id,3)}
+        CruiseTeamDuplicates.choose(task,profile.id,null)
+        task.put("status","running")
+        val expected=task.getJSONObject("teamTransfer").getJSONObject("teamSnapshot")
+        val fallback=CruiseTeamChanges.known(expected.getString("team_code"))!!
+        assertEquals(10101,fallback.members.first().identity)
+        assertEquals(1,fallback.members.first().order)
+        assertEquals(10203,fallback.members[1].identity)
+        val code=CruiseTestTeams.code(3)
+        assertEquals(code,expected.getString("_requestedCode"))
+        val implicit=fallback.copy(members=fallback.members.map{
+            it.copy(identity=if(it.sinner==1)0 else it.identity,egos=List(5){0})
+        })
+        val row=CruiseTestTeams.row(3,FormationCode.write(implicit))
+            .put("rosterCheck","confirmed").put("equippedIds",JSONArray(fallback.members.map{it.identity}))
+        rows.put(0,row)
+        assertNull(tick(task,store,observed(2000),2000))
+        val bound=store.profiles().single()
+        assertFalse(CruiseTeamBinding.pending(bound))
+        assertEquals(3,bound.configuration.getInt("_gameFormationId"))
+        assertEquals(code,CruiseTeams.resolve(bound).getString("team_code"))
+        assertFalse(task.has("teamTransfer"))
+        assertFalse(task.has("teamDuplicate"))
+    }
+
+    @Test fun consentCannotOverrideOccupiedSlotOrAnotherSessionsInventory() {
+        for (change in listOf("slot","session","members","unknown","empty","no-egos"))sandbox { store->
+            val profile=incoming(store)
+            val rows=JSONArray().put(stock(3))
+            val task=start()
+            fun observed(now:Long,own:JSONObject)=frame(rows,now,now,3).apply{raw.put("inventory",own)}
+            val stock=ownedExcept(10103)
+            tick(task,store,observed(1000,stock),1000)
+            val old=task.getJSONObject("teamDuplicate").getString("request")
+            CruiseTeamDuplicates.choose(task,profile.id,null)
+            task.put("status","running")
+            val next=when(change){
+                "slot"->{rows.put(0,CruiseTestTeams.row(3,CruiseTestTeams.code(2)));stock}
+                "session"->ownedExcept(10103,session="9-2")
+                "members"->ownedExcept(10203)
+                "empty"->ownedExcept().put("identities",JSONArray())
+                "no-egos"->ownedExcept().apply { remove("egos") }
+                else->JSONObject().put("ready",false)
+            }
+            assertNull(tick(task,store,observed(2100,next),2100))
+            if(change in listOf("unknown","empty","no-egos"))assertFalse(task.has("transferTeamSnapshot"))
+            else {
+                val q=task.getJSONObject("teamDuplicate")
+                assertNotEquals(old,q.getString("request"))
+                assertEquals(if(change=="slot")"taken" else "substitute",q.getString("conflict"))
+            }
+            assertTrue(CruiseTeamBinding.pending(store.profiles().single()))
+            assertFalse(task.has("appliedTeamCode"))
+        }
+    }
+
+    @Test fun equipmentOnlyIsLabelledAsSuchAndUnknownInventoryCannotProveAbsence() {
+        val f=original.copy(members=original.members.map {
+            if(it.sinner==2)it.copy(egos=listOf(20201,20203,0,0,0)) else it
+        })
+        val source=JSONObject().put("team_code",FormationCode.write(f))
+        val rows=JSONArray().put(stock(3))
+        val real=CruiseInventory.execution(source,ownedExcept(),rows)
+        val changes=CruiseTeamSubstitution.changes(real)!!
+        assertTrue(changes.sinners.isEmpty())
+        assertEquals(1,changes.egos)
+        assertFalse(changes.detail.contains("初始人格"))
+        assertNull(CruiseTeamSubstitution.changes(CruiseInventory.execution(source,null,rows)))
+        val empty=ownedExcept().put("identities",JSONArray())
+        assertTrue(CruiseInventory.missing(source,empty).isEmpty())
+        assertNull(CruiseTeamSubstitution.changes(CruiseInventory.execution(source,empty,rows)))
+        assertThrows(IllegalArgumentException::class.java) {
+            CruiseInventory.execution(source,ownedExcept(10101),rows)
+        }
+    }
+
+    @Test fun delayedFormationAfterConfirmedImportRequiresTwoIndependentDisagreements() {
+        for (fix in listOf(true,false))sandbox{store->
+            val profile=incoming(store)
+            store.reserve(profile.id,3,team)
+            val rows=JSONArray().put(CruiseTestTeams.row(3,CruiseTestTeams.code(2)))
+            val desired=CruiseTestTeams.code(3)
+            val wall=1_798_626_650_000L
+            val task=start().put("appliedTeamCode",desired)
+                .put("teamApplyWait",JSONObject().put("phase","confirm").put("at",1200).put("rosterAt",wall+1200).put("generation",9))
+                .put("lastInput",JSONObject().put("pid",9).put("at",1300).put("delivered",true)
+                    .put("purpose","plan_team_confirm"))
+            // A different observer generation does not make the cached formation new.
+            for ((n,sample) in listOf(1200L,2470L,2470L).withIndex()){
+                assertNull(tick(task,store,frame(rows,wall+sample,10L+n).apply { raw.put("capturedElapsed",4500L+n*100) },4800L+n*100))
+                assertFalse(task.has("teamDuplicate"))
+                assertEquals(desired,task.optString("appliedTeamCode"))
+            }
+            if(fix)rows.getJSONObject(0).put("code",desired)
+            assertNull(tick(task,store,frame(rows,wall+6100,14).apply { raw.put("capturedElapsed",6100) },6150))
+            if(fix){
+                assertFalse(task.has("teamTransfer"))
+                assertEquals(3,store.profiles().single().configuration.getInt("_gameFormationId"))
+            }else{
+                val q=task.getJSONObject("teamDuplicate")
+                assertEquals("taken",q.getString("conflict"))
+                assertTrue(q.getString("detail").contains("人格"))
+                assertTrue(CruiseTeamBinding.pending(store.profiles().single()))
+            }
+        }
+    }
+
     @Test fun fortySlotsThirtyDefaultMatchTheTemplateEvenWithExplicitStarters()=sandbox{store->
         val data=JSONArray((0..39).map { if(it<10)CruiseTestTeams.row(it,CruiseTestTeams.code(2))
             else stock(it) })

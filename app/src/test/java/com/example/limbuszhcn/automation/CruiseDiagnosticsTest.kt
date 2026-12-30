@@ -6,6 +6,24 @@ import org.junit.Test
 import java.nio.file.Files
 
 class CruiseDiagnosticsTest {
+    @Test fun transferAndGuardRecoveryExportOnlyCountsAndFlags() {
+        val state=JSONObject().put("status","paused")
+            .put("teamTransfer",JSONObject().put("missingIdentities",2).put("missingEgos",1)
+                .put("afterConfirm",JSONObject().put("code","private-code"))
+                .put("fallbackApproved","private-code").put("fallbackSession","private-session"))
+            .put("smartHand",JSONObject().put("guardTapReopens",1).put("guardTapLinks",2)
+                .put("guardBoard","private-links"))
+        val report=CruiseDiagnostics.snapshot(state,JSONObject(),null,null,4100)
+        val transfer=report.getJSONObject("teamTransfer")
+        assertEquals(2,transfer.getInt("missingIdentities"))
+        assertEquals(1,transfer.getInt("missingEgos"))
+        assertTrue(transfer.getBoolean("substitutionAccepted"))
+        assertTrue(transfer.getBoolean("confirmSampleSeen"))
+        assertEquals(1,report.getJSONObject("handCheck").getInt("guardTapReopens"))
+        assertEquals(2,report.getJSONObject("handCheck").getInt("guardTapLinks"))
+        assertFalse(report.toString().contains("private-"))
+    }
+
     @Test fun interruptedHandoffSurvivesNoisyFramesAndOnlyExportsTypedEvidence() {
         val root=Files.createTempDirectory("cruise-display").toFile()
         try {

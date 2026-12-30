@@ -196,7 +196,8 @@ internal object CruiseTeamApply {
             if(s.optString("appliedTeamCode")==code)return CruisePlanRunner.waitOrPause(s,now,"等待游戏应用编队")
             val confirm=CruisePlanRunner.button(f,popup,"confirm")?:return CruisePlanRunner.waitOrPause(s,now,"等待编队确认")
             s.put("appliedTeamCode",code);s.remove("planNavigation")
-            s.put("teamApplyWait",JSONObject().put("key",key).put("at",now).put("observedAt",f.elapsed).put("generation",f.generation).put("phase","confirm"))
+            s.put("teamApplyWait",JSONObject().put("key",key).put("at",now).put("observedAt",f.elapsed).put("generation",f.generation).put("phase","confirm")
+                .put("rosterAt",f.raw.optLong("formationsAt")))
             return CruisePlanRunner.send(s,f,confirm,"应用所选队伍",now,"plan_team_confirm")
         }
         val rows=f.raw.optJSONArray("formations")

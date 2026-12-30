@@ -435,7 +435,47 @@ public final class LimbusSmartInput {
         return false;
     }
 
+    /** Only a still-selected ordinary attack on the original enemy can be
+     * replaced. The picker and all the other selected cards must be stable. */
+    public static String focusedGuardBoard(JSONObject frame, int action, int target) {
+        JSONObject battle=frame.optJSONObject("battle");
+        if (battle==null || action==0 || target==0 || !battle.optBoolean("focused") ||
+                !Boolean.FALSE.equals(battle.opt("guardDrawing")) || battle.optJSONObject("drawingFrom")!=null ||
+                frame.optBoolean("truncated") || frame.optBoolean("touchActive") || frame.optBoolean("displayTransition") ||
+                unique(battle,"defenseTargets","action",target)==null) return null;
+        JSONObject slot=unique(battle,"defenseSlots","action",action);
+        if (slot==null || !slot.optBoolean("playable") || slot.optBoolean("selectedDefense") ||
+                !(slot.opt("equipped") instanceof Boolean) || slot.optBoolean("erodedThisTurn") ||
+                slot.optBoolean("controlLocked") || slot.optInt("targetAction")!=target ||
+                LimbusBattleSlots.selectedEgo(battle,slot,false)!=null || pickedOrdinarySkill(slot)<=0) return null;
+        JSONObject attack=unique(slot,"hand","id",slot.optInt("picked"));
+        if (attack==null || attack.optBoolean("allyRisk") || attack.optBoolean("support")) return null;
+        return LimbusBattleSlots.selections(battle);
+    }
+
+    private static boolean sameGuardCorrection(JSONObject frame, JSONObject input) {
+        if (!input.has("guardBoard")) return !input.has("guardAfter") && !input.has("guardEpoch");
+        int action=input.optInt("action"),target=input.optInt("target");
+        long started=input.optLong("guardAfter");
+        JSONObject manual=frame.optJSONObject("lastUserInput");
+        if (started<=0 || frame.optLong("capturedElapsed")<=started ||
+                frame.optLong("displayEpoch",-1)!=input.optLong("guardEpoch",-2) ||
+                manual!=null && manual.optLong("at")>=started ||
+                !input.optString("guardBoard").equals(focusedGuardBoard(frame,action,target))) return false;
+        JSONObject row=unique(frame.optJSONObject("battle"),"defenseSlots","action",action);
+        if (row==null || row.optInt("unit")!=input.optInt("unit") || input.optInt("skill",-1)!=0 ||
+                row.optInt("identity")!=input.optInt("identity") || row.optInt("picked")!=input.optInt("picked"))
+            return false;
+        if ("open".equals(input.optString("stage")))
+            return input.optInt("slotEnd")==0 && !row.optBoolean("equipped") &&
+                    row.optInt("portrait")==input.optInt("control");
+        return "card".equals(input.optString("stage")) && input.optBoolean("guardPair") &&
+                input.optInt("slotEnd")!=0 && row.optBoolean("equipped") &&
+                row.optInt("defense")==input.optInt("control") && input.optInt("fromTarget")==target;
+    }
+
     public static boolean canLink(JSONObject frame, JSONObject input) {
+        if (input==null || !sameGuardCorrection(frame,input)) return false;
         JSONObject b=frame.optJSONObject("battle");
         if (b==null || input==null || !b.optBoolean("active") || !b.optBoolean("turnKnown") ||
                 !b.optBoolean("tactics") || !b.optBoolean("defenseComplete") || !b.optBoolean("focused") ||
@@ -742,6 +782,11 @@ public final class LimbusSmartInput {
                     input.optLong("ordinaryLinkAfter")>request.optLong("createdAt")||
                     manual!=null&&manual.optLong("at")>=input.optLong("ordinaryLinkAfter")))return false;
         if (!sameCorrection(desired,input) || !ordinaryCorrectionMatches(frame,input)) return false;
+        if (desired.has("guardBoard")!=input.has("guardBoard") || input.has("guardBoard") &&
+                (!desired.optString("guardBoard").equals(input.optString("guardBoard")) ||
+                desired.optInt("unit")!=input.optInt("unit") || desired.optLong("guardEpoch",-1)!=input.optLong("guardEpoch",-2) ||
+                desired.optLong("guardAfter")!=input.optLong("guardAfter") ||
+                input.optLong("guardAfter")>request.optLong("createdAt") || !sameGuardCorrection(frame,input))) return false;
         if (desired.has("swapTo") || input.has("swapTo")) {
             JSONObject proof=input.optJSONObject("ordinaryCorrection");
             if(proof==null || !proof.has("fromSkill") || !proof.optBoolean("complete") ||
