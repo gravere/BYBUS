@@ -25,6 +25,23 @@ class GameWindowStoreTest {
         } finally { dir.toFile().deleteRecursively() }
     }
 
+    @Test fun desktopReturnsToPortraitOnlyForAConfirmedExistingPlayer() {
+        val dir=Files.createTempDirectory("desktop-window")
+        try {
+            val store=GameWindowStore(dir)
+            for(mode in listOf(0,1,2,3)) {
+                store.write(mode)
+                assertFalse(store.restoreDesktopPortrait(false,true){true})
+                assertFalse(store.restoreDesktopPortrait(true,false){true})
+                var count=0
+                assertFalse(store.restoreDesktopPortrait(true,true){++count==1})
+                assertEquals(mode,store.read())
+                assertEquals(mode==1,store.restoreDesktopPortrait(true,true){true})
+                assertEquals(if(mode==1)3 else mode,store.read())
+            }
+        } finally { dir.toFile().deleteRecursively() }
+    }
+
     @Test fun fitsWithinCutoutsAndRoundTripsInputAtAllRenderScales() {
         val devices = listOf(
             intArrayOf(3200,1440,4,130,0,0,0), intArrayOf(1440,3200,4,0,100,0,90),

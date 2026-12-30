@@ -130,6 +130,21 @@ internal class HomeGame(private val owner:MainActivity,private val link:ResultRe
     private var video:TextureView?=null
     private var attachedTexture:SurfaceTexture?=null
     private var ticket = 0L
+    // Kept by the game process while its Activity is stopped. Never retain a
+    // destroyed launcher (or its entire Compose tree) across a sign-in.
+    private class Viewer(game:HomeGame):ResultReceiver(android.os.Handler(android.os.Looper.getMainLooper())) {
+        private val target=java.lang.ref.WeakReference(game)
+        override fun onReceiveResult(code:Int,data:Bundle?) {
+            if(code!=Link.RETURNED && code!=Link.FINISH)return
+            val current=target.get() ?:return
+            current.retire(data?.getLong(Link.TICKET) ?:return,code==Link.RETURNED)
+        }
+    }
+    private val viewer=HomeDisplay.transport(Viewer(this))
+    private fun retire(reported:Long,returned:Boolean) {
+        owner.retirePreview(this,ticket,reported,returning || layoutChanging,returned)
+    }
+    internal fun requestPortraitReturn()=send(Link.REOPEN)
     private var attached = false
     private var shown = false
     private var frontPage=false
@@ -349,7 +364,12 @@ internal class HomeGame(private val owner:MainActivity,private val link:ResultRe
         playing = false
         lastFrame = 0
         try {
-            send(Link.ATTACH) { putParcelable(Link.VIEW, surface);putLong(Link.PREVIOUS,previous) }
+            send(Link.ATTACH) {
+                putParcelable(Link.VIEW,surface)
+                putLong(Link.PREVIOUS,previous)
+                putParcelable(Link.REPLY,viewer)
+                putBoolean(Link.PORTRAIT,!split)
+            }
             attachedTexture=texture
             attached = true
             attachedAt=SystemClock.elapsedRealtime()

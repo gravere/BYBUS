@@ -8,6 +8,35 @@ class PreviewDeliveryTest {
     private fun action(now:Long,last:Long=0,visible:Boolean=true,retried:Boolean=false,expired:Boolean=false)=
         PreviewDelivery.action(now,1000,last,visible,retried,expired)
 
+    @Test fun onlyTheCurrentPortraitOwnerCanRestoreAfterLogin() {
+        val expected=PreviewDelivery.Retirement.RECONNECT
+        assertEquals(expected,PreviewDelivery.retirement(92,92,true,false,true,true))
+        for((id,owner,leaving) in listOf(Triple(0L,true,false),Triple(91L,true,false),Triple(92L,false,false),Triple(92L,true,true))) {
+            assertEquals(PreviewDelivery.Retirement.IGNORE,PreviewDelivery.retirement(92,id,owner,leaving,true,true))
+        }
+        assertEquals(PreviewDelivery.Retirement.RELEASE,PreviewDelivery.retirement(92,92,true,false,false,true))
+        assertEquals(PreviewDelivery.Retirement.RELEASE,PreviewDelivery.retirement(92,92,true,false,true,false))
+    }
+
+    @Test fun anOldPlayerCannotReopenAfterAnotherSessionOrTheExpiry() {
+        val gate=com.lody.virtual.client.automation.LimbusPreviewReturn()
+        assertEquals(false,gate.offer(0,100,true,true,false))
+        assertEquals(false,gate.offer(1,100,false,true,false))
+        assertEquals(false,gate.offer(1,100,true,false,false))
+        assertEquals(false,gate.offer(1,100,true,true,true))
+        assertEquals(true,gate.offer(2,100,true,true,false))
+        assertEquals(false,gate.take(1,105))
+        assertEquals(true,gate.take(2,3100))
+        assertEquals(false,gate.take(2,3100))
+        gate.offer(3,100,true,true,false)
+        assertEquals(false,gate.take(3,3101))
+        gate.offer(4,100,true,true,false)
+        gate.clear()
+        assertEquals(false,gate.take(4,150))
+        gate.offer(5,100,true,true,false)
+        assertEquals(false,gate.take(5,99))
+    }
+
     @Test fun aMissingFirstFrameCanRenewOnlyOnce() {
         assertEquals(NONE,action(2599))
         assertEquals(RENEW,action(2600))

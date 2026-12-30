@@ -36,6 +36,14 @@ internal class GameWindowStore(files: Path) {
         if(embedded)write(3) else if(read()==3)write(1)
     }
 
+    // Called on the session worker only after moveToFront succeeded. A failed,
+    // stale or cold lookup must never arm the next player, nor override split.
+    fun restoreDesktopPortrait(moved:Boolean, portrait:Boolean, current:()->Boolean):Boolean {
+        if(!moved || !portrait || !current() || read()!=1 || !current())return false
+        prepareLaunch(true)
+        return true
+    }
+
     /** A one-shot request for this player, never a persistent startup preference. */
     fun requestSystemWindow(pid:Int) {
         require(pid>0)

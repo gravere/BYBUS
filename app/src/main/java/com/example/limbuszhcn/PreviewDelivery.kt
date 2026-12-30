@@ -4,6 +4,14 @@ package com.example.limbuszhcn
  * create a second game or repeat a tap when the producer stops mid-scene. */
 internal object PreviewDelivery {
     enum class Action { NONE, RENEW, TIMEOUT }
+    enum class Retirement { IGNORE, RELEASE, RECONNECT }
+
+    fun retirement(current:Long, reported:Long, ownerCurrent:Boolean, leaving:Boolean,
+                   portrait:Boolean, returned:Boolean):Retirement = when {
+        !ownerCurrent || leaving || reported<=0 || reported!=current -> Retirement.IGNORE
+        returned && portrait -> Retirement.RECONNECT
+        else -> Retirement.RELEASE
+    }
 
     fun action(now:Long, started:Long, lastFrame:Long, visible:Boolean, retried:Boolean, timedOut:Boolean):Action {
         if(!visible || timedOut || started<=0 || started>now || lastFrame>now)return Action.NONE

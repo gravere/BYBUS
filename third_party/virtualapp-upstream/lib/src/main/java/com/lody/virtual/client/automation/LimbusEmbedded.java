@@ -17,6 +17,9 @@ import java.lang.ref.WeakReference;
 /** One private, activity-scoped channel. No broadcast, screen capture, or polling of pixels. */
 public final class LimbusEmbedded extends ResultReceiver {
     public static final int ATTACH=1, DETACH=2, FRAME=3, TOUCH=4, FINISH=5, PARK=6, CHECK=7;
+    public static final int RETURNED=8, REOPEN=9;
+    public static final String PORTRAIT="bybus.portraitOwner";
+    private static final LimbusPreviewReturn reentry=new LimbusPreviewReturn();
     public static final String REPLY="reply", PREVIOUS="previous";
     public static final String EXTRA="bybus.viewer", VIEW="view", INPUT="touch", TICKET="ticket";
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
@@ -87,7 +90,9 @@ public final class LimbusEmbedded extends ResultReceiver {
         firstImage=null;
         if(removeStill!=null){removeStill.run();removeStill=null;}
     }
-    private ResultReceiver systemOwner;
+    private ResultReceiver viewer;
+    private boolean portraitOwner;
+    private long deliveredTicket;
     public static boolean isSystemWindow(ResultReceiver receiver) {
         return receiver instanceof LimbusEmbedded && ((LimbusEmbedded)receiver).systemWindow;
     }
@@ -104,6 +109,7 @@ public final class LimbusEmbedded extends ResultReceiver {
         float scale=Math.min(1f,1280f/Math.max(w,h));
         LimbusEmbedded s=new LimbusEmbedded(a,Math.round(w*scale),Math.round(h*scale));
         s.systemWindow=system;s.split=split;
+        reentry.clear();
         session=s;
         s.opened=SystemClock.elapsedRealtime();
         LimbusCruiseDisplay.beginPreview(a);
@@ -156,21 +162,27 @@ public final class LimbusEmbedded extends ResultReceiver {
         session=null;
         com.lody.virtual.helper.compat.LimbusGameOrientation.release(a);
         LimbusCruiseDisplay.foregrounded(a);
-        s.releaseOutput();
+        // Android can resume Unity directly after an external sign-in. The old
+        // sink is gone. Only its still-current home page can request a new one.
+        boolean offered=reentry.offer(s.ticket,SystemClock.elapsedRealtime(),
+                s.portraitOwner && !s.systemWindow && s.viewer!=null,s.deliveredTicket==s.ticket,s.parked);
+        s.releaseOutput(offered?RETURNED:FINISH);
     }
     static void destroyed(Activity a) {
         if(!owns(a))return;
         LimbusEmbedded s=session;session=null;
-        LimbusCruiseDisplay.close(a);s.releaseOutput();
+        LimbusCruiseDisplay.close(a);s.releaseOutput(FINISH);
     }
-    private void releaseOutput(){
+    private void releaseOutput(int reason){
         uncover();
         if(output!=null){output.release();output=null;}
-        if(systemOwner!=null){
-            Bundle state=new Bundle();state.putLong(TICKET,ticket);
-            systemOwner.send(FINISH,state);
-            systemOwner=null;
-        }
+        notifyViewer(viewer,reason,ticket);
+        viewer=null;
+    }
+    private static void notifyViewer(ResultReceiver reply,int reason,long id){
+        if(reply==null)return;
+        Bundle state=new Bundle();state.putLong(TICKET,id);
+        reply.send(reason,state);
     }
     private void disconnect() {
         cancelTouch();
@@ -202,8 +214,17 @@ public final class LimbusEmbedded extends ResultReceiver {
         MotionEvent event=code==TOUCH && data!=null?data.getParcelable(INPUT):null;
         try {
             Activity a=player.get();
-            if(session!=this || a==null || a.isDestroyed()||data==null)return;
+            if(data==null)return;
             long id=data.getLong(TICKET);
+            if(session!=this || a==null || a.isDestroyed()){
+                if(code==REOPEN && session==null && a!=null && id==ticket && reentry.take(id,SystemClock.elapsedRealtime())){
+                    LimbusGameResolution.reopenPortrait(a);
+                } else if(code==ATTACH && id>0){
+                    // A host restored from saved state must not retry a dead sink.
+                    notifyViewer(data.getParcelable(REPLY),FINISH,id);
+                }
+                return;
+            }
             if(code==CHECK){
                 ResultReceiver reply=data.getParcelable(REPLY);
                 if(reply!=null)reply.send(canReopen(a,id)?CHECK:0,null);
@@ -215,7 +236,8 @@ public final class LimbusEmbedded extends ResultReceiver {
                 parked=false;
                 cancelTouch();
                 Surface old=output;
-                if(systemWindow || data.containsKey(REPLY))systemOwner=data.getParcelable(REPLY);
+                viewer=data.getParcelable(REPLY);
+                portraitOwner=data.getBoolean(PORTRAIT,false);
                 ticket=id;output=next;next=null;
                 LimbusCruiseDisplay.previewSurface(a,output);
                 if(old!=null)old.release();
@@ -234,6 +256,7 @@ public final class LimbusEmbedded extends ResultReceiver {
             if(code==DETACH){disconnect();return;}
             if(output==null)return;
             if(code==FRAME){
+                deliveredTicket=id;
                 if(opened!=0){
                     Log.i("BybusViewer","first frame ms="+(SystemClock.elapsedRealtime()-opened));
                     opened=0;

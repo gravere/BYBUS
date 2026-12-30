@@ -141,6 +141,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    internal fun retirePreview(current:HomeGame,ticket:Long,reported:Long,leaving:Boolean,returned:Boolean) {
+        val action=PreviewDelivery.retirement(ticket,reported,
+            homeGame===current && !isChangingConfigurations && !isFinishing && !isDestroyed,
+            leaving || expandingGame,!current.split && !tablet && !isInMultiWindowMode,returned)
+        if(action==PreviewDelivery.Retirement.IGNORE)return
+        if(action==PreviewDelivery.Retirement.RECONNECT)current.requestPortraitReturn()
+        PersistentDiagnosticLog.info(TAG,"Home preview retired action=$action")
+        detachHomeGame(current)
+    }
+
     private fun detachHomeGame(current:HomeGame,park:Boolean=false) {
         if(homeGame!==current)return
         if(park)parkedDisplay=current.park() else current.dispose(true)
@@ -763,10 +773,18 @@ class MainActivity : ComponentActivity() {
             }
             val started = android.os.SystemClock.elapsedRealtime()
             PersistentDiagnosticLog.info(TAG, "Launcher session lookup started generation=$generation")
+            val portrait=!tablet && !isInMultiWindowMode && homeGame==null && parkedDisplay==null &&
+                getSharedPreferences("home_experience",MODE_PRIVATE).getBoolean("portrait",false)
             val result = DesktopSessionQuery.shared.run { mayResume ->
-                resumeDesktopSession(this@MainActivity, containerRuntime) {
-                    mayResume() && entryVisible && entryGeneration == generation
-                }
+                fun current()=mayResume() && entryGeneration==generation
+                val moved=resumeDesktopSession(this@MainActivity, containerRuntime) { current() && entryVisible }
+                // Android may already have stopped this launcher after the move.
+                // Restore the ticket choice without depending on the cruise overlay.
+                runCatching {
+                    com.example.limbuszhcn.container.GameWindowStore(filesDir.toPath())
+                        .restoreDesktopPortrait(moved,portrait,::current)
+                }.onFailure { PersistentDiagnosticLog.warn(TAG,"Could not restore portrait on desktop return",it) }
+                moved
             }
             PersistentDiagnosticLog.info(TAG, "Launcher session lookup finished elapsedMs=${android.os.SystemClock.elapsedRealtime() - started} resumed=${result.getOrDefault(false)}")
             if (isFinishing || isDestroyed || entryGeneration != generation) return@launch

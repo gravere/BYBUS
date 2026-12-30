@@ -247,7 +247,15 @@ public final class LimbusGameResolution {
             }catch(Exception unavailable){Log.w("BybusViewport","system window request unavailable");}
         });
     }
-    private static void readMode(){
+    private static boolean restorable(Activity a){
+        return a==owner.get() && !a.isFinishing() && !a.isDestroyed() && !a.isChangingConfigurations()
+                && !a.isInMultiWindowMode() && !a.isInPictureInPictureMode() && LimbusEmbedded.current()==null;
+    }
+    static void reopenPortrait(Activity a){
+        if(restorable(a) && windowMode==1)readMode(a);
+    }
+    private static void readMode(){readMode(null);}
+    private static void readMode(Activity returnedPlayer){
         final File dir=directory;if(dir==null)return;
         final long serial=++modeSerial;
         IO.execute(()->{
@@ -259,7 +267,12 @@ public final class LimbusGameResolution {
             final int selected=(stored>=1&&stored<=3)?stored:0;
             MAIN.post(()->{
                 if(directory!=dir||serial!=modeSerial)return;
-                windowMode=selected;updateLayer();
+                // Mode 1 is what a consumed portrait request leaves behind.
+                // Prefer any newer explicit mode. Never persist a recovery request.
+                boolean recover=returnedPlayer!=null && selected==1 && restorable(returnedPlayer);
+                windowMode=recover?3:selected;
+                if(recover)Log.i("BybusViewer","restoring portrait after player resume");
+                updateLayer();
             });
         });
     }
