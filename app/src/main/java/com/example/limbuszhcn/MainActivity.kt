@@ -570,26 +570,34 @@ class MainActivity : ComponentActivity() {
                         inspectAiEntries = model::inspectAiEntries, aiEntries = model::aiEntries, downloadAiOriginals = model::downloadAiOriginals,
                         generateEntries = model::generateAiEntries, deleteEntries = model::deleteAiEntries, loadPrice = model::loadAiPrice, savePrice = model::saveAiPrice, inspectBaseUpdate = model::inspectAiBaseUpdate, applyBaseUpdate = model::applyAiBaseUpdate, baseChanges = model::aiBaseChanges)
                 )
-                val cruiseEnabled = homeGame==null && BuildConfig.CRUISE_AVAILABLE && com.example.limbuszhcn.automation.rememberCruiseEnabled()
-                val canRemind=pendingRail.ticketReady && resumed.value && !state.busy && !pendingLauncherRoute
-                val teamChangeVisible = cruiseEnabled && com.example.limbuszhcn.automation.CruiseTeamChangeReminder(
-                    canRemind,cruiseOpening)
-                val autoOpening=cruiseEnabled && com.example.limbuszhcn.automation.CruiseHomeReminder(
-                    cruiseTask, cruiseOpening,
-                    intent?.takeIf { it.action == com.example.limbuszhcn.automation.CruiseLaunch.ACTION }
-                        ?.getStringExtra(com.example.limbuszhcn.automation.CruiseLaunch.TASK),
-                    canRemind && !teamChangeVisible,cruiseGameRunning)
-                // Above the pager, player and detail sheets. The game pane clips its
-                // own pages so an application-wide rail must never live inside it.
-                // The split deck exposes the pending review and resume
-                // controls itself. A second rail would cover its right pane.
-                if(homeGame?.split!=true)com.example.limbuszhcn.automation.CruiseShelfHost(
-                    gameAttached=homeGame!=null,reservingDrawer=autoOpening)
+                CruisePrompts(pendingRail,resumed.value && !state.busy && !pendingLauncherRoute,
+                    intent?.takeIf { it.action == CruiseLaunch.ACTION }?.getStringExtra(CruiseLaunch.TASK))
                 homeGame?.Shade()
               }
             }
         }
         recordFirstHomeFrame(model)
+    }
+
+    // A change to the automatic reminder gate must not rebuild the whole home
+    // composition just as the ticket completes its transition.
+    @androidx.compose.runtime.Composable
+    private fun CruisePrompts(pendingRail:com.example.limbuszhcn.automation.PendingCruise,
+                              available:Boolean,launching:String?) {
+        val cruiseEnabled = homeGame==null && BuildConfig.CRUISE_AVAILABLE && com.example.limbuszhcn.automation.rememberCruiseEnabled()
+        val canRemind=cruiseEnabled && available && pendingRail.ticketReady
+        val teamChangeVisible = cruiseEnabled && com.example.limbuszhcn.automation.CruiseTeamChangeReminder(
+            canRemind,cruiseOpening)
+        val autoOpening=cruiseEnabled && com.example.limbuszhcn.automation.CruiseHomeReminder(
+            cruiseTask, cruiseOpening,
+            launching,
+            canRemind && !teamChangeVisible,cruiseGameRunning)
+        // Above the pager, player and detail sheets. The game pane clips its
+        // own pages so an application-wide rail must never live inside it.
+        // The split deck exposes the pending review and resume
+        // controls itself. A second rail would cover its right pane.
+        if(homeGame?.split!=true)com.example.limbuszhcn.automation.CruiseShelfHost(
+            gameAttached=homeGame!=null,reservingDrawer=autoOpening)
     }
 
     private fun recordFirstHomeFrame(model: LauncherViewModel) {

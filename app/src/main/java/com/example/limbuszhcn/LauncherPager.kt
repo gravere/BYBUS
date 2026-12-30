@@ -87,6 +87,16 @@ private fun Modifier.pullTools(open: State<() -> Unit>, scroll: ScrollState? = n
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+private fun ReturnToTicket(fx:HomeFx,pager:androidx.compose.foundation.pager.PagerState) {
+    LaunchedEffect(fx.replay,fx.startGuide) {
+        if((fx.replay>0 || fx.startGuide>0) &&
+            (pager.currentPage!=0 || pager.currentPageOffsetFraction!=0f || pager.isScrollInProgress))
+            pager.scrollToPage(0)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 internal fun ColumnScope.LauncherPager(
     homeScroll: ScrollState, blocked: Boolean, onTools: () -> Unit, guide: () -> Unit, settings: @Composable () -> Unit,
     game:HomeGame?=null, account:String?=null,geometry:WorkspaceGeometry?=null,railFrame:Modifier=Modifier,
@@ -120,7 +130,7 @@ internal fun ColumnScope.LauncherPager(
         val inWorkspace=pages[pager.settledPage] in listOf(LauncherPage.Cruise,LauncherPage.Mods)
         val warmAllowed=pages.size>1 && game==null
         var warm by remember(account,warmAllowed){mutableStateOf(false)}
-        LaunchedEffect(warmAllowed,fx.replay) {
+        LaunchedEffect(account,warmAllowed) {
             if(warmAllowed) {
                 // Leave the launcher's very first frame to the ticket. The neighbour is ready
                 // before the first drag, with no automation loop or service started here.
@@ -140,9 +150,7 @@ internal fun ColumnScope.LauncherPager(
             }
         }
         LaunchedEffect(fx.teachingTicket){if(fx.teachingTicket)pager.scrollToPage(0)}
-        LaunchedEffect(fx.replay,fx.startGuide){
-            if (fx.replay>0 || fx.startGuide>0) pager.scrollToPage(0)
-        }
+        ReturnToTicket(fx,pager)
         BackHandler(!blocked && !picking && pager.currentPage != 0) {
             scope.launch { pager.animateScrollToPage(0) }
         }
@@ -165,7 +173,7 @@ internal fun ColumnScope.LauncherPager(
                             role=Role.Button,onClickLabel="重播开屏动画",onClick={rail.wake();fx.preview()})
                         .semantics{contentDescription="BYBUS 标志"}) {
                         LauncherGlyph(Glyph.Mark,C.Accent,Modifier.fillMaxSize().graphicsLayer {
-                            alpha=if(fx.progress()>=1f)1f else 0f
+                            alpha=fx.revealMark()
                         })
                     }
                     Box(Modifier.weight(1f).heightIn(min=48.dp).then(rail.observe()).graphicsLayer {
@@ -312,6 +320,7 @@ private fun BoxScope.RailWakeTarget(rail:RailMotion,step:(Int)->Unit) {
 @Composable
 private fun PageRail(pages: List<LauncherPage>, selected: Int, position: () -> Float, select: (Int) -> Unit,
     add: () -> Unit, motion:RailMotion,scroll:ScrollState) {
+    val home=requireNotNull(LocalHomeFx.current)
     val accent=C.Accent
     val density=androidx.compose.ui.platform.LocalDensity.current
     val measurer=androidx.compose.ui.text.rememberTextMeasurer()
@@ -341,7 +350,7 @@ private fun PageRail(pages: List<LauncherPage>, selected: Int, position: () -> F
             .background(glass,CircleShape).border(.5.dp,ring,CircleShape))
         Row(Modifier.graphicsLayer {
             val k=RailMotion.tabs(motion.amount())
-            alpha=k
+            alpha=k*(home.landing?.labels(home.elapsed) ?: 1f)
             translationY=(k-1f)*2.5.dp.toPx()
             scaleX=.975f+.025f*k
             scaleY=scaleX

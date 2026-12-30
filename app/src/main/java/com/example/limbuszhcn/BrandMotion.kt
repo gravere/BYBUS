@@ -15,6 +15,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -75,10 +76,20 @@ private const val pi=3.1415927f
     val style=fx.style
     val silk=fx.silk
     if(style==BrandStyle.Still)return
-    Canvas(modifier.drawWithCache {
+    // Only composite the small header while it hands the artwork back to
+    // the navigation rail. Keep the active tab and its hit area stationary.
+    val ending=fx.landing?.takeUnless { fx.paperAtRest }
+    val layer=if(ending==null)modifier else modifier.graphicsLayer {
+        val ink=ending.ink(fx.elapsed)
+        alpha=ink
+        scaleX=.96f+.04f*ink
+        scaleY=.86f+.14f*ink
+        translationY=-2f*density*(1f-ink)
+    }
+    Canvas(layer.drawWithCache {
         val art=IntroArt(style,silk,mark,word,size.width/density,density)
         onDrawBehind {
-            val elapsed=fx.clock.value
+            val elapsed=ending?.artTime(fx.elapsed) ?: fx.elapsed
             val canvas=drawContext.canvas.nativeCanvas
             if(elapsed<style.duration)art.draw(canvas,center.y,elapsed)
             else if(motion!=null && motion.amount()>0f)
@@ -156,8 +167,8 @@ private class IntroArt(val style:BrandStyle,val silk:Silk,val mark:Int,val word:
         c.translate(0f,cy)
         c.scale(density,density)
         val elapsed=t-style.dissolve
-        if(elapsed<440) {
-            val wipe=smooth((elapsed/440).unit())
+        if(elapsed<IntroLanding.WORD_WIPE_MS) {
+            val wipe=smooth((elapsed/IntroLanding.WORD_WIPE_MS).unit())
             val breath=sin(pi*((elapsed+160)/160).unit())
             c.save()
             c.translate(cx-2.5f*breath-9f*wipe,0f)

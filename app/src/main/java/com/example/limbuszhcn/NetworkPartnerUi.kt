@@ -115,9 +115,10 @@ private object PartnerArt {
     val flash = remember { Animatable(0f) }
     val focusColor = C.Accent
     var replay by remember { mutableIntStateOf(0) }
-    LaunchedEffect(still,replay,waitForTicket) {
+    val skipped=waitForTicket && replay==0 && entry?.introSkipped==true
+    LaunchedEffect(still,replay,waitForTicket,skipped) {
         flash.snapTo(0f)
-        if (still || !ValueAnimator.areAnimatorsEnabled()) return@LaunchedEffect
+        if (still || skipped || !ValueAnimator.areAnimatorsEnabled()) return@LaunchedEffect
         if (waitForTicket && entry!=null && replay==0) snapshotFlow { entry.progress() }.first { it>=.76f }
         delay(790)
         flash.animateTo(1f, tween(565,easing=LinearEasing))

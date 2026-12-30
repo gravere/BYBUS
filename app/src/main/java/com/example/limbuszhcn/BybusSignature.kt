@@ -52,9 +52,15 @@ private object TicketLetters {
     val scale=animateFloatAsState(if(pressed).967f else 1f,
         spring(dampingRatio=.78f,stiffness=630f),label="字标按压")
     var replay by remember{mutableIntStateOf(0)}
-    LaunchedEffect(replay,still) {
+    val skipped=waitForTicket && replay==0 && intro?.introSkipped==true
+    LaunchedEffect(replay,still,skipped) {
         if(still || !ValueAnimator.areAnimatorsEnabled())motion.snapTo(1f)
-        else {
+        else if(skipped) {
+            // Do not start a delayed shine after a skip. An already active
+            // signature finishes without jumping back to an unlit first frame.
+            if(motion.value<=0f)motion.snapTo(1f)
+            else motion.animateTo(1f,tween(minOf(150,((1f-motion.value)*1140).toInt().coerceAtLeast(1)),easing=CraftEase))
+        } else {
             if(replay==0&&waitForTicket&&intro!=null)snapshotFlow {intro.progress()}.first{it>=.76f}
             motion.snapTo(0f)
             motion.animateTo(1f,tween(1140,easing=LinearEasing))

@@ -241,18 +241,7 @@ internal fun LauncherScreen(
     val guideAllowed=warning==null && homeGame==null && sheet==null && !state.busy && !fx.locked && !state.rootImportOffer && state.importReview==null &&
         state.aiCancelPrompt==null && state.aiUpstreamOffer==null && confirmation==null && !confirmZeroSource
     HomeAnimations(fx,visible,guideAllowed)
-    val pendingRail=com.example.limbuszhcn.automation.LocalPendingCruise.current
-    val ticketReady=PassModel.canPresentPending(fx.paperAtRest,fx.tour>=0,fx.first && fx.home,fx.locked)
-    LaunchedEffect(pendingRail,fx.replay,ticketReady,visible,homeGame) {
-        if(pendingRail==null)return@LaunchedEffect
-        pendingRail.ticketReady=false
-        if(!visible || !ticketReady || homeGame!=null)return@LaunchedEffect
-        // The strips finish over the last tenth of the same ticket clock.
-        // A restored composition must also submit its settled layout first.
-        withFrameNanos{}
-        if(android.animation.ValueAnimator.areAnimatorsEnabled())delay(90L)
-        pendingRail.ticketReady=true
-    }
+    TicketReadiness(fx,visible,homeGame)
     if(guideAllowed && visible && fx.tour>=0 && visits!=null){
         SideEffect { visits.mark(FirstVisits.HOME); fx.first=false }
     }
@@ -448,6 +437,8 @@ internal fun LauncherScreen(
                     }
                 }, pageBody = body, footer = footer)
             }
+            if(visible && homeGame==null && sheet==null && warning==null && reviewLesson==null)
+                IntroSkipTarget(fx)
             sheet?.let { page ->
                 LauncherDetailSurface(layout, page, onDismiss = ::close,
                     compactContent = (page == "project" && projectState.loading && (if (projectState.source == com.example.limbuszhcn.tracking.ProjectSource.GitHub) projectState.github.snapshot == null else projectState.paratranz.snapshot == null)) ||
@@ -545,6 +536,23 @@ internal fun LauncherScreen(
                 else -> Unit
             }
         }
+    }
+}
+
+// Keep the first and final frames local. The launcher also owns every settings
+// page and the import flows, none of which depend on the paper moving.
+@Composable
+private fun TicketReadiness(fx:HomeFx,visible:Boolean,homeGame:HomeGame?) {
+    val pendingRail=com.example.limbuszhcn.automation.LocalPendingCruise.current ?: return
+    val ticketReady=PassModel.canPresentPending(fx.paperAtRest,fx.tour>=0,fx.first && fx.home,fx.locked)
+    LaunchedEffect(pendingRail,fx.replay,ticketReady,visible,homeGame) {
+        pendingRail.ticketReady=false
+        if(!visible || !ticketReady || homeGame!=null)return@LaunchedEffect
+        // The strips finish over the last tenth of the same ticket clock.
+        // A restored composition must also submit its settled layout first.
+        withFrameNanos{}
+        if(android.animation.ValueAnimator.areAnimatorsEnabled())delay(90L)
+        pendingRail.ticketReady=true
     }
 }
 

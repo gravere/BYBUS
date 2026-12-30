@@ -74,6 +74,69 @@ class FirstVisitDeviceTest {
             onCancelGameInstall={},onMigration={},onExport={},onSettings={},onGoogleSettings={},
             onRefreshProject={},onSelectProjectSource={},onOpenLink={},onAcknowledgeProblem=ack)
     }
+    @Test fun skippingOverLaunchLeavesTheWelcomeTourIntact(){
+        ui.mainClock.autoAdvance=false
+        ui.setContent { LimbusZhCNTheme(firstVisits=true) { Home() } }
+        ui.mainClock.advanceTimeBy(180)
+        val skip=ui.onNodeWithContentDescription("跳过开屏动画")
+        skip.assertIsDisplayed()
+        // Use real pointer events at the key under the intro, not its semantics click.
+        ui.onNodeWithText("启动游戏").assertIsDisplayed().performTouchInput { click() }
+        ui.mainClock.advanceTimeBy(96)
+        skip.assertIsDisplayed()
+        ui.mainClock.advanceTimeBy(220)
+        skip.assertDoesNotExist()
+        ui.onNodeWithText("跳过引导").assertDoesNotExist()
+        ui.mainClock.advanceTimeBy(740)
+        ui.onNodeWithText("跳过引导").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(visits.getBoolean("home",false)) }
+    }
+
+    @Test fun skippedReplayDoesNotTriggerSettingsOrReplayTheMarkTwice(){
+        ui.mainClock.autoAdvance=false
+        val drawer=com.example.limbuszhcn.automation.PendingCruise()
+        ui.setContent {
+            CompositionLocalProvider(com.example.limbuszhcn.automation.LocalPendingCruise provides drawer) {
+                LimbusZhCNTheme { Home() }
+            }
+        }
+        ui.mainClock.advanceTimeBy(210)
+        val skip=ui.onNodeWithContentDescription("跳过开屏动画")
+        val settings=ui.onNodeWithContentDescription("设置与工具")
+        val mark=ui.onNodeWithContentDescription("BYBUS 标志")
+        val first=legacy.getString("last_intro",null)
+        skip.assertIsDisplayed()
+        settings.performTouchInput { click() }
+        ui.mainClock.advanceTimeBy(96)
+        ui.runOnIdle { assertFalse(drawer.ticketReady) }
+        skip.assertIsDisplayed()
+        mark.performTouchInput { click() }
+        ui.mainClock.advanceTimeBy(220)
+        skip.assertDoesNotExist()
+        ui.mainClock.advanceTimeBy(220)
+        ui.runOnIdle { assertTrue(drawer.ticketReady) }
+        assertEquals(first,legacy.getString("last_intro",null))
+        mark.assertIsDisplayed().performTouchInput { click() }
+        ui.mainClock.advanceTimeBy(160)
+        ui.runOnIdle { assertFalse(drawer.ticketReady) }
+        val next=legacy.getString("last_intro",null)
+        assertNotEquals(first,next)
+        skip.assertIsDisplayed()
+        mark.performTouchInput { click() }
+        ui.mainClock.advanceTimeBy(96)
+        skip.assertIsDisplayed()
+        ui.mainClock.advanceTimeBy(220)
+        skip.assertDoesNotExist()
+        assertEquals(next,legacy.getString("last_intro",null))
+        mark.performTouchInput { click() }
+        ui.mainClock.advanceTimeBy(280)
+        skip.assertIsDisplayed()
+        ui.mainClock.advanceTimeBy(3000)
+        skip.assertDoesNotExist()
+        ui.runOnIdle { assertTrue(drawer.ticketReady) }
+        mark.assertIsDisplayed()
+    }
+
     @Test fun failureWinsOverWelcomeAndOrdinaryFailuresDoNotPopUp(){
         val original=LaunchProblems.failed(44,1,java.io.IOException("https://example.invalid/secret"))!!
         var state by mutableStateOf(LauncherUiState(failed=true,launchProblem=original))
@@ -82,6 +145,7 @@ class FirstVisitDeviceTest {
             assertEquals(original,it);ack++;state=state.copy(launchProblem=null)
         }}}
         wait("launch-issue")
+        ui.onNodeWithContentDescription("跳过开屏动画").assertDoesNotExist()
         ui.mainClock.advanceTimeBy(4500)
         ui.onNodeWithText("跳过引导").assertDoesNotExist()
         ui.onNodeWithText("secret",substring=true).assertDoesNotExist()

@@ -49,10 +49,12 @@ internal class HomeFx(private val prefs: SharedPreferences, val close: () -> Uni
     var silk by mutableStateOf(restoredSilk ?: Silk.entries.random())
         private set
     val clock=Animatable(0f)
-    fun revealRail():Float {
-        if(style==BrandStyle.Still)return 1f
-        return PassModel.railReveal(clock.value,style)
-    }
+    val elapsed get()=if(startedReplay==replay)clock.value else 0f
+    var landing by mutableStateOf<IntroLanding?>(null)
+        private set
+    val introSkipped get()=landing!=null
+    fun revealRail()=landing?.rail(elapsed) ?: PassModel.railReveal(elapsed,style)
+    fun revealMark()=landing?.mark(elapsed) ?: if(paperAtRest)1f else 0f
     var locked by mutableStateOf(false)
     private var profile=prefs.getString("ticket_profile",null)?:"original"
     var cruise by mutableStateOf(prefs.getBoolean("ticket_cruise:$profile",false))
@@ -77,8 +79,23 @@ internal class HomeFx(private val prefs: SharedPreferences, val close: () -> Uni
     // A tap changes replay synchronously. Do not reuse the previous finished
     // clock while the new intro is still waiting for its first composition.
     private var startedReplay by mutableIntStateOf(-1)
-    fun beginIntro(){startedReplay=replay}
-    val paperAtRest by derivedStateOf { startedReplay==replay && progress()>=1f }
+    fun skipIntro(run:Int) {
+        if(run!=replay || introSkipped || paperAtRest || locked || tour>=0)return
+        landing=IntroLanding.at(style,elapsed)
+    }
+    suspend fun playIntro(){
+        val end=style.duration.toFloat()
+        if(style==BrandStyle.Still || !ValueAnimator.areAnimatorsEnabled()) {
+            clock.snapTo(end)
+            startedReplay=replay
+            return
+        }
+        // Retarget the running clock in place. Reset only on a fresh launch or replay.
+        if(startedReplay!=replay)clock.snapTo(0f)
+        startedReplay=replay
+        clock.animateTo(end,tween(landing?.duration ?: style.duration,easing=LinearEasing))
+    }
+    val paperAtRest by derivedStateOf { startedReplay==replay && clock.value>=style.duration }
     var tour by mutableIntStateOf(-1)
     var teachingTabs by mutableStateOf(false)
     var teachingTicket by mutableStateOf(false)
@@ -87,9 +104,10 @@ internal class HomeFx(private val prefs: SharedPreferences, val close: () -> Uni
     val boxes=mutableStateMapOf<String,Rect>()
     val requests=mutableStateMapOf<String,BringIntoViewRequester>()
     var first=prefs.getBoolean("welcome",true)
-    fun progress()=if(style.duration==0)1f else (clock.value/style.duration).coerceIn(0f,1f)
+    fun progress()=if(style.duration==0)1f else landing?.progress(elapsed) ?: (elapsed/style.duration).coerceIn(0f,1f)
     fun preview(){
         close()
+        landing=null
         style=next()
         silk=Silk.entries.filterNot {it==silk}.random()
         replay++
@@ -115,19 +133,21 @@ internal fun Modifier.spot(id:String):Modifier = composed {
     }
 }
 
+/** Own the entire opening tap, even over the launch key and the replay mark.
+ * The target leaves the hit-test tree as soon as the ticket has settled. */
+@Composable internal fun BoxScope.IntroSkipTarget(fx:HomeFx) {
+    if(!fx.home || fx.locked || fx.tour>=0 || fx.style==BrandStyle.Still ||
+        fx.paperAtRest || !ValueAnimator.areAnimatorsEnabled())return
+    val run=fx.replay
+    Box(Modifier.matchParentSize().clickable(
+        interactionSource=remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+        indication=null,role=Role.Button
+    ) { fx.skipIntro(run) }.semantics {contentDescription="跳过开屏动画"})
+}
+
 @Composable internal fun HomeAnimations(fx: HomeFx,visible:Boolean,available:Boolean) {
     val canGuide by rememberUpdatedState(available)
-    LaunchedEffect(fx.replay) {
-        val motion=fx.style
-        if(motion!=BrandStyle.Still && ValueAnimator.areAnimatorsEnabled()) {
-            fx.clock.snapTo(0f)
-            fx.beginIntro()
-            fx.clock.animateTo(motion.duration.toFloat(),tween(motion.duration,easing=LinearEasing))
-        }else {
-            fx.clock.snapTo(motion.duration.toFloat())
-            fx.beginIntro()
-        }
-    }
+    LaunchedEffect(fx,fx.replay,fx.landing) { fx.playIntro() }
     LaunchedEffect(fx.startGuide) {
         if(fx.startGuide>0) {
             fx.clock.snapTo(fx.style.duration.toFloat())
@@ -135,11 +155,11 @@ internal fun Modifier.spot(id:String):Modifier = composed {
             fx.tour=0
         }
     }
-    LaunchedEffect(visible) {
+    LaunchedEffect(visible,fx.replay) {
         if(fx.first && visible) {
-            snapshotFlow { fx.progress()>=1f && canGuide && fx.home }.first { it }
+            snapshotFlow { fx.paperAtRest && canGuide && fx.home }.first { it }
             delay(280)
-            if(fx.first && canGuide && fx.home) fx.tour=0
+            if(fx.first && fx.paperAtRest && canGuide && fx.home) fx.tour=0
         }
     }
 }
@@ -163,7 +183,7 @@ private fun tourStops(tablet:Boolean)=buildList {
     add(Stop("tools","设置与工具","点右上角，或在首页空白处上滑。这里可以管理游戏、汉化、备份和扩展。"))
     add(Stop("tools","切换游戏账号","在「账号与后台」中为不同登录建立档案。先结束游戏和巡航再切换。只能删除已切出的档案，删除前请确认能重新登录。"))
     add(Stop("portrait","内嵌游戏操作","画面内的手势用于游戏。在操作区或顶栏左右滑动切换页面。「收起画面」保留游戏，「结束游戏」只关闭游戏。"))
-    add(Stop("guide","随时可以回来","点「使用说明」查看详细步骤或重看引导。轻点左上角标志可重播随机开屏动画。"))
+    add(Stop("guide","随时可以回来","到「使用说明」重看引导。点左上角标志重播开屏动画，播放时轻点屏幕即可跳过。"))
 }
 
 @OptIn(ExperimentalFoundationApi::class)

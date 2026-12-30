@@ -75,6 +75,51 @@ class LauncherRailDeviceTest {
         prefs.edit().putString("pinned",previous).commit()
         memory.edit().clear().commit()
     }
+    @Test fun skipCompletesEachTicketClockAndNeverPersistsToANewIntro() {
+        ui.mainClock.autoAdvance=false
+        var style by mutableStateOf(BrandStyle.Dots)
+        ui.setContent {
+            key(style) {
+                val current=remember{HomeFx(memory,{},restoredStyle=style).apply { first=false }}
+                SideEffect { fx=current }
+                HomeAnimations(current,true,true)
+                Box(Modifier.fillMaxSize()) { IntroSkipTarget(current) }
+            }
+        }
+        val target=ui.onNodeWithContentDescription("跳过开屏动画")
+        for(choice in BrandStyle.entries) {
+            ui.runOnIdle { style=choice }
+            tick(210)
+            if(choice!=BrandStyle.Still) {
+                assertFalse(fx.paperAtRest)
+                val initial=fx.progress()
+                target.assertIsDisplayed().performTouchInput { click() }
+                tick(96)
+                val ending=requireNotNull(fx.landing)
+                assertTrue(fx.progress()>initial && fx.progress()<1f)
+                target.assertIsDisplayed().performTouchInput { click() }
+                tick(64)
+                assertSame(ending,fx.landing)
+                tick(155)
+            }
+            target.assertDoesNotExist()
+            ui.runOnIdle {
+                assertEquals(choice,fx.style)
+                assertEquals(1f,fx.progress(),0f)
+                assertEquals(1f,fx.revealRail(),0f)
+                assertTrue(fx.paperAtRest)
+            }
+            if(choice!=BrandStyle.Still) {
+                ui.runOnIdle { val old=fx.replay;fx.preview();fx.skipIntro(old) }
+                tick(210)
+                assertFalse(fx.paperAtRest)
+                target.assertIsDisplayed()
+                tick(3000)
+                target.assertDoesNotExist()
+            }
+        }
+    }
+
     @Test fun idleReusesTheCurrentIntroAndNeverTapsThrough() {
         start()
         val first=fx.style

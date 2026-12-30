@@ -7,6 +7,54 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 class HomePassTest {
+    @Test fun interruptedTicketKeepsItsEdgeAndVelocityAndNeverReopensFragments(){
+        for(style in listOf(BrandStyle.Dots,BrandStyle.Slash,BrandStyle.Bounce)) {
+            val end=style.duration.toFloat()
+            for(ratio in listOf(0f,.08f,.18f,.37f,.57f,.64f,.78f,.89f,.901f,.94f)) {
+                val start=end*ratio
+                val closing=requireNotNull(IntroLanding.at(style,start))
+                val first=PassModel.paperFeed(start/end)
+                assertEquals(start,closing.artTime(start),0f)
+                assertEquals(PassModel.railReveal(start,style),closing.rail(start),.00001f)
+                val dt=(end-start)/closing.duration
+                assertEquals(1f/end,closing.progress(start+dt)-closing.progress(start),.00002f)
+                for(body in listOf(.76f,.91f,1f)){
+                    var edge=closing.edge(start,body)
+                    assertEquals(first*body,edge,.00001f)
+                    var ink=1f
+                    var rail=closing.rail(start)
+                    for(frame in 1..closing.duration){
+                        val clock=start+frame*dt
+                        val next=closing.edge(clock,body)
+                        assertTrue(next+.00001f>=edge && next<=1f)
+                        assertTrue(closing.ink(clock)<=ink+.00001f)
+                        assertTrue(closing.rail(clock)+.00001f>=rail)
+                        if(closing.artTime(clock)<style.dissolve+IntroLanding.WORD_WIPE_MS)
+                            assertEquals(0f,closing.ink(clock)*closing.labels(clock),0f)
+                        edge=next;ink=closing.ink(clock);rail=closing.rail(clock)
+                    }
+                    assertEquals(1f,edge,.00001f)
+                    assertEquals(0f,ink,.00001f)
+                    assertEquals(1f,rail,.00001f)
+                    assertEquals(1f,closing.mark(end),.00001f)
+                    assertEquals(1f,closing.labels(end),.00001f)
+                }
+            }
+        }
+    }
+
+    @Test fun skipDoesNotDelayNearCompleteOrDisabledMotion(){
+        assertNull(IntroLanding.at(BrandStyle.Still,0f))
+        for(style in BrandStyle.entries.filterNot { it==BrandStyle.Still }){
+            val end=style.duration.toFloat()
+            assertEquals(240,IntroLanding.at(style,100f)?.duration)
+            assertEquals(200,IntroLanding.at(style,1300f)?.duration)
+            assertEquals(143,IntroLanding.at(style,end-143)?.duration)
+            assertNull(IntroLanding.at(style,end-120))
+            assertNull(IntroLanding.at(style,end))
+        }
+    }
+
     @Test fun splitNeedsNewBuffersEvenIfTimeAlreadyElapsed() {
         assertFalse(PassModel.splitFramesReady(1,600L))
         assertFalse(PassModel.splitFramesReady(2,120L))

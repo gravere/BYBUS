@@ -42,17 +42,22 @@ internal fun Modifier.ticketMotion(fx:HomeFx,game:HomeGame?,split:Boolean,bg:Col
     half(last,(if(split)size.width else size.height)+bleed)
     onDrawWithContent {
         val feed=fx.progress()
+        val ending=fx.landing
         val t=game?.motionProgress()?:0f
         when {
             split && feed<1f -> {
-                val end=size.width*PassModel.paperFeed(feed)
+                val end=size.width*(ending?.edge(fx.elapsed,1f) ?: PassModel.paperFeed(feed))
                 clipRect(right=end) {translate(left=-12.dp.toPx()*(1-feed)){this@onDrawWithContent.drawContent()}}
             }
             feed<1f -> {
                 // The pass and wordmark share one clock. The hanging ends only
                 // enter after the perforation has fed through the slot.
                 val bodyHeight=(size.height-tabs()).coerceAtLeast(0f)
-                val bottom=bodyHeight*PassModel.paperFeed(feed)
+                // One moving edge goes through the perforation, then pulls the
+                // strips down. Keep the original reveal if already part-way out.
+                val edge=if(ending!=null && ending.feedTabsTogether && size.height>bodyHeight)
+                    size.height*ending.edge(fx.elapsed,bodyHeight/size.height) else null
+                val bottom=edge?.coerceAtMost(bodyHeight) ?: bodyHeight*PassModel.paperFeed(feed)
                 val shift=when {
                     feed<.36f -> -16+7*feed/.36f
                     feed<.64f -> -9+6*(feed-.36f)/.28f
@@ -64,8 +69,9 @@ internal fun Modifier.ticketMotion(fx:HomeFx,game:HomeGame?,split:Boolean,bg:Col
                     translate(top=shift){this@onDrawWithContent.drawContent()}
                     if(feed<.1f)drawRect(bg,alpha=.45f*(1-10*feed))
                 }
-                if(feed>.90f) {
-                    val end=((feed-.90f)/.10f).ease()
+                val end=if(edge==null)((feed-.90f)/.10f).ease()
+                    else ((edge-bodyHeight)/(size.height-bodyHeight)).coerceIn(0f,1f)
+                if(end>0f) {
                     clipRect(top=bodyHeight) {
                         translate(top= -(size.height-bodyHeight)*(1-end)) {this@onDrawWithContent.drawContent()}
                     }
