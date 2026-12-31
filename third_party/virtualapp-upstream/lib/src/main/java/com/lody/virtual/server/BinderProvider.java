@@ -56,11 +56,25 @@ public final class BinderProvider extends ContentProvider {
     public static final String GAME_FAULT_MARKERS = "bybus.game_fault_markers";
 
     private final ServiceFetcher mServiceFetcher = new ServiceFetcher();
-    private static boolean sInitialized = false;
+    private static volatile boolean sInitialized = false;
+    private volatile PublishedServices startup;
 
     @Override
     public boolean onCreate() {
-        return init();
+        if (!VirtualCore.get().isStartup()) return false;
+        if (VirtualCore.getConfig().getForegroundServiceGuestPackage() == null) return init();
+        // The platform kills the entire server if a slow scan blocks publication.
+        // Keep startup on the original Looper, under our own identity, after attach.
+        PublishedServices gate = new PublishedServices(() -> {
+            try {
+                return sInitialized || init();
+            } catch (RuntimeException error) {
+                VLog.e(TAG, "Server initialization failed: %s", error.getClass().getSimpleName());
+                throw error;
+            }
+        });
+        startup = gate;
+        return new android.os.Handler(android.os.Looper.getMainLooper()).post(gate::start);
     }
 
     public static boolean isInitialized() {
@@ -234,8 +248,11 @@ public final class BinderProvider extends ContentProvider {
 
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
-        if (!sInitialized) {
-            init();
+        PublishedServices gate = startup;
+        if (gate != null) {
+            if (!gate.ready(android.os.Looper.myLooper() == android.os.Looper.getMainLooper(), 3500)) return null;
+        } else if (!sInitialized && !init()) {
+            return null;
         }
         if ("@".equals(method)) {
             Bundle bundle = new Bundle();

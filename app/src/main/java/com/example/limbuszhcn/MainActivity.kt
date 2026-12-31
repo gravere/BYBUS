@@ -1039,8 +1039,9 @@ internal fun Throwable.userMessage(): String {
 }
 
 internal fun ContainerStatus.withInstalledVersion(installedVersionCode: Long?): ContainerStatus {
+    if (!available) return this
     if (installedVersionCode == null) {
-        return copy(message = "未检测到边狱巴士，请选择更新渠道或完整安装包")
+        return copy(message = "当前系统空间未找到可用的原版。请在「游戏更新」创建独立副本，或确认原版已在同一空间安装。")
     }
     if (!gameImported || importedVersionCode == null) {
         return copy(message = "已检测到边狱巴士 v$installedVersionCode；点击启动后自动导入")

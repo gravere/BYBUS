@@ -10,6 +10,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class GameOrientationStoreTest {
+    @Test fun temporaryPortraitDoesNotBecomeTheLandscapeReturnDirection() {
+        for(value in listOf(-1,1,7,9,12,14))assertEquals(6,LimbusGameOrientation.fullscreen(value))
+        for(value in listOf(0,6,8,11))assertEquals(value,LimbusGameOrientation.fullscreen(value))
+    }
     @get:Rule val temporary = TemporaryFolder()
 
     @Test fun selectionSurvivesANewProcessAndCanReturnToGameDefault() {

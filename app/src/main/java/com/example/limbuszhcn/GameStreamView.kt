@@ -36,16 +36,23 @@ internal class GameStreamView(
         super.onSizeChanged(w,h,oldw,oldh)
         projection=if(w>0&&h>0) VideoProjection(streamWidth,streamHeight,w,h) else null
         val fit=projection ?: return
-        texture.scaleX=fit.scaleX
-        texture.scaleY=fit.scaleY
-        transform.setScale(fit.inputX,fit.inputY)
+        texture.scaleX=fit.scale
+        texture.scaleY=fit.scale
+        texture.translationX=fit.left
+        texture.translationY=fit.top
+        transform.setTranslate(-fit.left,-fit.top)
+        transform.postScale(1f/fit.scale,1f/fit.scale)
         android.util.Log.i("BybusPreview","viewport="+w+"x"+h+" stream="+streamWidth+"x"+streamHeight)
     }
 
     override fun onInterceptTouchEvent(event:MotionEvent)=true
     override fun onTouchEvent(event:MotionEvent):Boolean {
-        if(projection==null || !interactive(texture))return false
-        if(event.actionMasked==MotionEvent.ACTION_DOWN)parent?.requestDisallowInterceptTouchEvent(true)
+        val fit=projection?:return false
+        if(!interactive(texture))return false
+        if(event.actionMasked==MotionEvent.ACTION_DOWN) {
+            if(!fit.contains(event.x,event.y))return false
+            parent?.requestDisallowInterceptTouchEvent(true)
+        }
         val mapped=MotionEvent.obtain(event)
         try {
             mapped.transform(transform)

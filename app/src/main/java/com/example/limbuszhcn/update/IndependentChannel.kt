@@ -27,15 +27,18 @@ internal data class GameOffer(
 }
 internal data class GameChannelCheck(
     val latest: GameOffer, val compatible: GameOffer?, val unavailable: List<GameMirror> = emptyList(),
-    val offers: List<GameOffer> = listOfNotNull(latest, compatible).distinct()
+    val offers: List<GameOffer> = listOfNotNull(latest, compatible).distinct(),
+    val published: GameRelease? = null,
+    val archive: IndependentArchive? = null
 ) {
+    val behindPublication get() = published?.newerThan(latest.name)==true
     // Do not accept a stale selection after the source, mode or installed game changes.
     fun updateFor(current: Long, selected: GameOffer?): GameOffer? =
-        (selected ?: compatible)?.takeIf { it in offers && it.arm64 && it.code > current }
+        (selected ?: compatible)?.takeIf { it in offers && it.arm64 && it.code > current && published?.newerThan(it.name)!=true }
 
     /** Only the selected independent snapshot can be a base. A mismatch leaves the full offer intact. */
     fun withLocalCopies(current: Long, paths: List<Path>): GameChannelCheck {
-        if (paths.isEmpty()) return this
+        if (paths.isEmpty() || behindPublication) return this
         val variants = offers.flatMap { item ->
             if (item.code <= current || item.parts.none { it.delta?.from == current }) listOf(item)
             else {
@@ -47,21 +50,26 @@ internal data class GameChannelCheck(
                 if (local.incremental) listOf(local, item) else listOf(item)
             }
         }
-        return copy(latest = variants.first(), compatible = variants.firstOrNull { it.arm64 && it.code >= current },
-            offers = variants)
+        val ranked=variants.distinct().sortedWith(compareByDescending<GameOffer>{it.code}.thenBy{it.downloadBytes})
+        return copy(latest = ranked.first(), compatible = ranked.firstOrNull { it.arm64 && it.code >= current },
+            offers = ranked)
     }
 }
+
+internal class GameSourcesUnavailable(message:String,val archive:IndependentArchive?):IllegalStateException(message)
 
 internal object IndependentChannel {
     const val NAME = "QooApp · AndroidPot"
     private const val PACKAGE = PlayListing.PACKAGE
     private const val POT_PAGE = "https://androidpot.net/apps/$PACKAGE"
-    private val potLink = Regex(Regex.escape("$POT_PAGE/download/") + """([1-9][0-9]{0,9})"""")
+    private val potLink = Regex("""(?:^|["'])(?:https://androidpot\.net)?/apps/""" +
+        Regex.escape(PACKAGE) + """/download/([1-9][0-9]{0,9})/?["']""")
     private const val TAIL = 131072
     private const val MAX_MANIFEST = 65536
     private val rangeFormat = Regex("""bytes (\d+)-(\d+)/(\d+)""")
 
-    fun allowed(url: URL): Boolean = url.toExternalForm() == SplitGameSource.CATALOG ||
+    private val manifests=setOf(SplitGameSource.CATALOG,SplitGameSource.CDN)
+    fun allowed(url: URL): Boolean = url.toExternalForm() in manifests ||
         SplitGameSource.allowed(url) || url.protocol == "https" && url.port in setOf(-1,443) &&
         url.userInfo == null && url.ref == null && url.host.lowercase() in setOf(
             "androidpot.net", "dl.androidpot.net"
@@ -75,16 +83,24 @@ internal object IndependentChannel {
             try {
                 connection.instanceFollowRedirects = false
                 connection.useCaches = false
-                val metadata = address == SplitGameSource.CATALOG
-                connection.connectTimeout = if (metadata) 3500 else 9000
-                connection.readTimeout = if (metadata) 3500 else 18000
+                val metadata = address in manifests
+                val checking = metadata || address==POT_PAGE || range=="bytes=0-3" || range=="bytes=1-3" ||
+                    range=="bytes=-$TAIL" || range=="bytes=0-${MAX_MANIFEST - 1}"
+                connection.connectTimeout = if (checking) 3500 else 9000
+                connection.readTimeout = if (checking) 4500 else 18000
+                if(metadata || address==POT_PAGE) connection.setRequestProperty("Cache-Control","no-cache")
                 connection.setRequestProperty("Accept-Encoding","identity")
                 connection.setRequestProperty("User-Agent","Mozilla/5.0 BYBUS/1")
-                if (range != null) connection.setRequestProperty("Range", range)
+                if (range != null) {
+                    connection.setRequestProperty("Range", range)
+                    connection.setRequestProperty("Cache-Control", "no-transform")
+                }
                 if (connection.responseCode !in listOf(301,302,303,307,308)) return connection
                 val target = URL(url, requireNotNull(connection.getHeaderField("Location")))
                 if (metadata) error("更新清单地址发生变化")
                 if (SplitGameSource.allowed(url)) require(SplitGameSource.allowed(target) && target.path == url.path)
+                else if (url.host=="dl.androidpot.net" && url.path.endsWith(".apk"))
+                    require(target.host==url.host && target.path==url.path && target.query==null)
                 else require(target.host in setOf("androidpot.net", "dl.androidpot.net"))
                 url = target
             } catch (e: Exception) {
@@ -236,13 +252,13 @@ internal object IndependentChannel {
     }
 
     fun potCode(html: String): Long {
-        val code = potLink.find(html)?.groupValues?.get(1)?.toLong()
-        require(code != null && code in 1..Int.MAX_VALUE.toLong())
-        return code
+        require(html.length<=1024*1024)
+        return requireNotNull(potLink.findAll(html).map { it.groupValues[1].toLong() }
+            .filter { it<=Int.MAX_VALUE }.maxOrNull())
     }
 
-    // Only an explicit recheck requests a fresh Google Play lookup from AndroidPot.
-    // Its published downloader coalesces lookups for six hours. Never forward a
+    // An explicit update check requests the store's own freshness check.
+    // Its public downloader coalesces lookups for six hours. Never forward a
     // redirect or accept an arbitrary download URL from the response.
     private const val POT_REFRESH = "https://androidpot.net/apk-downloader"
     private val freshPath = Regex("/apps/" + Regex.escape(PACKAGE) + "/download/([1-9][0-9]{0,9})/?")
@@ -255,7 +271,7 @@ internal object IndependentChannel {
             ?.takeIf { it <= Int.MAX_VALUE }
     }
 
-    private fun refreshPot(): Long? {
+    private fun refreshPot(refresh:Boolean): Long? {
         val data = "q=$PACKAGE&bypass=1&website=".toByteArray(Charsets.UTF_8)
         val c = URL(POT_REFRESH).openConnection() as HttpURLConnection
         try {
@@ -266,41 +282,128 @@ internal object IndependentChannel {
             c.requestMethod = "POST"
             c.doOutput = true
             c.setFixedLengthStreamingMode(data.size)
-            c.setRequestProperty("User-Agent", "BYBUS/1.3")
+            c.setRequestProperty("User-Agent", "BYBUS/1.5")
+            if(refresh)c.setRequestProperty("Cache-Control","no-cache")
             c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
             c.outputStream.use { it.write(data) }
             return if (c.responseCode in listOf(302, 303)) refreshedCode(c.getHeaderField("Location")) else null
         } finally { c.disconnect() }
     }
 
-    private fun checkPot(current: Long, refresh: Boolean): GameChannelCheck {
-        val c = open(POT_PAGE)
-        val listed = try {
-            require(c.responseCode == 200)
-            potCode(String(c.inputStream.use { readLimited(it, 1024 * 1024) }, Charsets.UTF_8))
+    private fun listedCode():Long {
+        val c=open(POT_PAGE)
+        return try {
+            check(c.responseCode==200)
+            potCode(c.inputStream.use { readLimited(it,1024*1024).toString(Charsets.UTF_8) })
         } finally { c.disconnect() }
-        val newer = if (refresh && listed <= current) runCatching { refreshPot() }.getOrNull() else null
-        val result = newer?.takeIf { it > listed }?.let { code ->
-            runCatching { probe(code) }.getOrNull()
-        } ?: probe(listed)
-        return GameChannelCheck(result, result.takeIf { it.arm64 && it.code >= current })
     }
 
-    /** Check each real APK, even when the listing was bundled. Range requests never download the full game. */
-    private fun checkSplits(current: Long, bundled: String?): GameChannelCheck {
-        val remote = runCatching {
-            val c = open(SplitGameSource.CATALOG)
+    private fun catalogAt(address:String):String {
+        val c=open(address)
+        return try {
+            check(c.responseCode==200)
+            c.inputStream.use { readLimited(it,SplitGameSource.LIMIT).toString(Charsets.UTF_8) }
+        } finally { c.disconnect() }
+    }
+
+    // Some networks ignore Range and start a full response. Inspect just the ZIP
+    // magic there. Such a source can do a full verified transfer, never a delta.
+    internal fun probePart(part:GamePart,status:Int,length:Long,range:String?,input:java.io.InputStream):GamePart {
+        require(part.bytes>=4)
+        when(status) {
+            206 -> require(range=="bytes 0-3/${part.bytes}" && (length<0 || length==4L))
+            200 -> require(length==part.bytes && range==null)
+            else -> error("下载站未提供分包")
+        }
+        require(input.read()==80 && input.read()==75 && input.read()==3 && input.read()==4)
+        if(status==206)require(input.read()==-1)
+        return if(status==206)part else part.copy(delta=null,baseFile=null)
+    }
+
+    private fun readable(part:GamePart):GamePart {
+        val c=open(part.address,"bytes=0-3")
+        val checked=try {
+            c.inputStream.use { probePart(part,c.responseCode,c.contentLengthLong,c.getHeaderField("Content-Range"),it) }
+        } finally { c.disconnect() }
+        if(checked.delta!=null || part.delta==null || Thread.currentThread().isInterrupted)return checked
+        // A cache can serve a full 200 for a range starting at zero. Only a
+        // distinct non-zero offset with an exact receipt can restore delta support.
+        return runCatching {
+            val next=open(part.address,"bytes=1-3")
             try {
-                check(c.responseCode == 200)
-                c.inputStream.use { readLimited(it, SplitGameSource.LIMIT).toString(Charsets.UTF_8) }
-            } finally { c.disconnect() }
-        }.getOrNull()
-        return SplitGameSource.best(current, listOfNotNull(remote, bundled)) { part ->
-            val c = open(part.address, "bytes=0-3")
-            try {
-                c.responseCode == 206 && c.getHeaderField("Content-Range") == "bytes 0-3/${part.bytes}" &&
-                    c.inputStream.use { readLimited(it, 4) }.contentEquals(byteArrayOf(80, 75, 3, 4))
-            } finally { c.disconnect() }
+                check(next.responseCode==206 && next.getHeaderField("Content-Range")=="bytes 1-3/${part.bytes}")
+                check(next.inputStream.use {readLimited(it,3)}.contentEquals(byteArrayOf(75,3,4)))
+                part
+            } finally { next.disconnect() }
+        }.getOrDefault(checked)
+    }
+
+    /** Each group shares a single deadline. A hung provider cannot hide a completed alternative. */
+    private class Checks(val deadline:Long) : java.io.Closeable {
+        private val tasks=java.util.concurrent.ConcurrentLinkedQueue<FutureTask<*>>()
+        fun <T> start(block:()->T):FutureTask<T> {
+            check(!Thread.currentThread().isInterrupted && System.nanoTime()<deadline)
+            return FutureTask<T>{block()}.also {
+                tasks.add(it)
+                Thread(it,"BYBUS-game-catalog").apply { isDaemon=true }.start()
+            }
+        }
+        fun <T> await(task:FutureTask<T>):T? = try {
+            task.get((deadline-System.nanoTime()).coerceAtLeast(0L),TimeUnit.NANOSECONDS)
+        } catch (e:InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw CancellationException("检查已取消")
+        } catch (_:java.util.concurrent.TimeoutException) { null }
+          catch (_:java.util.concurrent.ExecutionException) { null }
+        override fun close() { tasks.forEach { it.cancel(true) } }
+    }
+
+    private fun checkPot(current:Long,refresh:Boolean,deadline:Long):GameChannelCheck {
+        val short=minOf(deadline,System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(6500))
+        val codes=Checks(short).use { pool->
+            val page=pool.start { listedCode() }
+            val lookup=pool.start { refreshPot(refresh) }
+            val listed=pool.await(page)
+            val fresh=pool.await(lookup)
+            listOfNotNull(listed,fresh).distinct().sortedDescending()
+        }
+        val item=codes.firstNotNullOfOrNull { code->
+            if(Thread.currentThread().isInterrupted || System.nanoTime()>=deadline) null
+            else runCatching { probe(code) }.getOrNull()
+        } ?: error("暂无完整的 ARM64 安装包")
+        return GameChannelCheck(item,item.takeIf { it.code>=current })
+    }
+
+    private fun checkSplits(current:Long,bundled:String?,deadline:Long):GameChannelCheck {
+        val catalogs=Checks(minOf(deadline,System.nanoTime()+TimeUnit.SECONDS.toNanos(5))).use { pool->
+            manifests.map { location-> pool.start { catalogAt(location) } }.mapNotNull { pool.await(it) }
+        } + listOfNotNull(bundled)
+        val entries=catalogs.distinct().flatMap(SplitGameSource::catalogs)
+        val groups=entries.distinct().sortedByDescending { it.code }.groupBy { it.mirror }.values
+        // Give each provider a separate attempt. A slow older mirror must not
+        // consume the deadline of a set that has already passed all three probes.
+        val limit=deadline-TimeUnit.MILLISECONDS.toNanos(250)
+        val offers=Checks(limit).use { sources->
+            groups.map { releases-> sources.start {
+                releases.firstNotNullOfOrNull { item->
+                    Checks(limit).use { pool->
+                        val parts=item.parts.map { part->pool.start { readable(part) } }.mapNotNull { pool.await(it) }
+                        if(parts.size==item.parts.size)item.copy(parts=parts) else null
+                    }
+                }
+            } }.mapNotNull { sources.await(it) }
+        }
+        val offer=offers.firstOrNull() ?: error("暂无完整的原版分包")
+        return GameChannelCheck(offer,offer.takeIf { it.code>=current },offers=offers)
+    }
+
+    private fun published(deadline:Long,archive:()->String?):GameRelease? {
+        val play=runCatching { PlayListing.version(GameListingHttp.fetch(GameUpdateSource.GooglePlay)) }.getOrNull()
+        if(play!=null)return GameRelease.resolve(play,null,null)
+        return Checks(deadline).use { pool->
+            val tap=pool.start { GameRelease.tapVersion(GameListingHttp.listing(GameRelease.TAP,"TapTap")) }
+            val qoo=pool.start { GameRelease.qooVersion(GameListingHttp.listing(GameRelease.QOO,"QooApp")) }
+            GameRelease.resolve(null,pool.await(tap),pool.await(qoo),archive())
         }
     }
 
@@ -312,23 +415,27 @@ internal object IndependentChannel {
         return GameChannelCheck(latest, latest.takeIf { it.code >= current }, missing, offers)
     }
 
-    // Query only ARM64 sources in parallel. Neither can authorize installation.
+    // A store signal is not a download offer. Only a probed full set can be downloaded.
     @JvmOverloads
-    fun check(current: Long, refresh: Boolean = false, bundled: String? = null): GameChannelCheck {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
-        fun startCheck(check: () -> GameChannelCheck) = FutureTask<GameChannelCheck> { check() }.also {
-            Thread(it, "BYBUS-game-catalog").apply { isDaemon = true }.start()
-        }
-        val pot = startCheck { checkPot(current, refresh) }
-        val qoo = startCheck { checkSplits(current, bundled) }
-        fun read(task: FutureTask<GameChannelCheck>) = try {
-            task.get((deadline - System.nanoTime()).coerceAtLeast(0L), TimeUnit.NANOSECONDS)
-        } catch (_: Exception) { null }
-        return try {
-            choose(current, read(pot), read(qoo))
-        } finally {
-            pot.cancel(true)
-            qoo.cancel(true)
+    fun check(current:Long,refresh:Boolean=false,bundled:String?=null):GameChannelCheck {
+        val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15)
+        return Checks(deadline).use { pool->
+            val pot=pool.start { checkPot(current,refresh,deadline) }
+            val qoo=pool.start { checkSplits(current,bundled,deadline) }
+            val page=pool.start {
+                IndependentArchive.parse(GameListingHttp.listing(IndependentArchive.LISTING,"Uptodown"))
+            }
+            val release=pool.start { published(deadline) {pool.await(page)?.version} }
+            val a=pool.await(pot)
+            val b=pool.await(qoo)
+            val live=pool.await(release)
+            val manual=pool.await(page)
+            if(a==null && b==null) {
+                val hint=live?.let{"${it.source} 已列出 ${it.name}。"} ?: ""
+                throw GameSourcesUnavailable(hint+"直连渠道暂无完整的 64 位包，可稍后重查或导入原包。",
+                    manual?.takeIf { it.matches(null,live) })
+            }
+            choose(current,a,b).copy(published=live,archive=manual)
         }
     }
 
@@ -336,6 +443,8 @@ internal object IndependentChannel {
         val c = open(part.address, "bytes=${range.first}-${range.last}")
         try {
             val length = range.last - range.first + 1
+            if(c.responseCode==200 || c.responseCode==408 || c.responseCode in 500..599)
+                throw IOException("下载站暂时未返回分段数据")
             check(c.responseCode == 206 &&
                 c.getHeaderField("Content-Range") == "bytes ${range.first}-${range.last}/${part.bytes}" &&
                 (c.contentLengthLong < 0 || c.contentLengthLong == length)) { "下载站未返回指定区间" }

@@ -46,7 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 internal enum class LaunchAction(val title: String, val symbol: LaunchSymbol, val busy: Boolean = false) {
-    Detect("检测游戏", LaunchSymbol.Scan), Detecting("正在检测", LaunchSymbol.Scan, busy = true),
+    GetGame("获取游戏", LaunchSymbol.Prepare), Detect("检测游戏", LaunchSymbol.Scan), Detecting("正在检测", LaunchSymbol.Scan, busy = true),
     Prepare("准备游戏", LaunchSymbol.Prepare, busy = true), Translate("检查汉化", LaunchSymbol.Translate, busy = true),
     Starting("正在启动", LaunchSymbol.Depart, busy = true), Working("正在处理", LaunchSymbol.Working, busy = true),
     DeviceStatus("查看设备兼容性", LaunchSymbol.Attention), NativeStatus("查看兼容状态", LaunchSymbol.Attention),

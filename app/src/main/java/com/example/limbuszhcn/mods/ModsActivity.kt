@@ -319,7 +319,7 @@ private class ModWorkspaceController(private val host:ComponentActivity) {
                         }
                         HorizontalPager(
                             state = pager, modifier = Modifier.weight(1f).fillMaxWidth(),
-                            verticalAlignment = Alignment.Top, beyondBoundsPageCount = 0,
+                            verticalAlignment = Alignment.Top, beyondViewportPageCount = 0,
                             flingBehavior = PagerDefaults.flingBehavior(state = pager, snapPositionalThreshold = .25f)
                         ) { page ->
                             val enabled=if(page==1)musicOn else modsOn

@@ -55,7 +55,7 @@ internal object GameStores {
     }
 
     fun openPage(context: Context, url: String) {
-        require(GameUpdateSource.entries.any { it.page == url }) { "Unknown game page" }
+        require(IndependentArchive.allowed(url) || GameUpdateSource.entries.any { it.page == url }) { "Unknown game page" }
         val page = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
         if (url == GameUpdateSource.GooglePlay.page &&
             runCatching { context.startActivity(Intent(page).setPackage("com.android.vending")) }.isSuccess) return

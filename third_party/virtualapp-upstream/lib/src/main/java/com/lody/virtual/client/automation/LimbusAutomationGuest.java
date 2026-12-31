@@ -2,12 +2,10 @@ package com.lody.virtual.client.automation;
 
 import android.app.Activity;
 import android.os.SystemClock;
-import android.util.AtomicFile;
+import java.nio.file.Files;
 import com.lody.virtual.client.NativeEngine;
 import org.json.JSONObject;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Executors;
@@ -265,7 +263,7 @@ public final class LimbusAutomationGuest {
             File request = new File(dir, "observe.json");
             boolean requested = false;
             if (request.isFile() && request.length() <= 4096) {
-                byte[] bytes = new AtomicFile(request).readFully();
+                byte[] bytes = Files.readAllBytes(request.toPath());
                 JSONObject json = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
                 long until = json.optLong("untilElapsed", 0);
                 long now = SystemClock.elapsedRealtime();
@@ -423,7 +421,7 @@ public final class LimbusAutomationGuest {
         try {
             File file = new File(dir,"cruise.json");
             return pollTask.read(file.isFile() && file.length() <= 512 * 1024 ?
-                    new AtomicFile(file).readFully() : null);
+                    Files.readAllBytes(file.toPath()) : null);
         } catch (Exception ignored) { pollTask.clear(); return null; }
     }
 
@@ -431,7 +429,7 @@ public final class LimbusAutomationGuest {
         try {
             File file = new File(dir, name);
             if (!file.isFile() || file.length() > 512 * 1024) return null;
-            return new JSONObject(new String(new AtomicFile(file).readFully(), StandardCharsets.UTF_8));
+            return new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
         } catch (Exception ignored) { return null; }
     }
 
@@ -1149,7 +1147,7 @@ public final class LimbusAutomationGuest {
             JSONObject state=new JSONObject().put("schema",1).put("status",status);
             File previous=new File(dir,"snapshot.json");
             if(previous.isFile() && previous.length()<512*1024) {
-                state=new JSONObject(new String(new AtomicFile(previous).readFully(),StandardCharsets.UTF_8));
+                state=new JSONObject(new String(Files.readAllBytes(previous.toPath()),StandardCharsets.UTF_8));
                 state.put("status",status);
             }
             Activity activity=foreground.get();
@@ -1263,10 +1261,6 @@ public final class LimbusAutomationGuest {
     }
     private static void writeFile(File dir,String name,String text) throws Exception {
         if (!dir.isDirectory() && !dir.mkdirs()) return;
-        AtomicFile output = new AtomicFile(new File(dir,name));
-        FileOutputStream stream=null;
-        try {
-            stream=output.startWrite();stream.write(text.getBytes(StandardCharsets.UTF_8));output.finishWrite(stream);
-        } catch (Exception e) {output.failWrite(stream);throw e;}
+        GuestExchangeFile.publish(dir, name, text.getBytes(StandardCharsets.UTF_8));
     }
 }

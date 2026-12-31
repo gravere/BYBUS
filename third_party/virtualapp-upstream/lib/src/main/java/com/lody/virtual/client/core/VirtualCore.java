@@ -523,8 +523,12 @@ public final class VirtualCore {
         switch (processType) {
             case Main:
                 initializer.onMainProcess();
-                //启动时清零主进程计数器，有可能在进程崩溃时导致计数器残留计数
-                ActivityCounterManager.get().cleanPackage(VirtualCore.get().getHostPkg());
+                // BYBUS registers lifecycle counters only for guest activities. Connecting
+                // to the optional counter here made the first host frame wait on the
+                // provider timeout, even with no desktop game or guest process.
+                if (getConfig().getForegroundServiceGuestPackage() == null) {
+                    ActivityCounterManager.get().cleanPackage(VirtualCore.get().getHostPkg());
+                }
 
                 // The host already installed its bounded diagnostic handler, which delegates
                 // to Android. Never replace it with the legacy recorder that swallows crashes.
@@ -621,7 +625,9 @@ public final class VirtualCore {
         return DeadServiceQuery.run(() -> query.run(DeadServiceQuery.requireService(getService())), () -> {
             ServiceManagerNative.clearServerFetcher();
             synchronized (this) { mService = null; }
-            ServiceManagerNative.ensureServerStarted();
+            // The next query calls getService() itself. An additional synchronous
+            // warm-up would bind the provider again while it is still starting.
+            if (getConfig().getForegroundServiceGuestPackage() == null) ServiceManagerNative.ensureServerStarted();
         });
     }
 

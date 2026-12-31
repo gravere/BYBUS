@@ -337,6 +337,12 @@ internal object CruiseShopServices {
             when(result) {
                 CruiseShopPayment.Result.WAIT->return wait(s,tx,now,"等待刷新结果，未重复消费")
                 CruiseShopPayment.Result.SETTLING->{s.put("label","核对刷新后的商品和经费");return Step(null)}
+                CruiseShopPayment.Result.SKIP_UNCHANGED_FREE->{
+                    p.put("refreshDone",true)
+                    clear(s,"免费刷新未生效，本店跳过刷新")
+                    s.remove("planWait")
+                    return Step(null)
+                }
                 CruiseShopPayment.Result.REFUNDED->p.put("refreshRefund",p.optInt("refreshRefund")+price)
                 CruiseShopPayment.Result.CONFIRMED->p.put("spent",p.optInt("spent")+price)
             }
@@ -840,6 +846,9 @@ internal object CruiseShopServices {
             if(refreshing)tx.put("phase","sent").put("price",entry.getInt("price")).put("before",shop.getInt("cost"))
                 .put("refreshCount",shop.getInt("refreshCount")).put("generation",f.generation)
             if(refreshing)for(key in listOf("freeRefreshCount","freeKeywordRefreshCount"))if(shop.has(key))tx.put(key,shop.getInt(key))
+            if(kind=="refresh"&&entry.getInt("price")==0&&shop.optInt("freeRefreshCount")>0) {
+                tx.put("stock",CruiseShopPayment.stock(items)).put("shopInstance",shop.optInt("instance"))
+            }
             if(kind=="keywordRefresh")tx.put("phase","open").put("keywordFlow",1)
             if(refreshing&&entry.getInt("price")>0) {
                 tx.put("refundEligible",CruiseShopPayment.eligible(shop))

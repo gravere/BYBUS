@@ -27,7 +27,8 @@ internal data class CruisePlanSettings(
     val expSkip:Int=0,val threadSkip:Int=0,
     // hard means every pack is Hard; a positive switch only belongs to a normal start.
     val hardFromFloor:Int=0,
-    val makeAllModules:Boolean=false
+    val makeAllModules:Boolean=false,
+    val rewardsBeforeMirror:Boolean=false
 ) {
     init {
         require(hardFromFloor==0 || (!hard && endFloor in 2..5 && hardFromFloor in 2..endFloor && weeklyBonus in 0..1)) {
@@ -46,6 +47,7 @@ internal data class CruisePlanSettings(
         .put("refill", refill).put("refillTarget", refillTarget).put("lunacyLimit", lunacyLimit)
         .put("modules", modules).put("moduleCount", moduleCount).put("mirror", mirror).put("hard", hard).apply{if(hardFromFloor!=0)put("hardFromFloor",hardFromFloor)}
         .put("constraints", constraintTarget()).put("mirrorRuns", mirrorRuns).put("saveRewards", saveRewards)
+        .apply { if(rewardsBeforeMirror)put("rewardsBeforeMirror",true) }
         .put("missions", missions).put("pass", pass).put("mail", mail).put("battle", battle).put("maxModules", maxModules)
         .put("automaticLunacy", automaticLunacy).put("automaticModules", automaticModules)
         .apply { if(makeAllModules)put("makeAllModules",true) }.put("fillModuleStock", fillModuleStock).put("floorLimit",floorLimit).put("endFloor",endFloor)
@@ -101,6 +103,12 @@ internal data class CruisePlanSettings(
         }
         require(weeklyBonus in 0..if(hard)3 else 1) { "每周加成次数无效" }
         require(moduleBudget() <= 1000) { "本次任务所需模块过多，请减少轮次" }
+        // The Mirror step can loop until reset. Freeze the selected claims once, outside that loop.
+        val claims = buildList {
+            if (missions) add(AutomationStep(AutomationJob.ClaimMissions, 1))
+            if (pass) add(AutomationStep(AutomationJob.ClaimPass, 1))
+            if (mail) add(AutomationStep(AutomationJob.ClaimMail, 1))
+        }
         val steps = buildList {
             // Resource preparation precedes the jobs that need it. Optional groups compose, never replace each other.
             if (boxes) add(AutomationStep(AutomationJob.RefillEnergy,boxCount,JSONObject().put("source","boxes")))
@@ -118,6 +126,7 @@ internal data class CruisePlanSettings(
                 if (thread > 0) add(AutomationStep(AutomationJob.Thread, thread,
                     JSONObject().put("stageNumber",threadStage).put("continuous",threadContinuous).put("batchCount",threadBatch)))
             }
+            if (mirror && rewardsBeforeMirror) addAll(claims)
             if (mirror) add(AutomationStep(AutomationJob.Mirror, mirrorRuns.coerceAtLeast(1), JSONObject()
                 .put("repeatUntilNoReward",unlimitedMirror())
                 .put("useRemainingStock",unlimitedMirror()&&automaticModules)
@@ -126,9 +135,7 @@ internal data class CruisePlanSettings(
                 .put("endFloor",endFloor).put("weeklyBonus",weeklyBonus).put("existingMirror",existingMirror.name)
                 .put("supply",mirrorSupply.json())
                 .apply{floorConstraints?.let{put("floorConstraints",CruiseAdversity.json(it))}}))
-            if (missions) add(AutomationStep(AutomationJob.ClaimMissions, 1))
-            if (pass) add(AutomationStep(AutomationJob.ClaimPass, 1))
-            if (mail) add(AutomationStep(AutomationJob.ClaimMail, 1))
+            if (!mirror || !rewardsBeforeMirror) addAll(claims)
             if (isBattleOnly()) add(AutomationStep(AutomationJob.Battle, 1))
         }
         require(steps.isNotEmpty()) { "请至少选择一项任务" }
@@ -166,7 +173,7 @@ internal data class CruisePlanSettings(
             missions=o.optBoolean("missions"), pass=o.optBoolean("pass"), mail=o.optBoolean("mail"),
             battle=o.optBoolean("battle",true), maxModules=o.optInt("maxModules",12).coerceIn(0,1000),
             automaticModules=o.optBoolean("automaticModules",o.optInt("maxModules",12)==12),
-            makeAllModules=o.optBoolean("makeAllModules"),
+            makeAllModules=o.optBoolean("makeAllModules"),rewardsBeforeMirror=o.optBoolean("rewardsBeforeMirror"),
             fillModuleStock=o.optBoolean("fillModuleStock",true),floorLimit=o.optInt("floorLimit",0).coerceIn(0,CruiseFloorThemes.maximum(o.optBoolean("hard",true))),
             endFloor=o.optInt("endFloor",5).coerceIn(1,CruiseFloorThemes.maximum(o.optBoolean("hard",true))),
             weeklyBonus=o.optInt("weeklyBonus",0).coerceIn(0,if(o.optBoolean("hard",true))3 else 1),

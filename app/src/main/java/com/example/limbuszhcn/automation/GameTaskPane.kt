@@ -195,6 +195,8 @@ private data class QuickEdit(val draft:CruisePresetSelection.Draft,val preset:Cr
                 ToggleOption("任务领奖",plan.missions,enabled){update(plan.copy(missions=it))}
                 ToggleOption("通行证领奖",plan.pass,enabled){update(plan.copy(pass=it))}
                 ToggleOption("邮箱领奖",plan.mail,enabled){update(plan.copy(mail=it))}
+                if(plan.mirror && (plan.missions||plan.pass||plan.mail))
+                    ToggleOption("镜像迷宫前先领奖",plan.rewardsBeforeMirror,enabled){update(plan.copy(rewardsBeforeMirror=it))}
             }
         }
         Spacer(Modifier.height(8.dp))

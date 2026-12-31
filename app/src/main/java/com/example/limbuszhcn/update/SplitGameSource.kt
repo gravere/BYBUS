@@ -13,6 +13,7 @@ internal data class GamePart(val split: String, val address: String, val bytes: 
 internal object SplitGameSource {
     const val ASSET = "updates/game-mirrors.json"
     const val CATALOG = "https://raw.githubusercontent.com/gravere/BYBUS/main/app/src/main/assets/$ASSET"
+    const val CDN = "https://cdn.jsdelivr.net/gh/gravere/BYBUS@main/app/src/main/assets/$ASSET"
     const val LIMIT = 32 * 1024
     private const val DIR = "/20754/apk/"
     private const val PACKAGE = PlayListing.PACKAGE
@@ -27,6 +28,18 @@ internal object SplitGameSource {
     fun allowed(url: URL): Boolean = url.protocol == "https" && url.userInfo == null &&
         url.port in setOf(-1, 443) && url.query == null && url.ref == null &&
         node.matches(url.host) && apkName.matches(url.path)
+
+    /** Older clients only read the top-level QooApp record. A second complete
+     * set can be refreshed independently and cannot supply a missing sibling. */
+    fun catalogs(json:String):List<GameOffer> {
+        if(json.length>LIMIT)return emptyList()
+        val root=runCatching{JSONObject(json)}.getOrNull()?:return emptyList()
+        return listOfNotNull(
+            runCatching{parse(json)}.getOrNull()?.takeIf { it.mirror==GameMirror.QooApp },
+            root.optJSONObject("androidPot")?.let { row->runCatching{parse(row.toString())}.getOrNull() }
+                ?.takeIf { it.mirror==GameMirror.AndroidPot }
+        )
+    }
 
     fun parse(json: String): GameOffer {
         require(json.length <= LIMIT)
@@ -45,20 +58,32 @@ internal object SplitGameSource {
             }
             GamePart(item.getString("split"), item.getString("url"), size, item.getString("sha256"), delta)
         }
-        val offer = GameOffer(code, name, parts.sumOf { it.bytes }, true, GameMirror.QooApp,
+        val mirror=GameMirror.valueOf(root.optString("mirror",GameMirror.QooApp.name))
+        val offer = GameOffer(code, name, parts.sumOf { it.bytes }, true, mirror,
             parts = parts.sortedBy { required.indexOf(it.split) })
         validate(offer)
         return offer
     }
 
     fun validate(offer: GameOffer) {
-        require(offer.mirror == GameMirror.QooApp && offer.arm64)
+        require(offer.arm64 && offer.code in 1..Int.MAX_VALUE.toLong() && version.matches(offer.name))
+        var archiveFolder:String?=null
         require(offer.parts.map { it.split } == required)
         for (part in offer.parts) {
             val url = URL(part.address)
             val split = if (part.split == "base") "" else part.split + "-"
             require(part.bytes in 1..GamePackageFiles.MAX_BYTES && digest.matches(part.sha256))
-            require(allowed(url) && url.path.startsWith("$DIR$PACKAGE-${offer.code}-$split${part.bytes}-"))
+            when(offer.mirror) {
+                GameMirror.QooApp -> require(allowed(url) && url.path.startsWith("$DIR$PACKAGE-${offer.code}-$split${part.bytes}-"))
+                GameMirror.AndroidPot -> {
+                    val root="https://dl.androidpot.net/apk/$PACKAGE/${offer.code}/"
+                    val folder=part.address.removePrefix(root).substringBefore('/')
+                    require(Regex("[a-f0-9]{8}").matches(folder) && (archiveFolder==null||archiveFolder==folder))
+                    archiveFolder=folder
+                    val suffix=if(part.split=="base")"" else "-${part.split}"
+                    require(part.address=="$root$folder/files/$PACKAGE-${offer.code}$suffix.apk")
+                }
+            }
         }
         require(offer.size == offer.parts.sumOf { it.bytes } && offer.size in 1..GamePackageFiles.MAX_BYTES)
     }

@@ -17,7 +17,8 @@ import org.json.JSONObject
 /** A review of the frozen next run. Resource consent stays visible and explicit. */
 @Composable internal fun CruiseStartDialog(plan: CruisePlanSettings, profile: AutomationProfile?,
     inventory: JSONObject?, dismiss: () -> Unit, start: (Boolean) -> Unit,
-    openingWarning:String?=null, settlementLimit:Int=0,onLimit:((Int)->Unit)?=null,replacesSolo:Boolean=false,editTasks:(()->Unit)?=null) {
+    openingWarning:String?=null, settlementLimit:Int=0,onLimit:((Int)->Unit)?=null,replacesSolo:Boolean=false,editTasks:(()->Unit)?=null,
+    gameOnly:(()->Unit)?=null) {
     var exit by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     BybusDialog(guide="start", onDismissRequest = dismiss,
         title = {
@@ -27,6 +28,8 @@ import org.json.JSONObject
             }
         }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if(gameOnly!=null) OutlinedButton(gameOnly, Modifier.fillMaxWidth().heightIn(min=48.dp),
+                    shape=RoundedCornerShape(14.dp)) { Text("只进游戏，本次不巡航") }
                 profile?.let {
                     Surface(color = C.AccentSoft, shape = RoundedCornerShape(16.dp)) {
                         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically,

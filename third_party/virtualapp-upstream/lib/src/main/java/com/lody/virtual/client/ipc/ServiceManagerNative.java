@@ -77,7 +77,11 @@ public class ServiceManagerNative {
             synchronized (ServiceManagerNative.class) {
                 if (sFetcher == null || !sFetcher.asBinder().isBinderAlive()) {
                     Context context = VirtualCore.get().getContext();
-                    Bundle response = new ProviderCall.Builder(context, getAuthority()).methodName("@").callSafely();
+                    // A single OS acquisition can already take the provider timeout. Idempotent
+                    // reads have their own single retry; do not multiply it by six here.
+                    ProviderCall.Builder request = new ProviderCall.Builder(context, getAuthority()).methodName("@");
+                    if (VirtualCore.getConfig().getForegroundServiceGuestPackage() != null) request.retry(0);
+                    Bundle response = request.callSafely();
                     if (response != null) {
                         IBinder binder = BundleCompat.getBinder(response, "_VA_|_binder_");
                         if (binder != null) {

@@ -27,15 +27,22 @@ class WorkspaceGeometryTest {
     }
 
     @Test fun embeddedSurfaceStaysInStreamPixelsAndTouchRoundTripsAfterResize() {
-        val boxes=listOf(1328 to 598,800 to 360,1584 to 713,640 to 288,1328 to 598)
+        val boxes=listOf(1328 to 598,1260 to 2800,2800 to 1260,800 to 360,1584 to 713,640 to 288,1328 to 598)
         for((sw,sh) in listOf(1280 to 576,1280 to 720,1242 to 572)) {
             for((w,h) in boxes){
                 val fit=VideoProjection(sw,sh,w,h)
-                assertEquals(w.toFloat(),sw*fit.scaleX,.001f)
-                assertEquals(h.toFloat(),sh*fit.scaleY,.001f)
-                for((x,y) in listOf(0f to 0f,w*.5f to h*.5f,(w-1f) to (h-1f))){
-                    assertEquals(x,x*fit.inputX*fit.scaleX,.001f)
-                    assertEquals(y,y*fit.inputY*fit.scaleY,.001f)
+                assertEquals(w.toFloat(),sw*fit.scale+fit.left*2,.001f)
+                assertEquals(h.toFloat(),sh*fit.scale+fit.top*2,.001f)
+                assertTrue(abs(fit.left)<.001f || abs(fit.top)<.001f)
+                assertTrue(fit.left>=-.001f && fit.top>=-.001f)
+                if(fit.top>=1)assertFalse(fit.contains(w*.5f,0f))
+                if(fit.left>=1)assertFalse(fit.contains(0f,h*.5f))
+                for((x,y) in listOf(0f to 0f,sw*.5f to sh*.5f,(sw-1f) to (sh-1f))){
+                    val screenX=fit.left+x*fit.scale
+                    val screenY=fit.top+y*fit.scale
+                    assertTrue(fit.contains(screenX,screenY))
+                    assertEquals(x,fit.streamX(screenX),.001f)
+                    assertEquals(y,fit.streamY(screenY),.001f)
                 }
             }
         }

@@ -85,6 +85,43 @@ class MirrorPicksTest {
     }
     private fun next(s:JSONObject,f:CruiseFrame,strategy:MirrorStrategy)=CruiseThemes.next(s,f,
         CruisePlanRunner.data(f,"MirrorDungeonSelectThemeItemUI"),strategy,false,f.elapsed)
+    private fun delivered(s:JSONObject,g:Long) {
+        s.put("lastInput",JSONObject().put("purpose","plan_navigate").put("pid",17).put("generation",g)
+            .put("at",frame(g).elapsed+40).put("attempted",true).put("delivered",true))
+    }
+    private val observe=MirrorStrategy(themeRefreshLimit=0,floorThemes=mapOf("normal:1" to listOf(30)),
+        picks=MirrorPicks(packBudget=20))
+    @Test fun ignoredOpeningRequiresAReceiptAndTwoFreshFramesThenFallsBackOnce(){
+        val s=JSONObject()
+        assertEquals(3,next(s,frame(),observe)?.control?.id)
+        assertNull(next(s,frame(40),observe))
+        delivered(s,1)
+        assertNull(next(s,frame(41),observe))
+        assertEquals(3,next(s,frame(58),observe)?.control?.id)
+        delivered(s,58)
+        assertNull(next(s,frame(60),observe))
+        assertNull(next(s,frame(89),observe))
+        assertFalse(s.has(CruisePackObservation.KEY))
+        assertEquals("17:0:1",s.optString("packFallback"))
+        assertTrue(next(s,frame(90),observe)?.control?.id in 1..2)
+        assertFalse(s.has("packSpent"))
+    }
+    @Test fun ignoredOpenListCannotRepeatOnChangedBalanceAndNeverRepeatsPayment(){
+        val s=JSONObject()
+        assertEquals(3,next(s,frame(),observe)?.control?.id)
+        assertEquals(4,next(s,frame(2,detect=true),observe)?.control?.id)
+        delivered(s,2)
+        for(g in listOf(6L,40L,65L))assertNull(next(s,frame(g,stars=180,detect=true),observe))
+        assertNull(next(s,frame(66,detect=true),observe))
+        assertEquals(4,next(s,frame(85,detect=true),observe)?.control?.id)
+        delivered(s,85)
+        assertNull(next(s,frame(90,detect=true),observe))
+        assertEquals(3,next(s,frame(121,detect=true),observe)?.control?.id)
+        assertNull(next(s,frame(122),observe))
+        assertFalse(s.has(CruisePackObservation.KEY))
+        assertFalse(s.has("packSpent"))
+    }
+
     @Test fun freeThenCommonThenObserveThenStableDraw(){
         val p=MirrorStrategy(themeRefreshLimit=1,floorThemes=mapOf("normal:1" to listOf(30)),
             picks=MirrorPicks(common=listOf(20,10),packBudget=200))

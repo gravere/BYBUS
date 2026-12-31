@@ -210,10 +210,16 @@ class FirstVisitDeviceTest {
     @Test fun adjacentModPanelDoesNotSpendItsGuideOrStartServices(){
         visits.edit().putBoolean("home",true).commit()
         ui.setContent { LimbusZhCNTheme(firstVisits=true){ Home() } }
-        ui.mainClock.advanceTimeBy(3000)
+        // Depending on the intro and renderer the navigation rail can already
+        // have folded. Traverse the same visible control as a returning user.
+        val mod=ui.onNodeWithTag("rail-mods")
+        val expand=ui.onNodeWithContentDescription("展开快速页面")
+        ui.waitUntil(12000) { mod.isDisplayed() || expand.isDisplayed() }
+        if(expand.isDisplayed())expand.performTouchInput { click() }
+        ui.waitUntil(9000) { mod.isDisplayed() && !ui.onNodeWithContentDescription("跳过开屏动画").isDisplayed() }
         assertFalse(visits.getBoolean("quick/mods",false))
         ui.onNodeWithTag("tour-mods").assertDoesNotExist()
-        ui.onNodeWithTag("rail-mods").assertIsDisplayed().performClick()
+        mod.assertIsDisplayed().performClick()
         wait("tour-mods");wait("tour-highlight");dismiss()
         ui.onNodeWithTag("quick-mod-title").assertIsDisplayed()
         visibleTab("背景音乐",false)

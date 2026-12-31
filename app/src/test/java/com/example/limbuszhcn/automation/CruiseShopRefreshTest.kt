@@ -65,6 +65,22 @@ class CruiseShopRefreshTest {
         assertFalse(progress.has("refreshRefund"))
     }
 
+    @Test fun unresponsiveFreeRefreshSkipsOnlyThisVisitWithoutCountingOrRepaying() {
+        fun frozen(g:Long,at:Long)=frame(g,at,cost=185,count=0,price=0,free=1)
+        send(frozen(37412,1000))
+        for(i in 1..7)assertNull(act(frozen(37412L+i,1000L+1000*i)))
+        assertFalse(s.has("shopTransaction"))
+        assertTrue(progress.getBoolean("refreshDone"))
+        assertEquals(0,progress.optInt("spent"))
+        assertEquals(0,progress.optInt("refresh"))
+        assertNotEquals(2,act(frozen(37422,9000)))
+    }
+    @Test fun changingFreeRefreshCannotBeSkippedAsUnchanged() {
+        send(frame(10,1000,count=0,price=0,free=1))
+        for(i in 1..8)assertNull(act(frame(10L+i,1000L+1000*i,count=0,price=0,free=1,gift=9240)))
+        assertTrue(s.has("shopTransaction"))
+        assertFalse(progress.has("refreshDone"))
+    }
     @Test fun unacknowledgedDeliveryCannotRefreshAgainOrCountAsSuccess() {
         send()
         for(i in 0L..6)assertNull(act(frame(1872+i,1500+1000*i)))

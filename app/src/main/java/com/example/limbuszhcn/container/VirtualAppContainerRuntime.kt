@@ -40,8 +40,16 @@ class VirtualAppContainerRuntime(
         return if (bridge.available) {
             // 版本号相同并不代表运行时来源一致。应用更新或旧安装可能让 VirtualApp
             // 继续引用私有 base-1.apk，AppSealing 随后会在 PlayDone 后阻断标题页。
-            val requiresSourceResync = bridge.requiresInstalledSourceResync(LocalContainerRuntime.GAME_PACKAGE,
-                local.importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE)
+            val requiresSourceResync = try {
+                !local.gameImported || bridge.requiresInstalledSourceResync(LocalContainerRuntime.GAME_PACKAGE,
+                    local.importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE)
+            } catch (failure: RuntimeException) {
+                if (generateSequence<Throwable>(failure) { it.cause }.take(8).none { it is android.os.RemoteException }) throw failure
+                // Preserve both version readings. IPC failure is not a package removal
+                // and must not start an import, reset an account or touch the desktop.
+                Log.w(TAG, "Game registration service unavailable", failure)
+                return local.copy(available = false, message = "已保留游戏和数据，运行服务尚未就绪，请重新检测。")
+            }
             local.copy(
                 available = true,
                 message = local.message + if (requiresSourceResync) {
@@ -507,13 +515,13 @@ private class VirtualAppBridge(
     // Read the registration itself. The source path can stay current while the
     // virtual package still holds the previous manifest after an in-place update.
     fun requiresInstalledSourceResync(packageName: String, independent: Boolean = false): Boolean {
-        if (!isVirtualAppInstalled(packageName)) return true
         val installed = runCatching {
             if (independent) {
                 val source = requireNotNull(IndependentGame(context).selected())
                 GameRegistration(packageName, packageName, source.version.toInt(), source.base, source.paths.toList())
             } else context.packageManager.getPackageInfo(packageName, 0).asRegistration()
         }.getOrNull() ?: return true
+        if (!isVirtualAppInstalled(packageName)) return true
         val virtual = runCatching {
             VPackageManager.get().getPackageInfo(packageName, 0, 0)?.asRegistration()
         }.getOrNull() ?: return true

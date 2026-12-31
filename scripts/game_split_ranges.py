@@ -66,8 +66,11 @@ def copies(old, new, before, after):
     return [part for _, n, parts in sorted(largest) if n >= MIN_SAVING for part in parts]
 
 
-def build(catalog, base_code, split, previous, target):
-    doc = json.loads(catalog.read_text(encoding='utf-8'))
+def build(catalog, base_code, split, previous, target, android_pot=False):
+    root = json.loads(catalog.read_text(encoding='utf-8'))
+    doc = root['androidPot'] if android_pot else root
+    if android_pot and (doc.get('mirror') != 'AndroidPot' or doc.get('package') != root.get('package')):
+        raise ValueError('not an AndroidPot release of the same package')
     if not 0 < base_code < doc['versionCode']:
         raise ValueError('need an older version')
     item, = [row for row in doc['parts'] if row['split'] == split]
@@ -82,7 +85,7 @@ def build(catalog, base_code, split, previous, target):
         item['reuse'] = dict(versionCode=base_code, size=len(old), sha256=hashlib.sha256(old).hexdigest(), copy=spans)
         print(f'{split}: {len(spans)} spans, reuse {reused}, download {len(new)-reused}')
     # One line per span keeps even a large readable index inside the metadata limit.
-    result = json.dumps(doc, indent=2)
+    result = json.dumps(root, indent=2)
     result = re.sub(r'\[\s+(\d+),\s+(\d+),\s+(\d+)\s+\]', r'[\1,\2,\3]', result)
     if len(result.encode()) + 1 > 32768:
         raise ValueError('catalog exceeds the Android reader limit')
@@ -91,6 +94,7 @@ def build(catalog, base_code, split, previous, target):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--android-pot', action='store_true', help='update only the verified androidPot set')
     parser.add_argument('catalog', type=Path)
     parser.add_argument('base_code', type=int)
     parser.add_argument('split')

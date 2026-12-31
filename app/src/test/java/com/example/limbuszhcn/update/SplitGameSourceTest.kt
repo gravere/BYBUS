@@ -27,6 +27,29 @@ class SplitGameSourceTest {
         assertFalse(offer.toString().contains("https:"))
     }
 
+    @Test fun verifiedAlternativeUsesOnlyOneProviderAndOneReleaseDirectory() {
+        val sets=SplitGameSource.catalogs(catalog)
+        val primary=sets.single { it.mirror==GameMirror.QooApp }
+        val other=sets.single { it.mirror==GameMirror.AndroidPot }
+        assertEquals(primary,SplitGameSource.parse(catalog))
+        assertTrue(other.parts.all { it.address.startsWith("https://dl.androidpot.net/apk/") })
+        assertTrue(other.parts.all { it.delta?.let { delta -> delta.from<other.code }!=false })
+        val offer=GameChannelCheck(other,other)
+        assertEquals(other,offer.updateFor(other.code-1,null))
+        assertNull(offer.updateFor(other.code,null))
+        val original=primary.parts[0].address
+        val alternate=other.parts[0].address
+        for(url in listOf(original,alternate+"?variant=1",alternate.replace("https://","http://"),
+            alternate.replace(".net/",".net.other/"),alternate.replace("/files/","/other/"),
+            alternate.replace(Regex("/[0-9a-f]{8}/files/"),"/deadbeef/files/"),
+            alternate.replace("-${other.code}.apk","-1.apk"))) {
+            val damaged=changed { it.getJSONObject("androidPot").getJSONArray("parts").getJSONObject(0).put("url",url) }
+            assertEquals(listOf(primary),SplitGameSource.catalogs(damaged))
+        }
+        assertEquals(listOf(other),SplitGameSource.catalogs(changed { it.remove("parts") }))
+        assertEquals(emptyList<GameOffer>(),SplitGameSource.catalogs("x".repeat(SplitGameSource.LIMIT+1)))
+    }
+
     @Test fun rejectsWrongSignatureMetadataMissingFilesAndMixedBuilds() {
         fun badPart(field: String, value: Any) = changed { it.getJSONArray("parts").getJSONObject(1).put(field, value) }
         val url = JSONObject(catalog).getJSONArray("parts").getJSONObject(1).getString("url")

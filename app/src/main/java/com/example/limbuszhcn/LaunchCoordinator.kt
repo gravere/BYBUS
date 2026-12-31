@@ -25,6 +25,7 @@ import com.example.limbuszhcn.update.GameStores
 import com.example.limbuszhcn.update.GameInstallSource
 import com.example.limbuszhcn.update.GamePackageInstaller
 import com.example.limbuszhcn.update.GameChannelCheck
+import com.example.limbuszhcn.update.IndependentTarget
 import com.example.limbuszhcn.update.IndependentChannel
 import com.example.limbuszhcn.update.GameInstallReview
 import com.example.limbuszhcn.update.PreparedGameUpdate
@@ -45,6 +46,7 @@ internal data class LauncherUiState(
     val installedVersionName: String? = null,
     val desktopVersion: Long? = null,
     val desktopName: String? = null,
+    val desktopArchived: Boolean = false,
     val independent: Boolean = false,
     val accounts: com.example.limbuszhcn.container.GameProfiles? = null,
     val canResumeGame: Boolean = false,
@@ -53,10 +55,12 @@ internal data class LauncherUiState(
     val installSource: GameInstallSource = GameInstallSource(),
     val preferredGameSource: GameUpdateSource? = null,
     val updatesRequest: Long = 0,
+    val gameRequestedCheck: Long = 0,
     val aiTaskRequest: Long = 0,
     val aiCancelPrompt: AiCancelPrompt? = null,
     val gameInstallReview: GameInstallReview? = null,
     val onlineGame: GameChannelCheck? = null,
+    val alternateGame: com.example.limbuszhcn.update.IndependentArchive? = null,
     val onlineIssue: String? = null,
     val onlineDownloading: Boolean = false,
     val gameInstallPending: Boolean = false,
@@ -137,6 +141,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
         app.filesDir.toPath().resolve("container-workspace")) }
     private val privateGame = com.example.limbuszhcn.container.IndependentGame(app)
     private var preparedUpdate: PreparedGameUpdate? = null
+    private var checkedTarget: IndependentTarget? = null
     private val cancelDownload = java.util.concurrent.atomic.AtomicBoolean()
     private val runtime by lazy {
         AndroidContainerRuntimeFactory.create(app, app.filesDir.toPath().resolve("container-workspace"))
@@ -290,20 +295,27 @@ internal class LaunchCoordinator private constructor(application: Application) {
     }
 
     private fun readGameStatus(): Pair<ContainerStatus, Long?> {
-        val desktop = runCatching { AndroidInstalledGameImporter.installedVersionCode(app.packageManager) }.getOrNull()
-        val desktopName = runCatching { AndroidInstalledGameImporter.installedVersionName(app.packageManager) }.getOrNull()
+        val device = AndroidInstalledGameImporter.desktop(app.packageManager)
+        val desktop = device.code
+        val desktopName = device.name
         val accounts=com.example.limbuszhcn.container.GameProfilesStore.snapshot(app)
         val local = runtime.status()
         val independent = local.importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE
         val installed = if (independent) local.importedVersionCode else desktop
-        val container = local.withInstalledVersion(installed)
+        val container = when {
+            !local.available || independent -> local.withInstalledVersion(installed)
+            device.unavailable -> local.copy(available=false,message="系统暂时无法读取原版安装信息，请重新检测。")
+            device.archived -> local.copy(message="桌面原版已由系统归档。请点桌面图标恢复，或创建独立副本。")
+            else -> local.withInstalledVersion(installed)
+        }
         val name = if (independent) runCatching { privateGame.selected()?.versionName }.getOrNull() else desktopName
         val source = if (desktop != null) GameStores.installedSource(app) else GameInstallSource()
         val preferred = GameUpdateSource.fromKey(updatePreferences.getString("preferred", null)) ?: GameStores.sourceFor(source)
         val canResume = runtime.hasRunningGame()
         publish { it.copy(container = container, installedVersion = installed, installedVersionName = name,
-            desktopVersion = desktop, desktopName = desktopName, independent = independent, accounts=accounts,
+            desktopVersion = desktop, desktopName = desktopName, desktopArchived = device.archived, independent = independent, accounts=accounts,
             onlineGame = it.onlineGame.takeIf { _ -> it.independent == independent && it.installedVersion == installed },
+            alternateGame = it.alternateGame.takeIf { _ -> it.independent == independent && it.installedVersion == installed },
             onlineIssue = it.onlineIssue.takeIf { _ -> it.independent == independent && it.installedVersion == installed },
             installSource = source, preferredGameSource = preferred, canResumeGame = canResume) }
         return container to installed
@@ -1212,8 +1224,10 @@ internal class LaunchCoordinator private constructor(application: Application) {
 
     fun requestGameUpdates() {
         // A restored Compose screen may retain the previous process's handled request id.
-        state = state.copy(updatesRequest = nextUpdatesRequest(state))
-        checkGameUpdate()
+        val request = nextUpdatesRequest(state)
+        state = state.copy(updatesRequest = request, gameRequestedCheck = request)
+        // The independent check already obtains a fresh Play signal on this route.
+        if(!state.independent)checkGameUpdate(force = true)
     }
 
     fun openGoogleSettings() = perform("准备 Google 账号与付款", page = "google") {
@@ -1274,7 +1288,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
         if (saved > 0) PersistentDiagnosticLog.info(TAG, "Deduplicated committed APK snapshots savedBytes=$saved")
         val detected=when {
             opening && !container.available->LaunchProblem(android.os.SystemClock.elapsedRealtimeNanos(),
-                "启动环境未就绪","BYBUS 未能初始化游戏容器。","请重新检测，核对设备兼容性与本体版本。",StartAction.Check)
+                "启动环境未就绪","暂时无法读取原版或容器状态，已保留游戏和数据。","请稍后重新检测，核对设备兼容性与本体版本。",StartAction.Check)
             else->null
         }
         publish { it.copy(translation = active, resourcePreparation = if (active != null) null else preparation ?: it.resourcePreparation,
@@ -1331,42 +1345,55 @@ internal class LaunchCoordinator private constructor(application: Application) {
         return if (container.importSource == "installed") "已切换为跟随系统" else "独立游戏已就绪，桌面原版未改动"
     }
 
+    private fun independentTarget(): IndependentTarget {
+        val (current, _) = readGameStatus()
+        val desktop = if (current.importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE) null
+            else try {
+                AndroidInstalledGameImporter.installedVersionCode(app.packageManager)
+            } catch (_: android.content.pm.PackageManager.NameNotFoundException) { null }
+        return checkNotNull(IndependentTarget.resolve(current,desktop)) { "游戏运行方式已变化，请重新检测" }
+    }
+
     fun checkIndependentGame() = perform("检查独立游戏版本", page = "updates") {
-        val current = runtime.status()
-        check(current.importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE)
+        val target = independentTarget()
+        checkedTarget = null
         val refresh = state.onlineGame != null || state.onlineIssue != null
-        publish { it.copy(onlineGame = null, onlineIssue = null) }
+        publish { it.copy(onlineGame = null, alternateGame = null, onlineIssue = null) }
         val bundled = runCatching { app.assets.open(SplitGameSource.ASSET).bufferedReader().use { it.readText() } }.getOrNull()
         val result = try {
-            val code = requireNotNull(current.importedVersionCode)
+            val code = target.current
             val report = IndependentChannel.check(code, refresh, bundled)
-            val source = privateGame.selected()?.takeIf { it.version == code }
-            if (source == null) report else report.withLocalCopies(code,
+            if(target.creating && report.latest.code < (target.installed ?: 0L))
+                throw com.example.limbuszhcn.update.GameSourcesUnavailable(
+                    "可用安装包低于原有版本，已保留游戏数据。请稍后重查或导入同版及以上的原版。",report.archive)
+            val source = if(target.creating) null else privateGame.selected()?.takeIf { it.version == code }
+            if (target.creating) report.copy(offers=report.offers.filter(target::accepts))
+            else if (source == null) report else report.withLocalCopies(code,
                 (listOf(source.base) + source.paths).map { java.io.File(it).toPath() })
         } catch (error: IllegalStateException) {
-            publish { it.copy(onlineIssue = error.message) }
+            val fallback=(error as? com.example.limbuszhcn.update.GameSourcesUnavailable)?.archive
+            publish { it.copy(onlineIssue = error.message, alternateGame = fallback) }
             return@perform "暂时无法检查独立副本，请稍后重试"
         }
+        checkedTarget = target
         publish { it.copy(onlineGame = result) }
-        "独立游戏版本检查完成"
+        if(result.behindPublication) "已核对商店和下载源" else "独立游戏版本检查完成"
     }
 
     fun downloadIndependentGame(selected: GameOffer) {
-        val offer = state.onlineGame?.updateFor(state.installedVersion ?: 0L, selected) ?: return
-        if (state.busy || !state.independent) return
+        val target = checkedTarget ?: return
+        val offer = state.onlineGame?.updateFor(target.current, selected)?.takeIf(target::accepts) ?: return
+        if (state.busy || target!=IndependentTarget.resolve(state.container,state.desktopVersion)) return
         cancelDownload.set(false)
         perform("下载独立游戏", page = "updates") {
-            val current = runtime.status()
-            check(current.importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE) {
-                "请确认正在使用独立副本"
-            }
+            check(target == independentTarget()) { "游戏版本或运行方式已变化，请重新检查" }
             publish { it.copy(onlineDownloading = true) }
             try {
-                val prepared = packageUpdates.prepareOnline(offer, requireNotNull(current.importedVersionCode),
+                val prepared = packageUpdates.prepareOnline(offer, target.current,
                     cancelDownload::get, { done, total ->
                         workProgress(if (offer.incremental) "增量下载 · MiB" else "下载游戏本体 · MiB", done, total)
                     }, { stage(it) })
-                preparedUpdate = prepared
+                preparedUpdate = prepared.copy(onlineTarget=target)
                 publish { it.copy(gameInstallReview = prepared.review) }
                 "已验证原版签名与分包，请确认更新独立副本"
             } finally {
@@ -1395,6 +1422,12 @@ internal class LaunchCoordinator private constructor(application: Application) {
             val local = preparedUpdate?.takeIf { it.review.independent }
             if (local != null) {
                 check(!packageUpdates.hasSession()) { "请先完成待处理的系统安装" }
+                if(local.onlineTarget!=null && local.onlineTarget!=independentTarget()) {
+                    preparedUpdate=null
+                    publish { it.copy(gameInstallReview=null,onlineGame=null) }
+                    packageUpdates.clearStaging()
+                    error("当前游戏已变化，请重新检查本体更新")
+                }
                 if (runtime.hasRunningGame()) {
                     check(confirmedExit) { "游戏刚刚启动，请重新确认后再更新" }
                     stopGame()

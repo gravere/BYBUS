@@ -38,7 +38,7 @@ internal class CruiseOverlayTasks(
     private val heading=label("任务设置",15f).apply{typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)}
     private var lastPage=Page.List
     private var returnToTop=false
-    private enum class Field { Exit, Team, Policy, Mirror, Difficulty, Floor, HardFrom, Runs, Rewards, NetStars, Daily, Exp, Thread, Battle, Missions, Pass, Mail }
+    private enum class Field { Exit, Team, Policy, Mirror, Difficulty, Floor, HardFrom, Runs, Rewards, NetStars, Daily, Exp, Thread, Battle, Missions, Pass, Mail, ClaimFirst }
     private var expandedChoice:Field?=null
     private var numberPage:Int?=null
     private var mirrorOpen=false
@@ -373,6 +373,8 @@ internal class CruiseOverlayTasks(
         switchChoice(rows,Field.Missions,"任务领奖",draft.missions){v->change{it.copy(missions=v)}}
         switchChoice(rows,Field.Pass,"通行证领奖",draft.pass){v->change{it.copy(pass=v)}}
         switchChoice(rows,Field.Mail,"邮箱领奖",draft.mail){v->change{it.copy(mail=v)}}
+        if(draft.mirror && (draft.missions||draft.pass||draft.mail))
+            switchChoice(rows,Field.ClaimFirst,"镜像迷宫前先领奖",draft.rewardsBeforeMirror){v->change{it.copy(rewardsBeforeMirror=v)}}
         if(editing==null)primary(action(rows,"设为下一次",teamName(teamId)!=null){useDraft()})
         action(rows,if(editing==null)"另存为快捷任务" else "保存修改",teamName(teamId)!=null){save()}
     }

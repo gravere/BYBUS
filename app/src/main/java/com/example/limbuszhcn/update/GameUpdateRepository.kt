@@ -125,16 +125,21 @@ internal object UptodownListing {
 }
 
 internal object GameListingHttp {
-    fun fetch(source: GameUpdateSource): String {
-        val connection = URL(source.page).openConnection() as HttpURLConnection
+    fun fetch(source: GameUpdateSource): String = listing(source.page,source.label)
+    fun listing(page:String,label:String):String {
+        require(page==GameRelease.TAP || page==GameRelease.QOO || page==IndependentArchive.LISTING ||
+            GameUpdateSource.entries.any{it.page==page})
+        val connection = URL(page).openConnection() as HttpURLConnection
         val started = System.nanoTime()
         try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 4_000
             connection.readTimeout = 4_000
+            connection.useCaches = false
+            connection.setRequestProperty("Cache-Control","no-cache")
             connection.setRequestProperty("Accept", "text/html")
             connection.setRequestProperty("User-Agent", "Mozilla/5.0 BYBUS/1")
-            require(connection.responseCode == 200) { "${source.label} listing unavailable" }
+            require(connection.responseCode == 200) { "$label listing unavailable" }
             require(connection.contentLengthLong <= PlayListing.MAX_BYTES) { "Oversized game listing" }
             val output = ByteArrayOutputStream()
             connection.inputStream.use { input ->

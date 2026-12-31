@@ -627,7 +627,7 @@ class AutomationActivity : ComponentActivity() {
                     error?.let {Text(it,color=C.Error,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(vertical=10.dp))}
                     }
                     HorizontalPager(pager,Modifier.weight(1f).fillMaxWidth(),verticalAlignment=Alignment.Top,
-                        pageSpacing=10.dp,beyondBoundsPageCount=0,userScrollEnabled=front,
+                        pageSpacing=10.dp,beyondViewportPageCount=0,userScrollEnabled=front,
                         flingBehavior=PagerDefaults.flingBehavior(state=pager,snapPositionalThreshold=.25f)) { page->
                         CompositionLocalProvider(LocalVisitVisible provides (LocalVisitVisible.current && front &&
                             pager.settledPage==page && !pager.isScrollInProgress)) {
@@ -680,7 +680,14 @@ class AutomationActivity : ComponentActivity() {
                                         var show by rememberSaveable {mutableStateOf(false)}
                                         DeckGroup {
                                             DeckRow(CruiseIcon.Plans,"执行顺序",expanded=show){show=!show}
-                                            DeckDetail(show){CruisePlanSummary(nextPlan)}
+                                            DeckDetail(show){
+                                                if(nextPlan.mirror && (nextPlan.missions||nextPlan.pass||nextPlan.mail)) {
+                                                    ToggleOption("镜像迷宫前先领奖",nextPlan.rewardsBeforeMirror,localPlanReady&&!busy) {
+                                                        saveDraft(draft.copy(plan=draft.plan.copy(rewardsBeforeMirror=it)))
+                                                    }
+                                                }
+                                                CruisePlanSummary(nextPlan)
+                                            }
                                         }
                                     }
                                     if(active && task?.has("plan")==true)item("run",span={GridItemSpan(maxLineSpan)}){

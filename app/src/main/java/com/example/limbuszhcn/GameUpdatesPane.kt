@@ -2,6 +2,7 @@ package com.example.limbuszhcn
 
 import com.example.limbuszhcn.update.GameOffer
 import com.example.limbuszhcn.update.GameChannelCheck
+import com.example.limbuszhcn.update.IndependentTarget
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
@@ -55,8 +56,9 @@ internal fun GameUpdatesPane(state: LauncherUiState, onCheck: () -> Unit,
         }
 
         GameSourceCard(state, onChangeMode, onImportPrivate,onRemoveIndependent) {
-            if (state.independent && state.gameInstallReview == null && !state.gameInstallPending) {
-                IndependentUpdateCard(state, onCheckIndependent, onDownloadIndependent)
+            if (IndependentTarget.resolve(state.container,state.desktopVersion)!=null &&
+                state.gameInstallReview == null && !state.gameInstallPending) {
+                IndependentUpdateCard(state, onCheckIndependent, onDownloadIndependent, onPage, onImportPrivate)
             }
         }
         if (state.nativeCompatibilityIssue != null) {
@@ -125,9 +127,9 @@ private fun GameBuildPicker(result: GameChannelCheck, current: Long, selected: G
                     }
                 }
                 option(null, "自动选择", "优先最新 ARM64 版本，同版优先增量下载")
-                for (item in result.offers.filter { it.arm64 && it.code > current }) {
+                for (item in result.offers.filter { result.updateFor(current,it)!=null }) {
                     val size = android.text.format.Formatter.formatFileSize(LocalContext.current, item.downloadBytes)
-                    val kind = if (item.incremental) "增量下载" else "完整下载"
+                    val kind = when { item.incremental -> "增量下载"; item.parts.isNotEmpty() -> "完整分包"; else -> "完整安装包" }
                     option(item, "$kind · $size", "${item.mirror} · ${item.name} · ARM64")
                 }
             }
@@ -136,9 +138,12 @@ private fun GameBuildPicker(result: GameChannelCheck, current: Long, selected: G
 }
 
 @Composable
-private fun IndependentUpdateCard(state: LauncherUiState, onCheck: () -> Unit, onDownload: (GameOffer) -> Unit) {
+private fun IndependentUpdateCard(state: LauncherUiState, onCheck: () -> Unit, onDownload: (GameOffer) -> Unit,
+    openPage:(String)->Unit, importOriginal:()->Unit) {
     val result = state.onlineGame
-    val current = state.installedVersion ?: 0L
+    val target = IndependentTarget.resolve(state.container,state.desktopVersion) ?: return
+    val current = target.current
+    val repair = state.independent && target.creating
     val manual = remember(result, current) { mutableStateOf<GameOffer?>(null) }
     val choosing = remember(result) { mutableStateOf(false) }
     val offer = result?.updateFor(current, manual.value)
@@ -148,34 +153,44 @@ private fun IndependentUpdateCard(state: LauncherUiState, onCheck: () -> Unit, o
             choosing.value = false
         }
     }
-    val installed = state.installedVersionName ?: current.toString()
+    val installed = state.installedVersionName ?: state.installedVersion?.toString() ?: "未导入"
     val active = !state.busy
     val caption = when {
         state.onlineIssue != null -> state.onlineIssue
+        result == null && !state.independent -> "当前系统空间未找到原版。可直接下载完整的 64 位原版，验签后在 BYBUS 中创建独立副本。"
+        result == null && repair -> "独立副本文件不完整，可重新下载同版或新版原包。账号与资源保留。"
         result == null -> "自动选择可用的最新 64 位原版。确认后只更新 BYBUS 中的独立副本。"
+        result.behindPublication && (state.installedVersionName==null || result.published?.newerThan(state.installedVersionName)==true) ->
+            "${result.published?.source} 已列出 ${result.published?.name}。下载源暂时只有 ${result.latest.name}，稍后可重查或导入新版原包。"
         offer?.incremental == true -> {
             val saved = android.text.format.Formatter.formatFileSize(LocalContext.current, offer.size - offer.downloadBytes)
             "可复用 $saved 本地文件。只下载变化的部分，核对原厂签名后再确认更新。"
         }
         offer != null -> "已找到 ${offer.mirror} 的 64 位版本。下载后将校验原厂签名和分包，再由你确认。"
         result.latest.code < current -> "本机版本更高，已保留当前版本。"
+        result.published==null -> "下载源暂未发现新版，商店版本尚未核实。"
         else -> "已是本次检查可用的最新版本。"
     }
-    DetailSection("游戏本体 · 独立更新") {
+    DetailSection(if(state.independent)"游戏本体 · 独立更新" else "在线创建独立副本") {
         Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Surface(color = C.AccentSoft, shape = RoundedCornerShape(14.dp)) {
                     LauncherGlyph(Glyph.Upgrade, C.OnAccentSoft, Modifier.padding(11.dp).size(22.dp))
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(if (offer == null) "当前版本 $installed" else "$installed → ${offer.name}",
+                    Text(when {
+                        offer==null -> "当前版本 $installed"
+                        repair && offer.code==state.installedVersion -> "修复独立副本 · ${offer.name}"
+                        !state.independent -> "创建独立副本 · ${offer.name}"
+                        else -> "$installed → ${offer.name}"
+                    },
                         style = MaterialTheme.typography.titleMedium)
                     Text(if (offer == null) IndependentChannel.NAME else "${offer.mirror} · ARM64", color = C.Muted, style = MaterialTheme.typography.bodyMedium)
                 }
                 if (offer != null && active) ActionIconButton(Glyph.Refresh, "重新检查本体", onCheck)
             }
             Text(caption, color = if (state.onlineIssue == null) C.Muted else C.Error, style = MaterialTheme.typography.bodyMedium)
-            if (result != null && result.offers.count { it.arm64 && it.code > current } > 1 && !state.onlineDownloading) {
+            if (result != null && result.offers.count { result.updateFor(current,it)!=null } > 1 && !state.onlineDownloading) {
                 Surface(onClick = { choosing.value = true }, enabled = active,
                     color = C.Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -183,7 +198,8 @@ private fun IndependentUpdateCard(state: LauncherUiState, onCheck: () -> Unit, o
                         Text(when {
                             manual.value == null -> "自动选择更新方式"
                             offer?.incremental == true -> "增量下载 · ${offer.mirror}"
-                            else -> "完整下载 · ${manual.value?.mirror}"
+                            offer!=null && offer.parts.isNotEmpty() -> "完整分包 · ${offer.mirror}"
+                            else -> "完整安装包 · ${manual.value?.mirror}"
                         },
                             Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                         Text("切换  ›", color = C.Muted, style = MaterialTheme.typography.labelLarge)
@@ -193,6 +209,19 @@ private fun IndependentUpdateCard(state: LauncherUiState, onCheck: () -> Unit, o
             result?.unavailable?.takeIf { it.isNotEmpty() }?.let {
                 Text("${it.joinToString("、")} 暂不可用，已显示其他来源的结果。", color = C.Muted, style = MaterialTheme.typography.bodyMedium)
             }
+            val alternate=result?.archive ?: state.alternateGame
+            if (!state.onlineDownloading && alternate!=null &&
+                alternate.matches(if(repair && alternate.version==state.installedVersionName)null else state.installedVersionName,result?.published) &&
+                (offer==null || GameVersion.compare(alternate.version,offer.name)==1)) {
+                Text("Uptodown 提供 ${alternate.version} 的 ARM64 文件。请在网页确认下载 XAPK，再选取文件验签。",
+                    color=C.Ink,style=MaterialTheme.typography.bodyMedium)
+                OutlinedButton({openPage(alternate.page)},Modifier.fillMaxWidth().heightIn(min=48.dp),enabled=active){
+                    Text("打开原包下载页")
+                }
+                OutlinedButton(importOriginal,Modifier.fillMaxWidth().heightIn(min=48.dp),enabled=active&&!state.canResumeGame){
+                    Text("导入已下载的 XAPK")
+                }
+            }
             if (!state.onlineDownloading) {
                 val size = offer?.let { android.text.format.Formatter.formatFileSize(LocalContext.current, it.downloadBytes) }
                 FilledTonalButton(onClick = { if (offer == null) onCheck() else onDownload(offer) }, enabled = active,
@@ -201,7 +230,7 @@ private fun IndependentUpdateCard(state: LauncherUiState, onCheck: () -> Unit, o
                     Text(when {
                         offer?.incremental == true -> "增量下载 · $size"
                         offer != null -> "完整下载 · $size"
-                        result == null -> "检查本体更新"
+                        result == null -> if(state.independent)"检查本体更新" else "查找原版安装包"
                         else -> "重新检查"
                     })
                 }
@@ -286,7 +315,11 @@ private fun GameSourceCard(state: LauncherUiState, onChange: (Boolean) -> Unit, 
     val active = !state.busy && !state.gameInstallPending && state.gameInstallReview == null
     val request = remember { androidx.compose.runtime.mutableStateOf<Boolean?>(null) }
     val canSync = state.desktopVersion != null && state.desktopVersion >= (state.container?.importedVersionCode ?: 0L)
-    val desktop = state.desktopName ?: state.desktopVersion?.toString() ?: "未安装"
+    val desktop = state.desktopName ?: state.desktopVersion?.toString() ?: when {
+        state.desktopArchived -> "已归档"
+        state.container?.available!=true -> "待检测"
+        else -> "当前空间未找到"
+    }
     DetailSection("运行方式") {
         Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SourceTabs(listOf(false, true), independent, { if (it) "独立副本" else "跟随系统" }, "运行方式",
@@ -305,6 +338,10 @@ private fun GameSourceCard(state: LauncherUiState, onChange: (Boolean) -> Unit, 
                 }
             }
             if (state.desktopVersion != null) DetailRow("桌面版来源", state.installSource.label)
+            if(independent && canSync && (state.desktopVersion ?: 0L) > (state.installedVersion ?: 0L)) {
+                FilledTonalButton(onClick={request.value=true},enabled=active&&!state.canResumeGame,
+                    modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) { Text("从桌面同步 $desktop · 无需下载") }
+            }
             if (state.canResumeGame) Text("请先退出游戏再切换或导入。", color = C.Muted)
         }
     }
@@ -313,7 +350,8 @@ private fun GameSourceCard(state: LauncherUiState, onChange: (Boolean) -> Unit, 
         SheetAction(Glyph.Sync, if (independent) "从桌面同步" else "从桌面创建副本",
             active && canSync && !state.canResumeGame,
             subtitle = when {
-                state.desktopVersion == null -> "未检测到桌面原版，可从文件导入"
+                state.desktopArchived -> "请点桌面游戏图标恢复原版，或导入完整安装包"
+                state.desktopVersion == null -> "请确认原版与 BYBUS 在同一系统空间，或导入完整安装包"
                 !canSync -> "桌面原版较旧，请先更新"
                 else -> "复制 $desktop · 保留 BYBUS 中的数据"
             }, navigation = true, onClick = { request.value = true })

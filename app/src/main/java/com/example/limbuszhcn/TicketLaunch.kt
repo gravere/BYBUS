@@ -118,13 +118,21 @@ internal class TicketEntry(val preparing:Boolean,val covering:Boolean,private va
                 pending=item to exit
                 permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
             }else depart(item.portrait,item,exit)
-        },editTasks={review=null;context.startActivity(Intent(context,AutomationActivity::class.java))},
+        },gameOnly={review=null;depart(item.portrait)},
+            editTasks={review=null;context.startActivity(Intent(context,AutomationActivity::class.java))},
             openingWarning=item.warning,settlementLimit=request.settlementLimit,onLimit={limit->
             review=item.copy(request=request.withSettlementLimit(limit))
         })
     }
     failure?.let { message ->
-        BybusDialog(guide="start", onDismissRequest={failure=null}, title={Text("启动前检查")}, text={Text(message)},
+        BybusDialog(guide="start", onDismissRequest={failure=null}, title={Text("启动前检查")}, text={
+            Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
+                Text(message)
+                OutlinedButton({failure=null;depart(fx.portrait)},Modifier.fillMaxWidth().heightIn(min=48.dp)){
+                    Text("只进游戏，本次不巡航")
+                }
+            }
+        },
             confirmButton={ TextButton({
                 failure=null
                 context.startActivity(Intent(context,AutomationActivity::class.java))
@@ -141,7 +149,7 @@ internal class TicketEntry(val preparing:Boolean,val covering:Boolean,private va
                     try {
                         val previous=withContext(Dispatchers.IO){CruiseService.snapshot(app)}
                         if(drawer!=null && previous!=null && CruiseRecovery.unfinished(previous))
-                            drawer.open(app,previous)
+                            drawer.open(app,previous) { depart(portrait) }
                         else review=withContext(Dispatchers.IO){ prepareTicket(app,portrait) }
                     }
                     catch(e:CancellationException){throw e}

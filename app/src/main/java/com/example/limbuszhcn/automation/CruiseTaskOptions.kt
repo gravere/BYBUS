@@ -184,6 +184,8 @@ internal fun LazyGridScope.cruiseTaskOptions(value:CruisePlanSettings, editable:
             ToggleOption("日常、周常与赛季任务",value.missions,editable){onChange(value.copy(missions=it))}
             ToggleOption("通行证奖励",value.pass,editable){onChange(value.copy(pass=it))}
             ToggleOption("游戏邮件",value.mail,editable){onChange(value.copy(mail=it))}
+            if(value.mirror && configured.isNotEmpty())
+                ToggleOption("镜像迷宫前先领奖",value.rewardsBeforeMirror,editable){onChange(value.copy(rewardsBeforeMirror=it))}
         }
     }
     item("jobs") {

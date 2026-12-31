@@ -15,7 +15,7 @@ internal object CruiseShopPayment {
     private const val REFRESH_REFUND=9186
     private const val UPGRADE_DISCOUNT=9189
     private const val PURCHASE_DISCOUNT=9191
-    enum class Result { WAIT, SETTLING, CONFIRMED, REFUNDED }
+    enum class Result { WAIT, SETTLING, CONFIRMED, REFUNDED, SKIP_UNCHANGED_FREE }
 
     // Only estimates for future purchases use catalog rates. The live quote
     // already includes discounts, including those from other sources.
@@ -144,20 +144,31 @@ internal object CruiseShopPayment {
         val items=if(upgrading)emptyList() else f.models(ITEM)
         val quote=items.singleOrNull{it.optString("kind")==tx.optString("kind")}
         val stock=if(upgrading)tx.opt("target") else stock(items)
+        // A delivered zero-price button can leave every field unchanged. Abandon
+        // this optional refresh only after observing the same shop and full stock.
+        // A paid action or a quote change can never take this path.
+        val unchangedFree = !exact && !upgrading && sent!=null && !tx.optBoolean("inspectAfterRestart") &&
+            tx.optString("kind")=="refresh" && tx.opt("price")==0 && tx.optInt("freeRefreshCount")>0 &&
+            tx.optInt("shopInstance")!=0 && shop.opt("instance")==tx.opt("shopInstance") &&
+            shop.opt("cost")==tx.opt("before") && shop.opt("refreshCount")==tx.opt("refreshCount") &&
+            shop.opt("freeRefreshCount")==tx.opt("freeRefreshCount") && stock!=null && tx.opt("stock")==stock &&
+            quote!=null && quote.opt("instance")==tx.opt("entry") && quote.opt("price")==0 &&
+            quote.opt("clickable")==true && quote.opt("priceVerified")==true && quote.opt("usesCost")==true &&
+            quote.opt("sold")==false && CruisePlanRunner.button(f,quote,"select")!=null
         if(!exact) {
             val touch=f.raw.optJSONObject("lastUserInput")?.optLong("at")
             if(s.has("unconfirmedInput")||touch!=null&&touch>=tx.optLong("at")&&
                 !(tx.optBoolean("inspectAfterRestart")&&touch==tx.optLong("priorTouch",-1)))return reset()
             if(upgrading) {
                 if(!upgradeRefund(shop,tx,slot))return reset()
-            } else if(!refundCandidate(shop,tx,items)||shop.opt("itemsVisible")!=true||shop.opt("shopMode")!=true||
+            } else if((!unchangedFree&&!refundCandidate(shop,tx,items))||shop.opt("itemsVisible")!=true||shop.opt("shopMode")!=true||
                 !CruiseShop.leaveMain(shop)||CruisePlanRunner.button(f,shop,"main")==null)return reset()
         }
         // Require independent captures after a possible refund. A balance that has
         // not caught up with the counter yet must not be booked as a refund.
         val key=listOf(f.pid,shop.opt("instance"),f.raw.opt("displayEpoch"),shop.opt("cost"),
             shop.opt("refreshCount"),stock,quote?.opt("price"),quote?.opt("clickable"),exact).joinToString("|")
-        val settle=if(!exact||tx.optInt("price")>0&&eligible(shop,upgrading)==true)1500L else 350L
+        val settle=if(unchangedFree) 6000L else if(!exact||tx.optInt("price")>0&&eligible(shop,upgrading)==true)1500L else 350L
         // A resumed legacy transaction may already be past the original deadline.
         // Allow one bounded readback, without renewing the transaction or sending input.
         val first=tx.optLong("readbackAt",at)
@@ -171,6 +182,7 @@ internal object CruiseShopPayment {
         if(f.generation<=window.optLong("generation")||at<=window.optLong("last"))return waiting
         window.put("last",at).put("generation",f.generation)
         if(CruiseWaitClock.elapsed(s,window.getLong("first"),at)<settle)return waiting
+        if(unchangedFree)return Result.SKIP_UNCHANGED_FREE
         return if(exact)Result.CONFIRMED else Result.REFUNDED
     }
 }

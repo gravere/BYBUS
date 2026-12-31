@@ -53,12 +53,15 @@ internal class PendingCruise {
     var ticketReady by mutableStateOf(false)
     var requested by mutableStateOf<JSONObject?>(null)
         private set
-    fun open(context:android.content.Context,run:JSONObject) {
+    var gameOnly by mutableStateOf<(() -> Unit)?>(null)
+        private set
+    fun open(context:android.content.Context,run:JSONObject,launchOnly:(()->Unit)?=null) {
         if(!CruiseRecovery.unfinished(run))return
         CruiseShelf.keep(context,CruiseShelf.token(run))
+        gameOnly=launchOnly?.takeIf { run.optString("status")=="paused" && !run.has(CruiseNotificationResume.KEY) }
         requested=run
     }
-    fun close(){requested=null}
+    fun close(){requested=null;gameOnly=null}
 }
 internal val LocalPendingCruise=compositionLocalOf<PendingCruise?> { null }
 
@@ -118,7 +121,7 @@ internal val LocalPendingCruise=compositionLocalOf<PendingCruise?> { null }
         }
     } else {
         DeferredRail(visible,ongoing,prefs.getBoolean(CruiseShelf.EDGE,false),prefs.getFloat(CruiseShelf.Y,.57f),
-            reveal=request,closeRequest={drawer?.close()},
+            reveal=request,closeRequest={drawer?.close()},gameOnly=drawer?.gameOnly?.takeUnless{embedded},
             save={left,y->prefs.edit().putBoolean(CruiseShelf.EDGE,left).putFloat(CruiseShelf.Y,y).apply()}) { item->
             when {
                 item.change!=null||item.run?.has("teamDuplicate")==true->review=item.key
@@ -141,7 +144,7 @@ internal val LocalPendingCruise=compositionLocalOf<PendingCruise?> { null }
 }
 
 @Composable internal fun DeferredRail(rows:List<CruiseShelf.Item>,ongoing:Boolean,initialLeft:Boolean,
-    initialFraction:Float,save:(Boolean,Float)->Unit,reveal:JSONObject?=null,closeRequest:()->Unit={},select:(CruiseShelf.Item)->Unit) {
+    initialFraction:Float,save:(Boolean,Float)->Unit,reveal:JSONObject?=null,closeRequest:()->Unit={},gameOnly:(()->Unit)?=null,select:(CruiseShelf.Item)->Unit) {
     if(rows.isEmpty())return
     var open by remember{mutableStateOf(reveal!=null)}
     var mounted by remember{mutableStateOf(open)}
@@ -318,6 +321,12 @@ internal val LocalPendingCruise=compositionLocalOf<PendingCruise?> { null }
                             IconButton({fold()},Modifier.semantics{contentDescription="收起待办"}) {
                                 LauncherGlyph(Glyph.Close,C.Muted,Modifier.size(19.dp))
                             }
+                        }
+                    }
+                    if(gameOnly!=null && reveal!=null) item {
+                        OutlinedButton({if(open && interactive && !stopping){fold();gameOnly()}},
+                            Modifier.fillMaxWidth().heightIn(min=46.dp),enabled=interactive&&!stopping) {
+                            Text("只进游戏，保留暂停")
                         }
                     }
                     items(rows,key={it.key}){item->

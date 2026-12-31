@@ -26,6 +26,24 @@ class AndroidInstalledGameImporter(
     }
 
     companion object {
+        data class Desktop(val code:Long?=null,val name:String?=null,val archived:Boolean=false,val unavailable:Boolean=false)
+
+        // Read version name and code from the same package snapshot. An unavailable
+        // package manager and an archived icon are both distinct from an installed APK.
+        fun desktop(pm:PackageManager):Desktop {
+            val pkg=LocalContainerRuntime.GAME_PACKAGE
+            return try {
+                val info=packageInfo(pm,pkg)
+                if(Build.VERSION.SDK_INT>=35 && info.applicationInfo?.isArchived==true)Desktop(archived=true)
+                else Desktop(info.versionCodeCompat(),info.versionName)
+            } catch (_:PackageManager.NameNotFoundException) {
+                val archived=Build.VERSION.SDK_INT>=35 && runCatching {
+                    pm.getApplicationInfo(pkg,PackageManager.ApplicationInfoFlags.of(PackageManager.MATCH_ARCHIVED_PACKAGES)).isArchived
+                }.getOrDefault(false)
+                Desktop(archived=archived)
+            } catch (_:RuntimeException) { Desktop(unavailable=true) }
+        }
+
         fun installedVersionName(packageManager: PackageManager): String? =
             packageInfo(packageManager, LocalContainerRuntime.GAME_PACKAGE).versionName
 

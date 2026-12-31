@@ -121,6 +121,17 @@ internal fun LauncherScreen(
             sheet = "updates"
         }
     }
+    // A game-requested update is a new check, even when a previous offer was cached.
+    // Wait for cold-start detection; never initiate a download, switch or game exit here.
+    var checkedGameRequest by rememberSaveable { mutableStateOf(0L) }
+    LaunchedEffect(sheet, state.busy, state.gameRequestedCheck, state.independent) {
+        val request=state.gameRequestedCheck
+        if(sheet=="updates" && request>0 && request==state.updatesRequest && checkedGameRequest!=request &&
+            !state.busy && state.container!=null) {
+            checkedGameRequest=request
+            if(state.independent && !state.gameInstallPending && state.gameInstallReview==null)onCheckIndependent()
+        }
+    }
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(state.aiTaskRequest) {
         if (state.aiTaskRequest > 0 && state.aiTaskRequest != handledAiTaskRequest) {
@@ -611,16 +622,17 @@ internal fun PrimaryAction(state: LauncherUiState, onLaunch: () -> Unit, onRefre
     val aiOperation = state.ai.running || state.taskPage == "ai-translation"
     val aiElapsed = aiElapsedMillis(state.ai.progress, state.ai.running)
     val feedback = rememberOperationFeedback(state)
-    val missing = state.container != null && state.installedVersion == null
+    val missing = state.container?.available == true && state.installedVersion == null
     val canLaunch = state.container?.available == true && state.installedVersion != null &&
         state.compatibility?.isSupported == true && state.nativeCompatibilityIssue == null
-    val needsDetection = missing || state.container == null
+    val needsDetection = state.container?.available != true
     val action = when {
         state.busy -> when (state.launchStep) {
             0 -> LaunchAction.Prepare; 1 -> LaunchAction.Translate; 2 -> LaunchAction.Starting; else -> LaunchAction.Working
         }
         state.canResumeGame -> LaunchAction.Resume
         state.container == null && !state.failed -> LaunchAction.Launch
+        missing -> LaunchAction.GetGame
         needsDetection -> LaunchAction.Detect
         state.compatibility?.isSupported == false -> LaunchAction.DeviceStatus
         state.nativeCompatibilityIssue != null -> LaunchAction.NativeStatus
@@ -640,7 +652,7 @@ internal fun PrimaryAction(state: LauncherUiState, onLaunch: () -> Unit, onRefre
             } else (if (state.workProgress.total > 0)
                 "${state.workProgress.done}/${state.workProgress.total} · ${((state.workProgress.fraction ?: 0f) * 100).toInt()}%"
                 else if (state.launchStep in 0..2) "第 ${state.launchStep + 1}/3 步" else "处理中") + " · ${seconds}秒",
-            onClick = { when { state.busy -> onDetails(); state.canResumeGame || state.container==null && !state.failed -> onLaunch(); needsDetection -> onRefresh(); canLaunch -> onLaunch(); else -> onDetails() } })
+            onClick = { when { state.busy -> onDetails(); state.canResumeGame || state.container==null && !state.failed -> onLaunch(); missing -> onUpdates(); needsDetection -> onRefresh(); canLaunch -> onLaunch(); else -> onDetails() } })
         if (state.runtimeStatus.earlyGameExit && !state.busy && !state.canResumeGame &&
             !state.gameInstallPending && state.gameInstallReview == null) {
             OriginalGameRecovery(state, onUpdates)

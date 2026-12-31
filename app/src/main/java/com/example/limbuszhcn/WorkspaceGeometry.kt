@@ -72,8 +72,12 @@ internal data class PlayerFit(val sideBySide:Boolean,val width:Int,val height:In
  * buffer queue. The parent is the fitted UI box and owns touch coordinates. */
 internal data class VideoProjection(val streamWidth:Int,val streamHeight:Int,val width:Int,val height:Int) {
     init { require(streamWidth>0 && streamHeight>0 && width>0 && height>0) }
-    val scaleX=width.toFloat()/streamWidth
-    val scaleY=height.toFloat()/streamHeight
-    val inputX=streamWidth.toFloat()/width
-    val inputY=streamHeight.toFloat()/height
+    // During rotation and reattachment the host box and producer can disagree
+    // for several layouts. Fit the whole frame and invert exactly the same transform.
+    val scale=minOf(width.toFloat()/streamWidth,height.toFloat()/streamHeight)
+    val left=(width-streamWidth*scale)*.5f
+    val top=(height-streamHeight*scale)*.5f
+    fun contains(x:Float,y:Float)=x>=left && y>=top && x<width-left && y<height-top
+    fun streamX(x:Float)=(x-left)/scale
+    fun streamY(y:Float)=(y-top)/scale
 }

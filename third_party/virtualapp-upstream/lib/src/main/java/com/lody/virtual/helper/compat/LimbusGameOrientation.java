@@ -275,12 +275,38 @@ public final class LimbusGameOrientation {
         REQUESTS.remove(token);
         if(activity.isDestroyed())return;
         try { saved.reveal(activity); }catch(RuntimeException ignored){ }
-        try {
-            if(android.os.Build.VERSION.SDK_INT>=34)activity.clearOverrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN);
-            if(info!=null)remember(token,info.packageName,info.name,VirtualCore.getConfig().getLimbusGameOrientation());
-            activity.setRequestedOrientation(saved.orientation==ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                    ?ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE:saved.orientation);
+        // Vendor ROMs may reject clearing the transition after a task switch.
+        // That must not strand the game in the ticket's temporary portrait mode.
+        if(android.os.Build.VERSION.SDK_INT>=34)try {
+            activity.clearOverrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN);
         }catch(RuntimeException ignored){ }
+        try {
+            if(info!=null)remember(token,info.packageName,info.name,VirtualCore.getConfig().getLimbusGameOrientation());
+            activity.setRequestedOrientation(fullscreen(saved.orientation));
+        }catch(RuntimeException error){ VLog.w("GameOrientation","Unable to restore fullscreen direction"); }
+    }
+
+    public static int fullscreen(int orientation) {
+        return orientation==ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE ||
+                orientation==ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE ||
+                orientation==ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE ||
+                orientation==ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE ?
+                orientation:ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+    }
+
+    /** The game has a landscape-only surface. Login and floating windows keep their own orientation. */
+    public static void recoverFullscreen(Activity activity) {
+        try {
+            IBinder token=mirror.android.app.Activity.mToken.get(activity);
+            ActivityInfo info=mirror.android.app.Activity.mActivityInfo.get(activity);
+            if(!isGameSurface(info)||token==null||STARTS.containsKey(token)||pending()||
+                    activity.isInMultiWindowMode()||activity.isInPictureInPictureMode())return;
+            int preference=VirtualCore.getConfig().getLimbusGameOrientation();
+            remember(token,info.packageName,info.name,preference);
+            int orientation=fullscreen(select(info.packageName,info.name,info.screenOrientation,preference));
+            // A cached requested direction is not proof that the actual surface rotated.
+            activity.setRequestedOrientation(orientation);
+        }catch(RuntimeException error){VLog.w("GameOrientation","Fullscreen orientation request unavailable");}
     }
 
     public static int select(String packageName, String className, int original, int preference) {

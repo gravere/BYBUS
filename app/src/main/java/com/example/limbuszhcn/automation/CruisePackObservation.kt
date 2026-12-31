@@ -181,10 +181,55 @@ internal object CruisePackObservation {
         }
         if(review!=null)return CruisePlanRunner.stop(s,"出现未申请的观测报价，未确认")
         if(list==null) {
-            if(phase!="opening"||panel==null||!panel.optBoolean("detecting")||
+            if(phase !in setOf("opening","listing") || panel==null ||
                 panel.optInt("instance")!=tx.optInt("panel"))return wait()
-            val card=cards.firstOrNull{CruisePlanRunner.button(f,it,"changePack")!=null}?:return wait()
-            return send(card,"changePack","查看本层可观测卡包","listing")
+            val detecting=panel.opt("detecting") as? Boolean?:return wait()
+            val card=cards.firstOrNull { CruisePlanRunner.button(f,it,"changePack")!=null }
+            if(phase=="opening" && detecting && card!=null)
+                return send(card,"changePack","查看本层可观测卡包","listing")
+
+            // These are two non-billing transitions (enable the picker, show its list).
+            // A delivered touch during the reveal animation can be ignored by Unity.
+            // Never replay the selection, the price review, or the payment here.
+            val receipt=s.optJSONObject("lastInput")?:return wait()
+            val original=tx.optJSONArray("offered")?:return wait()
+            val sent=receipt.optLong("at")
+            val captured=f.raw.optLong("capturedElapsed",f.elapsed)
+            val fresh=visit==id && panel.optInt("instance")!=0 && cards.isNotEmpty() &&
+                cards.size==original.length() && cards.indices.all { cards[it].optInt("theme")==original.optInt(it) } &&
+                balance>0 && balance==tx.optInt("openingBalance") && budget>0 && target==0 && !tx.has("cost") &&
+                !s.has("pending") && !s.has("unconfirmedInput") && !f.raw.optBoolean("touchActive") &&
+                !f.raw.optBoolean("displayTransition") && !CruisePopups.present(f) &&
+                (f.raw.optJSONObject("lastUserInput")?.optLong("at")?:0)<tx.optLong("at") &&
+                receipt.optInt("pid")==f.pid && receipt.optString("purpose")=="plan_navigate" &&
+                receipt.optLong("generation")==tx.optLong("generation") &&
+                receipt.opt("attempted")==true && receipt.opt("delivered")==true &&
+                sent>=tx.optLong("at") && captured>sent && captured<=f.elapsed
+            if(!fresh) {tx.remove("stableSince");return wait()}
+            if(tx.opt("stableDetecting")!=detecting) {
+                tx.put("stableDetecting",detecting).remove("stableSince")
+            }
+            if(!tx.has("stableSince")){
+                tx.put("stableSince",captured).put("stableGeneration",f.generation)
+                return wait()
+            }
+            if(f.generation<=tx.optLong("stableGeneration") || captured-tx.optLong("stableSince")<1500L ||
+                captured-sent<3000L)return wait()
+            val retried=phase+"Retried"
+            if(!tx.optBoolean(retried) && (phase=="opening"&&!detecting || phase=="listing"&&detecting&&card!=null)) {
+                s.remove("planNavigation")
+                val action=if(phase=="opening")send(panel,"detect","重新打开主题观测","opening")
+                    else send(card,"changePack","重新打开观测列表","listing")
+                if(action!=null){tx.put(retried,true);tx.remove("stableSince")}
+                return action
+            }
+            // Still the original board and no possible debit. Fall back only for this visit.
+            s.put("packFallback",id)
+            s.remove("planNavigation")
+            if(detecting)return send(panel,"detect","退出未响应的主题观测","closed")
+            s.remove(KEY);s.remove("planWait")
+            s.put("label","观测未打开，改选本层卡包")
+            return null
         }
         val rows=list.optJSONArray("offers")?:return wait()
         if(rows.length() !in 1..240)return wait()

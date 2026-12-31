@@ -17,7 +17,8 @@ import java.util.Properties
 import java.util.UUID
 
 internal data class GameInstallReview(val version: String, val code: Long, val apkCount: Int, val bytes: Long, val independent: Boolean = false)
-internal data class PreparedGameUpdate(val apks: List<Path>, val review: GameInstallReview, val installedIdentity: String)
+internal data class PreparedGameUpdate(val apks: List<Path>, val review: GameInstallReview, val installedIdentity: String,
+    val onlineTarget: IndependentTarget? = null)
 
 /** Both targets stage verified original files. Only desktop updates may create an Android install session. */
 internal class GamePackageInstaller(private val context: Context) {
@@ -89,7 +90,7 @@ internal class GamePackageInstaller(private val context: Context) {
             fun active() {
                 if (cancelled()) throw java.util.concurrent.CancellationException("下载已取消，原有游戏未改动")
             }
-            val parts = if (offer.mirror == GameMirror.QooApp) {
+            val parts = if (offer.parts.isNotEmpty()) {
                 IndependentChannel.downloadParts(offer, staging, cancelled, download)
             } else {
                 val archive = staging.resolve("channel.xapk")

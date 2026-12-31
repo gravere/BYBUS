@@ -72,6 +72,20 @@ public final class LimbusGameResolution {
     private static Matrix manualGestureMap,automaticGestureMap;
     private static LimbusGameWindow windowLayer;
     private static int windowMode,frameLimit;
+    private static final Runnable RETURN_FIT=()->{
+        Activity a=owner.get(); SurfaceView v=surface.get();
+        if(a==null||v==null||!a.hasWindowFocus()||a.isDestroyed()||a.isFinishing()||a.isChangingConfigurations()
+                ||!v.isAttachedToWindow()||v.getRootView()!=a.getWindow().getDecorView()
+                ||background||windowMode==2||windowMode==3||inWindow(v)||systemWindow(a)
+                ||LimbusCruiseDisplay.owns(a)||LimbusEmbedded.owns(a))return;
+        if(v.getWidth()>0 && v.getHeight()>v.getWidth()){
+            com.lody.virtual.helper.compat.LimbusGameOrientation.recoverFullscreen(a);
+        }else fitPhysicalSurface();
+    };
+    private static void afterReturn(){
+        MAIN.removeCallbacks(RETURN_FIT);
+        MAIN.postDelayed(RETURN_FIT,650);
+    }
     private static boolean controlGesture;
     private static Matrix manualViewport;
     private static long modeSerial;
@@ -194,7 +208,7 @@ public final class LimbusGameResolution {
                 View decor=activity.getWindow().getDecorView();window=new WeakReference<>(decor);
                 decor.getViewTreeObserver().addOnGlobalLayoutListener(DISCOVER);
             }
-            readSettings();readFrameLimit();readMode();bind(activity,0);
+            readSettings();readFrameLimit();readMode();bind(activity,0);afterReturn();
             // A selection may have committed while there was no foreground Surface.
             if(directory!=null && new File(directory,"extensions").isFile())readExtensions();
         }catch(RuntimeException e){Log.w("BybusResolution","Attach failed: "+e.getClass().getSimpleName());}
@@ -601,7 +615,7 @@ public final class LimbusGameResolution {
     public static void background(boolean value){
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->background(value));return;}
         if(background==value)return;background=value;
-        if(!value)MAIN.post(()->{updateLayer();if(windowLayer!=null)windowLayer.returned();});
+        if(!value)MAIN.post(()->{updateLayer();if(windowLayer!=null)windowLayer.returned();afterReturn();});
         queueApply();
     }
     private static void fitPhysicalSurface() {
@@ -627,7 +641,11 @@ public final class LimbusGameResolution {
         boolean nowSmall=systemWindow(a);
         int w=logicalWidth(v),h=logicalHeight(v);
         if(w==layoutW&&h==layoutH&&small==nowSmall)return;
-        boolean resize=small||nowSmall;
+        // A plain Home/return can also switch surface orientation, without
+        // Android ever entering multi-window. Refit stale buffers in this case too.
+        boolean changedAspect=layoutW>0&&layoutH>0&&w>0&&h>0&&
+                LimbusResolutionPolicy.staleWindow(0,0,w,h,layoutW,layoutH);
+        boolean resize=small||nowSmall||changedAspect;
         oldLayoutW=layoutW;oldLayoutH=layoutH;layoutW=w;layoutH=h;small=nowSmall;
         MAIN.removeCallbacks(FIT);
         if(resize) {
@@ -675,7 +693,7 @@ public final class LimbusGameResolution {
         modeSerial++;windowMode=frameLimit=0;controlGesture=false;manualViewport=null;
         manualGestureMap=null;automaticGestureMap=null;
         stopDiscovery();
-        MAIN.removeCallbacks(APPLY);MAIN.removeCallbacks(REBIND);MAIN.removeCallbacks(FIT);
+        MAIN.removeCallbacks(APPLY);MAIN.removeCallbacks(REBIND);MAIN.removeCallbacks(FIT);MAIN.removeCallbacks(RETURN_FIT);
         SurfaceView v=surface.get();if(v!=null){v.removeOnAttachStateChangeListener(ATTACH);v.removeOnLayoutChangeListener(LAYOUT);v.getHolder().removeCallback(CALLBACK);}
         bufferW=bufferH=layoutW=layoutH=0;small=false;
         surface.clear();overridden=false;baselineKnown=false;background=false;originalW=originalH=originalViewW=originalViewH=0;epoch++;

@@ -194,7 +194,7 @@ internal fun ColumnScope.LauncherPager(
             // An inner swipe stays with its owner until release. A fresh outward stroke can leave an edge.
             // The top rail is always a direct route back to the launcher pages.
             userScrollEnabled=!inWorkspace && game?.panelOpen!=true,
-            beyondBoundsPageCount=if(warm)1 else 0,
+            beyondViewportPageCount=if(warm)1 else 0,
             key = { pages[it].id }, verticalAlignment = Alignment.Top) { index ->
             val page = pages[index]
             if (page == LauncherPage.Home) {
