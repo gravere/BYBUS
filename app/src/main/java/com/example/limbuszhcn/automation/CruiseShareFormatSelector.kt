@@ -29,6 +29,14 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
     }
 }
 
+// Unlike online sharing this action stays on the device and copies only the
+// native code the game accepts, including any locally edited identity or E.G.O.
+internal fun copyGameRoster(context:android.content.Context, profile:AutomationProfile) {
+    val raw=CruiseTeams.gameCode(profile)
+    requireNotNull(context.getSystemService(ClipboardManager::class.java))
+        .setPrimaryClip(ClipData.newPlainText("边狱巴士编队码",raw))
+}
+
 @Composable internal fun ShortCodeReady(value:String,close:()->Unit) {
     val context=LocalContext.current
     var copied by remember(value){mutableStateOf<Boolean?>(null)}

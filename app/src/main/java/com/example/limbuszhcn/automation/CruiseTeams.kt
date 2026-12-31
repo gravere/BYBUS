@@ -7,6 +7,14 @@ internal object CruiseTeams {
     /** Display the requested import; never substitute another identity of the same sinner. */
     fun displayCode(team:JSONObject):String = team.optString("_requestedCode").takeIf{it.isNotBlank()}
         ?:team.optString("team_code").takeIf{it.isNotBlank()}?:team.optString("_gameCode")
+    /** Exactly the roster that duplicate detection compares. Flight plans, local
+     * slot numbers and inventory fallbacks must never enter a native game code. */
+    fun gameCode(profile:AutomationProfile):String {
+        val raw=displayCode(resolve(profile)).trim()
+        require(CruiseTeamChanges.known(raw)?.usable==true){"请先同步完整编队再复制"}
+        return raw
+    }
+
     // Only the imported policy is retained, never the sender's live global link.
     // Keep it separate from edited team options and from replacement task presets.
     const val IMPORT_HELM="_importHelm"

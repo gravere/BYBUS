@@ -346,6 +346,14 @@ internal class AutomationStore(private val directory: File) {
     internal fun bind(id:String,row:JSONObject,restoreExpected:String?):AutomationProfile=synchronized(lock) {
         val all=profiles();val old=requireNotNull(all.firstOrNull{it.id==id})
         val copy=JSONObject(old.configuration.toString());val slot=row.getInt("id");require(slot in 0..39)
+        // Only a receipt for the exact pending edit can clear it, even if a late
+        // callback passed the transfer check against an earlier file revision.
+        if(copy.has(CruiseTeamChanges.RESTORE)) {
+            require(slot==copy.optInt("_gameFormationId",-1) &&
+                CruiseTeamBinding.sameCode(CruiseTeams.gameCode(old),row.optString("code"))) {
+                "编队回读与新保存的阵容不一致，已保留本地配置"
+            }
+        }
         if(restoreExpected!=null) {
             require(copy.optInt("_gameFormationId",-1)==slot){"编队位置已变化"}
             val change=copy.optJSONObject(CruiseTeamChanges.SAVED)

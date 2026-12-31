@@ -54,6 +54,24 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
     val order = mutableStateOf(originalOrder)
     val error = mutableStateOf<String?>(null)
     val mirrorPage = mutableStateOf<MirrorPage?>(null)
+    // A save can run from a header composed before the last picker closed.
+    // Read the current draft here; never rebuild a code from a rendered portrait list.
+    fun savedTeam():JSONObject {
+        val current=team.value
+        val selected=order.value.toList()
+        val result=CruiseTeams.writeOptions(CruiseSinners.set(current,selected),plan.value)
+        val code=CruiseTeams.displayCode(current)
+        if(creating || code!=startingCode) {
+            val roster=requireNotNull(CruiseTeamChanges.known(code)){"请先同步完整编队"}
+            val staged=if(selected.isEmpty())roster else roster.copy(members=roster.members.map { m->
+                m.copy(order=selected.indexOf(m.sinner-1)+1)
+            })
+            require(staged.usable){"出战列表有未配置的人格"}
+            result.remove("_requestedCode")
+            result.put("team_code",FormationCode.write(staged)).put("use_team_code",true)
+        }
+        return result
+    }
     fun changed() = remark.value != profile.remark || nameParts.value != originalParts ||
         order.value != originalOrder || plan.value != initial ||
         (team.value !== original && team.value.toString() != original.toString())
@@ -92,16 +110,7 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
     fun put(key:String,value:Any){team=JSONObject(team.toString()).put(key,value)}
     fun save() {
         runCatching {
-            val final=CruiseTeams.writeOptions(CruiseSinners.set(team,order),plan)
-            if(draft.creating || CruiseTeams.displayCode(team)!=draft.startingCode) {
-                val roster=requireNotNull(formation){"请先同步完整编队"}
-                val staged=if(order.isEmpty())roster else roster.copy(members=roster.members.map {m->
-                    m.copy(order=order.indexOf(m.sinner-1)+1)
-                })
-                require(staged.usable){"出战列表有未配置的人格"}
-                final.remove("_requestedCode")
-                final.put("team_code",FormationCode.write(staged)).put("use_team_code",true)
-            }
+            val final=draft.savedTeam()
             // Keep the explicit empty value so Store.update can clear a prior remark.
             final.put(CruiseTeamLabels.KEY,CruiseTeamLabels.normalize(remark))
             if(nameParts!=FormationNameCatalog.parts(profile.configuration.optJSONArray("_gameNameParts"))) {

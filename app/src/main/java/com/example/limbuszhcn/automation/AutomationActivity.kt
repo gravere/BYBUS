@@ -382,7 +382,9 @@ class AutomationActivity : ComponentActivity() {
                 else beginCruise()
             }.onFailure{error=it.message?:"无法开始巡航"}
         }
+        val reads=remember { java.util.concurrent.atomic.AtomicLong() }
         suspend fun refresh(reconcile:Boolean=false) {
+            val request=reads.incrementAndGet()
             val revision=draftRevision
             val base=draft
             val result=withContext(Dispatchers.IO) {
@@ -393,6 +395,7 @@ class AutomationActivity : ComponentActivity() {
                 } else store.recoverNames(names)
                 Triple(names,store.profiles(),runtime.read("daily-catalog.json")) to CruisePresetSelection.load(this@CruiseWorkspace)
             }
+            if(request!=reads.get())return
             nameCatalog=result.first.first
             profiles=result.first.second
             dailyCatalog=result.first.third
@@ -642,7 +645,8 @@ class AutomationActivity : ComponentActivity() {
                                         busy=true
                                         runCatching {withContext(Dispatchers.IO) {
                                             val plan=nextPlan.copy(strategy=MirrorThemeImport.apply(nextPlan.strategy,profile.configuration))
-                                            store.update(chosen.id,chosen.name,CruiseTeams.resolve(chosen),plan) to plan
+                                            store.update(chosen.id,chosen.name,CruiseTeams.resolve(chosen),plan,
+                                                rosterBase=CruiseTeams.displayCode(CruiseTeams.resolve(chosen)).ifBlank { null }) to plan
                                         }}.onSuccess {(_,plan)->
                                             saveDraft(draft.copy(plan=plan))
                                             refresh();error=null;notice="卡包优先级已保存到「${chosen.displayName}」"
@@ -765,15 +769,18 @@ class AutomationActivity : ComponentActivity() {
                         runCatching {withContext(Dispatchers.IO){
                             if(editing.creating)store.createTeam(team,plan)
                             else store.update(id,name,team,plan,nameCatalog,
-                                editing.startingCode.takeIf { it!=CruiseTeams.displayCode(team) })
-                        }}.onSuccess {
+                                editing.startingCode.takeIf { it.isNotBlank() })
+                        }}.onSuccess { saved->
+                            // Invalidate a roster read that started before the file commit.
+                            reads.incrementAndGet()
+                            profiles=if(editing.creating)profiles+saved else profiles.map { if(it.id==id)saved else it }
                             if(draft.profile==id)saveDraft(draft.copy(plan=plan))
                             teamEdits.close(editing)
                             refresh()
-                            if(editing.creating)selectProfile(it)
+                            if(editing.creating)selectProfile(saved)
                             notice=if(editing.creating)"队伍已创建，下一次同步时核对空位"
-                                else if(it.configuration.has(CruiseTeamChanges.RESTORE))"修改已保存，同步时核对原编队"
-                                else if(it.configuration.has("_pendingGameNameParts"))"已保存，下次启动游戏时同步名称" else "队伍配置已保存"
+                                else if(saved.configuration.has(CruiseTeamChanges.RESTORE))"修改已保存，同步时核对原编队"
+                                else if(saved.configuration.has("_pendingGameNameParts"))"已保存，下次启动游戏时同步名称" else "队伍配置已保存"
                         }.onFailure{editing.error.value=it.message?:"无法保存配置"}
                         busy=false
                     }
@@ -877,6 +884,25 @@ class AutomationActivity : ComponentActivity() {
             else BybusDialog(guide="team-share", onDismissRequest={if(!copying)exportProfile=null},title={Text("导出")},
             text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text(profile.displayName,style=MaterialTheme.typography.titleSmall)
+                if(profile.kind!=AalcImportKind.ThemeWeights)
+                    CruiseDialogChoice("复制游戏编队码",CruiseIcon.Crew,!copying) {
+                        if(!copying) {
+                            copying=true
+                            shareError=null
+                            scope.launch {
+                                try {
+                                    val latest=withContext(Dispatchers.IO) {
+                                        store.previewProfiles().singleOrNull{it.id==profile.id}
+                                    }
+                                    copyGameRoster(this@CruiseWorkspace,requireNotNull(latest){"队伍已变动，请重新选择"})
+                                    notice="游戏编队码已复制，可在游戏里选择位置粘贴"
+                                    exportProfile=null
+                                } catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                                catch(failure:Exception){shareError=failure.message?:"无法复制游戏编队码"}
+                                finally {copying=false}
+                            }
+                        }
+                    }
                 ShareMethod(online,!copying){online=it;shareError=null}
                 if(hasChoice)ToggleOption(if(useCurrent)"导出当前任务" else "导出队伍已存任务",useCurrent,!copying){
                     useCurrent=it;shareError=null

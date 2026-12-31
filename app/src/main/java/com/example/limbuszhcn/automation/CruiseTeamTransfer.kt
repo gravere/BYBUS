@@ -30,6 +30,16 @@ internal object CruiseTeamTransfer {
         val old=s.optJSONObject("teamTransfer")
         val profile=list.firstOrNull{it.id==old?.optString("profile")}?:list.first()
         val tx=old?.takeIf{it.optString("profile")==profile.id}?:JSONObject().put("profile",profile.id).put("at",now).also{s.put("teamTransfer",it)}
+        // A previous task can return to this slot after a newer edit. Its own
+        // snapshot is immutable, but it cannot acknowledge or replace that edit.
+        val edited=profile.configuration.has(CruiseTeamChanges.RESTORE) && !s.has(CruiseTeamRestoration.KEY)
+        if(edited) {
+            val requested=CruiseTeams.gameCode(profile)
+            val frozen=s.optJSONObject("teamSnapshot")?.takeIf { s.optString("profileId")==profile.id }
+            if(listOfNotNull(frozen,tx.optJSONObject("teamSnapshot")).any {
+                    !CruiseTeamBinding.sameCode(requested,CruiseTeams.displayCode(it))
+                }) return CruisePlanRunner.stop(s,"本地阵容已更新，已保留新配置。请用新阵容重新启动任务")
+        }
         // The observer caches the roster separately from the controls. Never
         // reserve a possibly occupied slot based on a pre-task catalogue.
         if(f.raw.optJSONArray("formations")!=null && f.raw.has("formationsAt") && CruiseTeamSync.freshRows(s,f.raw)==null)
@@ -200,6 +210,8 @@ internal object CruiseTeamTransfer {
             return null
         }
         s.put("transferTeamSnapshot",wanted)
+        if(edited && !CruiseTeamBinding.sameCode(CruiseTeams.gameCode(profile),wanted.optString("team_code")))
+            return CruisePlanRunner.stop(s,"当前账号无法按保存的阵容同步，请核对人格和 E.G.O。已保留本地配置")
         val same=(!creating&&!restoring)||CruiseTeamBinding.sameCode(wanted.optString("team_code"),row.optString("code")) ||
             (creating && !restoring && tx.has("beforeCode") && CruiseTeamBinding.importedReceipt(wanted,row))
         if(restoring&&!same&&!CruiseTeamBinding.sameCode(profile.configuration.getString(CruiseTeamChanges.RESTORE),row.optString("code")))
