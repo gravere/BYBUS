@@ -1,6 +1,8 @@
 """Render release prose from APK metadata; keep version numbers out of maintained docs."""
 import re
 
+from release_metrics import decorate
+
 RELEASE_CATEGORIES = ("新增", "修复", "优化", "更新")
 MAX_CHANGES = 8
 MAX_CHANGE_LENGTH = 42
@@ -60,4 +62,4 @@ def render_release_notes(manifest: dict, source: str) -> str:
         expected = f'BYBUS-update-{previous}-to-{code}.delta'
         if delta['name'] != expected:
             raise ValueError('Delta filename does not match APK versions')
-    return f"{public_release_sections(source)}\n\n[下载完整安装包]({url})\n"
+    return decorate(f"{public_release_sections(source)}\n\n[下载完整安装包]({url})", tag) + "\n"

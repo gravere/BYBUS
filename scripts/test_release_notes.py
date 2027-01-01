@@ -16,6 +16,11 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertIn("[下载完整安装包](", result)
         self.assertNotIn("（", result)
         self.assertNotIn("## 优化", result)
+        self.assertEqual(result.count("img.shields.io/github/downloads/"), 2)
+        self.assertIn("/v1.1.9-build.271/BYBUS-Android.apk.svg?", result)
+        self.assertIn("/v1.1.9-build.271/bybus-app-update.json.svg?", result)
+        self.assertNotIn("img.shields.io", update_summary(source))
+        self.assertNotIn("终端更新请求", update_summary(source))
 
     def test_public_format_rejects_uncategorized_or_wordy_changes(self):
         for line in ("修复文字", "兼容：文字", "[优化] " + "字" * 43, "[新增]  "):
