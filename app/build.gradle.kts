@@ -173,6 +173,9 @@ android {
             signingConfigs.findByName("localDebug")?.let { signingConfig = it }
         }
         release {
+            // An AAR may ship graphics helpers for other ABIs. Only ARM64 also
+            // has the game container, so keep the installer's ABI list accurate.
+            ndk { abiFilters += "arm64-v8a" }
             buildConfigField("boolean", "LOCAL_ENTRANCE_ONLY_QA", "false")
             isMinifyEnabled = true
             isShrinkResources = true
