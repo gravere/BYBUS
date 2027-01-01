@@ -1,4 +1,8 @@
 import copy
+import base64
+import csv
+import io
+import release_metrics as metrics
 import hashlib
 import importlib.util
 import json
@@ -209,6 +213,125 @@ class RetentionTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "assets changed"):
             retention.prune(changing, self.read_url, apply=True)
         self.assert_no_delete()
+
+class CountsTest(unittest.TestCase):
+    def setUp(self):
+        self.fixture = RetentionTest()
+        self.fixture.setUp()
+        self.calls = []
+        self.releases = self.fixture.rows
+        self.data = ",".join(metrics.HEADER) + "\n"
+        for r in self.releases:
+            r["body"] = "原说明和下载链接\n\n<details>更多</details>\n"
+            for i, asset in enumerate(r["assets"]):
+                asset.update(id=10*r["id"] + i, download_count=(i + 1)*1700)
+
+    def counters(self, path, method="GET", data=None):
+        self.calls.append((method, path))
+        if path.startswith("contents/"):
+            if method == "PUT":
+                self.assertEqual(path, "contents/downloads.csv")
+                self.assertEqual(data["branch"], "release-counts")
+                self.assertEqual(data["sha"], "b" * 40)
+                self.data = base64.b64decode(data["content"]).decode()
+                return {"commit": {"sha": "d" * 40}}
+            self.assertIn(path, ["contents/downloads.csv?ref=release-counts",
+                                 "contents/downloads.csv?ref="+"d" * 40])
+            return dict(content=base64.b64encode(self.data.encode()).decode(),
+                        sha="b"*40, type="file", encoding="base64")
+        self.assertTrue(path.startswith("releases/"))
+        r = next(i for i in self.releases if str(i["id"]) == path.split("/")[1])
+        if method == "PATCH":
+            self.assertEqual(set(data), {"body"})
+            r["body"] = data["body"]
+        return copy.deepcopy(r)
+
+    def test_archive_then_prune_only_exact_uploads(self):
+        previous = copy.deepcopy(self.releases)
+        result = retention.prune(self.fixture.api, self.fixture.read_url, True, self.counters)
+        self.assertEqual(len(result["deleted"]), 3)
+        stored = list(csv.DictReader(io.StringIO(self.data)))
+        self.assertEqual(len(stored), 2 * len(previous))
+        self.assertEqual({r["file"] for r in stored}, set(retention.FILES[:2]))
+        self.assertEqual({r["download_count"] for r in stored}, {"1700", "3400"})
+        for r in self.releases:
+            body = r["body"]
+            self.assertTrue(body.startswith(previous[0]["body"]))
+            self.assertEqual(body.count(metrics.BEGIN), 1)
+            self.assertEqual(body.count(metrics.END), 1)
+            for name in retention.FILES[:2]:
+                self.assertIn("/" + r["tag_name"] + "/" + name + ".svg?", body)
+            self.assertNotIn("SHA256SUMS", body)
+            self.assertNotIn("/total", body)
+            self.assertIn("终端更新请求", body)
+            self.assertEqual(body.count("displayAssetName=false"), 2)
+        self.calls.clear()
+        before = self.data
+        retention.prune(self.fixture.api, self.fixture.read_url, True, self.counters)
+        self.assertTrue(all(m == "GET" for m, _ in self.calls))
+        self.assertEqual(before, self.data)
+
+    def test_latest_counter_replaces_snapshot_and_reuploaded_asset_is_separate(self):
+        r = self.releases[0]
+        stats = r["assets"][0]
+        def record():
+            metrics.snapshot_before_cleanup(self.counters, [r])
+        record()
+        stats["download_count"] += 23
+        record()
+        stats["download_count"] -= 10
+        record()
+        stats.update(id=99, download_count=9)
+        record()
+        rows = list(csv.DictReader(io.StringIO(self.data)))
+        self.assertEqual(sorted(int(v["download_count"]) for v in rows
+                                if v["file"] == "BYBUS-Android.apk"), [9, 1723])
+
+    def test_ledger_write_or_verification_failure_never_deletes(self):
+        def broken(path, method="GET", data=None):
+            if method == "PUT":
+                raise OSError("unavailable")
+            return self.counters(path, method, data)
+        with self.assertRaises(OSError):
+            retention.prune(self.fixture.api, self.fixture.read_url, True, broken)
+        self.fixture.assert_no_delete()
+        def stale(path, method="GET", data=None):
+            result = self.counters(path, method, data)
+            if "?ref=ddd" in path:
+                result["content"] = ""
+            return result
+        with self.assertRaisesRegex(ValueError, "readback"):
+            retention.prune(self.fixture.api, self.fixture.read_url, True, stale)
+        self.fixture.assert_no_delete()
+
+    def test_incomplete_and_mismatched_input_fails_closed(self):
+        with self.assertRaises(ValueError):
+            metrics.merged("wrong\\n", [])
+        with self.assertRaises(ValueError):
+            metrics.decorate("untouched " + metrics.BEGIN, self.releases[0]["tag_name"])
+        self.releases[0]["assets"][0].pop("download_count")
+        with self.assertRaises(ValueError):
+            retention.prune(self.fixture.api, self.fixture.read_url, True, self.counters)
+        self.fixture.assert_no_delete()
+
+    def test_refresh_without_removals_and_dry_run(self):
+        self.releases[:] = self.releases[2:6]
+        retention.prune(self.fixture.api, self.fixture.read_url, False, self.counters)
+        self.assertFalse(self.calls)
+        retention.prune(self.fixture.api, self.fixture.read_url, True, self.counters)
+        self.assertEqual(len([1 for m, _ in self.calls if m == "PATCH"]), 4)
+        self.fixture.assert_no_delete()
+
+    def test_retiring_count_is_read_again_immediately_before_deletion(self):
+        old = self.releases[0]
+        def query(path, method="GET"):
+            if path.endswith("/149") and method == "GET":
+                old["assets"][0]["download_count"] += 35
+            if path.endswith("/149") and method == "DELETE":
+                self.assertIn(",1735,", self.data)
+            return self.fixture.api(path, method)
+        retention.prune(query, self.fixture.read_url, True, self.counters)
+
 
 if __name__ == "__main__":
     unittest.main()

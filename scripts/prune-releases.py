@@ -7,6 +7,8 @@ import os
 import re
 import urllib.request
 
+import release_metrics
+
 REPO = "gravere/BYBUS"
 BASE = f"/repos/{REPO}"
 TAG = re.compile(r"(v(\d+)\.(\d+)\.(\d+))-build\.(\d+)")
@@ -96,12 +98,15 @@ def verify_release(release, read_url):
             f"{tag}: APK download unavailable")
 
 
-def prune(api, read_url, apply=False):
+def prune(api, read_url, apply=False, metrics=None):
     releases = list_releases(api)
     keep, old = retention_plan(releases)
     report = dict(protected=PROTECTED_TAG, keep=[r["tag_name"] for r in keep],
                   remove=[r["tag_name"] for r in old], deleted=[])
     if not old:
+        if apply and metrics is not None:
+            release_metrics.snapshot_before_cleanup(metrics, releases)
+            release_metrics.refresh_badges(metrics, keep)
         return report
     require(api(f"{BASE}/releases/latest")["id"] == keep[0]["id"], "Latest release is not the newest stable build")
     # The archived 1.0 is verified too, but never consumes a current-release slot.
@@ -114,12 +119,18 @@ def prune(api, read_url, apply=False):
         assets = lambda rows: [[(a["name"], a.get("state"), a.get("size"), a.get("digest"),
                                 a.get("browser_download_url")) for a in r["assets"]] for r in rows]
         require(assets(retention_plan(refreshed)[0]) == assets(keep), "Retained assets changed during validation; retry")
+        if metrics is not None:
+            release_metrics.snapshot_before_cleanup(metrics, refreshed)
+            release_metrics.refresh_badges(metrics, keep)
         for release in old:
             path = f"{BASE}/releases/{release['id']}"
             current = api(path)
             require(current["tag_name"] != PROTECTED_TAG and
                     current["tag_name"] == release["tag_name"] and stable_releases([current]),
                     "Release changed before deletion")
+            if metrics is not None:
+                require(current["id"] == release["id"], "Release ID changed before deletion")
+                release_metrics.snapshot_before_cleanup(metrics, [current])
             api(path, "DELETE")
             report["deleted"].append(release["tag_name"])
             print("Removed release assets: " + release["tag_name"], flush=True)
@@ -153,7 +164,8 @@ def main():
             require(len(data) <= 4 * 1024 * 1024, "Release response too large")
             return json.loads(data) if data else None
 
-    print(json.dumps(prune(api, read_public, args.apply), indent=2))
+    metrics = release_metrics.github(token) if args.apply else None
+    print(json.dumps(prune(api, read_public, args.apply, metrics), indent=2))
 
 
 if __name__ == "__main__":
