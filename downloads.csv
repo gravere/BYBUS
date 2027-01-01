@@ -1,6 +1,8 @@
 tag,asset_id,file,download_count,observed_utc
-v1.5.2-build.454,975421631,BYBUS-Android.apk,1791,2027-01-01T06:30:24Z
-v1.5.2-build.454,975423588,bybus-app-update.json,10572,2027-01-01T06:30:24Z
+v1.5.3-build.455,982518836,BYBUS-Android.apk,0,2027-01-01T07:48:57Z
+v1.5.3-build.455,982521520,bybus-app-update.json,0,2027-01-01T07:48:57Z
+v1.5.2-build.454,975421631,BYBUS-Android.apk,1863,2027-01-01T07:48:57Z
+v1.5.2-build.454,975423588,bybus-app-update.json,11115,2027-01-01T07:48:57Z
 v1.5.1-build.453,964954414,BYBUS-Android.apk,1148,2027-01-01T06:30:24Z
 v1.5.1-build.453,964957409,bybus-app-update.json,8400,2027-01-01T06:30:24Z
 v1.5.0-build.452,963871046,BYBUS-Android.apk,339,2027-01-01T06:30:24Z
