@@ -121,7 +121,9 @@ internal object ParatranzClient {
 
 internal fun fetchProjectJson(url: String): String {
         require(url == ZeroProject.API || url == ZeroGitHub.API)
-        val connection = URL(url).openConnection() as HttpURLConnection
+        val address = if (url == ZeroGitHub.API)
+            com.example.limbuszhcn.update.FreshMetadataRequest.address(url) else url
+        val connection = URL(address).openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "GET"
             connection.instanceFollowRedirects = false

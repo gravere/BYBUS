@@ -6,8 +6,74 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Instant
+import java.util.concurrent.CancellationException
 
-/** Read the upstream publication itself, without a shared REST quota or a scheduled mirror. */
+/**
+ * Prefer the upstream's small JSON response. An exhausted REST quota belongs
+ * only to that endpoint. The official release page remains independently usable.
+ */
+internal class ZeroReleaseLookup(
+    private val retryFile: Path,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val api: () -> String = { fetchProjectJson(ZeroGitHub.API) },
+    private val page: () -> String = { ZeroUpstreamRelease.fetch() }
+) {
+    private var apiRetryAt: Long? = null
+
+    fun latest(): String {
+        val now = clock()
+        val retry = apiRetryAt ?: runCatching {
+            require(Files.size(retryFile) in 1..32)
+            String(Files.readAllBytes(retryFile), Charsets.US_ASCII).toLong()
+        }.getOrDefault(0L).also { apiRetryAt = it }
+        if (retry <= now || retry - now > 86_401_000L) {
+            try {
+                return validated(api(), now)
+            } catch (e: Exception) {
+                checkActive(e)
+                if (e is ProjectFetchException && e.issue == ProjectIssue.RateLimited) {
+                    val until = e.retryAtMillis?.takeIf { it in (now + 1)..(now + 86_401_000L) }
+                        ?: (now + 60_000L)
+                    apiRetryAt = until
+                    runCatching { writeProjectCache(retryFile, until.toString()) }
+                }
+            }
+        }
+        return try {
+            validated(page(), clock())
+        } catch (e: Exception) {
+            checkActive(e)
+            when (e) {
+                is IOException, is UpdateHttpException -> throw e
+                else -> throw ProjectFetchException(ProjectIssue.InvalidData)
+            }
+        }
+    }
+
+    private fun checkActive(error: Exception) {
+        if (error is CancellationException) throw error
+        if (Thread.currentThread().isInterrupted || error is InterruptedException)
+            throw CancellationException("汉化检查已取消")
+    }
+
+    private fun validated(response: String, now: Long): String {
+        val snapshot = GitHubSnapshotCodec.parseResponse(response, now)
+        val assets = JSONObject(response).getJSONArray("assets")
+        val name = "LimbusLocalize_${snapshot.tag}.7z"
+        val file = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
+            .single { it.optString("name") == name }
+        require(file.getString("browser_download_url") == "${ZeroGitHub.RELEASES}/download/${snapshot.tag}/$name")
+        require(file.getString("digest").matches(Regex("sha256:[a-fA-F0-9]{64}")))
+        if (file.has("size")) require(file.getLong("size") in 1..1024L * 1024 * 1024)
+        if (file.has("state")) require(file.getString("state") == "uploaded")
+        return response
+    }
+}
+
+/** Use the release header only. Commits and release notes have independent timestamps. */
 internal object ZeroUpstreamRelease {
     data class Page(val url: String, val text: String)
 
@@ -15,10 +81,19 @@ internal object ZeroUpstreamRelease {
         val page = read("${ZeroGitHub.RELEASES}/latest")
         val tag = page.url.removePrefix("${ZeroGitHub.RELEASES}/tag/")
         require(tag.matches(Regex("[0-9]{1,18}")) && tag.toLong() > 0)
-        val dates = Regex("<relative-time\\b[^>]*\\bdatetime=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
-            .findAll(page.text).map { it.groupValues[1] }.toList()
-        require(dates.size == 1) { "无法确认零协发布时间" }
-        val assets = read("${ZeroGitHub.RELEASES}/expanded_assets/$tag")
+        val times = Regex("""<relative-time\b[^>]*\bdatetime=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val header = Regex("""\breleased\s+this\s*$""", RegexOption.IGNORE_CASE)
+        val candidates = times.findAll(page.text).mapNotNull { match ->
+            val value = match.groupValues[1]
+            val instant = runCatching { Instant.parse(value) }.getOrNull() ?: return@mapNotNull null
+            val before = page.text.substring(maxOf(0, match.range.first - 128), match.range.first)
+            instant to header.containsMatchIn(before)
+        }.toList()
+        val published = (candidates.filter { it.second }.ifEmpty { candidates }).singleOrNull()?.first
+            ?: throw IllegalArgumentException("无法确认零协发布时间")
+        val assetUrl = "${ZeroGitHub.RELEASES}/expanded_assets/$tag"
+        val assets = read(assetUrl)
+        require(assets.url == assetUrl)
         val name = "LimbusLocalize_$tag.7z"
         val path = "/LocalizeLimbusCompany/LocalizeLimbusCompany/releases/download/$tag/$name"
         val row = Regex("<li\\b[^>]*>[\\s\\S]*?</li>", RegexOption.IGNORE_CASE).findAll(assets.text)
@@ -26,7 +101,7 @@ internal object ZeroUpstreamRelease {
         val digest = Regex("\\bvalue=\"(sha256:[a-fA-F0-9]{64})\"").findAll(row)
             .map { it.groupValues[1] }.toList().single()
         return JSONObject().apply {
-            put("tag_name", tag); put("published_at", dates.single())
+            put("tag_name", tag); put("published_at", published.toString())
             put("html_url", "${ZeroGitHub.RELEASES}/tag/$tag")
             put("draft", false); put("prerelease", false)
             put("assets", JSONArray().put(JSONObject().apply {

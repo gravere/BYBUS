@@ -311,6 +311,10 @@ class MirrorPicksTest {
         for(phase in listOf("review","sent","selecting")){
             val done=run(phase=phase)
             assertEquals(20,done.getInt("packSpent"));assertFalse(done.has(CruisePackObservation.KEY))
+            assertEquals(20L,done.getLong("packObservationTotal"))
+            CruisePlanRunner.clearRound(done)
+            assertFalse(done.has("packSpent"))
+            assertEquals(20L,done.getLong("packObservationTotal"))
         }
         for(s in listOf(run(theme=1120),run(stars=3187),run(stars=3177),run(floor=3))){
             assertTrue(s.has(CruisePackObservation.KEY));assertFalse(s.has("packSpent"))

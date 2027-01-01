@@ -74,6 +74,167 @@ class OrdinaryLinkTest {
         }
     }
 
+    private fun rejectCovered(c:Case, gen:Long=1058, owner:Int=62, skill:Int=1060102, touched:Boolean=false) {
+        val request=c.request(gen,1001)
+        val evidence=JSONObject().put("generation",gen+1).put("kind","battle_smart")
+            .put("displayEpoch",1).put("hittable",false).put("slotMatches",true)
+            .put("hitSamples",14).put("targetRole","battle_smart_skill")
+            .put("centreOwner","same_slot_other_card").put("lastReportedOwner","same_slot_other_card")
+            .put("blockedControl",61).put("coverControl",owner).put("coverSkill",skill)
+        val receipt=JSONObject().put("id",request.getString("id")).put("attempted",touched)
+            .put("delivered",false).put("reason","occluded").put("occlusionEvidence",evidence)
+        assertEquals(!touched, SmartBattle.rejected(c.s,request,receipt))
+    }
+
+    @Test fun twoConfirmedGuardsSurviveTheCoveredSixthCardInAnEightSlotChain() {
+        val c=Case()
+        val extra=listOf(row(7),row(8))
+        for(row in extra) {
+            val i=row.getInt("action")
+            c.b.getJSONArray("defenseSlots").put(row)
+            c.links.put(JSONObject().put("identity",row.getInt("identity")).put("action",i).put("unit",i)
+                .put("skill",row.getJSONArray("hand").getJSONObject(0).getInt("skill")).put("control",i*10+1))
+        }
+        c.tail.put("picked",61);c.b.put("slotCount",8).put("selectedAll",true)
+        OrdinaryLink.seed(c.hand,frame(c.b,1050,100),c.b,100)
+        for(row in extra)row.put("picked",0)
+        c.tail.put("picked",0);c.b.put("selectedAll",false)
+        assertNull(c.tick(1057,750).action)
+        assertEquals(61,c.tick(1058,1000).action?.control?.id)
+        rejectCovered(c)
+        assertNull(c.tick(1060,1700).action)
+        assertEquals(62,c.tick(1061,1920).action?.control?.id)
+        assertFalse(SmartBattle.canSubmit(c.s,c.b))
+        assertEquals(1,c.hand.optInt("linkRetries"))
+        assertTrue(c.slots[2].getBoolean("selectedDefense") && c.slots[3].getBoolean("selectedDefense"))
+        val p=c.request(1061,1921)
+        c.deliver(p,JSONObject().put("id",p.getString("id")).put("delivered",true).put("attempted",true).put("at",2000))
+        c.tail.put("picked",62)
+        assertNull(c.tick(1064,2570).action)
+        assertEquals(71,c.tick(1066,2820).action?.control?.id)
+    }
+
+    @Test fun thirdTurnWithRepeatedUnitsAndThreeMissingLinksKeepsBothConfirmedGuards() {
+        // Observed action order and hand tiers. Runtime IDs and geometry are synthetic.
+        val c=Case()
+        val ids=listOf(1,6,8,2,7,5,3,4)
+        val units=listOf(1,1,1,2,2,5,3,4)
+        val tiers=listOf(listOf(2),listOf(1),listOf(2,3),listOf(1,3),listOf(1,1),
+            listOf(1,2),listOf(1,3),listOf(1,1))
+        val slots=ids.mapIndexed { i,act ->
+            val id=when(units[i]){ 1->10415;5->10614;else->10001+units[i]*100 }
+            val cards=tiers[i].mapIndexed { k,tier->JSONObject().put("id",act*10+1+k)
+                .put("skill",id*100+tier).put("tier",tier).put("power",4).put("scale",2).put("coins",2).put("color",1) }
+            val picked=when(i){0,1->200+act;2,3,5->act*10+2;else->act*10+1}
+            row(act).put("identity",id).put("unit",units[i]).put("picked",picked)
+                .put("equipped",i<2).put("selectedDefense",i<2).put("hand",JSONArray(cards))
+        }
+        c.b.put("round",3).put("slotCount",8).put("defenseSlots",JSONArray(slots)).put("selectedAll",true)
+        val links=JSONArray()
+        for((i,r) in slots.withIndex()){
+            val link=JSONObject().put("action",ids[i]).put("identity",r.getInt("identity")).put("unit",units[i])
+            if(i<2)link.put("guard",true).put("linkedDefense",200+ids[i]).put("skill",0)
+            else link.put("control",r.getInt("picked")).put("skill",
+                SmartPlanner.rows(r.optJSONArray("hand")).single{it.optInt("id")==r.optInt("picked")}.getInt("skill"))
+            links.put(link)
+        }
+        c.hand.put("scope","12/2947194/3").put("links",links)
+            .put("moves",JSONArray(slots.take(2).map { r->JSONObject().put("action",r.getInt("action"))
+                .put("identity",r.getInt("identity")).put("unit",1).put("guard",true)
+                .put("requireGuard",true).put("linkedDefense",r.getInt("defense")) }))
+        fun live(g:Long,now:Long)=frame(c.b,g,now).also{it.raw.put("displayEpoch",7)}
+        fun choose(g:Long,now:Long)=SmartBattle.next(c.s,live(g,now),now).action?.control?.id
+        OrdinaryLink.seed(c.hand,live(29363,100),c.b,100)
+        c.b.put("selectedAll",false)
+        slots.drop(5).forEach { it.put("picked",0) }
+        assertNull(choose(29413,750))
+        assertEquals(52,choose(29414,1000))
+        val p=c.request(29414,1001).put("battleRound",3)
+        val hit=JSONObject().put("kind","battle_smart").put("generation",29415).put("displayEpoch",7)
+            .put("slotMatches",true).put("hitSamples",14).put("targetRole","battle_smart_skill").put("hittable",false)
+            .put("centreOwner","same_slot_other_card").put("lastReportedOwner","same_slot_other_card")
+            .put("blockedControl",52).put("coverControl",51).put("coverSkill",1061401)
+        assertTrue(SmartBattle.rejected(c.s,p,JSONObject().put("id",p.getString("id"))
+            .put("attempted",false).put("delivered",false).put("reason","occluded").put("occlusionEvidence",hit)))
+        assertNull(choose(29417,1700))
+        assertEquals(51,choose(29419,1950))
+        assertTrue(slots.take(2).all{it.getBoolean("selectedDefense")})
+        assertFalse(SmartBattle.canSubmit(c.s,c.b))
+        fun ack(gen:Long,t:Long) {
+            val command=c.request(gen,t).put("battleRound",3)
+            c.deliver(command,JSONObject().put("id",command.getString("id"))
+                .put("attempted",true).put("delivered",true).put("at",t+40))
+            assertEquals(t+40,c.hand.getJSONObject("ordinaryLink").getLong("deliveredAt"))
+        }
+        // An observed selection alone is not a receipt. Keep the cursor there until
+        // the game confirms the command for this exact controller and turn.
+        slots[5].put("picked",51)
+        assertFalse(OrdinaryLink.canAdvance(c.hand,live(29420,1960),c.b,1960))
+        ack(29419,1961)
+        assertNull(choose(29422,2670))
+        assertEquals(31,choose(29424,2990))
+        ack(29424,2991)
+        slots[6].put("picked",31)
+        assertNull(choose(29426,3540))
+        assertEquals(41,choose(29428,3950))
+        ack(29428,3951)
+        slots[7].put("picked",41); c.b.put("selectedAll",true)
+        assertTrue(SmartBattle.canSubmit(c.s,c.b))
+    }
+
+    @Test fun changedCoverControlOrExplicitOrderNeverBecomesAnAlternate() {
+        for(test in listOf("otherSlot","changedSkill","ordered","touched","ego","guard")) {
+            val c=Case()
+            c.tail.put("picked",61);c.b.put("selectedAll",true)
+            OrdinaryLink.seed(c.hand,frame(c.b,1050,100),c.b,100)
+            c.tail.put("picked",0);c.b.put("selectedAll",false)
+            c.tick(1057,750);c.tick(1058,1000)
+            rejectCovered(c,owner=if(test=="otherSlot")52 else 62,
+                skill=if(test=="changedSkill")1060103 else 1060102,touched=test=="touched")
+            val link=c.links.getJSONObject(5)
+            if(test=="ordered")link.put("ordered",true)
+            if(test=="guard")link.put("guard",true)
+            if(test=="ego")c.s.put("egoIntent",JSONObject())
+            assertNull(test,OrdinaryLink.coveredFiller(c.s,c.hand,frame(c.b,1062,1940),c.b,c.tail,link))
+        }
+    }
+
+    @Test fun manualRechainRequiresExplicitResumeStableMatchingHandAndUntouchedGuards() {
+        for(change in listOf("none","touch","wrongRound","differentOwner","newCard","pending")) {
+            val c=Case()
+            c.tail.put("picked",61);c.b.put("selectedAll",true)
+            OrdinaryLink.seed(c.hand,frame(c.b,1050,100),c.b,100)
+            c.tail.put("picked",0);c.b.put("selectedAll",false)
+            c.tick(1057,750);c.tick(1058,1000)
+            rejectCovered(c)
+            c.s.remove("smartInput")
+            c.s.put("lastInput",JSONObject().put("pid",12).put("generation",1058).put("at",1100)
+                .put("attempted",false).put("delivered",false).put("purpose","battle_smart").put("reason","occluded"))
+            c.hand.put("skip",true)
+            c.tail.put("picked",62);c.b.put("selectedAll",true)
+            c.slots[2].put("selectedDefense",false).put("equipped",false).put("picked",31)
+            fun seen(g:Long,t:Long,manual:Long)=frame(c.b,g,t).also { it.raw.put("lastUserInput",JSONObject().put("at",manual)) }
+            val f=seen(1090,1999,1701)
+            if(change=="wrongRound")c.b.put("round",2)
+            if(change=="pending")c.s.put("pending",JSONObject())
+            OrdinaryLink.armGuardReview(c.s,f,2000)
+            if(change=="differentOwner")c.tail.put("identity",10114)
+            if(change=="newCard")c.tail.put("picked",61)
+            OrdinaryLink.reviewGuards(c.s,c.hand,seen(1091,2280,if(change=="touch")2090 else 1701),c.b,2280)
+            assertEquals(change,change=="none",c.hand.optBoolean("guardReviewUsed"))
+            if(change=="none") {
+                assertFalse(c.hand.has("skip"))
+                assertEquals(62,c.hand.getJSONArray("links").getJSONObject(5).getInt("control"))
+                assertFalse(SmartBattle.canSubmit(c.s,c.b))
+                assertTrue(c.slots[3].optBoolean("selectedDefense"))
+                val next=SmartBattle.next(c.s,seen(1092,2550,1701),2550)
+                assertEquals("missing guard must reopen its own portrait",103,next.action?.control?.id)
+                assertEquals(62,c.tail.getInt("picked"))
+                assertTrue(c.slots[3].getBoolean("selectedDefense"))
+            }
+        }
+    }
+
     @Test fun twiceCoveredOrdinaryFillerUsesTheOtherCardOnlyAtTheSameUnorderedGap() {
         val c=Case()
         c.tail.put("picked",61);c.b.put("selectedAll",true)

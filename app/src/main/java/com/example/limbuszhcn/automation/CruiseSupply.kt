@@ -94,7 +94,7 @@ internal object CruiseSupply {
                         .put("supplyLunacyUsed",s.optInt("supplyLunacyUsed")+tx.getInt("cost"))
                         .put("lunacyUsed",s.optInt("lunacyUsed")+tx.getInt("cost"))
                 }
-                "module" -> s.put("modulesMade",s.optInt("modulesMade")+tx.getInt("quantity"))
+                "module" -> CruiseLastRun.moduleReceipt(s,tx)
             }
             s.remove("supplyTransaction")
             phase(s,state,when(state.optString("mode")) {

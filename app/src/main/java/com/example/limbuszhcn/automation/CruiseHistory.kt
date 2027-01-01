@@ -21,13 +21,21 @@ internal object CruiseHistory {
     }
     private val timedStates=setOf("waiting","running","recovering")
     private fun historyKey(s:JSONObject)=s.optString("historySegment").ifBlank{s.optString("id")}
-    fun track(previous:JSONObject?,s:JSONObject,now:Long) {
-        val same=previous?.let(::historyKey)==historyKey(s)
-        val complete=if(same)previous!!.optBoolean("runTimingComplete") else true
-        var elapsed=if(!complete)-1 else if(same)previous!!.optLong("runElapsedMs",0) else 0
-        if(complete&&same&&previous!!.optBoolean("runTimed")&&previous.optString("hostSession")==s.optString("hostSession"))
-            elapsed+=(now-previous.optLong("runTimerAt",now)).coerceAtLeast(0)
-        s.put("runTimingComplete",complete).put("runElapsedMs",elapsed).put("runTimerAt",now).put("runTimed",complete&&s.optString("status") in timedStates)
+    fun track(previous:JSONObject?,s:JSONObject,now:Long, tick: Long? = null) {
+        val prior = previous?.takeIf { historyKey(it) == historyKey(s) }
+        val complete = prior?.optBoolean("runTimingComplete") ?: true
+        var elapsed = if (complete) prior?.optLong("runElapsedMs",0) ?: 0L else -1L
+        if (complete && prior != null && prior.optBoolean("runTimed") &&
+            prior.optString("hostSession") == s.optString("hostSession")) {
+            val previousTick = prior.optLong(CruiseRoundTimes.MONOTONIC,-1)
+            val delta = if (tick != null && previousTick >= 0) tick - previousTick
+                else now - prior.optLong("runTimerAt", now)
+            elapsed += delta.coerceAtLeast(0L)
+        }
+        if (tick != null) s.put(CruiseRoundTimes.MONOTONIC,tick)
+        s.put("runTimingComplete",complete).put("runElapsedMs",elapsed).put("runTimerAt",now)
+            .put("runTimed",complete && s.optString("status") in timedStates)
+        CruiseRoundTimes.track(prior, s, elapsed)
     }
     private fun rows(a:JSONArray?)=(0 until (a?.length()?:0)).mapNotNull{a!!.optJSONObject(it)}
     fun result(s:JSONObject,index:Int,completed:Int,finished:Boolean,reason:String="",now:Long=System.currentTimeMillis()) {
@@ -94,16 +102,47 @@ internal object CruiseHistory {
         }
         val entries=kept.values.sortedWith(compareBy<JSONObject>{it.optLong("at")}.thenBy{it.optString("key")}).takeLast(500)
         val value=JSONObject().put("schema",1).put("entries",JSONArray(entries))
+        // A standalone navigator or a roster sync must not displace a paid plan receipt.
+        val last = CruiseLastRun.from(s)?.json() ?: old?.optJSONObject(CruiseLastRun.KEY)
+        if (last != null) value.put(CruiseLastRun.KEY, last)
         return value.takeUnless{it.toString()==old?.toString()}
     }
-    fun today(source:JSONObject?,now:Long=System.currentTimeMillis()):List<Entry> {
-        val start=Calendar.getInstance().apply {timeInMillis=now;set(Calendar.HOUR_OF_DAY,0);set(Calendar.MINUTE,0);set(Calendar.SECOND,0);set(Calendar.MILLISECOND,0)}.timeInMillis
-        val all=rows(source?.optJSONArray("entries"))
-        val current=all.filter{it.optLong("at") in start..now||it.optString("runStatus") in (timedStates+"paused")}
-            .map{it.optString("key").substringBeforeLast(':')}.toSet()
-        return all.filter{it.optString("key").substringBeforeLast(':') in current}
-            .sortedByDescending{it.optLong("at")}.map{Entry(it.getString("key"),it.getString("title"),it.getString("status"),it.optString("reason"),it.optInt("completed"),it.optInt("target"),it.getLong("at"),
-                it.optLong("startedAt"),it.optLong("runElapsedMs",-1),it.optLong("runTimerAt"),it.optBoolean("runTimed"),it.optString("runStatus"))}
+    data class Page(val today: List<Entry> = emptyList(), val previous: CruiseLastRun? = null,
+        val liveId: String? = null, val laps: List<CruiseRoundTimes.Lap> = emptyList())
+
+    fun page(source: JSONObject?, task: JSONObject?, now: Long = System.currentTimeMillis()): Page {
+        // b454 and older still hold their most recent full receipt in cruise.json.
+        // Read it without writing or restarting a task on an app upgrade.
+        val last = CruiseLastRun.from(task) ?: CruiseLastRun.read(source?.optJSONObject(CruiseLastRun.KEY))
+        val live = task?.takeIf { it.optString("status") in timedStates || it.optString("status") == "paused" }
+        return Page(today(source, now, task), last, live?.let(::historyKey), CruiseRoundTimes.read(live?.optJSONArray(CruiseRoundTimes.KEY)))
+    }
+
+    fun today(source: JSONObject?, now: Long = System.currentTimeMillis(), task: JSONObject? = null): List<Entry> {
+        val start = Calendar.getInstance().apply {
+            timeInMillis = now
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val all = rows(source?.optJSONArray("entries"))
+        val live = task?.takeIf { it.optString("status") in timedStates || it.optString("status") == "paused" }
+            ?.let(::historyKey)?.takeIf(String::isNotBlank)
+        fun key(row: JSONObject) = row.optString("key").substringBeforeLast(':')
+        // History is append-only evidence. Only the current task can stay live past
+        // midnight. A replaced waiting task must neither resurface nor keep ticking.
+        val visible = all.asSequence().filter { it.optLong("at") in start..now || key(it) == live }
+            .map(::key).toSet()
+        return all.filter { key(it) in visible }.sortedByDescending { it.optLong("at") }.map { row ->
+            val current = key(row) == live
+            val phase = row.optString("runStatus")
+            val archived = !current && (phase in timedStates || phase == "paused" || row.optBoolean("runTimed"))
+            val step = row.optString("status")
+            val interrupted = archived && (step == "running" || step == "paused")
+            Entry(row.optString("key"), row.optString("title"), if (interrupted) "stopped" else step,
+                if (interrupted) "" else row.optString("reason"), row.optInt("completed"), row.optInt("target"), row.optLong("at"),
+                row.optLong("startedAt"), row.optLong("runElapsedMs", -1), row.optLong("runTimerAt"),
+                current && task?.optString("status") in timedStates && row.optBoolean("runTimed"),
+                if (archived) "ended" else phase)
+        }
     }
     fun runs(entries:List<Entry>):List<Run> = entries.groupBy{it.key.substringBeforeLast(':')}.values
         .sortedBy{list->list.minOf{it.startedAt.takeIf{n->n>0}?:it.at}}

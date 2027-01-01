@@ -11,6 +11,18 @@ public final class MicrogAuthUiPolicy {
 
     private MicrogAuthUiPolicy() { }
 
+    /** One post-layout check even if the original view was ready. Absent or
+     * network-blocked WebViews get at most two more checks. No URL reload. */
+    public static boolean recheckLoginPage(int attempt,int flags) {
+        return attempt >= 0 && attempt < 3 && (attempt==0 || (flags & 8)==0);
+    }
+
+    public static boolean isIdentityHandoff(String caller, String creator, String action, boolean hasRecipient, int requestCode) {
+        return GAME.equals(caller) && GMS.equals(creator) && hasRecipient && requestCode >= 0 &&
+                ("com.google.android.gms.auth.api.credentials.GOOGLE_SIGN_IN".equals(action)
+                || "com.google.android.gms.auth.api.credentials.ASSISTED_SIGNIN".equals(action));
+    }
+
     public static boolean isSystemPermissionRequest(String caller, String action) {
         return (GMS.equals(caller) || "com.android.vending".equals(caller))
                 && LimbusActivityCompat.isRuntimePermissionRequestAction(action);

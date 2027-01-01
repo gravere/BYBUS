@@ -39,8 +39,11 @@ class CruiseModulePauseTest {
         assertEquals(440,s.getJSONObject("planTransaction").getInt("cost"))
         assertNull(tick(6200,1,151))
         assertEquals(0,s.getInt("planStep"))
+        assertFalse(s.has("modulesMade") || s.has("moduleEnergySpent"))
         assertNull(tick(7800,1,151,16))
         assertEquals(1,s.getInt("planStep"))
+        assertEquals(22L,s.getLong("modulesMade"))
+        assertEquals(440L,s.getLong("moduleEnergySpent"))
         assertFalse(s.has("planTransaction"))
         assertFalse(CruisePlanSettings.parse(JSONObject()).makeAllModules)
     }

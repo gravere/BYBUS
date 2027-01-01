@@ -5,6 +5,13 @@ package com.lody.virtual.client.automation;
 public final class LimbusPreviewReturn {
     private long ticket, retiredAt;
 
+    /** A resumed game behind the identity chooser is not ready to render yet.
+     * Explicit window actions invalidate the outstanding grant immediately. */
+    public static boolean ready(boolean samePlayer, int requestedMode, boolean focused,
+                                boolean authInFront, boolean renderable, boolean validWindow) {
+        return samePlayer && requestedMode == 1 && focused && !authInFront && renderable && validWindow;
+    }
+
     public void clear() { ticket = retiredAt = 0; }
 
     public boolean offer(long id, long now, boolean portrait, boolean delivered, boolean parked) {

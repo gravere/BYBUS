@@ -451,6 +451,7 @@ internal object CruisePlanRunner {
         }
         if(outstanding!=null && resources!=null &&
             converted(outstanding,resources.optInt("modules",-1),resources.optInt("energy",-1))) {
+            CruiseLastRun.moduleReceipt(s,outstanding)
             complete(s,step,keepScene=true);return null
         }
         if(outstanding?.optBoolean("makeAll")==true){
@@ -466,7 +467,10 @@ internal object CruisePlanRunner {
         if(!listOf("owned","quantity","energy","unitEnergy").all(m::has))return pause(s,"无法核对模块制作数量，未消耗体力")
         val tx=s.optJSONObject("planTransaction")
         if(tx!=null) {
-            if(converted(tx,m.getInt("owned"),m.getInt("energy"))) {complete(s,step,keepScene=true);return null}
+            if(converted(tx,m.getInt("owned"),m.getInt("energy"))) {
+                CruiseLastRun.moduleReceipt(s,tx)
+                complete(s,step,keepScene=true);return null
+            }
             if(!CruiseWaitClock.expired(s,tx.optLong("at"),now))return null
             when(CruiseModuleRecovery.check(s,tx,f,now,panel,resources)) {
                 CruiseModuleRecovery.Result.STOP -> return pause(s,"模块制作结果未确认，不会重复操作")

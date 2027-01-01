@@ -403,7 +403,7 @@ internal object CruiseMirrorMapRecovery {
         return true
     }
 
-    private val segmentMetrics=listOf("turns","startedAt","runElapsedMs","runTimerAt","runTimed","runTimingComplete",
+    private val segmentMetrics=listOf(CruiseRoundTimes.KEY,CruiseRoundTimes.BASE,CruiseRoundTimes.MONOTONIC,"turns","startedAt","runElapsedMs","runTimerAt","runTimed","runTimingComplete",
             "stepResults","earningsStart","earningsNow","earningsReceipts","earningsInterrupted",
             "earningsSettleAt","earningsSettled","mirrorEarnings","mirrorRoundsDone","weeklyProjection","weeklyBonusesUsed")
 

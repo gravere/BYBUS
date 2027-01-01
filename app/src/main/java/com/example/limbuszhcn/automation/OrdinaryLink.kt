@@ -162,9 +162,16 @@ internal object OrdinaryLink {
             gen<proof.optLong("generation") || hit.optLong("displayEpoch",-1)!=proof.optLong("epoch",-2) ||
             listOf("unit","identity","action","control","skill").any{link.optInt(it)==0||link.optInt(it)!=proof.optInt(it)}) {
             link.remove("coveredAt");link.remove("coverConfirmed")
+            link.remove("coverControl");link.remove("coverSkill")
             return
         }
-        if(retry==1 && link.optLong("coveredAt") in 1L until gen)link.put("coverConfirmed",true)
+        val sibling = hit.optInt("coverControl")
+        if (hit.optInt("blockedControl")==link.optInt("control") && sibling!=0 &&
+            sibling!=link.optInt("control") && hit.optInt("coverSkill")/100==link.optInt("identity")) {
+            // Both raycasts agreed on the same sibling before DOWN. Do not spend
+            // the remaining slot budget tapping the obscured card again.
+            link.put("coverConfirmed",true).put("coverControl",sibling).put("coverSkill",hit.getInt("coverSkill"))
+        } else if(retry==1 && link.optLong("coveredAt") in 1L until gen)link.put("coverConfirmed",true)
         link.put("coveredAt",gen)
     }
 
@@ -181,13 +188,16 @@ internal object OrdinaryLink {
         if(cards.size!=2 || cards.any{it.optInt("skill")/100!=row.optInt("identity") || it.optInt("tier") !in 1..3} ||
             cards.none{it.optInt("id")==link.optInt("control")&&it.optInt("skill")==link.optInt("skill")})return null
         val other=cards.singleOrNull{it.optInt("id")!=link.optInt("control")}?:return null
+        if (link.has("coverControl") && (other.optInt("id")!=link.optInt("coverControl") ||
+                other.optInt("skill")!=link.optInt("coverSkill") ||
+                f.controls.singleOrNull { it.id==other.optInt("id") }?.role!="battle_smart_skill")) return null
         return JSONObject(link.toString()).put("control",other.getInt("id")).put("skill",other.getInt("skill"))
     }
 
     fun commitFiller(hand:JSONObject,link:JSONObject,other:JSONObject) {
         hand.getJSONObject(PINNED).remove(link.getInt("action").toString())
         link.put("control",other.getInt("control")).put("skill",other.getInt("skill")).put("switched",true)
-        link.remove("coverConfirmed")
+        link.remove("coverConfirmed");link.remove("coverControl");link.remove("coverSkill")
         hand.put("usedAlternate",true)
     }
 
@@ -568,6 +578,75 @@ internal object OrdinaryLink {
         sent(hand,f,b,input,now)
         s.put("smartInput",input).put("phaseSince",now).put("label","换回第${position}槽技能")
         return CruiseDefense.Decision(true,CruiseBattle.Action(if(slide)source else control,SmartBattle.PURPOSE))
+    }
+
+    /** A manual re-chain can replace a confirmed guard with an attack. Only an
+     * explicit Continue can accept that newly filled board as the starting point.
+     * Keep current attacks, require the same real slots and reapply missing guards once. */
+    fun armGuardReview(s: JSONObject, f: CruiseFrame, now: Long) {
+        val hand = s.optJSONObject("smartHand") ?: return
+        val proof = hand.optJSONObject(KEY) ?: return
+        val last = s.optJSONObject("lastInput") ?: return
+        val manual = f.raw.optJSONObject("lastUserInput")?.optLong("at") ?: return
+        val battle = f.raw.optJSONObject("battle") ?: return
+        val plan = hand.optJSONObject(PLAN) ?: return
+        if (hand.has("guardReviewUsed") || hand.optBoolean("focused",true) || hand.optBoolean("partial") ||
+            hand.optInt("orders") != 0 || hand.has("stage") || hand.has("preparing") ||
+            s.has("pending") || s.has("egoIntent") || s.has(HelmBough.INTENT) || s.has(CruiseBattleReceipt.KEY) ||
+            proof.has("deliveredAt") || proof.optInt("skill")<=0 || proof.has("ordinaryCorrection") ||
+            last.opt("attempted")!=false || last.opt("delivered")!=false ||
+            last.optString("purpose")!="battle_smart" || last.optString("reason")!="occluded" ||
+            last.optInt("pid")!=f.pid || last.optLong("generation")!=proof.optLong("generation") ||
+            manual<=last.optLong("at") || manual>=now || scope(f,battle)!=plan.optString("scope") ||
+            topology(battle)!=plan.optString("order") || f.raw.optLong("displayEpoch",-1)!=plan.optLong("epoch",-2) ||
+            battle.opt("selectedAll")!=true || battle.opt("focused")!=false) return
+        val moves = SmartPlanner.rows(hand.optJSONArray("moves"))
+        if (moves.isEmpty() || moves.size!=hand.optInt("at") || moves.size!=hand.optInt("verified") ||
+            moves.any { !it.optBoolean("guard") || it.optBoolean("repair") || it.optBoolean("restoring") ||
+                it.has("ruleTier") || it.optInt("linkedDefense")==0 || OrdinaryGuardTransaction.blocked(it) ||
+                OrdinaryGuardTransaction.recoveryPending(it) }) return
+        val board = LimbusOrdinaryGuardEvidence.board(battle) ?: return
+        hand.put("guardReview",JSONObject().put("board",board).put("at",now).put("manual",manual).put("generation",f.generation))
+    }
+
+    fun reviewGuards(s: JSONObject, hand: JSONObject, f: CruiseFrame, b: JSONObject, now: Long) {
+        val review = hand.optJSONObject("guardReview") ?: return
+        if (f.generation<=review.optLong("generation")) return
+        hand.remove("guardReview")
+        val plan = hand.optJSONObject(PLAN) ?: return
+        if (now - review.optLong("at") !in 0..10000L || captured(f,now)==null ||
+            f.raw.optLong("capturedElapsed")<=review.optLong("at") ||
+            f.raw.optJSONObject("lastUserInput")?.optLong("at")!=review.optLong("manual") ||
+            b.opt("focused")!=false || b.opt("selectedAll")!=true || b.opt("guardDrawing")==true ||
+            s.has("pending") || s.has("egoIntent") || b.optJSONObject("ego")?.optBoolean("open")==true ||
+            f.raw.optLong("displayEpoch",-1)!=plan.optLong("epoch",-2) || f.width!=plan.optInt("width") ||
+            f.height!=plan.optInt("height") || f.raw.optBoolean("privateDisplay")!=plan.optBoolean("privateDisplay") ||
+            plan.optString("scope")!=scope(f,b) || topology(b)!=plan.optString("order") ||
+            LimbusOrdinaryGuardEvidence.board(b)!=review.optString("board")) return
+        val slots=rows(b)
+        val links=SmartPlanner.rows(hand.optJSONArray("links"))
+        if (links.size!=slots.size || links.distinctBy { it.optInt("action") }.size!=links.size) return
+        val updated=org.json.JSONArray()
+        for (link in links) {
+            if (link.optBoolean("ordered")) return
+            val row=slots.singleOrNull { it.optInt("action")==link.optInt("action") &&
+                it.optInt("unit")==link.optInt("unit") && it.optInt("identity")==link.optInt("identity") } ?: return
+            val copy=JSONObject(link.toString())
+            if (!link.optBoolean("guard")) {
+                val skill=LimbusSmartInput.pickedOrdinarySkill(row)
+                if (skill<=0 || row.optBoolean("selectedDefense") || row.optBoolean("equipped") ||
+                    f.controls.singleOrNull { it.id==row.optInt("picked") }?.role!="battle_smart_skill") return
+                copy.put("skill",skill).put("control",row.optInt("picked"))
+            }
+            for (key in listOf("repairTouched","switched","coverConfirmed","coverControl","coverSkill","coveredAt",RELOCATION_WAIT))
+                copy.remove(key)
+            updated.put(copy)
+        }
+        for (key in listOf(KEY,PINNED,GAP,RELOCATION,"skip","retryLink","linkAt","linkRetries","gapSince","guardAudit","guardFinalSince"))
+            hand.remove(key)
+        s.remove("smartInput")
+        hand.put("links",updated).put("guardReviewUsed",true).put("since",now).put("generation",f.generation)
+        seed(hand,f,b,now)
     }
 
     fun preserve(hand:JSONObject)=ownsPlan(hand)||active(hand)

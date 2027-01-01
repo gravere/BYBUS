@@ -67,13 +67,21 @@ internal data class CompiledTranslationIndex(
     val dominantEntryCount: Int,
     val candidateSourceFileCount: Int = 0,
     val availableSourceFileCount: Int = 0,
-    val contextualEntries: Map<String, String> = emptyMap()
-)
+    val contextualEntries: Map<String, String> = emptyMap(),
+    // The full-text section can live in the installer's private scratch file.
+    // It stays valid through input revalidation and atomic publication only.
+    val runs: TranslationRecordRuns? = null
+) {
+    val uniqueEntryCount: Int get() = runs?.fullCount ?: uniqueEntries.size
+}
 
 /**
  * 将各语言原文与所选译文的结构化配对编译为确定性全文和术语索引。
  */
-internal class TranslationIndexCompiler(private val parallelProofs: Boolean = false) {
+internal class TranslationIndexCompiler(
+    private val parallelProofs: Boolean = false,
+    private val runs: TranslationRecordRuns? = null
+) {
     private val records = mutableListOf<TranslationIndexRecord>()
     // The three locales share the same released wording and record identities.
     // Keep one in-process copy, without using the VM's global intern table.
@@ -105,6 +113,14 @@ internal class TranslationIndexCompiler(private val parallelProofs: Boolean = fa
         // An identity pair is a real context, not just font metadata. Dropping
         // it lets another resource's translation overwrite an approved label.
         // 不维护宿主自定义译名；有效译文原样来自用户已下载并校验的汉化包。
+        if (runs != null) {
+            runs.add(record)
+            // LegacyKeywordMarkup only reads glossary names and paired status fields.
+            // It must see these original rows together, before any normalization.
+            if (!KeywordModelScope.isPairedStatusField(record.stableId, record.field) &&
+                !(record.field == "name" && (record.stableId?.startsWith("@buf:") == true ||
+                    record.stableId?.startsWith("@battle-keyword:") == true))) return
+        }
         records += record.copy(path = shared(record.path), id = shared(record.id), field = shared(record.field),
             translation = shared(record.translation), stableId = record.stableId?.let(::shared))
     }
@@ -127,12 +143,14 @@ internal class TranslationIndexCompiler(private val parallelProofs: Boolean = fa
     ): CompiledTranslationIndex {
         // One milestone per completed pass; callbacks never execute inside the comparator.
         progress(0, 1000)
-        val legacyKeywords=LegacyKeywordMarkup(records)
+        // No later step uses the interning table. The strings still belong to their rows.
+        if (runs != null) sharedStrings.clear()
+        val legacyKeywords = LegacyKeywordMarkup(records)
         // Sorting and glossary lookup never change records. The proof pass
         // reads the same snapshot in input order and owns the suffix cache.
         // Only this thread touches the replacement-rule cache and the index.
         val inspected = java.util.concurrent.atomic.AtomicInteger()
-        val pending = if (parallelProofs && records.size >= 16_384) {
+        val pending = if (runs == null && parallelProofs && records.size >= 16_384) {
             java.util.concurrent.FutureTask { proveSkills(legacyKeywords, inspected::set) }.also {
                 Thread(it, "bybus-status-links").start()
             }
@@ -171,77 +189,79 @@ internal class TranslationIndexCompiler(private val parallelProofs: Boolean = fa
     ): CompiledTranslationIndex {
         fun pass(n: Int) = progress(n * 100, 1000)
         pass(1)
-        val sorted = records.mapTo(ArrayList(records.size), legacyKeywords::restore).apply {
-            pass(2)
-            sortWith(compareBy(
-                TranslationIndexRecord::source,
-                TranslationIndexRecord::translation,
-                TranslationIndexRecord::path,
-                TranslationIndexRecord::id,
-                TranslationIndexRecord::field,
-                { it.stableId.orEmpty() }
-            ))
-            // Sorted neighbours can be deduplicated without a second record-sized HashSet.
+        val order = compareBy(
+            TranslationIndexRecord::source, TranslationIndexRecord::translation,
+            TranslationIndexRecord::path, TranslationIndexRecord::id,
+            TranslationIndexRecord::field, { it.stableId.orEmpty() }
+        )
+        fun prepare(rows: ArrayList<TranslationIndexRecord>) {
+            for (i in rows.indices) rows[i] = legacyKeywords.restore(rows[i])
+            rows.sortWith(order)
             var kept = 0
-            for (i in indices) if (kept == 0 || this[i] != this[kept - 1]) this[kept++] = this[i]
-            subList(kept, size).clear()
+            for (i in rows.indices) if (kept == 0 || rows[i] != rows[kept - 1]) rows[kept++] = rows[i]
+            rows.subList(kept, rows.size).clear()
         }
-        pass(3)
-        // A player skill summary is relative to its exact coin-description model.
-        // Neither a raw release summary nor its proved links belong in a global lookup.
-        val (skillSummaries, globalRecords) = sorted.partition {
-            KeywordModelScope.isSkillCoinSummary(it.stableId, it.field)
+        val sorted = if (runs == null) ArrayList(records).also(::prepare) else null
+
+        // Both storage modes feed the same voting, context and digest code. A source
+        // group is never split, even when identical text spans multiple run files.
+        fun eachSource(start: Int, end: Int, action: (List<TranslationIndexRecord>) -> Unit) {
+            var shown = start
+            fun advance(done: Int, total: Int) {
+                val at = start + ((end - start).toLong() * done / total).toInt()
+                if (at in (shown + 1) until end) {
+                    shown = at
+                    progress(at, 1000)
+                }
+            }
+            if (runs != null) {
+                runs.visit(::advance) { group ->
+                    prepare(group)
+                    action(group)
+                }
+            } else {
+                val rows = checkNotNull(sorted)
+                var first = 0
+                while (first < rows.size) {
+                    var next = first + 1
+                    while (next < rows.size && rows[next].source == rows[first].source) next++
+                    action(rows.subList(first, next))
+                    if (next / 4096 != first / 4096) advance(next, rows.size)
+                    first = next
+                }
+            }
+            progress(end, 1000)
         }
-        val sourceNames = hashSetOf<String>()
-        val unchangedSources = hashSetOf<String>()
+        val digest = MessageDigest.getInstance("SHA-256")
+        // Same length-prefixed SHA-256 stream, without millions of single-byte
+        // calls into the Android crypto provider.
+        val sink = java.io.DataOutputStream(java.io.BufferedOutputStream(object: java.io.OutputStream() {
+            override fun write(b:Int) = digest.update(b.toByte())
+            override fun write(b:ByteArray, off:Int, len:Int) = digest.update(b,off,len)
+        }, 32*1024))
+        fun updateDigest(value: String) {
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            sink.writeInt(bytes.size)
+            sink.write(bytes)
+        }
+        updateDigest(TRANSLATION_COMPILER_REVISION)
+        val skillSummaries = ArrayList<TranslationIndexRecord>()
         val translatedOutputs = hashSetOf<String>()
-        globalRecords.forEach {
-            sourceNames += it.source
-            if (it.source == it.translation) unchangedSources += it.source else translatedOutputs += it.translation
-        }
-        // Visit contiguous source groups instead of retaining hundreds of thousands of lists.
-        fun eachSource(action: (String, List<TranslationIndexRecord>) -> Unit) {
-            var first = 0
-            while (first < globalRecords.size) {
-                var end = first + 1
-                while (end < globalRecords.size && globalRecords[end].source == globalRecords[first].source) end++
-                action(globalRecords[first].source, globalRecords.subList(first, end))
-                first = end
-            }
-        }
-        pass(4)
-        val unique = linkedMapOf<String, String>()
-        val terms = linkedMapOf<String, String>()
-        val contextual = linkedMapOf<String, String>()
-        var conflicts = 0
-        var dominantEntries = 0
-        eachSource { source, occurrences ->
-            // The records are sorted by source then target. Most groups have a single
-            // target, so count votes only for genuinely ambiguous sources.
-            val only = occurrences.first().translation
-            val ambiguous = only != occurrences.last().translation
-            val numeric = isNumericLiteral(source)
-            val resolved = when {
-                source in unchangedSources -> source
-                !ambiguous -> only
-                else -> resolveTranslation(occurrences.groupingBy(TranslationIndexRecord::translation).eachCount())
-            }
-            // Identity guards for conflicting spellings are also needed at TMP's
-            // unscoped boundary. Plain Latin/kana-only identity records need no rule.
-            val identityRule = ambiguous || source.isApprovedHanLabel()
-            if (resolved != null && !numeric && (resolved != source || identityRule)) {
-                unique[source] = resolved
-                if (ambiguous && source !in unchangedSources) dominantEntries += 1
-            } else if (resolved == null) {
-                conflicts += 1
-            }
-        }
-        pass(5)
-        val termCandidates = mutableListOf<TermCandidate>()
+        val termCandidates = ArrayList<TermCandidate>()
         val namedFields = setOf("name", "shortName", "abName", "title")
-        val priorities = HashMap<String,Int>()
-        globalRecords.forEach { record ->
-            if (record.source == record.translation) return@forEach
+        val priorities = HashMap<String, Int>()
+        var recordCount = 0
+        fun collect(record: TranslationIndexRecord) {
+            updateDigest(record.path); updateDigest(record.id); updateDigest(record.field)
+            updateDigest(record.source); updateDigest(record.translation)
+            updateDigest(record.stableId.orEmpty()); updateDigest(record.singleCoinDescription.toString())
+            if (record.source != record.translation) recordCount++
+            if (KeywordModelScope.isSkillCoinSummary(record.stableId, record.field)) {
+                skillSummaries.add(record)
+                return
+            }
+            if (record.source == record.translation) return
+            translatedOutputs += record.translation
             val priority = priorities.getOrPut(record.path) { termSourcePriority(record.path) }
             // A short UI value is not a glossary entry. For example, a mode's
             // rating "最高" must not rewrite "体力最高" inside another sentence.
@@ -249,8 +269,7 @@ internal class TranslationIndexCompiler(private val parallelProofs: Boolean = fa
             // terms; other UI labels remain complete, identified translations.
             val namedEntity = record.field in namedFields
             if (TranslationTextPolicy.isTermField(record.field) && (namedEntity || priority >= 2)) {
-                val phrases = namedEntity || priority >= 2
-                normalizedTerms(record.source, record.translation, phrases).forEach { (source, translation) ->
+                normalizedTerms(record.source, record.translation, phrases = true).forEach { (source, translation) ->
                     termCandidates += TermCandidate(source, translation, priority)
                 }
             }
@@ -259,39 +278,80 @@ internal class TranslationIndexCompiler(private val parallelProofs: Boolean = fa
                     .forEach { (source, translation) ->
                         // A clause can include grammatical context (e.g. 与罗生蝶).
                         // It is not the glossary's formal standalone name.
-                        if (source !in sourceNames) termCandidates += TermCandidate(source, translation, 0)
+                        termCandidates += TermCandidate(source, translation, 0)
                     }
             }
         }
-        pass(6)
-        termCandidates.groupBy(TermCandidate::source).toSortedMap().forEach { (source, candidates) ->
-            // Terms have no identity/field context. They cannot override a
-            // spelling explicitly retained elsewhere in the same release.
-            if (source in unchangedSources) return@forEach
-            val highestPriority = candidates.maxOf(TermCandidate::priority)
-            val preferred = candidates.filter { candidate -> candidate.priority == highestPriority }
-            val translations = preferred.groupingBy(TermCandidate::translation).eachCount()
-            resolveTranslation(translations)?.let { translation ->
-                // A contextual name must not replace a different, resolved
-                // full-text spelling. Only the canonical keyword dictionary
-                // may supply that deliberate override below.
-                if (highestPriority < CANONICAL_GLOSSARY_PRIORITY &&
-                    unique[source]?.let { it != translation } == true) return@let
+        eachSource(100, 400) { group -> group.forEach(::collect) }
+        sink.flush()
+
+        // A leading clause has priority zero. Keep it provisionally until we see
+        // whether the release also contains a full source with this spelling.
+        val terms = linkedMapOf<String, String>()
+        val canonical = linkedSetOf<String>()
+        val clauses = hashSetOf<String>()
+        termCandidates.sortBy { it.source }
+        var start = 0
+        while (start < termCandidates.size) {
+            val source = termCandidates[start].source
+            var end = start + 1
+            while (end < termCandidates.size && termCandidates[end].source == source) end++
+            val group = termCandidates.subList(start, end)
+            val highest = group.maxOf(TermCandidate::priority)
+            val votes = group.asSequence().filter { it.priority == highest }
+                .groupingBy(TermCandidate::translation).eachCount()
+            resolveTranslation(votes)?.let { translation ->
                 terms[source] = translation
-                if (highestPriority == CANONICAL_GLOSSARY_PRIORITY) {
-                    // TMP 最终只提供字符串、没有资源 ID。发生同文异译时，以下载包的
-                    // Buff/战斗关键词词典作为界面格式化后的唯一权威译名。
-                    unique[source] = translation
+                when (highest) {
+                    CANONICAL_GLOSSARY_PRIORITY -> canonical.add(source)
+                    0 -> clauses.add(source)
                 }
             }
+            start = end
         }
-        // A derived glossary spelling may replace the unscoped rule even when
-        // complete records were unambiguous (e.g. a skill name inside a tag).
-        // Keep each identified record's full-text spelling after that resolution.
-        eachSource { source, occurrences ->
-            val global = unique[source]
-            if (occurrences.first().translation != occurrences.last().translation ||
-                isNumericLiteral(source) || source in translatedOutputs ||
+        termCandidates.clear()
+        pass(5)
+        val unique = linkedMapOf<String, String>()
+        val contextual = linkedMapOf<String, String>()
+        fun full(source: String, translation: String) {
+            if (runs == null) unique[source] = translation else runs.appendFull(source, translation)
+        }
+        var conflicts = 0
+        var dominantEntries = 0
+        eachSource(500, 700) { group ->
+            // A coin summary belongs exclusively to its exact model, never a global vote.
+            val occurrences = if (group.any { KeywordModelScope.isSkillCoinSummary(it.stableId, it.field) })
+                group.filterNot { KeywordModelScope.isSkillCoinSummary(it.stableId, it.field) } else group
+            if (occurrences.isEmpty()) return@eachSource
+            val source = occurrences.first().source
+            val only = occurrences.first().translation
+            val ambiguous = only != occurrences.last().translation
+            val unchanged = occurrences.any { it.source == it.translation }
+            val resolved = when {
+                unchanged -> source
+                !ambiguous -> only
+                else -> resolveTranslation(occurrences.groupingBy(TranslationIndexRecord::translation).eachCount())
+            }
+            if (resolved == null) conflicts++
+            val numeric = isNumericLiteral(source)
+            val original = resolved?.takeIf {
+                !numeric && (it != source || ambiguous || source.isApprovedHanLabel())
+            }
+            if (original != null && ambiguous && !unchanged) dominantEntries++
+            // Full names take precedence over derived clauses. Only the canonical
+            // dictionary may override a different, already resolved full spelling.
+            if (unchanged || source in clauses) {
+                terms.remove(source)
+                canonical.remove(source)
+            } else if (original != null && source !in canonical && terms[source] != original) {
+                terms.remove(source)
+            }
+            val global = if (source in canonical) terms.getValue(source) else original
+            if (original != null) {
+                full(source, checkNotNull(global))
+                canonical.remove(source)
+            }
+            if (ambiguous || numeric || source in translatedOutputs ||
                 (global != null && occurrences.any { global != it.translation })) {
                 occurrences.flatMap { record ->
                     // Retain the older unambiguous line-ID fallback when the
@@ -307,7 +367,11 @@ internal class TranslationIndexCompiler(private val parallelProofs: Boolean = fa
                 }
             }
         }
-        pass(7)
+        // A LinkedHashMap would append canonical-only entries after full names.
+        // Preserve that order in the streamed file too.
+        canonical.forEach { full(it, terms.getValue(it)) }
+        runs?.finishFull()
+        translatedOutputs.clear()
         skillSummaries.groupBy { row -> contextKey(row.stableId!!, row.field, row.source) }
             .forEach { (key, rows) ->
                 val target = rows.map { it.translation }.distinct().singleOrNull()
@@ -372,25 +436,6 @@ internal class TranslationIndexCompiler(private val parallelProofs: Boolean = fa
                 }) contextual[LegacySkillKeywordProof.CACHED_PROOF_PREFIX + key] = paired
             }
         pass(9)
-        val digest = MessageDigest.getInstance("SHA-256")
-        // Same length-prefixed SHA-256 stream, without millions of single-byte
-        // calls into the Android crypto provider.
-        val sink = java.io.DataOutputStream(java.io.BufferedOutputStream(object: java.io.OutputStream() {
-            override fun write(b:Int) = digest.update(b.toByte())
-            override fun write(b:ByteArray, off:Int, len:Int) = digest.update(b,off,len)
-        }, 32*1024))
-        fun updateDigest(value: String) {
-            val bytes = value.toByteArray(Charsets.UTF_8)
-            sink.writeInt(bytes.size)
-            sink.write(bytes)
-        }
-        updateDigest(TRANSLATION_COMPILER_REVISION)
-        sorted.forEach { record ->
-            updateDigest(record.path); updateDigest(record.id); updateDigest(record.field)
-            updateDigest(record.source); updateDigest(record.translation)
-            updateDigest(record.stableId.orEmpty()); updateDigest(record.singleCoinDescription.toString())
-        }
-        sink.flush()
         pass(10)
         return CompiledTranslationIndex(
             version = version,
@@ -399,12 +444,13 @@ internal class TranslationIndexCompiler(private val parallelProofs: Boolean = fa
             uniqueEntries = unique,
             termEntries = terms,
             // Keep the readiness metric comparable with existing generations.
-            sourceRecordCount = sorted.count { it.source != it.translation },
+            sourceRecordCount = recordCount,
             conflictCount = conflicts,
             dominantEntryCount = dominantEntries,
             candidateSourceFileCount = candidateSourceFileCount,
             availableSourceFileCount = availableSourceFileCount,
-            contextualEntries = contextual
+            contextualEntries = contextual,
+            runs = runs
         )
     }
 
@@ -572,7 +618,7 @@ internal class TranslationIndexStore(private val root: Path) {
         if (validatedManifest(versionDirectory) == null) {
             val staging = versions.resolve(".$directoryName.staging-${System.nanoTime()}")
             staging.createDirectories()
-            writeIndex(staging.resolve(INDEX_FILE), index.uniqueEntries, index.termEntries, index.contextualEntries, progress)
+            writeIndex(staging.resolve(INDEX_FILE), index, progress)
             writeManifest(staging.resolve(MANIFEST_FILE), index, bootstrap)
             if (versionDirectory.isDirectory()) {
                 // Repair only an invalid generation; never overwrite a validated active index.
@@ -685,21 +731,26 @@ internal class TranslationIndexStore(private val root: Path) {
 
     private fun writeIndex(
         path: Path,
-        entries: Map<String, String>,
-        terms: Map<String, String>,
-        contextual: Map<String, String>,
+        index: CompiledTranslationIndex,
         progress: (Int, Int) -> Unit
     ) {
         DataOutputStream(BufferedOutputStream(path.outputStream(),128*1024)).use { output ->
             output.write(INDEX_MAGIC)
             output.writeInt(INDEX_SCHEMA)
-            output.writeInt(entries.size)
+            val terms = index.termEntries
+            val contextual = index.contextualEntries
+            output.writeInt(index.uniqueEntryCount)
             output.writeInt(terms.size)
             output.writeInt(contextual.size)
-            val total = entries.size + terms.size + contextual.size
+            val total = index.uniqueEntryCount + terms.size + contextual.size
             var done = 0
             progress(0, total)
-            for (group in listOf(entries, terms, contextual)) group.forEach { (key, translation) ->
+            index.runs?.let {
+                it.copyFull(output)
+                done += it.fullCount
+                progress(done, total)
+            }
+            for (group in listOf(index.uniqueEntries, terms, contextual)) group.forEach { (key, translation) ->
                 output.writeSizedUtf8(key)
                 output.writeSizedUtf8(translation)
                 if (++done % 4096 == 0) progress(done, total)
@@ -717,7 +768,7 @@ internal class TranslationIndexStore(private val root: Path) {
             setProperty("archiveSha256", index.archiveSha256)
             setProperty("indexSha256", path.parent.resolve(INDEX_FILE).sha256())
             setProperty("inputSha256", index.inputSha256)
-            setProperty("uniqueEntryCount", index.uniqueEntries.size.toString())
+            setProperty("uniqueEntryCount", index.uniqueEntryCount.toString())
             setProperty("termEntryCount", index.termEntries.size.toString())
             setProperty("contextualEntryCount", index.contextualEntries.size.toString())
             setProperty("sourceRecordCount", index.sourceRecordCount.toString())
@@ -742,12 +793,6 @@ internal class TranslationIndexStore(private val root: Path) {
             }
             Files.move(source, target, *fallback)
         }
-    }
-
-    private fun DataOutputStream.writeSizedUtf8(value: String) {
-        val bytes = value.toByteArray(Charsets.UTF_8)
-        writeInt(bytes.size)
-        write(bytes)
     }
 
     private fun String.safePathSegment(): String {
@@ -777,3 +822,9 @@ internal class TranslationIndexStore(private val root: Path) {
 
 private fun ByteArray.toHex(): String =
     toLowerHex()
+
+internal fun DataOutputStream.writeSizedUtf8(value: String) {
+    val bytes = value.toByteArray(Charsets.UTF_8)
+    writeInt(bytes.size)
+    write(bytes)
+}

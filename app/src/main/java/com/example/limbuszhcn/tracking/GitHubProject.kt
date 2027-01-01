@@ -90,6 +90,7 @@ internal class GitHubProjectRepository(
     private var rateLimitAttempts = 0
     // A REST quota window from an older app must not block the upstream publication endpoint.
     private val retryCache = cache.resolveSibling(cache.fileName.toString() + ".upstream.retry")
+    private val upstream = ZeroReleaseLookup(cache.resolveSibling("zero-api.retry"), clock)
     private var releaseMetadata: String? = null
     private val listeners = CopyOnWriteArrayList<(GitHubTrackerState) -> Unit>()
 
@@ -143,7 +144,11 @@ internal class GitHubProjectRepository(
         if (!force && current.issue == null && age != null && age in 0 until 5 * 60_000) return publish(current)
         publish(current.copy(loading = true, issue = null, retryAtMillis = null))
         lastAttempt = elapsed()
-        val response = try { fetch?.invoke() ?: ZeroUpstreamRelease.fetch() } catch (error: Exception) {
+        val response = try { fetch?.invoke() ?: upstream.latest() } catch (error: Exception) {
+            if (error is java.util.concurrent.CancellationException || Thread.currentThread().isInterrupted) {
+                publish(current.copy(loading = false))
+                throw error
+            }
             val http = error as? com.example.limbuszhcn.selfupdate.UpdateHttpException
             val failure = error as? ProjectFetchException ?: http?.takeIf { it.retryAfterMillis > 0 }?.let {
                 ProjectFetchException(ProjectIssue.RateLimited, clock() + it.retryAfterMillis)

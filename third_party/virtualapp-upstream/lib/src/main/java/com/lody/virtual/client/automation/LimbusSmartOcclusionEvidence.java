@@ -81,7 +81,7 @@ public final class LimbusSmartOcclusionEvidence {
                 frame.optInt("hitTestTarget")!=id || request.optInt("control")!=id || input.optInt("control")!=id ||
                 !Boolean.FALSE.equals(target.opt("hittable")))return null;
         JSONObject slot=actionSlot(frame,input);
-        return new JSONObject().put("kind","battle_smart").put("generation",frame.optLong("generation"))
+        JSONObject result = new JSONObject().put("kind","battle_smart").put("generation",frame.optLong("generation"))
                 .put("displayEpoch",frame.optLong("displayEpoch",-1))
                 .put("hitSamples",Math.max(0,Math.min(32,target.optInt("hitSamples"))))
                 .put("targetRole",role(target.optString("role"))).put("hittable",false)
@@ -89,6 +89,24 @@ public final class LimbusSmartOcclusionEvidence {
                 .put("centreOwner",hitOwner(frame,target,slot,target.optJSONArray("centreHitPath")))
                 .put("lastReportedOwner",hitOwner(frame,target,slot,target.optJSONArray("hitPath")))
                 .put("centreComponents",LimbusShopOcclusionEvidence.componentTypes(target.optJSONArray("centreHitComponents")));
+        // Only a two-card, empty action has an unambiguous sibling. Bind this
+        // to the rejected control; paths and card IDs never enter exported logs.
+        JSONArray cards = slot == null ? null : slot.optJSONArray("hand");
+        if (cards != null && cards.length()==2 && slot.optInt("unit")!=0 &&
+                slot.optInt("unit")==input.optInt("unit") && slot.optInt("picked",-1)==0 &&
+                Boolean.FALSE.equals(slot.opt("equipped")) && Boolean.FALSE.equals(slot.opt("selectedDefense")) &&
+                "same_slot_other_card".equals(result.optString("centreOwner")) &&
+                "same_slot_other_card".equals(result.optString("lastReportedOwner"))) {
+            for (int i=0;i<2;i++) {
+                JSONObject original=cards.optJSONObject(i), other=cards.optJSONObject(1-i);
+                if (original==null || other==null || original.optInt("id")!=id ||
+                        original.optInt("skill")!=input.optInt("skill") || other.optInt("id")==0 ||
+                        other.optInt("id")==id || other.optInt("skill")<=0) continue;
+                result.put("blockedControl",id).put("coverControl",other.getInt("id"))
+                        .put("coverSkill",other.getInt("skill"));
+            }
+        }
+        return result;
     }
 
     public static JSONObject sanitized(JSONObject source) throws JSONException {

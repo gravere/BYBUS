@@ -54,6 +54,12 @@ class NetworkPartnerTest {
         assertEquals(NetworkPartner.PAGE,GuideRoutes.panels[NetworkPartner.PAGE])
         assertEquals(NetworkPartner.NAME,GuideBook.find(NetworkPartner.PAGE).title)
         assertTrue(GuideBook.search("外星仔",false,false).any{it.key==NetworkPartner.PAGE})
+        val guide = GuideBook.find(NetworkPartner.PAGE)
+        assertEquals(guide.steps, NetworkPartner.steps)
+        assertTrue(guide.steps.first().contains("本地游戏"))
+        assertTrue(guide.steps[1].contains("滑动玩游戏"))
+        assertTrue(guide.steps.last().contains("汉化包启动"))
+        assertTrue(guide.steps.all { it.length <= 18 })
         PartnerTip.entries.forEach {
             assertTrue(it.text.contains("BYBUS"))
             assertTrue(it.text.contains("外星仔"))

@@ -8,6 +8,10 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
+import android.content.Context;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -30,13 +34,19 @@ final class LimbusApplePreparation {
     private Dialog dialog;
     private TextView status;
     private boolean dismissed;
-    private boolean returning;
+    private volatile boolean returning;
+    private int showAttempts;
+    private long lastTick = SystemClock.elapsedRealtime();
+    private long visibleTime;
+    private int lastHint = -1;
+    private boolean slowRecorded;
+    private long sentAt = -1;
+    private boolean dispatchRecorded;
 
     LimbusApplePreparation(Activity owner) {
         this.owner = owner;
-        main.postDelayed(this::show, 400);
-        main.postDelayed(this::slow, 5000);
-        main.postDelayed(this::deadline, 75000);
+        main.postDelayed(this::show, 150);
+        main.postDelayed(this::tick, 650);
     }
 
     private boolean live() {
@@ -46,7 +56,8 @@ final class LimbusApplePreparation {
     private int dp(int n) { return Math.round(n * owner.getResources().getDisplayMetrics().density); }
 
     private void show() {
-        if (!live()) return;
+        if (!live() || returning || (dialog != null && dialog.isShowing())) return;
+        showAttempts++;
         try {
             Dialog d = new Dialog(owner, android.R.style.Theme_Material_Light_Dialog_NoActionBar);
             dialog = d;
@@ -68,7 +79,7 @@ final class LimbusApplePreparation {
             title.setPadding(0,dp(12),0,dp(6));
             panel.addView(title);
             status = new TextView(owner);
-            status.setText("正在连接登录服务，请保持此页打开");
+            status.setText("正在向游戏登录服务请求授权地址");
             status.setTextColor(0xff455a53);
             status.setTextSize(15);
             status.setGravity(Gravity.CENTER);
@@ -93,7 +104,23 @@ final class LimbusApplePreparation {
             }
             ContainerRuntimeEvent.APPLE_PREPARING.record(1);
         } catch (RuntimeException unavailable) {
-            ContainerRuntimeEvent.APPLE_PREPARE_FAILED.record(1);
+            if (dialog != null) try { dialog.dismiss(); } catch (RuntimeException ignored) { }
+            dialog = null;
+            status = null;
+            if (showAttempts < 3) {
+                ContainerRuntimeEvent.APPLE_DIALOG_RETRY.record(showAttempts);
+                main.postDelayed(this::show, 300L * showAttempts);
+            } else {
+                ContainerRuntimeEvent.APPLE_PREPARE_FAILED.record(1);
+                // A container-supplied theme may not be able to create a dialog.
+                // A content view on this same empty SDK activity needs no new window token.
+                try {
+                    Button retry = new Button(owner);
+                    retry.setText("正在等待 Apple 登录，点此取消并返回游戏");
+                    retry.setOnClickListener(v -> leave(false));
+                    owner.setContentView(retry);
+                } catch (RuntimeException ignored) { }
+            }
         }
     }
 
@@ -104,15 +131,63 @@ final class LimbusApplePreparation {
         return d;
     }
 
-    private void slow() {
-        if (!live() || returning) return;
-        ContainerRuntimeEvent.APPLE_PREPARE_WAIT.record(1);
-        if (status != null) status.setText("还在等待授权地址。可以继续等待，或返回游戏，检查网络后重新发起。");
+    // Never probe a second authorization endpoint or replay a binding. The
+    // network hint uses only Android's current default-network capabilities.
+    private int connectivity() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) owner.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return 0;
+            android.net.Network network = cm.getActiveNetwork();
+            if (network == null) return 1;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+            if (caps == null) return 0;
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)) return 2;
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return 1;
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return 3;
+        } catch (RuntimeException ignored) { }
+        return 0;
     }
 
-    private void deadline() {
-        if (live() && !returning && dialog != null && dialog.isShowing() &&
-                dialog.getWindow() != null && dialog.getWindow().getDecorView().hasWindowFocus()) leave(true);
+    void dispatched() {
+        main.post(() -> {
+            if (live() && !returning) sentAt = visibleTime;
+        });
+    }
+
+    private void tick() {
+        if (!live() || returning) return;
+        long now = SystemClock.elapsedRealtime();
+        Window w = dialog != null && dialog.isShowing() ? dialog.getWindow() : owner.getWindow();
+        boolean focused = w != null && w.getDecorView().hasWindowFocus();
+        visibleTime = LimbusAppleAuthPolicy.visibleWait(visibleTime, now - lastTick, focused);
+        lastTick = now;
+        if (LimbusAppleAuthPolicy.stillWaiting(visibleTime, true, returning, focused)) {
+            leave(true);
+            return;
+        }
+        if (focused && status != null && sentAt >= 0 && visibleTime - sentAt >= 3000) {
+            if (!dispatchRecorded) {
+                dispatchRecorded = true;
+                ContainerRuntimeEvent.APPLE_DISPATCH_WAIT.record(1);
+                status.setText("已收到授权地址，但登录窗口没有打开。请取消后从游戏重新进入。");
+            }
+        } else if (focused && status != null && visibleTime >= 3500 && sentAt < 0) {
+            if (!slowRecorded) {
+                slowRecorded = true;
+                ContainerRuntimeEvent.APPLE_PREPARE_WAIT.record(1);
+            }
+            int hint = connectivity();
+            if (hint != lastHint) {
+                lastHint = hint;
+                ContainerRuntimeEvent.APPLE_NETWORK_HINT.record(hint);
+            }
+            String help = hint == 1 ? "当前没有可用网络。请恢复网络后重试。"
+                    : hint == 2 ? "此 Wi-Fi 需要先完成网络认证。"
+                    : hint == 3 ? "系统尚未确认网络可用。可换个网络再试。"
+                    : "游戏登录服务尚未返回授权地址。可继续等待，或取消后切换网络重试。";
+            status.setText(help + "\n将在 " + ((75000L-visibleTime+999L)/1000L) + " 秒后返回游戏");
+        }
+        main.postDelayed(this::tick, focused ? 1000 : 750);
     }
 
     boolean returning() { return returning; }
@@ -120,6 +195,7 @@ final class LimbusApplePreparation {
     private void leave(boolean timedOut) {
         if (!live() || returning) return;
         returning = true;
+        LimbusAppleAuthBridge.leaving(owner, true);
         try {
             // Start and return from the normal private browser host with NO URI.
             // This gives Firebase its normal cancelled-browser onResume path.
@@ -136,6 +212,11 @@ final class LimbusApplePreparation {
     private void notLaunched() {
         if (!live()) return;
         returning = false;
+        LimbusAppleAuthBridge.leaving(owner, false);
+        main.removeCallbacksAndMessages(null);
+        visibleTime = 0;
+        lastTick = SystemClock.elapsedRealtime();
+        main.postDelayed(this::tick,1000);
         ContainerRuntimeEvent.APPLE_PREPARE_FAILED.record(2);
         if (dialog != null && !dialog.isShowing()) show();
         if (status != null) status.setText("暂时无法返回游戏，请重试");

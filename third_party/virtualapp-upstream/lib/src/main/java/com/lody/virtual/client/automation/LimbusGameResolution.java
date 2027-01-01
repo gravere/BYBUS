@@ -265,8 +265,40 @@ public final class LimbusGameResolution {
         return a==owner.get() && !a.isFinishing() && !a.isDestroyed() && !a.isChangingConfigurations()
                 && !a.isInMultiWindowMode() && !a.isInPictureInPictureMode() && LimbusEmbedded.current()==null;
     }
+    // The private viewer's single-use ticket has already been checked by LimbusEmbedded.
+    // Keep only a weak player reference while a transparent sign-in page is on top.
+    // Starting the 12s PixelCopy budget before real focus left users in landscape.
+    private static WeakReference<Activity> pendingReturn = new WeakReference<>(null);
+    private static final Runnable RESTORE_ON_FOCUS = () -> {
+        Activity a=pendingReturn.get();
+        if(a==null)return;
+        if(!restorable(a)){forgetReturn();return;}
+        if(a.hasWindowFocus() && !com.lody.virtual.helper.compat.LimbusAppleAuthBridge.active()) readMode(a);
+    };
+    private static final android.view.ViewTreeObserver.OnWindowFocusChangeListener RETURN_FOCUS = focused -> {
+        MAIN.removeCallbacks(RESTORE_ON_FOCUS);
+        if(focused) MAIN.postDelayed(RESTORE_ON_FOCUS,120);
+    };
+    private static void forgetReturn() {
+        MAIN.removeCallbacks(RESTORE_ON_FOCUS);
+        Activity a=pendingReturn.get();
+        pendingReturn.clear();
+        if(a!=null) {
+            android.view.ViewTreeObserver vto=a.getWindow().getDecorView().getViewTreeObserver();
+            if(vto.isAlive())vto.removeOnWindowFocusChangeListener(RETURN_FOCUS);
+        }
+    }
     static void reopenPortrait(Activity a){
-        if(restorable(a) && windowMode==1)readMode(a);
+        if(!restorable(a) || windowMode!=1)return;
+        forgetReturn();
+        pendingReturn = new WeakReference<>(a);
+        a.getWindow().getDecorView().getViewTreeObserver().addOnWindowFocusChangeListener(RETURN_FOCUS);
+        if(!a.hasWindowFocus() || com.lody.virtual.helper.compat.LimbusAppleAuthBridge.active())
+            Log.i("BybusViewer","portrait return waiting for player focus");
+        MAIN.postDelayed(RESTORE_ON_FOCUS,150);
+    }
+    public static void authWindowRetired() {
+        if(pendingReturn.get()!=null) MAIN.post(RESTORE_ON_FOCUS);
     }
     private static void readMode(){readMode(null);}
     private static void readMode(Activity returnedPlayer){
@@ -283,7 +315,16 @@ public final class LimbusGameResolution {
                 if(directory!=dir||serial!=modeSerial)return;
                 // Mode 1 is what a consumed portrait request leaves behind.
                 // Prefer any newer explicit mode. Never persist a recovery request.
-                boolean recover=returnedPlayer!=null && selected==1 && restorable(returnedPlayer);
+                Activity pending=pendingReturn.get();
+                if(pending!=null && (selected!=1 || !restorable(pending))) {
+                    forgetReturn();
+                    pending=null;
+                }
+                boolean recover=pending!=null && LimbusPreviewReturn.ready(pending==owner.get(),selected,
+                        pending.hasWindowFocus(),com.lody.virtual.helper.compat.LimbusAppleAuthBridge.active(),
+                        !background && pending.getWindow().getDecorView().isShown(),
+                        returnedPlayer==null || pending==returnedPlayer);
+                if(recover)forgetReturn();
                 windowMode=recover?3:selected;
                 if(recover)Log.i("BybusViewer","restoring portrait after player resume");
                 updateLayer();
@@ -291,6 +332,7 @@ public final class LimbusGameResolution {
         });
     }
     static void persistMode(int mode){
+        forgetReturn();
         final File dir=directory;
         if(dir==null)return;
         ++modeSerial;windowMode=mode;
@@ -615,7 +657,7 @@ public final class LimbusGameResolution {
     public static void background(boolean value){
         if(Looper.myLooper()!=Looper.getMainLooper()){MAIN.post(()->background(value));return;}
         if(background==value)return;background=value;
-        if(!value)MAIN.post(()->{updateLayer();if(windowLayer!=null)windowLayer.returned();afterReturn();});
+        if(!value)MAIN.post(()->{updateLayer();if(windowLayer!=null)windowLayer.returned();afterReturn();authWindowRetired();});
         queueApply();
     }
     private static void fitPhysicalSurface() {
@@ -687,6 +729,7 @@ public final class LimbusGameResolution {
     }
     public static void destroyed(Activity activity){if(owner.get()==activity){LimbusEmbedded.destroyed(activity);detach();owner.clear();}}
     private static void detach() {
+        forgetReturn();
         Activity a=owner.get();if(a!=null&&a.getWindow().getCallback()==inputWrapper)a.getWindow().setCallback(inputOriginal);
         inputWrapper=null;inputOriginal=null;
         if(windowLayer!=null){windowLayer.release();windowLayer=null;}

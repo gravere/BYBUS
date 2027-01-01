@@ -138,6 +138,8 @@ internal object CruisePackObservation {
             val quoted=tx.has("cost")&&tx.optInt("cost")==cost
             if(cost in 1..budget&&(quoted||!tx.has("cost")&&phase=="selecting"&&newlyOffered)) {
                 s.put("packSpent",s.optInt("packSpent")+cost)
+                // packSpent resets every dungeon. Preserve only confirmed debits across restarts.
+                s.put("packObservationTotal",s.optLong("packObservationTotal")+cost)
                 // PID changes must not reopen a paid floor before the new card settles.
                 s.put("packPaidThrough",maxOf(s.optInt("packPaidThrough"),tx.optInt("floor")))
                 tx.put("phase","closing").put("paid",true)

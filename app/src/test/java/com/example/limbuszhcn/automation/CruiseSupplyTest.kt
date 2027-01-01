@@ -61,6 +61,8 @@ class CruiseSupplyTest {
         CruiseSupply.next(s,frame(resources(10,4),module(10)),1500)
         CruiseSupply.next(s,frame(resources(10,4)),1600)
         assertFalse(CruiseSupply.pending(s));assertEquals("running",s.getString("status"))
+        assertEquals(80L,s.getLong("moduleEnergySpent"))
+        assertEquals(4L,s.getLong("modulesMade"))
         assertEquals(0,s.optInt("completedInStep"));assertEquals(0,s.optInt("modulesUsed"))
     }
     @Test fun shortageEndsCruiseWithoutDiscardingOrClaiming() {

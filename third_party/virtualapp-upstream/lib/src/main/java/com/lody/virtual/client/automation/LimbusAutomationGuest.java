@@ -136,10 +136,32 @@ public final class LimbusAutomationGuest {
         recordObserver("configured", null);
     }
 
+    // Credentials and account consent are separate Android activities. They must
+    // never inherit an input observer or the Unity background-rendering lease.
+    private static WeakReference<Activity> identitySource=new WeakReference<>(null);
+    private static long identityRequestedUntil;
+    public static synchronized void identityUiRequested() {
+        identitySource=new WeakReference<>(foreground.get());
+        identityRequestedUntil=SystemClock.elapsedRealtime()+5000;
+    }
+
+    private static void suspendPlayerObserver() {
+        foreground.clear();
+        ++activityGeneration;
+        if (polling != null) polling.cancel(false);
+        stopCommands();
+        polling = null;
+        pollTask.clear();
+        payloadCache.clear();
+        lastWindowState=null;
+        lastPayload=null;
+    }
+
     public static synchronized void resumed(Activity activity) {
         if (directory == null) return;
         if (!isGame(activity)) {
             resumedWindow.clear();
+            if (foreground.get()!=null || polling!=null) suspendPlayerObserver();
             recordObserver("not_player", activity);
             LimbusCruiseDisplay.guestWindowOpened();
             main.post(() -> {windowActivity.clear();main.removeCallbacks(windowHeartbeat);writeWindow(null);});
@@ -149,6 +171,8 @@ public final class LimbusAutomationGuest {
         // Application callbacks and Instrumentation can both report resume.
         // Do not reset a healthy observer or invalidate an in-flight input.
         if (!resumedWindow.enter(activity, polling != null && !polling.isDone())) return;
+        identitySource.clear();
+        identityRequestedUntil=0;
         if (gestures.manualActive() && manualWindow.get()!=activity) clearManualWindow();
         LimbusCruiseDisplay.foregrounded(activity);
         foreground = new WeakReference<>(activity);
@@ -173,6 +197,16 @@ public final class LimbusAutomationGuest {
         resumedWindow.leave(activity);
         if (manualWindow.get()==activity) finishManual(activity,null);
         if (foreground.get() != activity) return;
+        if (identitySource.get()==activity && identityRequestedUntil > SystemClock.elapsedRealtime()) {
+            identitySource.clear();
+            identityRequestedUntil=0;
+            LimbusCruiseDisplay.guestWindowOpened();
+            if(windowActivity.get()==activity) {
+                windowActivity.clear();main.removeCallbacks(windowHeartbeat);writeWindow(null);
+            }
+            suspendPlayerObserver();
+            return;
+        }
         armBeforeLeaving(activity);
         LimbusCruiseDisplay.paused(activity);
         // onUserLeaveHint is absent for screen-off and some task switches. Keep the
@@ -182,10 +216,8 @@ public final class LimbusAutomationGuest {
             windowActivity.clear();main.removeCallbacks(windowHeartbeat);writeWindow(null);
         }
         if(LimbusCruiseDisplay.owns(activity)||LimbusCruiseDisplay.inputTransitioning())return;
-        foreground.clear(); final long id = ++activityGeneration;
-        if (polling != null) polling.cancel(false);
-        stopCommands();
-        polling = null; pollTask.clear();payloadCache.clear();lastWindowState=null;lastPayload=null;
+        suspendPlayerObserver();
+        final long id = activityGeneration;
         worker.execute(() -> {
             synchronized (LimbusAutomationGuest.class) {
                 if (id != activityGeneration || foreground.get() != null) return;

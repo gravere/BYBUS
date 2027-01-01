@@ -259,7 +259,7 @@ class AutomationActivity : ComponentActivity() {
         var code by rememberSaveable {mutableStateOf("")}
         var weights by remember {mutableStateOf(false)}
         var busy by remember {mutableStateOf(false)}
-        var history by remember {mutableStateOf<List<CruiseHistory.Entry>>(emptyList())}
+        var history by remember {mutableStateOf(CruiseHistory.Page())}
         var task by remember {mutableStateOf<JSONObject?>(null)}
         var gameRunning by remember {mutableStateOf<Boolean?>(null)}
         var risk by remember {mutableStateOf(false)}
@@ -522,7 +522,7 @@ class AutomationActivity : ComponentActivity() {
                             if(previous?.toString()==compact?.toString())previous else compact
                         }
                         // The day can change even if the history file does not.
-                        val today=if(statusTab)CruiseHistory.today(records.current{runtime.read(CruiseHistory.FILE)}) else null
+                        val today=if(statusTab)CruiseHistory.page(records.current{runtime.read(CruiseHistory.FILE)},run) else null
                         run to today
                     }.getOrNull()}
                     if(CruiseUiSignal.revision!=revision)continue
@@ -721,8 +721,11 @@ class AutomationActivity : ComponentActivity() {
                                     item("current-task",span={GridItemSpan(maxLineSpan)}) {
                                         if(active)task?.let{currentTask(it)} else CruiseHero(enabled,false,task)
                                     }
+                                    if(!active) history.previous?.let { last ->
+                                        item("last_result") { CruiseLastResultCard(last) }
+                                    }
                                     item("floating_controls") {CruiseDisplaySettings()}
-                                    if(task?.has("plan")==true)item("earnings"){CruisePanel {
+                                    if(task?.has("plan")==true && (active || history.previous == null))item("earnings"){CruisePanel {
                                         SectionTitle(CruiseIcon.Rewards,"本次收益")
                                         val earnings=remember(task){CruiseEarnings.summary(task!!)}
                                         if(earnings.isEmpty()&&!task!!.has("latestStarlight"))Text("暂无已确认的奖励",color=C.Muted,style=MaterialTheme.typography.bodyMedium)
@@ -738,6 +741,9 @@ class AutomationActivity : ComponentActivity() {
                                         }
                                         if(task!!.optLong("observationSpent")>0)Text("观测已用 ${task!!.optLong("observationSpent")} 星芒",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                                     }}
+                                    if(active) history.previous?.let { last ->
+                                        item("last_result") { CruiseLastResultCard(last) }
+                                    }
                                     item("history"){CruiseHistoryCard(history)}
                                 }
                             }

@@ -239,43 +239,64 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         prepareMicrogLoginWebView(activity);
     }
 
-    /** Prepare network access without reloading, revealing, or modifying an active login page.
-     * microG owns WebView visibility and consent navigation; elapsed time is not a network error.
-     */
+    /** A sign-in WebView may be attached after onCreate or replaced on resume.
+     * Never read its URL, cookies, credentials or DOM. Only correct an actual network
+     * block or cache-only policy. The provider owns navigation and consent. */
+    private static final class LoginPage {
+        final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        final java.lang.ref.WeakReference<Activity> owner;
+        int checks;
+        LoginPage(Activity activity) { owner=new java.lang.ref.WeakReference<>(activity); }
+    }
+    private LoginPage currentLogin;
+    private void retireLoginPage(Activity activity) {
+        LoginPage check=currentLogin;
+        if(check==null || check.owner.get()!=activity)return;
+        currentLogin=null;
+        check.main.removeCallbacksAndMessages(null);
+    }
+
     private void prepareMicrogLoginWebView(Activity activity) {
-        if (activity == null
-                || !GMS_PACKAGE.equals(VClient.get().getCurrentPackage())
-                || !MICROG_LOGIN_ACTIVITY.equals(activity.getClass().getName())) {
-            return;
-        }
+        if (activity==null || !MICROG_LOGIN_ACTIVITY.equals(activity.getClass().getName()) ||
+                !GMS_PACKAGE.equals(VClient.get().getCurrentPackage())) return;
+        if (currentLogin!=null) currentLogin.main.removeCallbacksAndMessages(null);
+        currentLogin=new LoginPage(activity);
+        checkLoginPage(currentLogin);
+    }
 
-        View content = activity.findViewById(android.R.id.content);
-        WebView loginWebView = findDescendantWebView(content);
-        if (loginWebView == null) {
-            Log.w("LimbusVA", "Unable to find microG login WebView");
-            return;
-        }
-
-        WebSettings settings = loginWebView.getSettings();
-        int originalCacheMode = settings.getCacheMode();
-        boolean originallyBlockingNetwork = settings.getBlockNetworkLoads();
-        // 部分国产 WebView 会把虚拟进程误判为离线页面并退化为仅缓存模式，首次请求因此直接报 ERR_CACHE_MISS。
-        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+    private void checkLoginPage(LoginPage check) {
+        Activity a=check.owner.get();
+        if(currentLogin!=check || a==null || a.isFinishing() || a.isDestroyed())return;
+        int attempt=check.checks++;
+        int flags=0;
         try {
-            settings.setBlockNetworkLoads(false);
-        } catch (SecurityException error) {
-            // 宿主正常声明了 INTERNET 权限；若厂商 WebView 仍拒绝解除限制，保留日志用于后续诊断。
-            Log.w("LimbusVA", "Unable to enable network loads for microG login WebView", error);
+            WebView web=findDescendantWebView(a.findViewById(android.R.id.content));
+            if(web!=null) {
+                WebSettings settings=web.getSettings();
+                flags=1;
+                if(settings.getCacheMode()==WebSettings.LOAD_CACHE_ONLY) {
+                    flags|=2;
+                    settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+                }
+                if(settings.getBlockNetworkLoads()) {
+                    flags|=4;
+                    settings.setBlockNetworkLoads(false);
+                }
+                if(!settings.getBlockNetworkLoads() && settings.getCacheMode()!=WebSettings.LOAD_CACHE_ONLY) flags|=8;
+            }
+        } catch (RuntimeException | LinkageError unavailable) { flags|=16; }
+        if(attempt==0 || attempt==3 || (flags & 22)!=0)
+            com.lody.virtual.helper.compat.GoogleAuthDiagnostics.record(
+                com.lody.virtual.helper.compat.GoogleAuthDiagnostics.Event.LOGIN_WEB_COMPONENT, flags, attempt>0);
+        if(com.lody.virtual.helper.compat.MicrogAuthUiPolicy.recheckLoginPage(attempt,flags)) {
+            long delay=attempt==0 ? 250 : attempt==1 ? 950 : 2500;
+            check.main.postDelayed(()->checkLoginPage(check),delay);
+        } else if (attempt==3 && (flags & 8)==0 && a.hasWindowFocus()) {
+            try {
+                android.widget.Toast.makeText(a, (flags & 1)==0 ? "Google 登录页还未就绪，可返回重试" :
+                        "Google 网页组件不可用，请检查系统 WebView 后重试", android.widget.Toast.LENGTH_LONG).show();
+            } catch (RuntimeException ignored) { }
         }
-        Log.i("LimbusVA", "Prepared microG login WebView network settings oldCacheMode="
-                + originalCacheMode + " oldBlockNetworkLoads=" + originallyBlockingNetwork
-                + " newCacheMode=" + settings.getCacheMode()
-                + " newBlockNetworkLoads=" + settings.getBlockNetworkLoads());
-
-        // 调试开关只作用于宿主的 debug 构建，便于在仍失败时读取 WebView 网络错误。
-        WebView.setWebContentsDebuggingEnabled((VirtualCore.get().getContext()
-                .getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0);
-
     }
 
     /**
@@ -543,6 +564,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         com.lody.virtual.helper.compat.GoogleAuthDiagnostics.activity(activity, "RESUME");
         com.lody.virtual.helper.compat.LimbusAppleAuthBridge.beforeResume(activity);
         super.callActivityOnResume(activity);
+        prepareMicrogLoginWebView(activity);
         com.lody.virtual.helper.compat.LimbusAppleAuthBridge.resumed(activity);
         com.lody.virtual.client.automation.LimbusGameResolution.resumed(activity);
         // Do not depend only on callbacks registered on the original guest
@@ -597,6 +619,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
 
     @Override
     public void callActivityOnDestroy(Activity activity) {
+        retireLoginPage(activity);
         if (com.lody.virtual.helper.compat.LimbusAppleAuthBridge.destroyed(activity)) {
             // Modern ActivityClient can finish a guest without calling the legacy
             // activityDestroyed proxy. Drop just the finished singleTask owner.
@@ -625,6 +648,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
 
     @Override
     public void callActivityOnPause(Activity activity) {
+        retireLoginPage(activity);
         com.lody.virtual.helper.compat.LimbusAppleAuthBridge.paused(activity);
         super.callActivityOnPause(activity);
         com.lody.virtual.client.automation.LimbusEmbedded.paused(activity);

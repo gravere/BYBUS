@@ -733,6 +733,7 @@ internal object SmartBattle {
             }
             return wait("正在重新读取行动槽")
         }
+        if (!incomplete && !focused) OrdinaryLink.reviewGuards(s,hand,f,b,now)
         hand.remove("resumedAt")
         if(hand.has("waitingSince")) {
             // Preserve the outstanding gesture, including its retry count. Time

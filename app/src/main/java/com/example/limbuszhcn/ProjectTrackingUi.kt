@@ -50,7 +50,7 @@ internal fun ZeroProjectSummary(tracking: ProjectTrackingState) {
                     color = C.Muted, style = MaterialTheme.typography.bodySmall)
             }
             Spacer(Modifier.height(8.dp))
-            NetworkCheckStatus(github.loading, github.issue != null, github.checkedAtMillis, github.snapshot != null)
+            NetworkCheckStatus(github.loading, github.issue != null, github.checkedAtMillis, github.snapshot != null, github.issue)
         } else if (snapshot != null) {
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(PassModel.percent(snapshot.translated,snapshot.total), style = MaterialTheme.typography.headlineSmall,
@@ -211,7 +211,7 @@ private fun GitHubDetails(state: GitHubTrackerState, onOpenLink: (String) -> Uni
             }
         }
     }
-    NetworkCheckStatus(state.loading, state.issue != null, state.checkedAtMillis, state.snapshot != null)
+    NetworkCheckStatus(state.loading, state.issue != null, state.checkedAtMillis, state.snapshot != null, state.issue)
     if (state.issue != null || state.snapshot == null) {
         DetailCard(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
             Text(if (state.loading) "正在读取发布记录" else if (state.snapshot == null) "暂时无法获取更新" else "本次未能刷新",

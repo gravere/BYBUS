@@ -412,7 +412,7 @@ internal class AutomationStore(private val directory: File) {
         val previous=if(name=="cruise.json")read(name) else null
         if(name=="cruise.json") {
             CruiseShelf.markPause(previous,value)
-            CruiseHistory.track(previous,value,System.currentTimeMillis())
+            CruiseHistory.track(previous,value,System.currentTimeMillis(),runCatching { android.os.SystemClock.elapsedRealtime() }.getOrNull())
         }
         check(directory.isDirectory || directory.mkdirs()) { "无法保存自动化配置" }
         val target = File(directory, name).toPath()

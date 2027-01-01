@@ -16,6 +16,10 @@ internal object NetworkPartner {
     const val PAGE = "network-partner"
     const val NAME = "外星仔加速器"
     const val URL = "https://www.et001.com/"
+    const val NODE = "在本地游戏选「边狱公司 国际服」。"
+    const val LAUNCH = "选节点加速，再点「滑动玩游戏」。"
+    const val RETURN = "选「汉化包启动」，打开 BYBUS。"
+    val steps = listOf(NODE, LAUNCH, RETURN)
 
     // An interrupted process, a detached display, a rejected request or a
     // failed integrity check must keep its own recovery path.

@@ -201,6 +201,7 @@ internal object CruiseResume {
         if(!automatic||rejoin==null) {
             s.put("phaseSince",now);s.remove("roundUnreadSince")
             SmartBattle.resumed(s,now)
+            if (explicitParkedResume) OrdinaryLink.armGuardReview(s,f,now)
         }
         if (previousPid != f.pid) {
             CruiseMirrorRewards.restartUnsubmittedReview(s,f.pid)

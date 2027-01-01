@@ -26,6 +26,16 @@ public final class LimbusAppleAuthPolicy {
                 || "com.google.firebase.auth.internal.NONGMSCORE_REAUTHENTICATE".equals(action));
     }
 
+    // A short loss of focus (permission prompt, notification shade, multi-window)
+    // cannot expire a request, and must not disable the next deadline check.
+    static long visibleWait(long previous, long interval, boolean focused) {
+        return previous + (focused ? Math.min(1500L, Math.max(0L, interval)) : 0L);
+    }
+
+    static boolean stillWaiting(long visible, boolean active, boolean returning, boolean focused) {
+        return active && !returning && focused && visible >= 75000L;
+    }
+
     // GenericIdpActivity is singleTask. Keep its token across a configuration
     // change, but never dispatch a second request to an owner which has finished.
     static boolean retireOwner(boolean sameOwner, boolean finishing, boolean recreating) {

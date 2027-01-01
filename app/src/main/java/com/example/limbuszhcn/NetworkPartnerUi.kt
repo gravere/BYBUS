@@ -260,11 +260,12 @@ private object PartnerArt {
 @Composable internal fun PartnerPage(onLink:(String)->Unit) {
     Column(Modifier.fillMaxWidth().testTag("partner-page"),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         PartnerTicket()
-        Text("外星仔是一款免费游戏加速器，已支持 BYBUS。遇到下载慢或连接超时，可以试试以下步骤。",
+        Text("外星仔是一款免费加速器，支持 BYBUS。",
             color=C.Ink,style=MaterialTheme.typography.bodyLarge)
         DetailCard(Modifier.guideTarget("加速步骤")) {
-            listOf("打开外星仔，搜索「BYBUS」。","开启加速，返回 BYBUS 重试。").forEachIndexed { i,line ->
-                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            NetworkPartner.steps.forEachIndexed { i,line ->
+                val target = when (i) { 0 -> "选择游戏"; 1 -> "加速入口"; else -> "汉化包启动" }
+                Row(Modifier.fillMaxWidth().guideTarget(target), verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.size(28.dp).background(C.AccentSoft,RoundedCornerShape(10.dp)),contentAlignment=Alignment.Center) {
                         Text((i+1).toString(),style=MaterialTheme.typography.labelLarge,color=C.OnAccentSoft)
                     }

@@ -698,10 +698,10 @@ class MethodProxies {
                 if (!returning) Log.i("LimbusVA", "Open scoped Apple OAuth window");
                 try {
                     Object result = method.invoke(who, args);
-                    if (!returning) com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_WINDOW_DISPATCHED.record(result instanceof Integer ? (Integer) result : 0);
+                    if (!returning) com.lody.virtual.helper.compat.LimbusAppleAuthBridge.dispatched(result instanceof Integer ? (Integer) result : 0);
                     return result;
                 } catch (Throwable failure) {
-                    if (!returning) com.lody.virtual.helper.compat.ContainerRuntimeEvent.APPLE_WINDOW_DISPATCHED.record(-1);
+                    if (!returning) com.lody.virtual.helper.compat.LimbusAppleAuthBridge.dispatched(-1);
                     throw failure;
                 }
             }
@@ -1618,7 +1618,13 @@ class MethodProxies {
                         + senderToken + " resultTo=" + resultTo + " requestCode=" + requestCode);
             }
             args[intentIndex] = fillIn;
-            return super.call(who, method, args);
+            boolean identity = data != null && data.intent != null &&
+                    com.lody.virtual.helper.compat.MicrogAuthUiPolicy.isIdentityHandoff(
+                            getAppPkg(), data.creator, data.intent.getAction(), resultTo != null, requestCode);
+            Object launch = super.call(who, method, args);
+            if (identity && launch instanceof Integer && (Integer)launch >= 0)
+                com.lody.virtual.client.automation.LimbusAutomationGuest.identityUiRequested();
+            return launch;
         }
     }
 

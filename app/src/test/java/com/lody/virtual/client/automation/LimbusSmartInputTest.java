@@ -108,6 +108,31 @@ public class LimbusSmartInputTest {
         assertTrue(LimbusSmartInput.matches(task,frame,request,hit));
     }
 
+    @Test public void onlySameSlotDoubleHitCanRebindAnEmptyFiller() throws Exception {
+        JSONObject other=slot(42,"battle_smart_skill",190).put("path",new JSONArray().put("card").put("b"));
+        JSONArray hit=new JSONArray().put("card").put("b").put("icon");
+        JSONObject wanted=slot(41,"battle_smart_skill",150).put("hittable",false).put("hitSamples",14)
+                .put("path",new JSONArray().put("card").put("a")).put("centreHitPath",hit).put("hitPath",hit);
+        JSONObject row=new JSONObject().put("unit",5).put("identity",10614).put("action",5).put("picked",0)
+                .put("equipped",false).put("selectedDefense",false).put("hand",new JSONArray()
+                .put(new JSONObject().put("id",41).put("skill",1061402)).put(new JSONObject().put("id",42).put("skill",1061401)));
+        JSONObject frame=new JSONObject().put("hitTestTarget",41).put("generation",29415).put("displayEpoch",7)
+                .put("battle",new JSONObject().put("defenseSlots",new JSONArray().put(row)))
+                .put("controls",new JSONArray().put(other).put(wanted));
+        JSONObject request=new JSONObject().put("purpose","battle_smart").put("control",41)
+                .put("smartInput",new JSONObject().put("action",5).put("unit",5).put("identity",10614)
+                .put("control",41).put("skill",1061402));
+        JSONObject receipt=LimbusSmartOcclusionEvidence.capture(frame,request,wanted);
+        assertEquals(41,receipt.getInt("blockedControl"));
+        assertEquals(42,receipt.getInt("coverControl"));
+        assertEquals(1061401,receipt.getInt("coverSkill"));
+        assertFalse(LimbusSmartOcclusionEvidence.sanitized(receipt).has("coverControl"));
+        row.put("picked",42);
+        assertFalse(LimbusSmartOcclusionEvidence.capture(frame,request,wanted).has("coverControl"));
+        row.put("picked",0);wanted.put("hitPath",new JSONArray().put("[Canvas]NetworkingUI(Clone)"));
+        assertFalse(LimbusSmartOcclusionEvidence.capture(frame,request,wanted).has("coverControl"));
+    }
+
     @Test public void orderedOcclusionRecordsClassificationNotLiveUiPathsOrText() throws Exception {
         String privateUi="fixture-private-ui-label";
         JSONObject selected=slot(11,"battle_smart_skill",110).put("path",new JSONArray().put("Battle").put(privateUi));

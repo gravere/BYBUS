@@ -14,7 +14,33 @@ public final class LimbusAppleAuthBridge {
     public static final String WINDOW = "com.lody.virtual.client.stub.LimbusAppleAuthActivity";
     private static volatile WeakReference<Activity> pending = new WeakReference<>(null);
     private static volatile ActivityInfo hostWindow;
-    private static LimbusApplePreparation preparation;
+    private static volatile LimbusApplePreparation preparation;
+    private static volatile boolean cancelling;
+    private static volatile boolean windowSent;
+    private static final java.util.concurrent.atomic.AtomicLong attempts = new java.util.concurrent.atomic.AtomicLong();
+
+    private static void notifyPlayer(long attempt, String text) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            if (attempts.get()!=attempt || active()) return;
+            try {
+                android.widget.Toast.makeText(VirtualCore.get().getContext(), text,
+                        android.widget.Toast.LENGTH_LONG).show();
+            } catch (RuntimeException ignored) { }
+        });
+    }
+
+    static void leaving(Activity source,boolean value) {
+        if(current(source)) cancelling=value;
+    }
+
+    public static void dispatched(int result) {
+        ContainerRuntimeEvent.APPLE_WINDOW_DISPATCHED.record(result);
+        LimbusApplePreparation now=preparation;
+        if(result>=0 && now!=null && current(now.owner)) {
+            windowSent=true;
+            now.dispatched();
+        }
+    }
     private LimbusAppleAuthBridge() {}
 
     // Resolve the real, private host declaration while PackageManager still sees
@@ -47,7 +73,13 @@ public final class LimbusAppleAuthBridge {
         boolean guest = LimbusAppleAuthPolicy.GAME.equals(activity.getPackageName());
         boolean apple = intent != null && "apple.com".equals(intent.getStringExtra("com.google.firebase.auth.KEY_PROVIDER_ID"));
         ContainerRuntimeEvent.APPLE_SDK_CREATED.record((guest ? 1 : 0) | (apple ? 2 : 0));
-        if (guest && apple) pending = new WeakReference<>(activity);
+        if (guest && apple && LimbusAppleAuthPolicy.preparing(activity.getPackageName(),
+                activity.getClass().getName(),intent.getAction(),"apple.com")) {
+            attempts.incrementAndGet();
+            cancelling=false;
+            windowSent=false;
+            pending = new WeakReference<>(activity);
+        }
     }
 
     public static void beforeResume(Activity activity) {
@@ -60,7 +92,7 @@ public final class LimbusAppleAuthBridge {
     }
 
     public static void resumed(Activity activity) {
-        if (!current(activity) || preparation != null) return;
+        if (!current(activity) || preparation != null || cancelling || windowSent) return;
         Intent i = activity.getIntent();
         if (i != null && LimbusAppleAuthPolicy.preparing(activity.getPackageName(), activity.getClass().getName(),
                 i.getAction(), i.getStringExtra("com.google.firebase.auth.KEY_PROVIDER_ID"))) {
@@ -81,8 +113,15 @@ public final class LimbusAppleAuthBridge {
         boolean sameOwner = activity != null && pending.get() == activity;
         if (!sameOwner) return false;
         pending = new WeakReference<>(null);
-        return LimbusAppleAuthPolicy.retireOwner(sameOwner, activity.isFinishing(),
+        boolean retire=LimbusAppleAuthPolicy.retireOwner(sameOwner, activity.isFinishing(),
                 activity.isChangingConfigurations());
+        if(retire && !cancelling && !windowSent) {
+            ContainerRuntimeEvent.APPLE_DISCOVERY_EXIT.record(1);
+            notifyPlayer(attempts.get(),"游戏未能获取 Apple 授权地址，请检查网络后从游戏重试");
+        }
+        if(!activity.isChangingConfigurations())
+            com.lody.virtual.client.automation.LimbusGameResolution.authWindowRetired();
+        return retire;
     }
 
     public static boolean returnOnly(Intent intent) {
@@ -104,7 +143,7 @@ public final class LimbusAppleAuthBridge {
                 !"/__/auth/handler".equals(intent.getData().getPath()) ||
                 LimbusAppleAuthPolicy.event(intent.getDataString()) == null) return false;
         Activity owner = pending.get();
-        return !current(owner) || preparation != null && preparation.returning()
+        return !current(owner) || cancelling || windowSent || preparation != null && preparation.returning()
                 || from != null && from != mirror.android.app.Activity.mToken.get(owner);
     }
 
@@ -137,8 +176,22 @@ public final class LimbusAppleAuthBridge {
     public static void requested(String caller, Intent intent) {
         if (!LimbusAppleAuthPolicy.GAME.equals(caller) || intent == null) return;
         android.content.ComponentName component = intent.getComponent();
-        if (component != null && LimbusAppleAuthPolicy.ACTIVITY.equals(component.getClassName()))
-            ContainerRuntimeEvent.APPLE_SDK_REQUESTED.record(0);
+        if (component == null || !LimbusAppleAuthPolicy.ACTIVITY.equals(component.getClassName())) return;
+        try {
+            if (!LimbusAppleAuthPolicy.preparing(component.getPackageName(), component.getClassName(),
+                    intent.getAction(), intent.getStringExtra("com.google.firebase.auth.KEY_PROVIDER_ID"))) return;
+        } catch (RuntimeException ignored) { return; }
+        ContainerRuntimeEvent.APPLE_SDK_REQUESTED.record(0);
+        long request=attempts.incrementAndGet();
+        // Fire only if Android never creates this exact SDK owner. Do not retain
+        // the Intent in delayed work or start another OAuth/association request.
+        android.os.Handler main=new android.os.Handler(android.os.Looper.getMainLooper());
+        main.postDelayed(() -> notifyPlayer(request, "正在打开 Apple 登录…"), 1100);
+        main.postDelayed(() -> {
+            if(attempts.get()!=request || active())return;
+            ContainerRuntimeEvent.APPLE_OWNER_MISSING.record(1);
+            notifyPlayer(request, "登录窗口未能启动，请返回游戏重新打开 Apple 登录");
+        }, 8000);
     }
 
     public static Intent browserIntent(String caller, Intent intent) {
