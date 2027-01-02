@@ -224,7 +224,7 @@ internal fun HomeTicket(state:LauncherUiState, tracking:ProjectTrackingState, pi
             Spacer(Modifier.height(if(split&&!roomy)10.dp else 20.dp))
             HorizontalDivider(color=hairline)
             Row(Modifier.fillMaxWidth().spot("meta").padding(top=if(split&&!roomy)8.dp else 16.dp,bottom=if(split&&!roomy)10.dp else 19.dp), horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                PassMetric("游戏",state.installedVersionName ?: state.installedVersion?.toString() ?: if(state.container==null)"检测中" else "未安装",
+                PassMetric("游戏",state.installedVersionName ?: state.installedVersion?.toString() ?: state.installationHint(),
                     Alignment.Start,status,state.gameUpdate.newerSources(state.installedVersionName).isNotEmpty())
                 PassMetric("上次启动",if(preparing)"启动中" else PassModel.time(state.runtimeStatus.startedAtMillis,true),Alignment.CenterHorizontally,status)
                 PassMetric(if(para)"同步于" else "更新于",updated,Alignment.End,action)

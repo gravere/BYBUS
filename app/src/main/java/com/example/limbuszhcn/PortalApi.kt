@@ -6,7 +6,7 @@ import java.net.URL
 import java.util.Base64
 import java.io.ByteArrayOutputStream
 
-internal class PortalError(val status:Int,message:String) : Exception(message)
+internal class PortalError(val status:Int,message:String,val retrySeconds:Int=0) : Exception(message)
 internal class PortalResponse(val result:JSONObject, val session:String?=null)
 internal fun interface PortalTransport {
     fun request(path:String,body:JSONObject?,session:String?):PortalResponse
@@ -21,7 +21,7 @@ internal object PortalHttp : PortalTransport {
             .mapNotNull{cookie.find(it.trim())?.groupValues?.get(1)}.singleOrNull()
 
     override fun request(path:String,body:JSONObject?,session:String?):PortalResponse {
-        require(path.matches(Regex("""(?:auth/(?:register|login|me|send-code|logout)|feedback(?:/mine(?:\?before=[0-9]+)?|/[0-9]+/withdraw)?)""")))
+        require((session!=null && CommunityPaths.accepts(path)) || path.matches(Regex("""(?:auth/(?:register|login|me|send-code|logout)|feedback(?:/mine(?:\?before=[0-9]+)?|/[0-9]+/withdraw)?)""")))
         val conn=URL("$SITE/api/$path").openConnection() as HttpURLConnection
         try {
             conn.instanceFollowRedirects=false
@@ -64,14 +64,17 @@ internal object PortalHttp : PortalTransport {
                     413->"诊断包过大，请重新生成"
                     429->"操作过于频繁，请稍后再试"
                     else->"暂时无法连接 BYBUS 官网，请稍后重试"
-                })
+                },result?.optInt("retryAfterSeconds")?.coerceIn(0,3600)?:0)
             }
             return PortalResponse(result,sessionCookie(conn.headerFields))
         } finally {conn.disconnect()}
     }
 }
 
-internal data class PortalUser(val id:String,val name:String,val code:String)
+internal data class PortalUser(val id:String,val name:String,val code:String,val role:String="trainee",val level:Int=1) {
+    val admin get()=role=="conductor"
+    val badge get()=communityRank(role,level)
+}
 internal class PortalLogin(val user:PortalUser,val session:String)
 internal data class FeedbackRecord(val id:Long,val kind:String,val category:String,val device:String,val version:String,
     val message:String,val status:String,val reply:String,val size:Int,val created:String,val remainingMs:Long)
@@ -86,10 +89,14 @@ internal class PortalApi(private val http:PortalTransport=PortalHttp) {
         val u=r.optJSONObject("user")?:throw PortalError(401,"登录已过期，请重新登录")
         val id=u.optString("id")
         if(id.isBlank())throw PortalError(401,"没有读取到登录账号，请重试")
-        return PortalUser(id,u.getString("username"),u.optString("userCode").takeUnless{it=="null"}.orEmpty())
+        return PortalUser(id,u.getString("username"),u.clean("userCode",32),u.clean("role",32),u.optInt("level",1).coerceAtLeast(1))
     }
     fun me(session:String)=account(http.request("auth/me",null,session).result)
-    fun code(email:String) {http.request("auth/send-code",JSONObject().put("email",email.trim()),null)}
+    fun code(email:String):Pair<Int,String> {
+        val result=http.request("auth/send-code",JSONObject().put("email",email.trim()),null).result
+        return result.optInt("cooldownSeconds",60).coerceIn(1,3600) to
+            result.clean("message",180).ifEmpty{"验证码已发送，请查收邮件。"}
+    }
     fun authenticate(identifier:String,password:String,registrationName:String?=null,code:String=""):PortalLogin {
         val body=JSONObject().put("password",password)
         if(registrationName!=null)body.put("username",registrationName.trim()).put("email",identifier.trim()).put("emailCode",code.trim())

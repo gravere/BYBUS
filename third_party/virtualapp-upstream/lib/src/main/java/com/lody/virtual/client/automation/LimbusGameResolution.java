@@ -181,7 +181,9 @@ public final class LimbusGameResolution {
     public static long epoch(){return epoch;}
     public static boolean transitioning(){return SystemClock.elapsedRealtime()<settleUntil ||
         (windowLayer!=null && windowLayer.changing() && !background);}
+    static Activity player() { return owner.get(); }
     public static void resumed(Activity activity) {
+        if(LimbusIdentityWindow.defer(activity))return;
         try {
             ActivityInfo info=mirror.android.app.Activity.mActivityInfo.get(activity);
             if(info==null||!"com.ProjectMoon.LimbusCompany".equals(info.packageName)||
@@ -727,7 +729,10 @@ public final class LimbusGameResolution {
             Log.i("BybusResolution","scale="+percent+" target="+targetW+"x"+targetH+" background="+background);
         }catch(RuntimeException e){publish(actual.width(),actual.height(),"apply_failed");Log.w("BybusResolution","Apply failed: "+e.getClass().getSimpleName());}
     }
-    public static void destroyed(Activity activity){if(owner.get()==activity){LimbusEmbedded.destroyed(activity);detach();owner.clear();}}
+    public static void destroyed(Activity activity){
+        LimbusIdentityWindow.destroyed(activity);
+        if(owner.get()==activity){LimbusEmbedded.destroyed(activity);detach();owner.clear();}
+    }
     private static void detach() {
         forgetReturn();
         Activity a=owner.get();if(a!=null&&a.getWindow().getCallback()==inputWrapper)a.getWindow().setCallback(inputOriginal);

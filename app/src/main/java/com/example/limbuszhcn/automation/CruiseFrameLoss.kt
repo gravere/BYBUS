@@ -48,6 +48,18 @@ internal object CruiseFrameLoss {
         }
         val recoverAfter = if (notForeground) minOf(grace,RENDER_FRESH_MS) else grace
         if (missingFor > recoverAfter) {
+            // E.G.O acceleration holds the animation surface for up to 15s. The
+            // observer can stop emitting UI frames before the touch lease ends.
+            // Wait for this exact hold only. Never extend a paid action or the
+            // frame watchdog itself, and never synthesize a successful input.
+            val hold=s.optJSONObject("pending")
+            if (hold?.optString("purpose")=="battle_ego_speed" && hold.optString("task").isNotBlank() &&
+                hold.optString("task")==s.optString("id") && hold.optInt("pid")>0 &&
+                hold.optInt("pid")==s.optJSONObject("checkpoint")?.optInt("pid") &&
+                now-hold.optLong("createdAt") in 0L..com.lody.virtual.client.automation.LimbusGestureFrames.ANIMATION_LIMIT_MS.toLong()) {
+                s.put("label","等待 E.G.O 动画结束")
+                return Result.WAIT
+            }
             if (s.optBoolean("takeoverRequested") && s.optString("status")=="recovering") return Result.WAIT
             CruiseTakeover.request(s,"等待游戏画面恢复")
             return Result.RECOVER

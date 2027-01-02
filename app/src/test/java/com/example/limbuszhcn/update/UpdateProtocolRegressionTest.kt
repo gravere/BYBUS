@@ -49,6 +49,32 @@ class UpdateProtocolRegressionTest {
         assertEquals(3, opened.get()); assertEquals(3, closed.get())
     }
 
+    @Test fun socketTimeoutRetriesWithoutExtendingDeadlineOrRetryingCancellation() {
+        val deadlines=mutableListOf<Long>()
+        val fake=object:HttpTransport {
+            override fun execute(request:HttpRequest):HttpResponse {
+                deadlines+=request.deadlineNanos
+                if(deadlines.size==1)throw java.net.SocketTimeoutException()
+                return HttpResponse(200,4,byteArrayOf(1,2,3,4).inputStream())
+            }
+        }
+        val result=TranslationPackageDownloader(fake).download(DownloadRequest(asset,"200",null,temporary.root.toPath()))
+        assertArrayEquals(byteArrayOf(1,2,3,4),result.file.toFile().readBytes())
+        assertEquals(2,deadlines.size)
+        assertEquals(1,deadlines.distinct().size)
+        var calls=0
+        val abort=object:HttpTransport {
+            override fun execute(request:HttpRequest):HttpResponse {
+                calls++
+                throw java.io.InterruptedIOException()
+            }
+        }
+        assertThrows(java.io.InterruptedIOException::class.java){
+            TranslationPackageDownloader(abort).download(DownloadRequest(asset,"200",null,temporary.newFolder().toPath()))
+        }
+        assertEquals(1,calls)
+    }
+
     @Test fun oversizedApiBodyIsClosedAndRejected() {
         var closed = false
         val response = HttpResponse(200, -1, object : ByteArrayInputStream(ByteArray(100)) {

@@ -54,6 +54,8 @@ internal object GameInstallationDiagnostics {
             }
         }
         section("system") { pm.getPackageInfo(pkg, flags) }
+        val desktop=com.example.limbuszhcn.container.AndroidInstalledGameImporter.desktop(context)
+        appendLine("desktop.probe="+desktop.availability.name)
         section("container") { VPackageManager.get().getPackageInfo(pkg, flags, 0) }
         try {
             val installer = if (Build.VERSION.SDK_INT >= 30) pm.getInstallSourceInfo(pkg).installingPackageName

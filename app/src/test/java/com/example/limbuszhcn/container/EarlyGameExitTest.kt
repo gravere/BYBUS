@@ -23,6 +23,32 @@ class EarlyGameExitTest {
 
     private fun signal() = GameProcessExit(42, started + 16000, "signal", true, 300, 2, 9)
 
+    @Test fun onlyCorrelatedGoogleReturnsOfferAccountRecovery() {
+        val receipt=launch("hooks_installed")
+        val id=root.resolve("launch.request").readText().trim()
+        val log=root.resolve("google-auth-state.log")
+        val end=GameProcessExit(42,started+186000,"signal",true,300,2,11)
+        fun line(t:Long,pid:Int,event:String,result:Int=0) =
+            "time=${started+t} pid=$pid request=$id event=$event result=$result present=1\n"
+        fun pair(t:Long)=line(t,6,"BRIDGE_START")+line(t+2000,6,"BRIDGE_RESULT",-1)
+        fun detected(text:String,exit:GameProcessExit=end):Boolean {
+            log.writeText(text)
+            return receipt.status(findExit={exit}).googleReturnExit
+        }
+        val one=pair(171000)
+        val repeated=pair(96000)+pair(103000)+pair(159000)+one
+        assertTrue(detected(repeated))
+        assertFalse(detected(one))
+        assertTrue(detected(one+line(174000,42,"PLAYER_FOCUSED")))
+        assertFalse(detected(one+line(174000,99,"PLAYER_FOCUSED")))
+        assertFalse(detected(repeated.replace(id,"stale")))
+        assertFalse(detected(repeated+line(183000,6,"BRIDGE_START")))
+        assertFalse(detected(repeated+line(183000,6,"BRIDGE_START")+line(184000,6,"BRIDGE_RESULT")))
+        for(other in listOf(end.copy(status=9),end.copy(reason=10),end.copy(gameCheckpoint=false),
+            end.copy(versionCode=301),end.copy(pid=43),end.copy(timestamp=started+204000)))assertFalse(detected(repeated,other))
+        assertFalse(detected(repeated+"x".repeat(33000)))
+    }
+
     @Test fun exitAfterActivityAcknowledgementOverridesStaleRunningFlag() {
         val receipt = launch()
         var exited = false

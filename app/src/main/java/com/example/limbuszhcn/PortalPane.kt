@@ -26,9 +26,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable internal fun PortalPane(feedback:Boolean,state:LauncherUiState,open:(String)->Unit,link:(String)->Unit) {
-    val owner=requireNotNull(LocalView.current.findViewTreeViewModelStoreOwner())
-    val session=remember(owner){ViewModelProvider(owner)[PortalViewModel::class.java].session}
-    PortalContent(session,feedback,state,open,link)
+    PortalContent(portalModel().session,feedback,state,open,link)
 }
 
 @Composable internal fun PortalContent(session:PortalSession,feedback:Boolean,state:LauncherUiState,
@@ -54,7 +52,8 @@ import java.time.format.DateTimeFormatter
                         IconTile(Glyph.Account,true)
                         Column(Modifier.weight(1f).guideTarget("当前社区账号")){
                             Text(user.name,style=MaterialTheme.typography.titleLarge)
-                            Text(if(user.code.isBlank())"BYBUS 账号" else "BYBUS · "+user.code,color=C.Muted)
+                            Text(listOf(user.badge,"Lv. "+user.level,user.code).filter(String::isNotBlank).joinToString(" · "),
+                                color=C.Muted,style=MaterialTheme.typography.bodyMedium)
                         }
                         if(!feedback)TextButton({session.logout()},Modifier.guideTarget("退出登录"),enabled=session.idle){Text("退出登录")}
                     }
@@ -62,6 +61,8 @@ import java.time.format.DateTimeFormatter
                 }
                 if(feedback)PortalFeedback(session,state,link)
                 else DetailActionSection("社区") {
+                    SheetAction(Glyph.Community,"社区消息",navigation=true){open("community")}
+                    DetailActionDivider()
                     SheetAction(Glyph.Edit,"问题反馈",navigation=true){session.records(false);open("feedback")}
                     DetailActionDivider()
                     SheetAction(Glyph.File,"反馈记录",navigation=true){session.records(true);open("feedback")}
@@ -81,7 +82,7 @@ import java.time.format.DateTimeFormatter
         shape=RoundedCornerShape(16.dp))
 }
 
-@Composable private fun PortalAuth(s:PortalSession,feedback:Boolean,link:(String)->Unit) {
+@Composable internal fun PortalAuth(s:PortalSession,feedback:Boolean,link:(String)->Unit) {
     var signup by rememberSaveable {mutableStateOf(false)}
     // Never put credentials or codes into Android's saved-instance bundle.
     var email by remember {mutableStateOf("")}
@@ -185,6 +186,8 @@ import java.time.format.DateTimeFormatter
     }
     if(s.history.isEmpty()&&s.idle&&!s.issue)DetailCard {Text("还没有反馈记录")}
     for(item in s.history)key(item.id) {
+        if(item.id==s.focusedTicket)Text("来自社区提醒 · #"+item.id,color=C.Accent,
+            style=MaterialTheme.typography.titleMedium)
         DetailCard {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 Text("#${item.id} · "+(portalCategories[item.category]?:"其他"),Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)

@@ -274,8 +274,15 @@ internal object CruiseMirrorMapRecovery {
         val save=f.models(SAVE).singleOrNull()?:return null
         val run=CruiseNavigation.mirrorRun(save)?:return null
         val dungeon=anchor.optInt("mirrorDungeon")
+        // A boss can advance only clearedFloor before the in-run card panel closes.
+        // The floor, pack, dungeon, difficulty, task and original battle must all agree.
+        val floor=save.optInt("floor",-1)
+        val beforeClear=if(floor>=0 && save.optInt("clearedFloor",-2)==floor)
+            listOf(floor,floor-1,save.getInt("theme"),save.getBoolean("hard"),save.getBoolean("infinity")).joinToString(":")
+            else null
         if(dungeon<=0 || save.opt("dungeon")!=dungeon || save.opt("running")!=true ||
-            save.opt("ended")!=false || save.opt("cleared")!=false || anchor.optString("mirrorRun")!=run)return null
+            save.opt("ended")!=false || save.opt("cleared")!=false ||
+            anchor.optString("mirrorRun")!=run && anchor.optString("mirrorRun")!=beforeClear)return null
         val maps=f.models(MAP)
         if(maps.size>1 || maps.any{it.opt("dungeon")!=dungeon||CruiseNavigation.mirrorRun(it)!=run})return null
         val id=retiredHand(s,anchor,f)?:return null

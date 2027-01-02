@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.example.limbuszhcn.container.AndroidContainerRuntimeFactory
 import com.example.limbuszhcn.container.AndroidInstalledGameImporter
+import com.example.limbuszhcn.container.DesktopAvailability
 import com.example.limbuszhcn.container.ContainerPatchInstaller
 import com.example.limbuszhcn.container.ContainerStatus
 import com.example.limbuszhcn.container.GameImportRequest
@@ -46,7 +47,7 @@ internal data class LauncherUiState(
     val installedVersionName: String? = null,
     val desktopVersion: Long? = null,
     val desktopName: String? = null,
-    val desktopArchived: Boolean = false,
+    val desktopAvailability: DesktopAvailability = DesktopAvailability.Missing,
     val independent: Boolean = false,
     val accounts: com.example.limbuszhcn.container.GameProfiles? = null,
     val canResumeGame: Boolean = false,
@@ -85,6 +86,10 @@ internal data class LauncherUiState(
     val launchProblem:LaunchProblem?=null,
     val networkFailure:Boolean=false
 ) {
+    val desktopArchived get() = desktopAvailability==DesktopAvailability.Archived
+    val desktopDisabled get() = desktopAvailability==DesktopAvailability.Disabled
+    val desktopCopyOnly get() = desktopAvailability==DesktopAvailability.CopyOnly
+    val desktopUnavailable get() = desktopAvailability==DesktopAvailability.Unavailable
     val canInspectCoverage: Boolean get() = !busy && !coverage.loading && coverage.language != null && container?.gameImported == true
     val canEditAiTranslations: Boolean get() = !busy && !ai.hasPendingTask && !gameInstallPending && gameInstallReview == null
     val translationLabel: String? get() = translation?.let {
@@ -294,18 +299,22 @@ internal class LaunchCoordinator private constructor(application: Application) {
         if (foreground != null) foreground.execute(worker, operation) else worker.execute(operation)
     }
 
-    private fun readGameStatus(): Pair<ContainerStatus, Long?> {
-        val device = AndroidInstalledGameImporter.desktop(app.packageManager)
+    private fun readGameStatus(displayOnly:Boolean=false): Pair<ContainerStatus, Long?> {
+        val device = AndroidInstalledGameImporter.desktop(app)
         val desktop = device.code
         val desktopName = device.name
         val accounts=com.example.limbuszhcn.container.GameProfilesStore.snapshot(app)
-        val local = runtime.status()
+        val engine = runtime
+        val local = if(displayOnly && engine is com.example.limbuszhcn.container.VirtualAppContainerRuntime)
+            engine.displayStatus() else engine.status()
         val independent = local.importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE
-        val installed = if (independent) local.importedVersionCode else desktop
+        val installed = if (independent) local.importedVersionCode else device.followCode
         val container = when {
             !local.available || independent -> local.withInstalledVersion(installed)
-            device.unavailable -> local.copy(available=false,message="系统暂时无法读取原版安装信息，请重新检测。")
-            device.archived -> local.copy(message="桌面原版已由系统归档。请点桌面图标恢复，或创建独立副本。")
+            device.availability==DesktopAvailability.Disabled -> local.copy(available=false,message="桌面原版已停用，请在系统设置中启用边狱巴士。")
+            device.availability==DesktopAvailability.Unavailable -> local.copy(available=false,message="系统暂时无法读取原版安装信息，请重新检测。")
+            device.availability==DesktopAvailability.CopyOnly -> local.copy(message="已找到桌面原版，请在「游戏更新」从桌面创建副本。")
+            device.availability==DesktopAvailability.Archived -> local.copy(message="桌面原版已由系统归档。请点桌面图标恢复，或创建独立副本。")
             else -> local.withInstalledVersion(installed)
         }
         val name = if (independent) runCatching { privateGame.selected()?.versionName }.getOrNull() else desktopName
@@ -313,7 +322,8 @@ internal class LaunchCoordinator private constructor(application: Application) {
         val preferred = GameUpdateSource.fromKey(updatePreferences.getString("preferred", null)) ?: GameStores.sourceFor(source)
         val canResume = runtime.hasRunningGame()
         publish { it.copy(container = container, installedVersion = installed, installedVersionName = name,
-            desktopVersion = desktop, desktopName = desktopName, desktopArchived = device.archived, independent = independent, accounts=accounts,
+            desktopVersion = desktop, desktopName = desktopName, desktopAvailability = device.availability,
+            independent = independent, accounts=accounts,
             onlineGame = it.onlineGame.takeIf { _ -> it.independent == independent && it.installedVersion == installed },
             alternateGame = it.alternateGame.takeIf { _ -> it.independent == independent && it.installedVersion == installed },
             onlineIssue = it.onlineIssue.takeIf { _ -> it.independent == independent && it.installedVersion == installed },
@@ -1258,7 +1268,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
         launchAction=if(opening)StartAction.Check else null) {
         SourceActivation(translationCache).recover()
         publishSources()
-        val (container, installed) = readGameStatus()
+        val (container, installed) = readGameStatus(displayOnly=true)
         val nativeIssue = if (installed != null) runCatching { gameCompatibility.requireApproved() }
             .exceptionOrNull()?.message ?: "" else ""
         val patch = installer()
@@ -1286,12 +1296,10 @@ internal class LaunchCoordinator private constructor(application: Application) {
             com.example.limbuszhcn.container.LocalContainerRuntime(app.filesDir.toPath().resolve("container-workspace")).compactSnapshots()
         }.getOrElse { error -> PersistentDiagnosticLog.warn(TAG, "Snapshot reuse skipped", error); 0L }
         if (saved > 0) PersistentDiagnosticLog.info(TAG, "Deduplicated committed APK snapshots savedBytes=$saved")
-        val detected=when {
-            opening && !container.available->LaunchProblem(android.os.SystemClock.elapsedRealtimeNanos(),
-                "启动环境未就绪","暂时无法读取原版或容器状态，已保留游戏和数据。","请稍后重新检测，核对设备兼容性与本体版本。",StartAction.Check)
-            else->null
-        }
-        publish { it.copy(translation = active, resourcePreparation = if (active != null) null else preparation ?: it.resourcePreparation,
+        publish {
+            val detected=if(opening && !container.available)LaunchProblems.installation(
+                android.os.SystemClock.elapsedRealtimeNanos(),it.desktopAvailability,it.independent) else null
+            it.copy(translation = active, resourcePreparation = if (active != null) null else preparation ?: it.resourcePreparation,
             compatibility = compatibility, runtimeStatus = runtimeStatus,
             launchProblem=it.launchProblem ?: detected ?: LaunchProblems.interrupted(runtimeStatus,it.canResumeGame,
                 System.currentTimeMillis(),HostLaunchHistory.lastGame(app)),
@@ -1331,7 +1339,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
         check(!runtime.hasRunningGame()) { "请先退出游戏，避免中断当前进度" }
         if (independent) {
             stage("正在校验本机游戏与资源分包")
-            val desktop = privateGame.desktop()
+            val desktop = privateGame.copySource()
             privateGame.import(runtime, desktop.splitApkPaths, desktop.versionCode, fromDesktop = true)
         } else privateGame.switchToDesktop(runtime)
         finishSourceChange()
@@ -1504,6 +1512,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
     private fun prepareGame(force: Boolean = false) {
         stage("检查已安装游戏", 0)
         val (current, installed) = readGameStatus()
+        check(current.available) { current.message }
         if (current.importSource == com.lody.virtual.helper.compat.PrivateGameSource.SOURCE) {
             if (!force && current.gameImported && !current.requiresInstalledGameResync) return
             val files = requireNotNull(privateGame.selected()) { "请重新导入游戏" }
@@ -1511,7 +1520,7 @@ internal class LaunchCoordinator private constructor(application: Application) {
             readGameStatus()
             return
         }
-        requireNotNull(installed) { "未检测到边狱巴士，请选择更新渠道或完整安装包" }
+        requireNotNull(installed) { current.message }
         if (!force && current.gameImported && current.importedVersionCode == installed &&
             !current.requiresInstalledGameResync) return
         stage("同步游戏，保留已有数据", 0)

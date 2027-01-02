@@ -34,6 +34,8 @@ internal class IndependentGame(private val context: Context) {
     fun desktop() = AndroidInstalledGameImporter(context.packageManager, File(context.filesDir, "container-imports"))
         .copyInstalledGame()
 
+    fun copySource()=AndroidInstalledGameImporter.copySource(context)
+
     fun activePaths(): List<String> = selected()?.let { listOf(it.base) + it.paths } ?: desktop().splitApkPaths
 
     fun validateArchive(paths: List<String>) {
@@ -48,7 +50,7 @@ internal class IndependentGame(private val context: Context) {
         val prior = runtime.status()
         require(version >= (prior.importedVersionCode ?: 0L)) { "不能用较旧的版本覆盖已有游戏" }
         if (fromDesktop) {
-            val current = desktop()
+            val current = copySource()
             require(current.versionCode == version && current.splitApkPaths == files) { "本机游戏已更新，请重新同步" }
         }
         runtime.importGame(GameImportRequest(files, version, PrivateGameSource.SOURCE))

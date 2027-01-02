@@ -187,12 +187,18 @@ internal object CruiseThemes {
             .thenBy{(m,_)->if(strategy.guide==MirrorGuide.Rabbit)RabbitThemes.risk(m.optInt("theme")) else 0})
         val score=strategy.themeScore(best.first.optInt("theme"),best.second.labels,hard)
         val missingPreferred=preferred.isNotEmpty()&&best.first.optInt("theme") !in preferred
-        s.put("themeDecision",JSONObject().put("floor",selectingFloor).put("offered",org.json.JSONArray(cards.map{it.first.optInt("theme")}))
+        val picks=strategy.picks
+        val spent=s.optInt("packSpent")
+        val limit=picks.packLimitFor(spent,selectingFloor)
+        val decision=JSONObject().put("floor",selectingFloor).put("offered",org.json.JSONArray(cards.map{it.first.optInt("theme")}))
             .put("preferred",org.json.JSONArray(preferred)).put("countText",panel.optString("refreshCount"))
             .put("dataCountText",panel.optString("refreshDataText")).put("remaining",left)
-            .put("used",s.optInt("themeRefreshUsed")).put("selected",best.first.optInt("theme")))
+            .put("used",s.optInt("themeRefreshUsed")).put("preferredCount",preferred.size).put("commonCount",picks.common.size)
+            .put("availableBudget",(limit-spent).coerceIn(0,100000)).put("observationEnabled",picks.allowsObservation(selectingFloor))
+        s.put("themeDecision",decision)
         if((missingPreferred||preferred.isEmpty()&&if(strategy.picks.common.isNotEmpty())cards.none{it.first.optInt("theme") in strategy.picks.common} else score<strategy.themeThreshold)&&
             !s.optBoolean("themeRefreshClosed")&&s.optInt("themeRefreshUsed")<strategy.themeRefreshLimit) {
+            decision.put("reason","refresh")
             if(visit==null||left==null)return CruisePlanRunner.waitOrPause(s,now,"正在核对卡包刷新次数")
             if(left>0) {
                 val model=modelCounter(panel);val before=balances(f)
@@ -207,14 +213,14 @@ internal object CruiseThemes {
                 return action
             }
         }
-        val picks=strategy.picks
         val requested=(preferred+picks.common).distinct()
         if((missingPreferred||preferred.isEmpty())&&requested.isNotEmpty()) {
             val fallback=picks.common.firstNotNullOfOrNull{id->cards.firstOrNull{it.first.optInt("theme")==id}}
-            if(fallback!=null)best=fallback
-            else if(picks.allowsObservation(selectingFloor)&&visit!=null) {
-                val spent=s.optInt("packSpent")
-                val limit=picks.packLimitFor(spent,selectingFloor)
+            if(fallback!=null) {
+                decision.put("reason","common")
+                best=fallback
+            } else if(picks.allowsObservation(selectingFloor)&&visit!=null) {
+                decision.put("reason",if(limit<=spent)"no_budget" else "fallback")
                 // Old saved plans only authorize Line 2 on the last hard floor.
                 val order=if(!picks.line2Only)requested else if(strategy.guide==MirrorGuide.Rabbit&&
                     selectingFloor==5&&hard&&preferred.firstOrNull()==1109&&spent==0&&left==0)
@@ -238,7 +244,8 @@ internal object CruiseThemes {
                 }
             }
         }
-        s.optJSONObject("themeDecision")?.put("selected",best.first.optInt("theme"))
+        if(!decision.has("reason"))decision.put("reason",if(best.first.optInt("theme") in preferred)"preferred" else "score")
+        decision.put("selected",best.first.optInt("theme"))
         val selection=s.optJSONObject("themeSelection")
         val sameSelection=selection!=null&&selection.optString("visit")==gestureVisit&&selection.optInt("theme")==best.first.optInt("theme")
         if(sameSelection) {

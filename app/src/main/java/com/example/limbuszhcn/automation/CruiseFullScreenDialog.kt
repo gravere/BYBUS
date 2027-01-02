@@ -55,6 +55,7 @@ import androidx.core.view.WindowCompat
                 androidx.compose.runtime.CompositionLocalProvider(com.example.limbuszhcn.LocalVisitScope provides "editor"){
                     content()
                 }
+                com.example.limbuszhcn.CommunityCompanion(monitor=false)
                 CruiseShelfHost()
             } else {
                 androidx.compose.runtime.CompositionLocalProvider(LocalGuideReview provides null) {

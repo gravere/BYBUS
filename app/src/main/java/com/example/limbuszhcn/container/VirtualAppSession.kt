@@ -27,8 +27,14 @@ internal data class SessionSnapshot(val packageName: String, val pids: Set<Int>,
     }
 }
 
+// Android's task list is necessary even with a live server. A launcher-only
+// cold start has nothing to resume and should never have to start the server.
+internal fun resumeCandidate(pkg:String,tasks:List<SessionTask>,inspect:()->SessionSnapshot):SessionSnapshot =
+    if(tasks.any { it.canResume(pkg) })inspect() else SessionSnapshot(pkg,emptySet(),tasks)
+
 internal interface SessionTaskAccess {
     fun snapshot(): SessionSnapshot
+    fun resumeSnapshot(): SessionSnapshot = snapshot()
     /** False when Android removed the game task. Other platform failures propagate. */
     fun moveToFront(taskId: Int): Boolean
 }
@@ -40,10 +46,12 @@ internal class VirtualAppSession(private val access: SessionTaskAccess) {
 
     fun snapshot(): SessionSnapshot = access.snapshot()
 
+    fun canResume(): Boolean = access.resumeSnapshot().resumableTasks.isNotEmpty()
+
     fun resume(allowMove: () -> Boolean = { true }): Boolean {
-        if (snapshot().resumableTasks.isEmpty() || !allowMove()) return false
+        if (!canResume() || !allowMove()) return false
         // A process can exit or Android can replace its task during the entry decision.
-        val task = snapshot().resumableTasks.firstOrNull() ?: return false
+        val task = access.resumeSnapshot().resumableTasks.firstOrNull() ?: return false
         if (!allowMove()) return false
         return access.moveToFront(task.id)
     }
@@ -52,14 +60,24 @@ internal class VirtualAppSession(private val access: SessionTaskAccess) {
 private class AndroidSessionTaskAccess(private val context: Context, private val packageName: String) : SessionTaskAccess {
     private val manager = requireNotNull(context.getSystemService(ActivityManager::class.java))
 
-    override fun snapshot(): SessionSnapshot {
+    override fun snapshot(): SessionSnapshot = inspect(manager.appTasks.mapNotNull(::readTask))
+
+    override fun resumeSnapshot(): SessionSnapshot {
+        val tasks=manager.appTasks.mapNotNull(::readTask)
+        return resumeCandidate(packageName,tasks) { inspect(tasks) }
+    }
+
+    private fun inspect(tasks:List<SessionTask>): SessionSnapshot {
         val ownPids = requireNotNull(manager.runningAppProcesses) { "无法读取当前游戏进程" }
             .filter { it.uid == Process.myUid() && it.pid > 0 }.map { it.pid }.toSet()
+        // A retained task can outlive its process. There cannot be a game
+        // process in the launcher's own PID, even if the task is still listed.
+        if (ownPids.isNotEmpty() && ownPids.all { it==Process.myPid() })
+            return SessionSnapshot(packageName,emptySet(),tasks)
         val guests = VActivityManager.get().getRunningAppProcesses(packageName, 0)
             .filter { it.packageName == packageName && it.pid in ownPids }
         val pids = guests.map { it.pid }.toSet()
         val servicePids = guests.filter { it.processName != packageName }.map { it.pid }.toSet()
-        val tasks = manager.appTasks.mapNotNull(::readTask)
         return SessionSnapshot(packageName, pids, tasks, servicePids)
     }
 

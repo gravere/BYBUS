@@ -18,7 +18,7 @@ import kotlinx.coroutines.withContext
 /** Explicit, one-shot launch. Never import, change sources or pass BYBUS data to the game. */
 @Composable
 internal fun OriginalGameRecovery(state: LauncherUiState, onUpdates: () -> Unit) {
-    val installed = state.desktopVersion
+    val installed = state.desktopVersion.takeUnless { state.desktopCopyOnly }
     val hasUpdate = state.gameUpdate.newerSources(state.installedVersionName).isNotEmpty() ||
         (state.independent && state.onlineGame?.updateFor(state.installedVersion ?: 0L, null) != null)
     val context = LocalContext.current

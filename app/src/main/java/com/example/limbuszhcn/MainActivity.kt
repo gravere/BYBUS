@@ -248,6 +248,7 @@ class MainActivity : ComponentActivity() {
     }
     private var cruiseLaunchRevision by androidx.compose.runtime.mutableIntStateOf(0)
     private var cruiseHomeRequest by androidx.compose.runtime.mutableStateOf<String?>(null)
+    private var communityRequest by androidx.compose.runtime.mutableLongStateOf(0L)
     private var cruiseTask by androidx.compose.runtime.mutableStateOf<org.json.JSONObject?>(null)
     private var cruiseGameRunning by androidx.compose.runtime.mutableStateOf<Boolean?>(null)
     private var cruiseOpening by androidx.compose.runtime.mutableIntStateOf(0)
@@ -269,6 +270,8 @@ class MainActivity : ComponentActivity() {
      */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if(savedInstanceState==null && intent.action==CommunityNotifications.OPEN)
+            communityRequest=android.os.SystemClock.elapsedRealtimeNanos()
         homeAxis=savedInstanceState?.getInt("home_display_axis") ?: resources.configuration.orientation
         if(tablet)requestedOrientation=normalOrientation
         cruiseToolsOpened = savedInstanceState?.getBoolean("cruise_tools_opened",false) == true
@@ -475,6 +478,7 @@ class MainActivity : ComponentActivity() {
                 LauncherScreen(
                     homeGame = homeGame,
                     dismissSheetsRequest = cruiseHomeRequest,
+                    communityRequest = communityRequest,
                     state = state,
                     projectState = model.projectState,
                     appUpdateState = appUpdater.state,
@@ -535,7 +539,7 @@ class MainActivity : ComponentActivity() {
                     homeProjectSourceId = model.homeProjectSourceId,
                     onHomeProjectSource = model::selectHomeProjectSource,
                     onOpenLink = { url ->
-                        if (url in setOf(NetworkPartner.URL, PortalHttp.SITE, PortalHttp.SITE+"/privacy",
+                        if (communityWebLink(url) || url in setOf(NetworkPartner.URL, PortalHttp.SITE, PortalHttp.SITE+"/privacy",
                                 com.example.limbuszhcn.tracking.ZeroProject.URL,
                                 com.example.limbuszhcn.tracking.ZeroProject.SNAPSHOT_URL,
                                 com.example.limbuszhcn.tracking.ZeroGitHub.RELEASES)) {
@@ -814,6 +818,15 @@ class MainActivity : ComponentActivity() {
     /** 处理复用现有 Activity 时收到的受限调试 Intent。 */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if(intent.action==CommunityNotifications.OPEN) {
+            entryGeneration++
+            entryRoute?.cancel()
+            pendingLauncherRoute=false
+            setIntent(intent)
+            showHome(null)
+            communityRequest=android.os.SystemClock.elapsedRealtimeNanos()
+            return
+        }
         if (openAutomation(intent)) return
         entryGeneration++
         entryRoute?.cancel()

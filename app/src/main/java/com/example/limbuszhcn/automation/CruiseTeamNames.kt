@@ -97,6 +97,16 @@ internal data class FormationNameCatalog(val maximum:Int,val delimiter:String,va
             }
             return result.takeIf{it.size==want.size}
         }
+        fun singleSelection(popup:JSONObject,want:List<FormationNamePart>,sent:Int):Boolean {
+            if(sent==0 || want.size!=1)return false
+            val expected=liveChoices(popup,want)?.get(want.single())?:return false
+            if(expected.optInt("select")!=sent || expected.opt("selected")!=true)return false
+            val all=popup.getJSONArray("choices")
+            return (0 until all.length()).all { i->
+                val row=all.optJSONObject(i)?:return false
+                row===expected || row.opt("selected")==false && row.optInt("select")!=sent
+            }
+        }
         fun parts(array:JSONArray?):List<FormationNamePart> = if(array==null)emptyList() else
             (0 until array.length()).map{array.getJSONObject(it).let{p->FormationNamePart(p.getInt("k"),p.getInt("v"))}}
         fun json(parts:List<FormationNamePart>)=JSONArray(parts.map{it.json()})
@@ -197,7 +207,7 @@ internal object CruiseTeamBinding {
         val order=initial(code)?:return false
         return (row.has("nameParts") || row.optString("name").trim()=="编队") && order.all{it==0}
     }
-    private val autoFields=setOf("_gameFormationId","_gameSyncedAt","_gameName","_gameNameParts",
+    private val autoFields=setOf(CruiseDeckOrder.RANK,"_gameFormationId","_gameSyncedAt","_gameName","_gameNameParts",
         FormationNames.UNAVAILABLE,"remark_name","_gameCode","team_code","use_team_code","team_number")
     fun unmodifiedCopy(profile:AutomationProfile,unused:Map<Int,String>):Boolean {
         val c=profile.configuration
@@ -207,8 +217,10 @@ internal object CruiseTeamBinding {
             c.has("_gameSyncedAt") && c.keys().asSequence().all{it in autoFields} &&
             (c.isNull("_gameNameParts") || c.optJSONArray("_gameNameParts")?.length()==0) &&
             listOf(profile.name,c.optString("_gameName"),c.optString("remark_name")).all{generic(it,slot)} &&
-            sameCode(code,c.optString("_gameCode")) && sameCode(code,c.optString("team_code"))
+            sameInitialOrCode(code,c.optString("_gameCode")) && sameInitialOrCode(code,c.optString("team_code"))
     }
+    private fun sameInitialOrCode(a:String,b:String)=sameCode(a,b) ||
+        initial(a)?.let{it==initial(b)}==true
     fun real(profile:AutomationProfile):Boolean = profile.kind!=AalcImportKind.ThemeWeights&&CruiseTeams.isRealTeam(profile)
     fun pending(profile:AutomationProfile):Boolean=real(profile)&&
         (profile.configuration.optBoolean("_gameCreatePending")||profile.configuration.has("_pendingGameNameParts")||profile.configuration.has(CruiseTeamChanges.RESTORE))
@@ -217,7 +229,7 @@ internal object CruiseTeamBinding {
         profile.configuration.has(CruiseLibraryBackup.HINT)->"待核对游戏编队"
         profile.configuration.optBoolean("_gameCreatePending")->"待建立到游戏"
         profile.configuration.has("_pendingGameNameParts")->"名称待同步"
-        profile.configuration.has("_gameFormationId")->"游戏编队 ${profile.configuration.getInt("_gameFormationId")+1}"
+        profile.configuration.has("_gameFormationId")->"游戏编队 ${(CruiseDeckOrder.rank(profile)?:profile.configuration.getInt("_gameFormationId"))+1}"
         else->"待同步"
     }
     fun freeSlot(rows:JSONArray,reserved:Set<Int>):JSONObject?=(0 until rows.length()).mapNotNull(rows::optJSONObject)

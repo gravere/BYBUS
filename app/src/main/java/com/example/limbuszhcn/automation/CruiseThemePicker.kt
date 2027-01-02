@@ -212,7 +212,7 @@ internal fun matchesThemePack(id:Int, theme:CruiseTheme?, query:String, hard:Boo
                             Text("先找逐层首选，用完刷新再按通用备选顺序选。只考虑当前难度可用的卡包。",style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                             ThemeBudget(value,if(shared)null else floor,onChange)
                         }}
-                        item("catalog",span={GridItemSpan(maxLineSpan)}) {
+                        item("catalog",contentType="search",span={GridItemSpan(maxLineSpan)}) {
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 Text(if(shared)"全部卡包 · ${visible.size}" else if(exactFloorAvailable)"本层卡包 · ${visible.size}" else "卡包偏好 · ${visible.size}",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
                                 CruiseAction(if(busy)"读取中" else "同步卡包",CruiseIcon.Sync,busy=busy){refresh++}

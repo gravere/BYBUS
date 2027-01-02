@@ -18,6 +18,18 @@ class VirtualAppSessionTest {
         }
     }
 
+    @Test fun checkingDesktopDoesNotStartContainerForHostOrEmptyTasks() {
+        val host=SessionTask(2,1,null,"com.example.limbuszhcn.MainActivity",null)
+        var calls=0
+        for(tasks in listOf(emptyList(),listOf(host),listOf(task(activities=0)),listOf(task(pkg="com.google.android.gms")))) {
+            assertTrue(resumeCandidate(game,tasks) { error("must not acquire binder") }.resumableTasks.isEmpty())
+        }
+        val real=resumeCandidate(game,listOf(task())) { calls++; SessionSnapshot(game,setOf(42),listOf(task())) }
+        assertEquals(1,calls)
+        assertEquals(8,real.resumableTasks.single().id)
+        assertThrows(IllegalStateException::class.java) { resumeCandidate(game,listOf(task())) { error("offline") } }
+    }
+
     @Test fun returnsSameGameTaskWithoutRecreatingIt() {
         val access = Access(SessionSnapshot(game, setOf(123), listOf(task())))
         assertTrue(VirtualAppSession(access).resume())

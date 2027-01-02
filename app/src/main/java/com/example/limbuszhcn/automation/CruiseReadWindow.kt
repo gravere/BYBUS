@@ -28,3 +28,16 @@ internal class CruiseReadWindow {
         return false
     }
 }
+
+/** Presentation only. A missing heartbeat hides controls. This must never be
+ * used for decisions, input receipts, or the durable task. */
+internal fun AutomationStore.overlayHeartbeat():JSONObject? = try {
+    read("window.json")
+} catch (_:JSONException) {
+    null
+} catch (_:IOException) {
+    null
+} catch (_:IllegalArgumentException) {
+    // Old or oversized window format. Do not reuse a previous visible window.
+    null
+}

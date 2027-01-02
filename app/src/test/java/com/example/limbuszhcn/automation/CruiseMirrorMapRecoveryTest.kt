@@ -402,4 +402,61 @@ class CruiseMirrorMapRecoveryTest {
             }
         }
     }
+
+    @Test fun cancelledEgoPlaybackDoesNotWaitForANonexistentTurnOnEncounterCards() {
+        // Same-process display resumed after a 6.5-second acceleration. Four
+        // choice cards bind after battle has disappeared. Nothing here claims a payout.
+        fun sample(g:Long,at:Long,frames:Long,cleared:Boolean=false)=map(g,at).also { f ->
+            f.raw.put("privateDisplay",true).put("displayFrames",frames).put("displayLastFrameElapsed",at-12)
+                .put("battle",JSONObject().put("controllerId",0).put("active",false))
+            if(cleared)for(k in listOf("Cruise.MirrorSave","Dungeon.Mirror.MirrorDungeonUIManager"))
+                f.models(k).single().put("clearedFloor",0)
+            val models=f.raw.getJSONArray("models")
+            models.put(JSONObject().put("type","MirrorDungeonBattleRewardPopup")
+                .put("instance",2458).put("selectedCount",0).put("maximum",1)
+                .put("rewardTypes",JSONArray(listOf("COST","EGOSTOCK","EGOGIFT","STARLIGHT_MIN_MAX"))))
+            repeat(4) {i->models.put(JSONObject().put("type","MirrorDungeonBattleRewardCardUI")
+                .put("selected",false).put("index",i).put("select",if(i==0)node.id else 100+i))}
+        }
+        for(why in listOf("cancelled","handoff","prior-build","wrong-run","outstanding-purchase","start")) {
+            val s=task().put("resumeStartedAt",1180L)
+            val owner=s.getJSONObject("battleRejoin").put("pid",pid)
+            owner.remove("directoryRefresh")
+            val op=JSONObject().put("task",id).put("id","hold").put("battleController",owner.getInt("battle"))
+                .put("pid",pid).put("battleRound",2).put("generation",1899L).put("createdAt",13200L)
+                .put("expires",15700L).put("purpose",if(why=="start")"start" else "battle_ego_speed")
+            val result=JSONObject().put("id","hold").put("attempted",true).put("delivered",false)
+                .put("reason","touch_cancelled").put("touchMillis",6531)
+            s.put("pending",op).put("checkpoint",JSONObject(owner.toString())).put("status","running")
+            if(why=="handoff" || why=="start"){
+                assertEquals(if(why=="start")CruiseFrameLoss.Result.RECOVER else CruiseFrameLoss.Result.WAIT,
+                    CruiseFrameLoss.observe(s,false,19900,13200,20000,true))
+                if(why=="start")continue
+                assertEquals(CruiseFrameLoss.Result.RECOVER,CruiseFrameLoss.observe(s,false,29000,13200,20000,true))
+            }
+            s.put("status","paused")
+            assertTrue(CruiseResume.begin(s,map(1904,30001),result,30002))
+            assertFalse(s.has("unconfirmedInput"))
+            if(why=="prior-build"){
+                owner.put("uncertain",op)
+                s.put("unconfirmedInput",op)
+            }
+            if(why=="wrong-run")owner.put("mirrorRun","0:-1:4010:false:false")
+            if(why=="outstanding-purchase")s.put("shopTransaction",JSONObject())
+            val changed=why=="prior-build"
+            assertNull(poll(s,sample(1930,51000,18330,changed)))
+            assertEquals("recovering",s.getString("status"))
+            val last=sample(1932,52518,18405,changed)
+            assertNull(poll(s,last))
+            val ok=why !in listOf("wrong-run","outstanding-purchase")
+            assertEquals(why,ok,s.optString("status")=="running")
+            assertEquals(0,s.getInt("completedInStep"))
+            assertFalse(s.has("pending"))
+            if (ok) {
+                assertFalse(s.has("battleRejoin")||s.has("unconfirmedInput"))
+                assertEquals(node.id,CruiseMirrorScenes.reward(s,last,52519)?.control?.id)
+            }
+        }
+    }
+
 }

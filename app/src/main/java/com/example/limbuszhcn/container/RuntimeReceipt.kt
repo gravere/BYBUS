@@ -17,7 +17,8 @@ internal data class RuntimeLaunchStatus(
     val issue: String? = null,
     val launchInterrupted: Boolean = false,
     val awaitingGame: Boolean = false,
-    val earlyGameExit: Boolean = false
+    val earlyGameExit: Boolean = false,
+    val googleReturnExit: Boolean = false
 )
 
 internal data class GameProcessExit(
@@ -299,6 +300,13 @@ internal class RuntimeReceipt(private val indexRoot: Path) {
             time != null && exit.timestamp - time in 0L..30_000L && exit.gameCheckpoint &&
             launchCode != null && launchCode == exit.versionCode &&
             exit.reason == android.app.ApplicationExitInfo.REASON_SIGNALED && exit.status == 9
+        // A return receipt is not proof of successful game authentication.
+        // Correlate only the matching build, launch, game process and OS exit.
+        val googleExit = alert==null && codes.isEmpty() && exit!=null && time!=null &&
+            exit.gameCheckpoint && launchCode!=null && launchCode==exit.versionCode &&
+            exit.reason==android.app.ApplicationExitInfo.REASON_SIGNALED && exit.status==11 &&
+            googleReturnedBeforeExit(request,time,exit)
+        if(googleExit && exit!=null && !matchesRuntime(request,exit.pid))return refreshProgress()
         val issue = alert?.let(::safetyMessage)
             ?: codes.takeIf { it.isNotEmpty() }?.let { "游戏报告了退出错误码 ${it.replace(",", "、")}。" }
             ?: exit?.detail
@@ -315,8 +323,44 @@ internal class RuntimeReceipt(private val indexRoot: Path) {
             issue != null -> "启动时出现问题"
             else -> basicResult
         }, translation, font, issue, launchInterrupted = alert != null || exit != null || codes.isNotEmpty(),
-            awaitingGame = waiting && issue == null, earlyGameExit = earlyExit)
+            awaitingGame = waiting && issue == null, earlyGameExit = earlyExit, googleReturnExit = googleExit)
     }
+
+    private fun googleReturnedBeforeExit(request:String,started:Long,exit:GameProcessExit):Boolean = runCatching {
+        val path=indexRoot.resolve("google-auth-state.log")
+        if(!Files.isRegularFile(path,java.nio.file.LinkOption.NOFOLLOW_LINKS) || Files.size(path) !in 1..32768L)
+            return@runCatching false
+        var chooser:Int?=null
+        var returned:Long?=null
+        var previous:Long?=null
+        var player=false
+        val record=Regex("""time=([0-9]{1,14}) pid=([0-9]{1,9}) request=$request event=([A-Z_]{1,36}) result=(-?[0-9]+) present=([01])""")
+        Files.newBufferedReader(path).useLines { lines ->
+            lines.forEach { line ->
+                val m=record.matchEntire(line)?:return@forEach
+                val at=m.groupValues[1].toLong()
+                if(at !in started..exit.timestamp)return@forEach
+                val sender=m.groupValues[2].toInt()
+                when(m.groupValues[3]) {
+                    "BRIDGE_START" -> {
+                        previous=returned
+                        returned=null
+                        player=false
+                        chooser=sender.takeIf { m.groupValues[5]=="1" }
+                    }
+                    "BRIDGE_FAILED" -> { chooser=null;returned=null;previous=null }
+                    "BRIDGE_RESULT" -> {
+                        if(sender!=chooser)return@forEach
+                        chooser=null
+                        returned=at.takeIf { m.groupValues[4]=="-1" && m.groupValues[5]=="1" }
+                    }
+                    "PLAYER_RESUMED","PLAYER_FOCUSED" -> if(sender==exit.pid && at>=(returned?:Long.MAX_VALUE))player=true
+                }
+            }
+        }
+        val last=returned?:return@runCatching false
+        exit.timestamp-last in 0..15_000L && (player || previous?.let{last-it in 1..120_000L}==true)
+    }.getOrDefault(false)
 
     private fun safetyMessage(alert: Properties): String {
         val codes = safeCodes(alert)

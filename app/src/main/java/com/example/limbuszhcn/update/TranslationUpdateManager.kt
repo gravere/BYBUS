@@ -272,7 +272,10 @@ internal class TranslationPackageDownloader(
             } catch (error: Exception) {
                 lastError = error
                 tempFile.deleteIfExists()
-                if (error is java.io.InterruptedIOException || Thread.currentThread().isInterrupted) throw error
+                // A socket read timeout is also an InterruptedIOException, but it is
+                // retriable within the shared transfer deadline. Cancellation is not.
+                if (Thread.currentThread().isInterrupted || error is java.util.concurrent.CancellationException ||
+                    error is java.io.InterruptedIOException && error !is java.net.SocketTimeoutException) throw error
                 if (attempt == maxAttempts - 1) {
                     throw error
                 }

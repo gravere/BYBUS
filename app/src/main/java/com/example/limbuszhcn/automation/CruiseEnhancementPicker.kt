@@ -66,7 +66,7 @@ import kotlinx.coroutines.withContext
                                 }
                             }
                         }
-                        item("search",span={GridItemSpan(maxLineSpan)}) {
+                        item("search",contentType="search",span={GridItemSpan(maxLineSpan)}) {
                             OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().guideTarget("查找饰品"),singleLine=true,textStyle=MaterialTheme.typography.bodyMedium,
                                 placeholder={Text("搜索饰品名称或编号")},shape=RoundedCornerShape(16.dp))
                         }

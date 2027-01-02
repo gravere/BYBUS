@@ -38,9 +38,9 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
                 FilledTonalButton({choose(repair)},Modifier.weight(1f).heightIn(min=48.dp),
                     contentPadding=PaddingValues(6.dp),shape=RoundedCornerShape(14.dp)){
-                    LauncherGlyph(Glyph.Repair,C.Accent,Modifier.size(18.dp))
+                    LauncherGlyph(if(issue.translationImport)Glyph.Import else Glyph.Repair,C.Accent,Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    ControlText("修复")
+                    ControlText(if(issue.translationImport)"导入汉化包" else "修复")
                 }
                 FilledTonalButton({choose(feedback)},Modifier.weight(1f).heightIn(min=48.dp),
                     contentPadding=PaddingValues(6.dp),shape=RoundedCornerShape(14.dp)){

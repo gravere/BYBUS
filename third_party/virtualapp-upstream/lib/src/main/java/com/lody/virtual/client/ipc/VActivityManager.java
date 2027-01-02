@@ -74,6 +74,11 @@ public class VActivityManager {
     private static final VActivityManager sAM = new VActivityManager();
     private volatile IActivityManager mService;
 
+    private <T> T connected(ServiceManagerNative.Call<IActivityManager,T> call) throws RemoteException {
+        return ServiceManagerNative.connected(ServiceManagerNative.ACTIVITY, this::getService,
+                IActivityManager.Stub::asInterface, call);
+    }
+
     public IActivityManager getService() {
         if (!IInterfaceUtils.isAlive(mService)) {
             synchronized (VActivityManager.class) {
@@ -340,7 +345,7 @@ public class VActivityManager {
     }
 
     public IInterface acquireProviderClient(int userId, ProviderInfo info, int uid, int pid, String pkg) throws RemoteException {
-        IBinder binder = getService().acquireProviderClient(userId, info);
+        IBinder binder = connected(service -> service.acquireProviderClient(userId, info));
         if (binder != null) {
             IInterface contentProvider = ContentProviderNative.asInterface.call(binder);
             if (uid == 0 || pid == 0 || TextUtils.isEmpty(pkg)) {
@@ -421,7 +426,7 @@ public class VActivityManager {
 
     public ClientConfig initProcess(String packageName, String processName, int userId, @ProcessStartType int type) {
         try {
-            return getService().initProcess(packageName, processName, userId, type);
+            return connected(service -> service.initProcess(packageName, processName, userId, type));
         } catch (RemoteException e) {
             return VirtualRuntime.crash(e);
         }
@@ -710,8 +715,8 @@ public class VActivityManager {
 
     public List<AppRunningProcessInfo> getRunningAppProcesses(String packageName, int userId) {
         try {
-            return DeadServiceQuery.run(() -> DeadServiceQuery.requireService(getService())
-                    .getRunningAppProcesses(packageName, userId), () -> mService = null);
+            return DeadServiceQuery.run(() -> connected(service -> service.getRunningAppProcesses(packageName, userId)),
+                    () -> mService = null);
         } catch (RemoteException e) {
             List<AppRunningProcessInfo> fallback = getCurrentLimbusRunningProcessFallback(packageName, userId);
             if (fallback != null) {

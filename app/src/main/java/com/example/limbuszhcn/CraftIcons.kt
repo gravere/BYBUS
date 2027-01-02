@@ -36,6 +36,27 @@ private fun ink(d: String, width: Float = 0f, alpha: Float = 1f, cut: Boolean = 
 
 // Artwork uses a 24-unit grid. Decode each glyph once; cutouts reveal the actual surface below.
 internal enum class CraftIcon(val tone: Tone, paths: () -> List<InkPath>) {
+    Letter(Tone.Pine, { listOf(
+        ink("M2.5 7Q2.5 4.5 5 4.5H19Q21.5 4.5 21.5 7V17Q21.5 19.5 19 19.5H5Q2.5 19.5 2.5 17Z",alpha=.11f),
+        ink("M3.2 6L10.5 12Q12 13.2 13.5 12L20.8 6L19 4.5H5Z",alpha=.18f),
+        ink("M2.5 7Q2.5 4.5 5 4.5H19Q21.5 4.5 21.5 7V17Q21.5 19.5 19 19.5H5Q2.5 19.5 2.5 17Z",1.9f),
+        ink("M3.2 6.2L10.5 12Q12 13.2 13.5 12L20.8 6.2",1.9f)
+    ) }),
+    Bell(Tone.Amber, { listOf(
+        ink("M4 16Q6 14 6 9C6 1 18 1 18 9Q18 14 20 16V17H4Z",alpha=.17f),
+        ink("M4 16Q6 14 6 9C6 1 18 1 18 9Q18 14 20 16V17H4ZM10 20Q12 22 14 20",1.85f)
+    ) }),
+    QuietBell(Tone.Stone, { listOf(
+        ink("M6 10Q6 14 4 16V17H16M9 4Q17.5 1 18 9L18.4 13M10 20Q12 22 14 20M3 3L21 21",1.8f)
+    ) }),
+    Heart(Tone.Clay, { listOf(
+        ink("M12 21C9 18 2 14 2 8.5C2 3 9 1 12 6C15 1 22 3 22 8.5C22 14 15 18 12 21Z",alpha=.16f),
+        ink("M12 21C9 18 2 14 2 8.5C2 3 9 1 12 6C15 1 22 3 22 8.5C22 14 15 18 12 21Z",1.85f)
+    ) }),
+    Send(Tone.Pine, { listOf(
+        ink("M2.5 10.2L21 3L14 21L10.5 13.5ZM10.5 13.5L20.5 3.5",1.9f),
+        ink("M2.5 10.2L21 3L10.5 13.5Z",alpha=.28f)
+    ) }),
     Settings(Tone.Stone, { listOf(
         ink("M5.4,5.6h13.2a2.4,2.4 0 0 1 2.4,2.4v0a2.4,2.4 0 0 1 -2.4,2.4h-13.2a2.4,2.4 0 0 1 -2.4,-2.4v-0a2.4,2.4 0 0 1 2.4,-2.4Z", alpha=0.22f),
         ink("M5.4,13.6h13.2a2.4,2.4 0 0 1 2.4,2.4v0a2.4,2.4 0 0 1 -2.4,2.4h-13.2a2.4,2.4 0 0 1 -2.4,-2.4v-0a2.4,2.4 0 0 1 2.4,-2.4Z", alpha=0.22f),

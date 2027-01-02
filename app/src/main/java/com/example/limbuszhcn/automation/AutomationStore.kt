@@ -184,7 +184,21 @@ internal class AutomationStore(private val directory: File) {
         retained
     }
     fun syncGameTeams(rows:org.json.JSONArray,now:Long=System.currentTimeMillis(),
-                      incomplete:(List<Int>)->Unit={}):Int = synchronized(lock) {
+                      incomplete:(List<Int>)->Unit={}):Int = syncOrderedTeams(rows,null,now,incomplete)
+
+    fun applyGameOrder(request:JSONObject,order:List<Int>) = synchronized(lock) {
+        val all=profiles()
+        CruiseDeckOrder.checkLocal(request,all)
+        val ranked=CruiseDeckOrder.sorted(all,order)
+        saveProfiles(CruiseDeckOrder.layout(request)?.let{CruiseDeckOrder.arrange(ranked,it)}?:ranked)
+    }
+
+    fun saveLocalOrder(ids:List<String>) = synchronized(lock) {
+        saveProfiles(CruiseDeckOrder.arrange(profiles(),ids))
+    }
+
+    fun syncOrderedTeams(rows:JSONArray,displayOrder:List<Int>?,now:Long=System.currentTimeMillis(),
+                         incomplete:(List<Int>)->Unit={}):Int = synchronized(lock) {
         require(rows.length() in 1..40) {"尚未读到游戏内编队，请先进入游戏首页"}
         EquippedRoster.check(rows)
         val skipped=mutableListOf<Int>()
@@ -247,7 +261,7 @@ internal class AutomationStore(private val directory: File) {
             }
         }
         require(all.size<=100){"队伍已满，请先删除不再使用的配置"}
-        saveProfiles(all)
+        saveProfiles(if(displayOrder==null)all else CruiseDeckOrder.sorted(all,displayOrder))
         incomplete(skipped)
         incoming.size
     }
@@ -339,8 +353,26 @@ internal class AutomationStore(private val directory: File) {
     fun reserve(id:String,slot:Int,code:String)=synchronized(lock) {
         require(slot in 0..39)
         val all=profiles();val old=requireNotNull(all.firstOrNull{it.id==id})
+        require(CruiseSlotClaims.owners(all,slot).all{it.id==id}){"本机编队关联已变化，请重新核对"}
         val copy=JSONObject(old.configuration.toString()).put("_gameTargetId",slot).put("_gameTargetBeforeCode",code)
         saveProfiles(all.map{if(it.id==id)old.copy(configuration=copy) else it})
+    }
+    /** Recheck the owners under the same lock as the single atomic profiles.json write. */
+    internal fun releaseAndReserve(id:String,row:JSONObject,proof:String):Boolean=synchronized(lock) {
+        val all=profiles()
+        val slot=row.getInt("id")
+        val target=all.singleOrNull{it.id==id}?:return@synchronized false
+        if(!target.configuration.optBoolean("_gameCreatePending") || target.configuration.has("_gameFormationId") ||
+            CruiseSlotClaims.proof(all,row)!=proof)return@synchronized false
+        val held=CruiseSlotClaims.owners(all,slot)
+        if(target in held)return@synchronized false
+        saveProfiles(all.map{p->when {
+            p.id==id->p.copy(configuration=JSONObject(p.configuration.toString())
+                .put("_gameTargetId",slot).put("_gameTargetBeforeCode",row.getString("code")))
+            p in held->CruiseSlotClaims.keepLocal(p)
+            else->p
+        }})
+        true
     }
     fun bind(id:String,row:JSONObject):AutomationProfile=bind(id,row,null)
     internal fun bind(id:String,row:JSONObject,restoreExpected:String?):AutomationProfile=synchronized(lock) {
@@ -373,8 +405,9 @@ internal class AutomationStore(private val directory: File) {
             setTeamCode(copy,old.kind,row.getString("code"))
         val requested=copy.optJSONArray("_pendingGameNameParts")
         val keptLocal=requested!=null && row.optBoolean("_keepImportedName") &&
-            old.configuration.optBoolean("_gameCreatePending") && copy.has("_bybus_name_parts") &&
-            FormationNameCatalog.parts(requested)==FormationNameCatalog.parts(copy.optJSONArray("_bybus_name_parts"))
+            old.configuration.optBoolean("_gameCreatePending") && (row.optBoolean("_reused") ||
+                copy.has("_bybus_name_parts") &&
+                FormationNameCatalog.parts(requested)==FormationNameCatalog.parts(copy.optJSONArray("_bybus_name_parts")))
         if(keptLocal && old.remark.isBlank()) {
             val title=copy.optString("_importTitle",old.name)
             CruiseTeamLabels.set(copy,title.substring(0,title.offsetByCodePoints(0,

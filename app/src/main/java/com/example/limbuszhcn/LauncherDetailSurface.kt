@@ -48,14 +48,16 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 @Composable
 internal fun LauncherDetailSurface(layout: LauncherLayout, page: String,
     onDismiss: () -> Unit, onBack: (() -> Unit)? = null, compactContent: Boolean = false,
+    communityTitle:String="社区消息",minimize:(()->Unit)?=null,
     navigation: @Composable (String) -> Unit = {},
     footer: @Composable (String) -> Unit = {}, content: @Composable (String) -> Unit) {
     // Loaded pages share a stable height; first-load placeholders use a compact bounded panel.
     val panelHeight by androidx.compose.animation.core.animateDpAsState(
-        if (compactContent) minOf(layout.panelHeight.dp, 240.dp) else layout.panelHeight.dp,
+        if(page=="community")maxOf(layout.panelHeight.dp,if(layout.centeredDetails)650.dp else 690.dp)
+        else if (compactContent) minOf(layout.panelHeight.dp, 240.dp) else layout.panelHeight.dp,
         tween(240), label = "detail content height")
     val pageStates = rememberSaveableStateHolder()
-    val accountForm = page=="portal" || page=="feedback"
+    val accountForm = page=="portal" || page=="feedback" || page=="community"
     val density = LocalDensity.current.density
     val scope = rememberCoroutineScope()
     val currentDismiss by rememberUpdatedState(onDismiss)
@@ -102,6 +104,7 @@ internal fun LauncherDetailSurface(layout: LauncherLayout, page: String,
                 Crossfade(page, animationSpec = tween(180), modifier = Modifier.weight(1f).padding(end = 12.dp), label = "detail title") { active ->
                     ControlText(when (active) {
                         NetworkPartner.PAGE -> "网络加速"
+                        "community" -> communityTitle
                         "portal" -> "BYBUS 账号"; "feedback" -> "问题反馈"
                         "maintenance" -> "维护与关于"; "accounts" -> "账号与后台"; "game-accounts" -> "游戏账号"; "mods" -> "Mod 与音乐"
                         "tools" -> "设置与工具"; "status" -> "运行状态"; "error" -> "准备未完成"
@@ -110,6 +113,7 @@ internal fun LauncherDetailSurface(layout: LauncherLayout, page: String,
                         "repair" -> "修复"; "resource-preparation" -> "准备游戏资源"; "google" -> "Google 账号与付款"; "desktop-icon" -> "桌面图标"; "game-orientation" -> "游戏画面"; else -> "使用说明与版本"
                     }, style = if(compact || layout.panelWidth<376) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall)
                 }
+                if(page=="community" && minimize!=null)ChatButton(ChatControl.Mini,minimize)
                 GuideButton(GuideBook.detail(page), automatic = page != NetworkPartner.PAGE)
                 ActionIconButton(Glyph.Close, "关闭面板", requestDismiss)
                 }
@@ -122,7 +126,9 @@ internal fun LauncherDetailSurface(layout: LauncherLayout, page: String,
                 CompositionLocalProvider(LocalOverscrollConfiguration provides null,LocalGuideArea provides active) {
                     pageStates.SaveableStateProvider(active) {
                         // Keep edge drags inside an opaque viewport; do not stretch the scrolling layer.
-                        Column(Modifier.fillMaxSize().background(C.Panel).clipToBounds()
+                        if(active=="community") {
+                            Box(Modifier.fillMaxSize().background(C.Panel).clipToBounds().imePadding()) { content(active) }
+                        } else Column(Modifier.fillMaxSize().background(C.Panel).clipToBounds()
                             .then(if(active=="portal" || active=="feedback") Modifier.imePadding() else Modifier)
                             .verticalScroll(rememberScrollState())) {
                             // A short window must keep the body reachable even with tall actions.

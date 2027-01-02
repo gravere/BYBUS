@@ -188,7 +188,7 @@ internal fun LazyGridScope.cruiseTaskOptions(value:CruisePlanSettings, editable:
                 ToggleOption("镜像迷宫前先领奖",value.rewardsBeforeMirror,editable){onChange(value.copy(rewardsBeforeMirror=it))}
         }
     }
-    item("jobs") {
+    item("jobs",contentType="jobs") {
         DeckGroup {
             daily()
             DeckLine()
@@ -197,7 +197,7 @@ internal fun LazyGridScope.cruiseTaskOptions(value:CruisePlanSettings, editable:
             CruiseDestinations(editable,openMirrorPage,observations)
         }
     }
-    item("provisions") {
+    item("provisions",contentType="provisions") {
         DeckGroup {
             energy()
             DeckLine()

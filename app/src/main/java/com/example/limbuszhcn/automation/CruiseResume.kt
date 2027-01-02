@@ -28,7 +28,10 @@ internal object CruiseResume {
         JSONObject(it.toString()).put("step",s.optInt("planStep")).put("completed",s.optInt("completedInStep"))
     }
     private fun battleInput(p:JSONObject)=p.optString("purpose") in battleInputs || p.optString("purpose").startsWith("battle_ego_")
-    private fun uncertainReceipt(p:JSONObject,r:JSONObject)=r.opt("delivered")!=true&&
+    // This hold only controls playback. Selection, overclock and Start still
+    // require their own receipts. Match CruiseEgo.receipt during a handoff too.
+    private fun uncertainReceipt(p:JSONObject,r:JSONObject)=p.optString("purpose")!="battle_ego_speed" &&
+        r.opt("delivered")!=true&&
         (r.opt("attempted")!=false||p.optBoolean("guardStartRetry")||p.has("selectionUnchangedSince"))
 
     fun battleRecoveryPending(s:JSONObject)=s.has(BATTLE_REJOIN)||s.has(NETWORK_BATTLE)
@@ -158,7 +161,10 @@ internal object CruiseResume {
             } else if (expired && rejoin!=null && battleInput(pending)) {
                 // Allow read-only re-entry after the old queue expired, but never
                 // retry the old card, turn Start, or infer a successful receipt.
-                uncertain(pending);s.remove("pending")
+                if(purpose!="battle_ego_speed" || pending.optInt("pid")!=f.pid ||
+                    pending.optString("task")!=s.optString("id") || pending.optString("id").isBlank())
+                    uncertain(pending)
+                s.remove("pending")
             } else if (!expired || purpose !in navigationPurposes && !journal) {
                 s.put("label", "上次操作仍待确认，任务进度已保留")
                 return false
@@ -616,7 +622,9 @@ internal object CruiseResume {
         val save=f.models("Cruise.MirrorSave").singleOrNull()
         val run=CruiseNavigation.mirrorRun(save)
         val rewardPage=CruiseMirrorScenes.floorRewardPresent(f) || CruiseMirrorScenes.rewardPresent(f)
-        if(rewardPage && sameProcess && manual<=anchor.optLong("lastInputAt")) {
+        val released=manual<=anchor.optLong("lastInputAt") || manual>0 && manual==s.optLong("resumeTouchAt") &&
+            s.optInt("touchPid")==f.pid && !s.has(CruiseTouch.KEY) && manual<captured
+        if(rewardPage && sameProcess && released) {
             CruiseMirrorMapRecovery.postBattleChoice(s,anchor,f)?.let { key ->
                 if(!stable(key))return wait(s,"正在核对战后奖励页面")
                 s.remove("unconfirmedInput")
@@ -634,6 +642,7 @@ internal object CruiseResume {
             mirror==listOf(floor,floor-1,save.getInt("theme"),save.getBoolean("hard"),save.getBoolean("infinity")).joinToString(":")
         } else false
         if(sameProcess && s.optBoolean("seenBattle") && save!=null && (mirror==run || justCleared) &&
+            (!rewardPage || released) &&
             anchor.optInt("mirrorDungeon")>0 && anchor.optInt("mirrorDungeon")==save.optInt("dungeon") &&
             anchor.optInt("step",-1)==s.optInt("planStep") && anchor.optInt("completed",-1)==s.optInt("completedInStep") &&
             !anchor.has("uncertain") && !anchor.has("startCheck") && !anchor.has("directoryRefresh") &&

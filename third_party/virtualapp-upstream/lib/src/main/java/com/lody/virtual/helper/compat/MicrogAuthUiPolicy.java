@@ -17,6 +17,27 @@ public final class MicrogAuthUiPolicy {
         return attempt >= 0 && attempt < 3 && (attempt==0 || (flags & 8)==0);
     }
 
+    /** A rendered page may be awaiting input indefinitely. Never offer to
+     * replay navigation once a form, a different page or history is present. */
+    public static final class PageLoad {
+        private int progress = -1;
+        private long lastProgress;
+        private boolean rendered;
+
+        public boolean stalled(long now, int percent, int height, boolean history, boolean visible) {
+            if (height>0 || history) rendered=true;
+            if (rendered || percent<0 || percent>100 || height<0) return false;
+            if (!visible || percent!=progress || now<lastProgress) {
+                progress=visible ? percent : -1;
+                lastProgress=now;
+                return false;
+            }
+            return now-lastProgress>=12000L;
+        }
+
+        public boolean rendered() { return rendered; }
+    }
+
     public static boolean isIdentityHandoff(String caller, String creator, String action, boolean hasRecipient, int requestCode) {
         return GAME.equals(caller) && GMS.equals(creator) && hasRecipient && requestCode >= 0 &&
                 ("com.google.android.gms.auth.api.credentials.GOOGLE_SIGN_IN".equals(action)

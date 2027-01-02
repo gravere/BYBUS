@@ -458,6 +458,7 @@ open class MigrationActivity : ComponentActivity() {
             LimbusZhCNTheme(firstVisits=true) {
                 Box(Modifier.fillMaxSize()) {
                     TransferFlow(model, quick=false, front=true, ::prepareTarget, ::leaveMigration)
+                    com.example.limbuszhcn.CommunityCompanion()
                     com.example.limbuszhcn.automation.CruiseShelfHost()
                 }
             }

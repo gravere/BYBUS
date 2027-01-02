@@ -85,7 +85,7 @@ import kotlinx.coroutines.withContext
                         }
                         CountOption("每轮最多尝试",goal.attempts,1..20,true){n->goals=goals.map{if(it.gift==goal.gift)it.copy(attempts=n)else it}}
                     }}}
-                    item("search",span={GridItemSpan(maxLineSpan)}){OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().guideTarget("查找饰品"),singleLine=true,placeholder={Text("搜索饰品名称或编号")},shape=RoundedCornerShape(16.dp))}
+                    item("search",contentType="search",span={GridItemSpan(maxLineSpan)}){OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().guideTarget("查找饰品"),singleLine=true,placeholder={Text("搜索饰品名称或编号")},shape=RoundedCornerShape(16.dp))}
                     item("categories",span={GridItemSpan(maxLineSpan)}){LazyRow(Modifier.guideTarget("筛选体系"),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                         item{FilterChip(category.isEmpty(),{category=""},label={Text("全部")})}
                         item{FilterChip(category=="None",{category="None"},label={Text("无关键词")})}

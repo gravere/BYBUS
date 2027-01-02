@@ -81,7 +81,7 @@ internal fun CruiseGiftLockPicker(locked:Set<Int>,onDismiss:()->Unit,trigger:Boo
                                     label = { Text(if(trigger)"只看已选" else "只看已锁定 · ${chosen.size}") })
                             }
                         }
-                        item("search", span = { GridItemSpan(maxLineSpan) }) {
+                        item("search", contentType = "search", span = { GridItemSpan(maxLineSpan) }) {
                             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().guideTarget("搜索名称或编号").testTag("gift-lock-search"),
                                 singleLine = true, label = { Text("搜索名称或编号") }, shape = RoundedCornerShape(16.dp))
                         }

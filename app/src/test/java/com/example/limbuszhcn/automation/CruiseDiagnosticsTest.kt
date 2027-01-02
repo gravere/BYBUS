@@ -6,6 +6,21 @@ import org.junit.Test
 import java.nio.file.Files
 
 class CruiseDiagnosticsTest {
+    @Test fun packDecisionExportsReasonsAndLimitsButNoPrivateRuleOrText() {
+        val decision=JSONObject().put("preferred",org.json.JSONArray().put(1109)).put("preferredCount",1)
+            .put("availableBudget",20).put("observationEnabled",true).put("reason","private_detail")
+        val state=JSONObject().put("themeDecision",decision)
+        fun snapshot()=CruiseDiagnostics.snapshot(state,null,null,null,1).getJSONObject("themeChoice")
+        val report=snapshot()
+        assertFalse(report.has("preferred"))
+        assertFalse(report.has("reason"))
+        assertEquals(1,report.getInt("preferredCount"))
+        assertTrue(report.getBoolean("observationEnabled"))
+        assertEquals(20,report.getInt("availableBudget"))
+        decision.put("reason","wait_balance")
+        assertEquals("wait_balance",snapshot().getString("reason"))
+    }
+
     @Test fun transferAndGuardRecoveryExportOnlyCountsAndFlags() {
         val state=JSONObject().put("status","paused")
             .put("teamTransfer",JSONObject().put("missingIdentities",2).put("missingEgos",1)

@@ -180,10 +180,10 @@ internal object CruiseEgoNames {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Box(Modifier.padding(horizontal=20.dp)){CruiseHeader("生效卡包",onDismiss){TextButton({onSave(chosen)},Modifier.guideTarget("完成")){Text("完成")}}}
             LazyVerticalGrid(GridCells.Adaptive(140.dp),Modifier.weight(1f),contentPadding=PaddingValues(20.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                item(span={GridItemSpan(maxLineSpan)}){OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().guideTarget("搜索卡包"),singleLine=true,placeholder={Text("搜索卡包")})}
-                item(span={GridItemSpan(maxLineSpan)}){FilterChip(chosen.isEmpty(),{chosen=emptySet()},modifier=Modifier.guideTarget("全部卡包"),label={Text("全部卡包")})}
-                error?.let{item(span={GridItemSpan(maxLineSpan)}){Text(it,color=C.Error)}}
-                items(themes.filter{query.isBlank()||it.name.contains(query,true)||it.english.contains(query,true)},key={it.id}){theme->
+                item("ego-search",contentType="ego-search",span={GridItemSpan(maxLineSpan)}){OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().guideTarget("搜索卡包"),singleLine=true,placeholder={Text("搜索卡包")})}
+                item("ego-all",contentType="ego-all",span={GridItemSpan(maxLineSpan)}){FilterChip(chosen.isEmpty(),{chosen=emptySet()},modifier=Modifier.guideTarget("全部卡包"),label={Text("全部卡包")})}
+                error?.let{item("ego-error",contentType="ego-error",span={GridItemSpan(maxLineSpan)}){Text(it,color=C.Error)}}
+                items(themes.filter{query.isBlank()||it.name.contains(query,true)||it.english.contains(query,true)},key={it.id},contentType={"theme"}){theme->
                     val selected=theme.id in chosen
                     Surface(shape=RoundedCornerShape(18.dp),color=if(selected)C.AccentSoft else C.Panel,border=BorderStroke(1.dp,if(selected)C.Accent else C.Line)) {
                         Column(Modifier.then(if(themes.firstOrNull()?.id==theme.id)Modifier.guideTarget("可选卡包")else Modifier).rowPress{chosen=if(selected)chosen-theme.id else chosen+theme.id}.padding(12.dp)) {

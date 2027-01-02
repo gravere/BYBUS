@@ -19,6 +19,13 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** App-only session. Neither game profiles nor exports contain website credentials. */
 internal class PortalStorage(context:Context, private val alias:String="bybus.website.session.v1") {
+    // The launcher and the team editor can own different Activity view models.
+    // Invalidate their in-memory cache without copying any credentials into preferences.
+    private companion object {
+        val versions=java.util.concurrent.ConcurrentHashMap<String,java.util.concurrent.atomic.AtomicLong>()
+    }
+    private val version=versions.computeIfAbsent(alias){java.util.concurrent.atomic.AtomicLong()}
+    val revision:Long get()=version.get()
     private val file=AtomicFile(File(context.noBackupFilesDir,alias))
     private fun key(create:Boolean):SecretKey {
         val store=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
@@ -37,7 +44,7 @@ internal class PortalStorage(context:Context, private val alias:String="bybus.we
         require(cipher.iv.size==12)
         val data=cipher.iv+cipher.doFinal(token.toByteArray(Charsets.US_ASCII))
         val output=file.startWrite()
-        try {output.write(data);file.finishWrite(output)}catch(e:Exception){file.failWrite(output);throw e}
+        try {output.write(data);file.finishWrite(output);version.incrementAndGet()}catch(e:Exception){file.failWrite(output);throw e}
     }
     fun read():String? {
         val data=try{file.openRead().use{input->
@@ -52,6 +59,7 @@ internal class PortalStorage(context:Context, private val alias:String="bybus.we
     }
     fun clear(){
         file.delete()
+        version.incrementAndGet()
         if(file.baseFile.exists())KeyStore.getInstance("AndroidKeyStore").apply{load(null);deleteEntry(alias)}
     }
 }

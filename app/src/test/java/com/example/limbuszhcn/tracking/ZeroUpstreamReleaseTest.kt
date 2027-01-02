@@ -115,4 +115,30 @@ class ZeroUpstreamReleaseTest {
             }
         }
     }
+
+    @Test fun firstLaunchTransientFailureRetriesOnlyOnceAndHonoursTheNextLimit() {
+        var calls=0
+        val file=cache.root.toPath().resolve("temporary")
+        val lookup=ZeroReleaseLookup(file,{ now },{
+            if(++calls==1)throw java.net.SocketTimeoutException()
+            upstream()
+        },{ throw java.io.IOException("network temporarily unavailable") })
+        assertEquals(upstream(),lookup.latest())
+        assertEquals(2,calls)
+        var limited=0
+        val restricted=ZeroReleaseLookup(file,{now},{
+            limited++
+            throw ProjectFetchException(ProjectIssue.RateLimited,now+120_000L)
+        },{ throw java.io.IOException() })
+        repeat(2){assertThrows(java.io.IOException::class.java){restricted.latest()}}
+        assertEquals(1,limited)
+        var retry=0
+        val offline=ZeroReleaseLookup(cache.root.toPath().resolve("offline"),{now},{
+            retry++
+            throw java.io.IOException()
+        },{throw java.io.IOException()})
+        assertThrows(java.io.IOException::class.java){offline.latest()}
+        assertEquals(2,retry)
+    }
+
 }

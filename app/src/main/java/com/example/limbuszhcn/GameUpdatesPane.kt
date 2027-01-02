@@ -316,8 +316,9 @@ private fun GameSourceCard(state: LauncherUiState, onChange: (Boolean) -> Unit, 
     val request = remember { androidx.compose.runtime.mutableStateOf<Boolean?>(null) }
     val canSync = state.desktopVersion != null && state.desktopVersion >= (state.container?.importedVersionCode ?: 0L)
     val desktop = state.desktopName ?: state.desktopVersion?.toString() ?: when {
+        state.desktopDisabled -> "已停用"
         state.desktopArchived -> "已归档"
-        state.container?.available!=true -> "待检测"
+        state.desktopUnavailable || state.container?.available!=true -> "待检测"
         else -> "当前空间未找到"
     }
     DetailSection("运行方式") {
@@ -330,7 +331,7 @@ private fun GameSourceCard(state: LauncherUiState, onChange: (Boolean) -> Unit, 
                 else "启动时跟随桌面原版更新。切到独立副本可单独管理版本。", color = C.Muted,
                 style = MaterialTheme.typography.bodyMedium)
             Row(Modifier.fillMaxWidth().guideTarget("游戏版本对比"),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
-                listOf("当前游戏" to (state.installedVersionName ?: "未导入"), "桌面原版" to desktop).forEach { (title,build) ->
+                listOf("当前游戏" to (state.installedVersionName ?: state.installedVersion?.toString() ?: state.installationHint()), "桌面原版" to desktop).forEach { (title,build) ->
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                         Text(title,style=MaterialTheme.typography.bodyMedium,color=C.Muted)
                         Text(build,style=MaterialTheme.typography.titleMedium)
@@ -350,7 +351,10 @@ private fun GameSourceCard(state: LauncherUiState, onChange: (Boolean) -> Unit, 
         SheetAction(Glyph.Sync, if (independent) "从桌面同步" else "从桌面创建副本",
             active && canSync && !state.canResumeGame,
             subtitle = when {
+                state.desktopDisabled -> "请先在系统设置中启用边狱巴士"
                 state.desktopArchived -> "请点桌面游戏图标恢复原版，或导入完整安装包"
+                state.desktopUnavailable -> "请确认原版已启用、更新已完成，再重新检测"
+                state.desktopCopyOnly && canSync -> "已找到原版文件，复制并校验后可独立启动"
                 state.desktopVersion == null -> "请确认原版与 BYBUS 在同一系统空间，或导入完整安装包"
                 !canSync -> "桌面原版较旧，请先更新"
                 else -> "复制 $desktop · 保留 BYBUS 中的数据"
@@ -367,17 +371,21 @@ private fun GameSourceCard(state: LauncherUiState, onChange: (Boolean) -> Unit, 
     removal?.let { version->
         BybusDialog(onDismissRequest={removal=null},title={Text("删除独立安装包？")},
             text={Text("只移除 BYBUS 中的独立安装包，不卸载桌面游戏。账号、资源、汉化和编队都会保留。"+
-                if(canSync)"下次启动将跟随桌面版。" else "下次启动前请安装或更新桌面版，也可以重新导入独立安装包。")},
+                if(canSync && !state.desktopCopyOnly)"下次启动将跟随桌面版。" else "下次启动前请安装或更新桌面版，也可以重新导入独立安装包。")},
             confirmButton={TextButton({removal=null;onRemove(version)},enabled=active && independent && !state.canResumeGame) {
                 Text("删除安装包",color=C.Error)
             }},dismissButton={TextButton({removal=null}){Text("取消")}})
     }
     request.value?.let { useCopy ->
-        val ready = canSync && !state.canResumeGame
+        val ready = canSync && !state.canResumeGame && (useCopy || !state.desktopCopyOnly)
         AlertDialog(onDismissRequest = { request.value = null },
             title = { Text(if (!useCopy) "跟随桌面原版" else if (independent) "同步独立副本" else "创建独立副本") },
             text = { Text(when {
                 state.canResumeGame -> "请先退出正在运行的游戏。"
+                !useCopy && state.desktopCopyOnly -> "系统只提供了安装文件，暂时无法跟随桌面原版。可继续使用独立副本。"
+                state.desktopDisabled -> "请在系统设置中启用桌面原版，再重新检测。"
+                state.desktopArchived -> "请先点桌面图标恢复已归档的原版。"
+                state.desktopUnavailable -> "系统暂时无法读取桌面原版。请确认游戏已启用，再重新检测。"
                 state.desktopVersion == null -> "重新安装原版后就能切回。BYBUS 的账号和资源会保留。"
                 !canSync -> "桌面原版版本较低。请先更新到独立副本的版本或更高版本。"
                 useCopy -> "将 $desktop 复制到 BYBUS，保留现有账号和游戏资源。复制需要额外空间，请暂时保留桌面原版。"

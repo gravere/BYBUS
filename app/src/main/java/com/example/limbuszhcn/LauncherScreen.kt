@@ -76,6 +76,7 @@ internal fun LauncherScreen(
     onConfirmAiCancellation: () -> Unit = {},
     onAutomaticAppUpdates: (Boolean) -> Unit = {},
     dismissSheetsRequest: String? = null,
+    communityRequest: Long = 0L,
     onDismissRootImport: () -> Unit = {},
     onContinueRootLaunch: () -> Unit = {},
     onCheckIndependent: () -> Unit = {},
@@ -88,6 +89,10 @@ internal fun LauncherScreen(
     onTicketReturn:suspend (Boolean)->Boolean={false}
 ) {
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
+    val portal=portalModel()
+    val inbox=portal.inbox
+    CommunityMonitor(portal,visible,sheet=="community"||inbox.floating)
+    var consumedCommunityRequest by rememberSaveable {mutableLongStateOf(0L)}
     var parentSheets by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var confirmation by rememberSaveable { mutableStateOf<ConfirmedOperation?>(null) }
     var confirmZeroSource by rememberSaveable { mutableStateOf(false) }
@@ -146,13 +151,33 @@ internal fun LauncherScreen(
         parentSheets = emptyList()
         sheet = page
     }
-    fun openChild(page: String) { sheet?.let { parentSheets = parentSheets + it }; sheet = page }
+    fun openChild(page: String) {
+        if(page=="community")inbox.expanded()
+        if(page in parentSheets)parentSheets=parentSheets.take(parentSheets.indexOf(page))
+        else sheet?.let { parentSheets = parentSheets + it }
+        sheet=page
+    }
+    LaunchedEffect(communityRequest) {
+        if(communityRequest>0L && communityRequest!=consumedCommunityRequest){
+            consumedCommunityRequest=communityRequest
+            inbox.resizing(ChatSize.Closed)
+            inbox.initial()
+            open("community")
+        }
+    }
     fun openPartner() {
         if (sheet == NetworkPartner.PAGE) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         openChild(NetworkPartner.PAGE)
     }
-    fun close() { parentSheets = emptyList(); sheet = null }
+    fun close() {
+        if(sheet=="community")inbox.resizing(ChatSize.Closed)
+        parentSheets=emptyList();sheet=null
+    }
+    fun smallChat() {
+        parentSheets=emptyList();sheet=null
+        inbox.resizing(ChatSize.Small)
+    }
     fun openTask() {
         val destination = state.taskDestination()
         if (destination == "migration") onMigration() else {
@@ -273,6 +298,7 @@ internal fun LauncherScreen(
         BoxWithConstraints(Modifier.fillMaxSize()) {
             if(homeGame?.split==true) {
                 key(homeGame) { homeGame.Player(handleBack=visible && warning==null) }
+                CommunityCompanion(monitor=false)
                 return@BoxWithConstraints
             }
             // Use the space allocated to this window, including split screen.
@@ -303,7 +329,9 @@ internal fun LauncherScreen(
                     actionEnabled = !state.busy, onAction = { confirmZeroSource = true })
             } }
             val body: @Composable (String) -> Unit = { active ->
-                if (active == NetworkPartner.PAGE) {
+                if (active=="community") {
+                    CommunityPane(portal,::openChild,onOpenLink)
+                } else if (active == NetworkPartner.PAGE) {
                     PartnerPage(onOpenLink)
                 } else if (active == "mods") {
                     com.example.limbuszhcn.mods.ModsEntry()
@@ -386,7 +414,8 @@ internal fun LauncherScreen(
                 .then(if (sheet != null || fx.tour>=0) Modifier.clearAndSetSemantics { } else Modifier),horizontalAlignment=Alignment.CenterHorizontally) {
                 LauncherPager(homeScroll, sheet != null || warning!=null || reviewLesson!=null || fx.tour>=0, { open("tools") }, { open("about") }, game=homeGame,account=state.accounts?.active,geometry=workspace,railFrame=railFrame,
                     migrationAllowed=!state.busy && !state.probing && !state.canResumeGame && homeGame==null &&
-                        !state.gameInstallPending && !state.ai.hasPendingTask, onMigrated=onRefresh, settings = {
+                        !state.gameInstallPending && !state.ai.hasPendingTask, onMigrated=onRefresh,
+                    onCommunity={if(sheet==null && fx.tour<0){inbox.expanded();open("community")}}, settings = {
                     val press=remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                     Box(Modifier.size(36.dp).spot("tools").guideTarget("设置与工具").craftPress(PressKind.Icon,source=press)
                         .clickable(interactionSource=press,indication=null,role=Role.Button){open("tools")}.semantics {
@@ -455,7 +484,10 @@ internal fun LauncherScreen(
                     compactContent = (page == "project" && projectState.loading && (if (projectState.source == com.example.limbuszhcn.tracking.ProjectSource.GitHub) projectState.github.snapshot == null else projectState.paratranz.snapshot == null)) ||
                         (page == "ai-entries" && state.ai.library.loading && state.ai.library.report == null) ||
                         (page == "coverage" && state.coverage.loading && state.coverage.report == null) || page == "ai-base-update",
-                    onBack = parentSheets.lastOrNull()?.let { parent -> { sheet = parent; parentSheets = parentSheets.dropLast(1) } },
+                    communityTitle=if(inbox.page==InboxPage.Thread)inbox.peer?.name?:"私信" else inbox.heading,
+                    minimize=if(page=="community" && portal.session.user!=null)::smallChat else null,
+                    onBack = if(page=="community" && inbox.isChild)inbox::back else
+                        parentSheets.lastOrNull()?.let { parent -> { sheet = parent; parentSheets = parentSheets.dropLast(1) } },
                     navigation = { active ->
                         val sections = listOf("translation", "coverage", "ai-translation", "project")
                         if (active in sections && parentSheets.lastOrNull() == "tools") {
@@ -469,6 +501,13 @@ internal fun LauncherScreen(
                             }
                         }
                     }, footer = footer, content = body)
+            }
+            if(sheet!="community") {
+                CommunityDock(portal.session,inbox,
+                    visible && warning==null && reviewLesson==null && fx.tour<0 && !fx.locked &&
+                        confirmation==null && !state.busy && !confirmZeroSource,
+                    homeGame!=null,expand={openChild("community")},
+                    open={target->inbox.resizing(ChatSize.Edge);openChild(target)},link=onOpenLink)
             }
             if(guideAllowed && visible) GuidedHome(fx)
             reviewLesson?.let{lesson->
@@ -492,12 +531,16 @@ internal fun LauncherScreen(
             when(problem.action){
                 StartAction.Retry->{close();startTicket()}
                 StartAction.Check->{open("status");onRefresh()}
+                StartAction.Google->{open("google");onCheckGooglePayment()}
                 StartAction.Update,StartAction.Import->{open("updates");onCheckGameUpdate()}
                 StartAction.OriginalText->open("ai-entries")
                 StartAction.Connect,StartAction.Return->homeGame?.retryDisplay(problem.id)
             }
         },repair={
-            open("repair")
+            if(problem.translationImport) {
+                open("translation")
+                translationActions.import(null)
+            } else open("repair")
         },feedback={open("feedback")})
     }
     state.importReview?.takeIf { !state.busy }?.let { review ->
@@ -570,6 +613,15 @@ private fun TicketReadiness(fx:HomeFx,visible:Boolean,homeGame:HomeGame?) {
 internal fun LauncherUiState.launchReady()=container?.available==true && installedVersion!=null &&
     compatibility?.isSupported==true && nativeCompatibilityIssue==null
 
+internal fun LauncherUiState.installationHint()=when {
+    container==null -> "检测中"
+    !independent && desktopDisabled -> "已停用"
+    !independent && desktopArchived -> "已归档"
+    !independent && desktopCopyOnly -> "可创建副本"
+    !container.available || (!independent && desktopUnavailable) -> "待重新检测"
+    else -> "等待安装"
+}
+
 internal fun LauncherUiState.readiness(ready:Boolean)=when {
     busy -> "正在准备"
     failed -> "需要检查"
@@ -577,7 +629,7 @@ internal fun LauncherUiState.readiness(ready:Boolean)=when {
     canResumeGame -> "运行中"
     ready -> "已就绪"
     container==null -> "检测中"
-    installedVersion==null -> "等待安装"
+    installedVersion==null -> installationHint()
     else -> "需要检查"
 }
 
@@ -589,7 +641,7 @@ private fun InstallationCard(state: LauncherUiState, upstreamTag: String?, modif
         SummaryHeading(Glyph.Progress,"运行状态",state.readiness(ready),ready)
         Spacer(Modifier.height(16.dp))
         InstallationRow(Glyph.Bus, if (state.independent) "游戏 · 独立副本" else "游戏",
-            when { state.container == null -> "正在检测"; state.installedVersion == null -> "等待安装";
+            when { state.container == null -> "正在检测"; state.installedVersion == null -> state.installationHint();
                 else -> state.installedVersionName ?: state.installedVersion.toString() },
             if (state.gameUpdate.newerSources(state.installedVersionName).isNotEmpty()) "有新版" else null)
         HorizontalDivider(Modifier.padding(start = 32.dp, top = 12.dp, bottom = 12.dp), color = C.Line)

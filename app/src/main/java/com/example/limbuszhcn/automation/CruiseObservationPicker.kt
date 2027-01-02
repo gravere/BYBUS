@@ -165,7 +165,7 @@ import kotlinx.coroutines.withContext
                                     },Modifier.fillMaxWidth()){Text("读取游戏数据",style=MaterialTheme.typography.bodyMedium)}
                                 } else if(knownMaximum==null)Text("可先选择饰品；进入观测页后核对数量上限，超出时暂停。",style=MaterialTheme.typography.bodySmall,color=C.Muted)
                             }}
-                            item("search",span={GridItemSpan(maxLineSpan)}) {
+                            item("search",contentType="search",span={GridItemSpan(maxLineSpan)}) {
                                 OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().guideTarget("查找饰品"),singleLine=true,textStyle=MaterialTheme.typography.bodyMedium,
                                     placeholder={Text("搜索饰品名称或编号")},shape=RoundedCornerShape(16.dp))
                             }

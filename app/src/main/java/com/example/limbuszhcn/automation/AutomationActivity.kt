@@ -88,6 +88,7 @@ class AutomationActivity : ComponentActivity() {
                     requestedLesson=null;intent.removeExtra("lesson")
                 }
             }
+            com.example.limbuszhcn.CommunityCompanion()
             CruiseShelfHost()
             }
         } }
@@ -242,6 +243,9 @@ class AutomationActivity : ComponentActivity() {
         var notice by remember {mutableStateOf<String?>(null)}
         var dismissedDuplicate by remember {mutableStateOf<String?>(null)}
         var requestTeamRefresh by remember {mutableStateOf(false)}
+        var orderDialog by remember {mutableStateOf(false)}
+        var swapSource by remember {mutableStateOf<String?>(null)}
+        var pushTeam by remember {mutableStateOf<AutomationProfile?>(null)}
         var clearTeams by remember {mutableStateOf(false)}
         var dailyCatalog by remember {mutableStateOf<JSONObject?>(null)}
         var requestDailyRead by remember {mutableStateOf(false)}
@@ -433,6 +437,49 @@ class AutomationActivity : ComponentActivity() {
                 busy=false
             }
         }
+        fun applyOrder(plan:JSONObject?=null,profile:AutomationProfile?=null) {
+            if(!enabled){error="请先启用巡航";return}
+            if(active||busy)return
+            busy=true
+            scope.launch {
+                try {
+                    val key=withContext(Dispatchers.IO) {
+                        if(profile!=null)CruiseService.syncBoundTeam(this@CruiseWorkspace,profile.id)
+                        else CruiseService.beginSync(this@CruiseWorkspace,order=requireNotNull(plan))
+                    }
+                    orderDialog=false;pushTeam=null
+                    if(!inGame)startActivity(CruiseLaunch.intent(this@CruiseWorkspace,key))
+                    notice=if(profile!=null)"正在核对当前游戏编队" else "正在核对游戏编队顺序"
+                }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                catch(e:Exception){
+                    orderDialog=false;pushTeam=null
+                    error=e.message?:"同步未完成，请重新读取游戏编队"
+                }
+                finally{busy=false}
+            }
+        }
+        if(front && !active && orderDialog)DeckOrderDialog(profiles,swapSource,!busy,
+            close={orderDialog=false},local={sequence->
+                if(!busy){
+                    busy=true
+                    scope.launch {
+                        runCatching{withContext(Dispatchers.IO){store.saveLocalOrder(sequence)}}
+                            .onSuccess{orderDialog=false;notice="本机顺序已更新";refresh()}
+                            .onFailure{orderDialog=false;error="队伍已变动，请重新调整"}
+                        busy=false
+                    }
+                }
+            },send={applyOrder(plan=it)})
+        if(front && !active)pushTeam?.let{target->
+            BybusDialog(onDismissRequest={if(!busy)pushTeam=null},title={Text("同步到游戏")},
+                text={Text(when {
+                    target.configuration.optBoolean("_gameCreatePending")->"在游戏中为「${target.displayName}」查找空栏。已有相同队伍时，由你选择是否沿用。"
+                    target.configuration.has(CruiseTeamChanges.RESTORE)->"将「${target.displayName}」的阵容、E.G.O 和出战顺序写回原编队。若游戏中已有其他改动，会先停下核对。"
+                    else->"核对原编队并同步「${target.displayName}」的游戏名称。"
+                })},
+                confirmButton={TextButton({applyOrder(profile=target)},enabled=!busy){Text("同步此队")}},
+                dismissButton={TextButton({pushTeam=null},enabled=!busy){Text("稍后")}})
+        }
         fun cancelDailyRead(){requestDailyRead=false;if(quickDraft!=null)quickSetup=true}
         fun clearQuickDraft(){quickDraft=null;settings.preferences.edit().remove("quick_setup_draft").apply()}
         if(front && requestDailyRead)BybusDialog(guide="daily", onDismissRequest=::cancelDailyRead,title={Text("读取采光关卡")},
@@ -440,8 +487,16 @@ class AutomationActivity : ComponentActivity() {
             confirmButton={TextButton({requestDailyRead=false;requestSync(true)}){Text("开始读取")}},
             dismissButton={TextButton(::cancelDailyRead){Text("取消")}})
         if(front && requestTeamRefresh) BybusDialog(guide="teams", onDismissRequest={requestTeamRefresh=false},
-            title={Text("读取游戏编队")},text={Text(if(inGame)"从上方画面读取编队和名称，完成后更新队伍页。" else "读取游戏编队与名称后返回队伍页，游戏保留在后台。")},
-            confirmButton={TextButton({requestTeamRefresh=false;requestSync(false)}){Text("开始同步")}},
+            title={Text("同步队伍")},text={
+                Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Text("从游戏读取阵容、名称和队伍顺序，会更新本机排序。")
+                    if(profiles.count{CruiseDeckOrder.slot(it)!=null}>=2)
+                        OutlinedButton({requestTeamRefresh=false;swapSource=null;orderDialog=true},Modifier.fillMaxWidth()){
+                            Text("调整本机顺序并同步到游戏")
+                        }
+                }
+            },
+            confirmButton={TextButton({requestTeamRefresh=false;requestSync(false)}){Text("从游戏读取")}},
             dismissButton={TextButton({requestTeamRefresh=false}){Text("取消")}})
         // A swipe must not cancel the read that is about to paint its target. A
         // reconciled inventory or an edit always wins over the read-only preview.
@@ -470,7 +525,8 @@ class AutomationActivity : ComponentActivity() {
         LaunchedEffect(front,task?.optString("id"),task?.optString("status"),resumed) {
             if(!front)return@LaunchedEffect
             val completed=task?:return@LaunchedEffect
-            if((completed.optBoolean("syncOnly") || inGame && completed.optBoolean("catalogOnly")) && completed.optString("status")=="done" &&
+            if((completed.optBoolean("syncOnly") || inGame && completed.optBoolean("catalogOnly")) &&
+                (completed.optString("status")=="done" || completed.optBoolean("orderInterrupted")) &&
                 lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && teamEdits.current==null) {
                 val receipt=completed.optString("id")
                 if(receipt.isNotBlank() && receipt!=settings.preferences.getString("last_roster_receipt","")) {
@@ -637,6 +693,7 @@ class AutomationActivity : ComponentActivity() {
                         Box(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter) {
                         if(page==1)CruiseLibraryPage(library,selected,profilesLoaded && (library.source===profiles || (library.source.isEmpty() && profiles.isEmpty())) && !active&&!busy,wide,
                             inset=gutter,inFront=front && pager.settledPage==1,onBackup={backupMenu=true},
+                            reorder={swapSource=it;orderDialog=true},push={pushTeam=it},
                             onCreate={if(!active && !busy)teamEdits.open(CruiseLoadouts.fresh(),CruisePlanSettings())},
                             onSelect={profile->
                                 if(profile.kind==AalcImportKind.ThemeWeights) {
@@ -784,9 +841,11 @@ class AutomationActivity : ComponentActivity() {
                             teamEdits.close(editing)
                             refresh()
                             if(editing.creating)selectProfile(saved)
+                            if(!editing.creating && saved.configuration.has(CruiseTeamChanges.RESTORE) &&
+                                !CruiseTeamBinding.sameCode(editing.startingCode,CruiseTeams.gameCode(saved)))pushTeam=saved
                             notice=if(editing.creating)"队伍已创建，下一次同步时核对空位"
                                 else if(saved.configuration.has(CruiseTeamChanges.RESTORE))"修改已保存，同步时核对原编队"
-                                else if(saved.configuration.has("_pendingGameNameParts"))"已保存，下次启动游戏时同步名称" else "队伍配置已保存"
+                                else if(saved.configuration.has("_pendingGameNameParts"))"已保存，可在队伍菜单里同步到游戏" else "队伍配置已保存"
                         }.onFailure{editing.error.value=it.message?:"无法保存配置"}
                         busy=false
                     }
@@ -856,9 +915,11 @@ class AutomationActivity : ComponentActivity() {
                     CruiseTeams.attachedTask(profile,policy)?.let { it.plan!=nextPlan || it.policy!=policy }==true
                 }.getOrDefault(false)
             }
+            var communityDraft by remember(profile.id) { mutableStateOf<CommunityTeamDraft?>(null) }
+            fun shareSource()=CruiseTeams.share(profile,selected,nextPlan,policy,
+                HelmDefaults.read(this@CruiseWorkspace),hasChoice && useCurrent)
             fun export(aalc:Boolean):CruiseExport {
-                val source=CruiseTeams.share(profile,selected,nextPlan,policy,
-                    HelmDefaults.read(this@CruiseWorkspace),hasChoice && useCurrent)
+                val source=shareSource()
                 return CruiseConfigExport.build(profile,source.plan,source.policy,aalc)
             }
             var shortCode by remember(profile.id){mutableStateOf<String?>(null)}
@@ -886,7 +947,9 @@ class AutomationActivity : ComponentActivity() {
                 }
             }
             val uploaded=shortCode
-            if(uploaded!=null)ShortCodeReady(uploaded){exportProfile=null}
+            val sharing=communityDraft
+            if(sharing!=null)CruiseCommunityShare(sharing,{communityDraft=null},{exportProfile=null})
+            else if(uploaded!=null)ShortCodeReady(uploaded){exportProfile=null}
             else BybusDialog(guide="team-share", onDismissRequest={if(!copying)exportProfile=null},title={Text("导出")},
             text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text(profile.displayName,style=MaterialTheme.typography.titleSmall)
@@ -913,6 +976,13 @@ class AutomationActivity : ComponentActivity() {
                 if(hasChoice)ToggleOption(if(useCurrent)"导出当前任务" else "导出队伍已存任务",useCurrent,!copying){
                     useCurrent=it;shareError=null
                 }
+                if(profile.kind!=AalcImportKind.ThemeWeights)
+                    CruiseDialogChoice("分享到社区",CruiseIcon.Signal,!copying) {
+                        shareError=null
+                        runCatching{CommunityTeamDraft.from(profile,shareSource())}
+                            .onSuccess{communityDraft=it}
+                            .onFailure{shareError=it.message?:"请先同步完整编队"}
+                    }
                 shareError?.let{Text(it,color=C.Error)}
                 if(copying)Text(if(online)"正在生成在线短码…" else "正在生成配置码…",style=MaterialTheme.typography.bodySmall)
                 if(profile.kind!=AalcImportKind.ThemeWeights)CruiseDialogChoice(if(online)"上传队伍与任务" else "复制完整配置码",CruiseIcon.Crew,!copying,primary=online){
@@ -1095,6 +1165,7 @@ class AutomationActivity : ComponentActivity() {
 @Composable private fun CruiseHero(enabled:Boolean,active:Boolean,task:JSONObject?) {
     val running=active&&task?.optString("status")!="paused"
     val completed=enabled&&!active&&task?.optString("status")=="done"
+    val orderStopped=enabled&&!active&&task?.optBoolean("orderInterrupted")==true
     val rotation=if(running)rememberInfiniteTransition(label="巡航状态").animateFloat(0f,360f,
         infiniteRepeatable(tween(9000,easing=LinearEasing)),label="指南针") else null
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Brush.linearGradient(listOf(C.AccentSoft,C.Panel)))) {
@@ -1103,13 +1174,13 @@ class AutomationActivity : ComponentActivity() {
                 CruiseGlyph(if(completed)CruiseIcon.Check else if(active&&!running)CruiseIcon.Pause else CruiseIcon.Compass,C.Accent,Modifier.size(25.dp).graphicsLayer {rotationZ=rotation?.value?:0f})
             }
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                AnimatedContent(if(active)if(running)"巡航运行中" else "巡航已暂停" else if(completed)"巡航已完成" else if(enabled)"准备出发" else "巡航未启用",label="巡航标题") {
+                AnimatedContent(if(active)if(running)"巡航运行中" else "巡航已暂停" else if(completed)"巡航已完成" else if(orderStopped)"队伍顺序未同步" else if(enabled)"准备出发" else "巡航未启用",label="巡航标题") {
                     Text(it,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
                 }
                 if(active)task?.let(CruiseProgress::location)?.let {
                     Text(it,style=MaterialTheme.typography.titleMedium,color=C.Accent)
                 }
-                if(active||completed)task?.optString("label")?.takeIf{it.isNotBlank()}?.let {
+                if(active||completed||orderStopped)task?.optString("label")?.takeIf{it.isNotBlank()}?.let {
                     Text(it,style=MaterialTheme.typography.bodySmall,color=C.Muted)
                 }
             }

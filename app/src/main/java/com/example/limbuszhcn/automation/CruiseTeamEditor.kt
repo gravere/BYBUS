@@ -61,7 +61,9 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
         val selected=order.value.toList()
         val result=CruiseTeams.writeOptions(CruiseSinners.set(current,selected),plan.value)
         val code=CruiseTeams.displayCode(current)
-        if(creating || code!=startingCode) {
+        // Order is part of the native formation code even when all equipment is unchanged.
+        // Clearing a local deployment constraint must not empty a game formation.
+        if(creating || code!=startingCode || (selected.isNotEmpty() && selected!=originalOrder && code.isNotBlank())) {
             val roster=requireNotNull(CruiseTeamChanges.known(code)){"请先同步完整编队"}
             val staged=if(selected.isEmpty())roster else roster.copy(members=roster.members.map { m->
                 m.copy(order=selected.indexOf(m.sinner-1)+1)
@@ -150,7 +152,7 @@ internal class CruiseTeamDraft(val profile:AutomationProfile, private val initia
                         item("name"){DeckGroup {
                             if(draft.creating) {
                                 CruiseRemarkField(remark,"本地队伍名"){remark=it}
-                                Text("先保存在本机，进游戏后核对空位和重复编队。",style=MaterialTheme.typography.bodyMedium,
+                                Text("先保存在本机。同步此队或使用它巡航时，会核对游戏空栏。",style=MaterialTheme.typography.bodyMedium,
                                     color=C.Muted,modifier=Modifier.padding(vertical=8.dp))
                             }
                             DetailDisclosure(if(draft.creating)"游戏编队名称" else "备注与游戏名称") {

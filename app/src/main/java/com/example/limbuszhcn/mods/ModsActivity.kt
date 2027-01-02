@@ -115,6 +115,7 @@ class ModsActivity : ComponentActivity() {
         setContent {
             LimbusZhCNTheme(firstVisits=true) { Box(Modifier.fillMaxSize()) {
                     ModWorkspace(intent.getBooleanExtra("music",false),close=::finish)
+                    com.example.limbuszhcn.CommunityCompanion()
                     com.example.limbuszhcn.automation.CruiseShelfHost()
                 } }
         }

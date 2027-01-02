@@ -28,7 +28,7 @@ internal object CruiseTeamSelection {
         return CruisePlanRunner.button(f, slot, "select")?.takeIf { inside(viewport(f), it) }
     }
 
-    fun reveal(s: JSONObject, f: CruiseFrame, target: Int, now: Long): CruiseBattle.Action? {
+    fun reveal(s: JSONObject, f: CruiseFrame, target: Int, now: Long, margin:Double=2.0): CruiseBattle.Action? {
         val view = viewport(f) ?: return CruisePlanRunner.waitOrPause(s, now, "等待编队列表展开")
         val scroll = f.controls.singleOrNull {
             it.role == "formation_team_scroll" && (!view.has("scroll") || it.id == view.optInt("scroll")) &&
@@ -44,8 +44,8 @@ internal object CruiseTeamSelection {
         // The target can be present in Unity's active object list but clipped by ScrollRect.
         // Prefer its actual geometry. Reordered slots must not be sorted by formation ID.
         val direction = when {
-            y.isFinite() && y <= view.getDouble("scrollTop") + 2 -> 1
-            y.isFinite() && y >= view.getDouble("scrollBottom") - 2 -> -1
+            y.isFinite() && y <= view.getDouble("scrollTop") + margin -> 1
+            y.isFinite() && y >= view.getDouble("scrollBottom") - margin -> -1
             else -> 0
         }
         if (direction == 0) return CruisePlanRunner.waitOrPause(s, now, "等待所选队伍显示")

@@ -20,6 +20,11 @@
 -keep class com.example.limbuszhcn.LauncherViewModel { public <init>(android.app.Application); }
 -keep class com.example.limbuszhcn.migration.RootResourceMain { public static void main(java.lang.String[]); }
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault,Signature,InnerClasses,EnclosingMethod
+# apksig constructs annotated key and certificate structures reflectively.
+# Keep the model, its field annotations and constructors in minified builds.
+-keep @interface com.android.apksig.internal.asn1.Asn1Class { *; }
+-keep @interface com.android.apksig.internal.asn1.Asn1Field { *; }
+-keep @com.android.apksig.internal.asn1.Asn1Class class * { *; }
 -keepclasseswithmembernames,includedescriptorclasses class * { native <methods>; }
 -keep class ** implements java.io.Serializable { *; }
 

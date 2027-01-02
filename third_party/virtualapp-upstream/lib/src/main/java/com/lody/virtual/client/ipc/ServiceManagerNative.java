@@ -1,6 +1,8 @@
 package com.lody.virtual.client.ipc;
 
 import android.content.Context;
+import android.content.ContentProviderClient;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.RemoteException;
@@ -70,6 +72,39 @@ public class ServiceManagerNative {
 
     private static String getAuthority() {
         return VirtualCore.getConfig().getBinderProviderAuthority();
+    }
+
+    public interface Source<S> { S get(); }
+    public interface Decoder<S> { S from(IBinder binder); }
+    public interface Call<S,T> { T run(S service) throws RemoteException; }
+
+    /**
+     * A cached Binder is not a dependency Android can use to keep a server active.
+     * After an idle period a synchronous call can kill a frozen :x process, while
+     * an asynchronous install can stay queued after the caller has timed out. Hold the
+     * host's provider through the reply and use the registry it actually published.
+     * Guest and server calls retain their own identity and existing routing.
+     * No RPC is retried here, including operations that write data.
+     */
+    public static <S,T> T connected(String name, Source<S> cached, Decoder<S> binder,
+                                    Call<S,T> call) throws RemoteException {
+        VirtualCore core=VirtualCore.get();
+        if (!core.isMainProcess() || VirtualCore.getConfig().getForegroundServiceGuestPackage()==null) {
+            return call.run(DeadServiceQuery.requireService(cached.get()));
+        }
+        // An unstable reference lets the launcher survive a real service death.
+        ContentProviderClient client=DeadServiceQuery.requireService(core.getContext().getContentResolver()
+                .acquireUnstableContentProviderClient(getAuthority()));
+        try {
+            Bundle reply=DeadServiceQuery.requireService(client.call("@",null,null));
+            IServiceFetcher registry=DeadServiceQuery.requireService(IServiceFetcher.Stub.asInterface(
+                    BundleCompat.getBinder(reply,"_VA_|_binder_")));
+            IBinder remote=DeadServiceQuery.requireService(registry.getService(name));
+            return call.run(DeadServiceQuery.requireService(binder.from(remote)));
+        } finally {
+            if (Build.VERSION.SDK_INT>=24) client.close();
+            else client.release();
+        }
     }
 
     private static IServiceFetcher getServiceFetcher() {

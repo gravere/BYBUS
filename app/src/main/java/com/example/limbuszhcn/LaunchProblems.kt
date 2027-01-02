@@ -1,18 +1,19 @@
 package com.example.limbuszhcn
 
 import com.example.limbuszhcn.container.RuntimeLaunchStatus
+import com.example.limbuszhcn.container.DesktopAvailability
 import java.util.concurrent.CancellationException
 
 /** Recovery is always initiated by the user. Never replay a paid job, upload,
  * clear storage or assume that an unknown exit means a low-memory kill. */
 internal enum class StartAction(val title:String) {
     Retry("重试启动"), Check("重新检测"), Update("游戏更新"), Import("检查游戏"),
-    Connect("重新连接"), Return("返回车票"), OriginalText("返回翻译")
+    Connect("重新连接"), Return("返回车票"), OriginalText("返回翻译"), Google("检查 Google 账号")
 }
 
 internal data class LaunchProblem(
     val id:Long, val title:String, val reason:String, val hint:String,
-    val action:StartAction, val historyTime:Long=0L, val networkHelp:Boolean=false
+    val action:StartAction, val historyTime:Long=0L, val networkHelp:Boolean=false, val translationImport:Boolean=false
 )
 
 internal object LaunchProblems {
@@ -29,9 +30,23 @@ internal object LaunchProblems {
     /** A completed handoff or a user's later normal exit is not a launch error. */
     fun interrupted(status:RuntimeLaunchStatus, running:Boolean, now:Long, handled:Long):LaunchProblem? {
         val t=status.startedAtMillis?:return null
-        if(running || !recent(t,now,handled) || !status.earlyGameExit)return null
+        if(running || !recent(t,now,handled))return null
+        if(status.googleReturnExit)return LaunchProblem(t,"登录返回后游戏退出",
+            "Google 账号选择已返回，游戏进程随后异常退出。",
+            "可先在 BYBUS 中检查 Google 账号，再回到游戏选择原账号。已有游戏数据会保留。",StartAction.Google,t)
+        if(!status.earlyGameExit)return null
         return LaunchProblem(t,"游戏启动中断","游戏在加载中文前退出，系统记录了信号 9。",
             "请先核对当前游戏来源和版本。已有账号、编队和资源均保留。",StartAction.Update,t)
+    }
+
+    fun installation(id:Long,desktop:DesktopAvailability,independent:Boolean):LaunchProblem=when {
+        !independent && desktop==DesktopAvailability.Disabled -> LaunchProblem(id,"桌面原版已停用",
+            "这台设备上已安装边狱巴士，但游戏处于停用状态。",
+            "请在系统设置的应用管理中启用边狱巴士，回来后点「重新检测」。",StartAction.Check)
+        !independent && desktop==DesktopAvailability.Unavailable -> LaunchProblem(id,"原版暂时无法读取",
+            "系统暂时无法提供完整的安装信息。","请等原版更新或安装完成，再重新检测。已有数据会保留。",StartAction.Check)
+        else -> LaunchProblem(id,"启动环境未就绪","容器服务暂时不可用，已保留游戏和数据。",
+            "请稍后重新检测，核对设备兼容性与本体版本。",StartAction.Check)
     }
 
     fun sourceHint(independent:Boolean,current:Long?,desktop:Long?):String? {
@@ -59,11 +74,21 @@ internal object LaunchProblems {
         return when {
             contains("ENOSPC","空间不足","空间不够","no space left","not enough storage")->
                 issue("可用存储空间不足。","腾出空间后重试。无需清除账号或卸载应用。")
+            !originalText && contains("没有通过完整校验的本地汉化包","本地汉化未通过完整校验") ->
+                issue(if(NetworkPartner.connectionFailed(error)||contains("更新连接失败","网络不可用"))
+                    "未能连接汉化源，本机也没有可用的汉化包。" else "暂时没有通过校验的汉化包。",
+                    "请检查网络后重试，或导入已下载的 7z、ZIP 汉化包。")
+                    .copy(networkHelp=NetworkPartner.connectionFailed(error)||contains("更新连接失败"),translationImport=true)
             NetworkPartner.connectionFailed(error) ->
                 issue("网络请求没有完成。","检查网络后重试，已下载的资源会保留。").copy(networkHelp=true)
             contains("网络不可用","无法连接","下载超时") ->
                 issue("网络请求没有完成。","检查网络后重试，已下载的资源会保留。")
-            contains("未检测到","未安装","未导入","没有可用的游戏","找不到原版","缺少分包")->
+            contains("桌面原版已停用")->installation(id,DesktopAvailability.Disabled,false)
+            contains("暂时无法读取原版安装信息")->installation(id,DesktopAvailability.Unavailable,false)
+            contains("已找到桌面原版")->issue("可以读取桌面原版文件，暂时无法跟随系统。",
+                "在「游戏更新」里选择「从桌面创建副本」，无需重新下载。",StartAction.Import)
+            contains("由系统归档")->issue("桌面原版已归档。","点桌面游戏图标恢复原版，或导入独立安装包。",StartAction.Import)
+            contains("未检测到","未安装","未导入","没有可用的游戏","找不到原版","缺少分包","当前系统空间未找到")->
                 issue("没有找到完整的游戏本体。","检查桌面原版，或在独立模式下选择完整的安装包。",StartAction.Import)
             contains("签名","校验未通过","不兼容","游戏版本","ABI","未适配","暂不支持","架构不匹配")->
                 issue("游戏版本、来源或兼容性检查未通过。","在游戏更新中检查当前来源，使用兼容的原版安装包。",StartAction.Update)

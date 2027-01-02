@@ -20,7 +20,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 /** Entry actions stay together; an empty library never invents example formations. */
 @Composable internal fun CruiseLibraryActions(create:(()->Unit)?,editable:Boolean,canPreview:Boolean,canClear:Boolean,
-    onSync:()->Unit,onCode:()->Unit,onFile:()->Unit,onWeights:()->Unit,onClear:()->Unit,onBackup:()->Unit={}) {
+    onSync:()->Unit,onCode:()->Unit,onFile:()->Unit,onWeights:()->Unit,onClear:()->Unit,onBackup:()->Unit={},onReorder:(()->Unit)?=null) {
     val review=LocalGuideReview.current?.topic
     var menu by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf(if(review=="team-import")"import" else "")}
     DeckGroup {
@@ -45,7 +45,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             DeckTool(CruiseIcon.More,"管理"){menu="manage"}
         }
     }
-    if(menu.isNotEmpty())BybusDialog(guide="team-import", onDismissRequest={menu=""},title={Text(if(menu=="import")"导入队伍" else "管理队伍")},
+    if(menu.isNotEmpty())BybusDialog(guide=if(menu=="import")"team-import" else null, onDismissRequest={menu=""},title={Text(if(menu=="import")"导入队伍" else "管理队伍")},
         confirmButton={TextButton({menu=""}){Text("关闭")}},text={
             fun doAction(action:()->Unit) {menu="";action()}
             if(menu=="import"){
@@ -55,6 +55,10 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                 DetailActionDivider()
                 SheetAction(Glyph.Folder,"主题权重码",canPreview){doAction(onWeights)}
             } else {
+                if(onReorder!=null && canClear) {
+                    SheetAction(Glyph.Team,"调整队伍顺序",editable,navigation=true){doAction(onReorder)}
+                    DetailActionDivider()
+                }
                 SheetAction(Glyph.Export,"备份与还原",editable,navigation=true){doAction(onBackup)}
                 if(canClear) {
                     DetailActionDivider()
@@ -69,7 +73,8 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun ProfileCard(profile:AutomationProfile,selected:Boolean,modifier:Modifier,members:List<Int> = emptyList(),
-    onSelect:()->Unit,onDelete:()->Unit,onEdit:()->Unit,onExport:()->Unit,editable:Boolean=true,onRemark:()->Unit={},reserves:List<Int> = emptyList()) {
+    onSelect:()->Unit,onDelete:()->Unit,onEdit:()->Unit,onExport:()->Unit,editable:Boolean=true,onRemark:()->Unit={},reserves:List<Int> = emptyList(),
+    onReorder:(()->Unit)?=null,onPush:(()->Unit)?=null) {
     var more by remember {mutableStateOf(false)}
     val theme=profile.kind==AalcImportKind.ThemeWeights
     Surface(modifier.fillMaxWidth(),color=C.Panel,shape=RoundedCornerShape(18.dp),
@@ -89,6 +94,8 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                 Box {
                     IconButton({more=true},Modifier.semantics{contentDescription="管理${profile.displayName}"},enabled=editable){CruiseGlyph(CruiseIcon.More,C.Muted,Modifier.size(20.dp))}
                     if(more)CruiseMenu(true,{more=false}) {
+                        if(onReorder!=null)DropdownMenuItem(text={Text("调整位置")},onClick={more=false;onReorder()},leadingIcon={CruiseGlyph(CruiseIcon.Crew)})
+                        if(onPush!=null)DropdownMenuItem(text={Text("同步此队到游戏")},onClick={more=false;onPush()},leadingIcon={CruiseGlyph(CruiseIcon.Sync)})
                         if(!theme)DropdownMenuItem(text={Text("编辑备注")},onClick={more=false;onRemark()},leadingIcon={CruiseGlyph(CruiseIcon.Edit)})
                         DropdownMenuItem(text={Text("删除队伍",color=C.Error)},onClick={more=false;onDelete()},leadingIcon={CruiseGlyph(CruiseIcon.Trash,C.Error)})
                     }
@@ -105,7 +112,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
                     Text(if(selected)"已选" else if(theme)"应用权重" else "选用")
                 }
                 if(!theme)TextButton(onEdit,Modifier.weight(1f).heightIn(min=48.dp),enabled=editable,contentPadding=PaddingValues(2.dp)){Text("编辑",Modifier.guideTarget("编辑"))}
-                TextButton(onExport,Modifier.weight(1f).heightIn(min=48.dp).semantics{contentDescription="导出${profile.displayName}"},contentPadding=PaddingValues(2.dp)){Text("导出")}
+                TextButton(onExport,Modifier.weight(1f).heightIn(min=48.dp).semantics{contentDescription="导出${profile.displayName}"},contentPadding=PaddingValues(2.dp)){Text(if(theme)"导出" else "分享与导出",maxLines=1)}
             }
             if(profile.warnings.isNotEmpty())DetailDisclosure("${profile.warnings.size} 项配置提醒") {
                 profile.warnings.forEach {Text(it,style=MaterialTheme.typography.bodySmall)}

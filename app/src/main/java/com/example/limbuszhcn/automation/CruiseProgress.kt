@@ -140,7 +140,7 @@ internal object CruiseProgress {
         CruiseShelf.project(source,this)
         listOf(CruiseCompletion.EXIT, CruiseRoundTimes.KEY, "status", "label", "turns", "modulesUsed", "lunacyUsed", "plan", "planStep",
             "completedInStep", "policy", "battleOptions", "smartNext", "smartOnly", "autoHelmTeam", "helmMatchName", "helmSceneName", "mirrorFloor", "mirrorFloors", "mirrorProgressStale",
-            "teamSyncOnly","teamRestoreOnly","smartBetweenBattles","syncOnly","catalogOnly","inventoryOnly","teamDuplicate","refillsUsed","boxesUsed","supplyBoxesUsed","supplyRefillsUsed","supplyLunacyUsed","id","earningsStart","earningsNow","earningsReceipts","earningsInterrupted",
+            "teamSyncOnly","teamRestoreOnly","smartBetweenBattles","orderInterrupted","syncOnly","catalogOnly","inventoryOnly","teamDuplicate","refillsUsed","boxesUsed","supplyBoxesUsed","supplyRefillsUsed","supplyLunacyUsed","id","earningsStart","earningsNow","earningsReceipts","earningsInterrupted",
             "mirrorEarnings","weeklyProjection","weeklyBonusesUsed","mirrorRoundsDone","latestStarlight","observationSpent","stepResults").forEach { key ->
             if (source.has(key)) put(key, source.get(key))
         }

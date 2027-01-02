@@ -22,6 +22,7 @@ internal object CruiseTeamDuplicates {
                 CruiseTeamChanges.deploymentOnly(team,code)
         }.sortedBy{it.getInt("id")}
     }
+    const val RELEASE="release"
     const val NAME="name"
     const val TAKEN="taken"
     const val FULL="full"
@@ -49,6 +50,7 @@ internal object CruiseTeamDuplicates {
             NAME->"游戏里有同名队伍，未改动原编队"
             TAKEN->"预留位置有变化，未覆盖原编队，请选择其他空位"
             FULL->"游戏中没有可用空位，队伍已保存在本机"
+            RELEASE->"游戏空栏仍有本机关联，请核对"
             SUBSTITUTE->"请确认导入时的替代阵容"
             else->if(full)"游戏编队已满，请确认是否沿用已有编队" else "游戏已有相同编队，请选择沿用或新建"
         })
@@ -61,7 +63,12 @@ internal object CruiseTeamDuplicates {
         val conflict=question.optString("conflict")
         require(tx.optString("profile")==profile && (!tx.has("slot") || conflict==TAKEN || conflict==SUBSTITUTE)){"编队已进入同步，请重新核对"}
         if(conflict.isNotBlank()) {
-            require(slot==null && conflict in setOf(NAME,TAKEN,FULL,SUBSTITUTE)){"不能覆盖冲突的游戏编队"}
+            require(slot==null && conflict in setOf(NAME,TAKEN,FULL,SUBSTITUTE,RELEASE)){"不能覆盖冲突的游戏编队"}
+            if(conflict==RELEASE) {
+                val claim=question.getJSONObject(CruiseSlotClaims.CONSENT)
+                require(claim.getInt("slot") in 0..39 && claim.getString("proof").isNotBlank())
+                tx.put(CruiseSlotClaims.CONSENT,claim)
+            }
             if(conflict==SUBSTITUTE) {
                 val team=requireNotNull(tx.optJSONObject("teamSnapshot")){"请重新核对阵容"}
                 require(tx.optInt("slot",-1)==question.optInt("slot",-2) &&

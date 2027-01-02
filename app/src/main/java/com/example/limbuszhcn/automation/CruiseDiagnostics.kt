@@ -202,7 +202,11 @@ internal object CruiseDiagnostics {
             out.put("rabbitLineup",select(it,"stage verified generation","ordinary elite"))
         }
         task?.optJSONObject("themeDecision")?.let {
-            val summary=select(it,"floor selected remaining used")
+            val summary=select(it,"floor selected remaining used preferredCount commonCount availableBudget","observationEnabled")
+            when(val reason=it.optString("reason")) {
+                "refresh","preferred","common","score","wait_input","wait_panel","wait_button","wait_balance",
+                "opening","no_budget","no_stars","fallback"->summary.put("reason",reason)
+            }
             val cards=it.optJSONArray("offered")
             if(cards!=null&&cards.length() in 1..16) {
                 val ids=(0 until cards.length()).mapNotNull{index->cards.optInt(index).takeIf{id->id in 1..1_000_000}}
@@ -351,6 +355,24 @@ internal object CruiseDiagnostics {
                 .put("coldBrowse",anchor?.has("directoryRefresh")==true)
                 .put("startCheck",state.has(CruiseBattleReceipt.KEY)||anchor?.has("startCheck")==true)
                 .put("inputUnconfirmed",state.has("unconfirmedInput"))
+            if(anchor!=null){
+                val input=state.optJSONObject("unconfirmedInput")
+                val op=input?.optString("purpose")
+                recovery.put("inputStage",when {
+                    op==null -> "none"
+                    op=="battle_ego_speed" -> "animation"
+                    op=="start" -> "start"
+                    op=="battle_outro" -> "outro"
+                    op=="battle_description" -> "description"
+                    op.startsWith("battle_ego_") -> "ego"
+                    op in setOf("select","battle_defense",SmartBattle.PURPOSE) -> "hand"
+                    else -> "other"
+                }).put("sameBattleInput",input!=null&&input.optInt("battleController")!=0&&
+                    input.optInt("battleController")==anchor.optInt("battle"))
+                    .put("runKnown",anchor.optString("mirrorRun").isNotBlank())
+                    .put("battleSeen",state.optBoolean("seenBattle"))
+                    .put("afterDraw",anchor.has("sample"))
+            }
             val step=state.optJSONObject("plan")?.optJSONArray("steps")?.optJSONObject(state.optInt("planStep"))
             if (step?.optString("job")=="Mirror") {
                 recovery.put("settlementCap",select(step.optJSONObject("options"),CruiseSettlementConsent.LIMIT))

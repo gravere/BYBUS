@@ -138,11 +138,17 @@ public final class LimbusAutomationGuest {
 
     // Credentials and account consent are separate Android activities. They must
     // never inherit an input observer or the Unity background-rendering lease.
-    private static WeakReference<Activity> identitySource=new WeakReference<>(null);
-    private static long identityRequestedUntil;
-    public static synchronized void identityUiRequested() {
-        identitySource=new WeakReference<>(foreground.get());
-        identityRequestedUntil=SystemClock.elapsedRealtime()+5000;
+    public static void identityUiRequested() {
+        LimbusIdentityWindow.requested();
+    }
+
+    static synchronized void suspendForIdentity(Activity activity) {
+        resumedWindow.leave(activity);
+        LimbusCruiseDisplay.guestWindowOpened();
+        if (windowActivity.get()==activity) {
+            windowActivity.clear();main.removeCallbacks(windowHeartbeat);writeWindow(null);
+        }
+        if (foreground.get()==activity) suspendPlayerObserver();
     }
 
     private static void suspendPlayerObserver() {
@@ -167,12 +173,11 @@ public final class LimbusAutomationGuest {
             main.post(() -> {windowActivity.clear();main.removeCallbacks(windowHeartbeat);writeWindow(null);});
             return;
         }
+        if (LimbusIdentityWindow.defer(activity)) return;
         if (!enabled(directory)) { LimbusCruiseDisplay.foregrounded(activity); shutdown(); return; }
         // Application callbacks and Instrumentation can both report resume.
         // Do not reset a healthy observer or invalidate an in-flight input.
         if (!resumedWindow.enter(activity, polling != null && !polling.isDone())) return;
-        identitySource.clear();
-        identityRequestedUntil=0;
         if (gestures.manualActive() && manualWindow.get()!=activity) clearManualWindow();
         LimbusCruiseDisplay.foregrounded(activity);
         foreground = new WeakReference<>(activity);
@@ -197,16 +202,7 @@ public final class LimbusAutomationGuest {
         resumedWindow.leave(activity);
         if (manualWindow.get()==activity) finishManual(activity,null);
         if (foreground.get() != activity) return;
-        if (identitySource.get()==activity && identityRequestedUntil > SystemClock.elapsedRealtime()) {
-            identitySource.clear();
-            identityRequestedUntil=0;
-            LimbusCruiseDisplay.guestWindowOpened();
-            if(windowActivity.get()==activity) {
-                windowActivity.clear();main.removeCallbacks(windowHeartbeat);writeWindow(null);
-            }
-            suspendPlayerObserver();
-            return;
-        }
+        if (LimbusIdentityWindow.paused(activity)) return;
         armBeforeLeaving(activity);
         LimbusCruiseDisplay.paused(activity);
         // onUserLeaveHint is absent for screen-off and some task switches. Keep the
@@ -236,6 +232,7 @@ public final class LimbusAutomationGuest {
     }
 
     public static void leaving(Activity activity) {
+        if(LimbusIdentityWindow.blocks(activity))return;
         if(directory!=null&&isGame(activity)) {
             armBeforeLeaving(activity);
             LimbusCruiseDisplay.leaving(activity);
@@ -805,9 +802,11 @@ public final class LimbusAutomationGuest {
                             android.content.ClipData.newPlainText("BYBUS 编队",code));
                 }
                 rejection = "invalid_gesture";
+                final boolean teamMove=purpose.equals("plan_order_formation");
+                if(teamMove && !LimbusFormationOrder.allowed(task,frame,request,height,drag))return;
                 final double dragLimit=purpose.equals("plan_theme")&&target.optString("role").equals("mirror_theme")?.70:.35;
                 if(!Double.isFinite(drag)||Math.abs(drag)>dragLimit || (drag!=0 &&
-                    !(purpose.equals("plan_theme")&&target.optString("role").equals("mirror_theme") ||
+                    !(teamMove || purpose.equals("plan_theme")&&target.optString("role").equals("mirror_theme") ||
                       purpose.equals("plan_scroll_missions")&&path(target).contains("PassMissionRoot") ||
                       purpose.equals("plan_scroll_formation")&&target.optString("role").equals("formation_team_scroll") ||
                       purpose.equals("plan_scroll_fusion")&&target.optString("role").equals("fusion_scroll") ||
@@ -881,7 +880,7 @@ public final class LimbusAutomationGuest {
                 captureDeferred = true;
                 if(firstFrame < 0) return;
                 final LimbusGestureFrames pacing = new LimbusGestureFrames(downAt, firstFrame, dragging,holdMillis,
-                    purpose.equals("plan_scroll_formation")&&dragging);
+                    (teamMove||purpose.equals("plan_scroll_formation"))&&dragging);
                 rejection = "touch_dispatch";
                 MotionEvent down = MotionEvent.obtain(downAt, downAt, MotionEvent.ACTION_DOWN, x, y, 0);
                 down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
@@ -943,7 +942,8 @@ public final class LimbusAutomationGuest {
                         // A blocked main thread must not turn a delayed guard into a deliberate hold.
                         if (guardTap && SystemClock.uptimeMillis() - downAt >= 180) valid = false;
                         int action=valid&&downAccepted?
-                            (egoSpeed?pacing.nextAnimation(clock,gameFrame,egoAnimationTarget,liveAnimation):
+                            (teamMove?pacing.nextFormationOrder(clock,gameFrame):
+                                egoSpeed?pacing.nextAnimation(clock,gameFrame,egoAnimationTarget,liveAnimation):
                                 linking?pacing.followSlot(clock,gameFrame,
                                             NativeEngine.nativeLimbusAutomationLinkPoint(frame.optLong("generation"),
                                                     liveBattle.optInt("controllerId"),liveBattle.optInt("round"),

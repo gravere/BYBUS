@@ -57,15 +57,31 @@ internal object CruisePackObservation {
     }
 
     fun begin(s:JSONObject,f:CruiseFrame,visit:String,panel:JSONObject,ids:List<Int>,limit:Int,now:Long):CruiseBattle.Action? {
-        val button=CruisePlanRunner.button(f,panel,"detect")
-        if(button==null||panel.opt("detecting")!=false||balance(f)<=0||limit<=s.optInt("packSpent")||ids.isEmpty()){
+        val decision=s.optJSONObject("themeDecision")
+        val stars=balance(f)
+        // The cards, switch and save arrive independently during the reveal. Only a
+        // known lack of funds or authority can close this visit before the first tap.
+        fun pending(reason:String):CruiseBattle.Action? {
+            decision?.put("reason",reason)
+            return CruisePlanRunner.waitOrPause(s,now,"等待主题观测入口就绪")
+        }
+        if(f.raw.optBoolean("touchActive")||f.raw.optBoolean("displayTransition")||
+            f.raw.optBoolean("truncated")||s.has("pending")||s.has("unconfirmedInput"))return pending("wait_input")
+        if(panel.optBoolean("detecting")||CruisePlanRunner.data(f,LIST).isNotEmpty()||
+            CruisePlanRunner.data(f,REVIEW).isNotEmpty())return pending("wait_panel")
+        if(limit<=s.optInt("packSpent")||ids.isEmpty()||stars==0) {
+            decision?.put("reason",if(stars==0)"no_stars" else "no_budget")
             s.put("packFallback",visit)
             return null
         }
+        if(stars<0)return pending("wait_balance")
+        if(panel.opt("detecting")!=false)return pending("wait_panel")
+        val button=CruisePlanRunner.button(f,panel,"detect")?:return pending("wait_button")
         return CruisePlanRunner.send(s,f,button,"开启主题观测",now)?.also {
+            decision?.put("reason","opening")
             s.put(KEY,JSONObject().put("pid",f.pid).put("visit",visit).put("panel",panel.optInt("instance"))
                 .put("at",now).put("generation",f.generation).put("order",JSONArray(ids)).put("phase","opening")
-                .put("openingBalance",balance(f)).put("floor",visit.substringAfterLast(':').toIntOrNull()?:0)
+                .put("openingBalance",stars).put("floor",visit.substringAfterLast(':').toIntOrNull()?:0)
                 .put("offered",JSONArray(CruisePlanRunner.data(f,"MirrorDungeonSelectThemeItemUI").map{it.optInt("theme")})))
             MirrorDispatch.mark(s.getJSONObject(KEY),f,it,"begin")
         }
@@ -237,13 +253,32 @@ internal object CruisePackObservation {
         if(rows.length() !in 1..240)return wait()
         val offers=(0 until rows.length()).mapNotNull(rows::optJSONObject)
         val order=tx.getJSONArray("order")
+        // Rows are attached before their theme and selectable state. A partial
+        // catalogue must not select a lower priority entry or cancel the visit.
+        fun pendingOffer():CruiseBattle.Action? {
+            if(!tx.has("offerSince"))tx.put("offerSince",now)
+            if(now-tx.optLong("offerSince")>=2500L)return cancel()
+            tx.put("generation",f.generation)
+            return wait()
+        }
+        if(offers.size!=rows.length()||offers.any{it.optInt("theme")<=0}||
+            offers.map{it.optInt("theme")}.distinct().size!=offers.size)return pendingOffer()
         val pick=if(target>0)offers.singleOrNull{it.optInt("theme")==target}
             else (0 until order.length()).firstNotNullOfOrNull {i->
                 offers.singleOrNull{it.optInt("theme")==order.getInt(i)&&it.optBoolean("available")}
             }
-        if(pick==null)return cancel()
+        if(pick==null)return pendingOffer()
         val chosen=pick.optInt("theme")
         if(target>0&&target!=chosen)return cancel()
+        if(target==0 && chosen!=order.optInt(0)) {
+            val higher=(0 until order.length()).map{order.optInt(it)}.takeWhile{it!=chosen}
+            if(higher.any { id -> offers.none { it.optInt("theme")==id && it.opt("available")==false } }) {
+                // A complete list need not contain every priority. Give missing
+                // rows a short read-only grace period before using a lower rank.
+                if(!tx.has("offerSince"))tx.put("offerSince",now)
+                if(now-tx.optLong("offerSince")<1000L)return pendingOffer()
+            }
+        }
         tx.put("target",chosen)
         if(!selected(list,chosen)) {
             if(phase=="selecting") {
@@ -255,16 +290,16 @@ internal object CruisePackObservation {
                 tx.put("reselected",true)
                 s.remove("planNavigation")
             }
-            if(!pick.optBoolean("available"))return cancel()
+            if(pick.opt("available")!=true)return pendingOffer()
             val button=CruisePlanRunner.button(f,pick,"choose")
             val top=list.optDouble("scrollTop");val bottom=list.optDouble("scrollBottom")
             if(button!=null&&top.isFinite()&&bottom.isFinite()&&button.y>top+4&&button.y<bottom-4)
                 return send(pick,"choose","选择优先主题","selecting")
-            val scroll=CruisePlanRunner.button(f,list,"scroll")?:return cancel()
+            val scroll=CruisePlanRunner.button(f,list,"scroll")?:return pendingOffer()
             val y=f.height-pick.optDouble("centerY")
-            if(scroll.role!="theme_observe_scroll"||!y.isFinite()||!top.isFinite()||!bottom.isFinite()||
-                bottom-top<40||tx.optInt("scrolls")>=14||f.height<=0)return cancel()
-            val direction=if(y<=top+4)1 else if(y>=bottom-4)-1 else return cancel()
+            if(scroll.role!="theme_observe_scroll"||tx.optInt("scrolls")>=14)return cancel()
+            if(!y.isFinite()||!top.isFinite()||!bottom.isFinite()||bottom-top<40||f.height<=0)return pendingOffer()
+            val direction=if(y<=top+4)1 else if(y>=bottom-4)-1 else return pendingOffer()
             val amount=minOf((bottom-top)*.34,f.height*.32)
             s.remove("planNavigation")
             return CruisePlanRunner.send(s,f,scroll,"查找可观测卡包",now,"plan_scroll_theme")

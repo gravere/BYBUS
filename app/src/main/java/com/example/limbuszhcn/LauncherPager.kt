@@ -100,7 +100,7 @@ private fun ReturnToTicket(fx:HomeFx,pager:androidx.compose.foundation.pager.Pag
 internal fun ColumnScope.LauncherPager(
     homeScroll: ScrollState, blocked: Boolean, onTools: () -> Unit, guide: () -> Unit, settings: @Composable () -> Unit,
     game:HomeGame?=null, account:String?=null,geometry:WorkspaceGeometry?=null,railFrame:Modifier=Modifier,
-    migrationAllowed:Boolean=true, onMigrated:()->Unit={},
+    migrationAllowed:Boolean=true, onMigrated:()->Unit={},onCommunity:(()->Unit)?=null,
     home: @Composable BoxWithConstraintsScope.() -> Unit,
     pageBody: @Composable (String) -> Unit,
     footer: @Composable (String) -> Unit
@@ -169,8 +169,9 @@ internal fun ColumnScope.LauncherPager(
             Box(Modifier.fillMaxWidth().heightIn(min=56.dp),contentAlignment=Alignment.Center) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Box(Modifier.size(30.dp).spot("mark").craftPress(PressKind.Icon).clip(CircleShape)
-                        .clickable(remember {androidx.compose.foundation.interaction.MutableInteractionSource()},indication=null,
-                            role=Role.Button,onClickLabel="重播开屏动画",onClick={rail.wake();fx.preview()})
+                        .combinedClickable(interactionSource=remember {androidx.compose.foundation.interaction.MutableInteractionSource()},indication=null,
+                            role=Role.Button,onClickLabel="重播开屏动画",onLongClickLabel="打开社区消息",onLongClick=onCommunity,
+                            onClick={rail.wake();fx.preview()})
                         .semantics{contentDescription="BYBUS 标志"}) {
                         LauncherGlyph(Glyph.Mark,C.Accent,Modifier.fillMaxSize().graphicsLayer {
                             alpha=fx.revealMark()

@@ -150,6 +150,7 @@ public final class LimbusEmbedded extends ResultReceiver {
     }
 
     public static void paused(Activity a) {
+        if(LimbusIdentityWindow.paused(a))return;
         if(owns(a))LimbusCruiseDisplay.leaving(a);
     }
     public static void stopped(Activity a) {

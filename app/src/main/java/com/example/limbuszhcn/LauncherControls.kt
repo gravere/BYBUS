@@ -86,11 +86,16 @@ internal fun <T> SourceTabs(options: List<T>, selected: T, label: (T) -> String,
 internal enum class Glyph {
     Mark, Bus, Settings, Battery, Account, Arrow, Chevron, Refresh, File, Stop, Globe, Play, Music, External, Check, Close, Info,
     Upgrade, Gamepad, Sync, Apps, Translation, ReleaseTag, Folder, Store, Progress, BookOpen, Import,
-    Search, Enter, Shield, Repair, Delete, Ai, Image, Edit, Export, More, Pin, Cruise, Team, Pause, Rotate
+    Search, Enter, Shield, Repair, Delete, Ai, Image, Edit, Export, More, Pin, Cruise, Team, Pause, Rotate, Community, Bell, QuietBell, Heart, Send
 }
 
 internal fun Glyph.art(): CraftIcon? = when(this) {
     Glyph.Bus -> CraftIcon.Bus
+    Glyph.Community -> CraftIcon.Letter
+    Glyph.Bell -> CraftIcon.Bell
+    Glyph.QuietBell -> CraftIcon.QuietBell
+    Glyph.Heart -> CraftIcon.Heart
+    Glyph.Send -> CraftIcon.Send
     Glyph.Settings -> CraftIcon.Settings
     Glyph.Battery -> CraftIcon.Battery
     Glyph.Account -> CraftIcon.Account

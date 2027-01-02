@@ -213,7 +213,7 @@ private data class PackEventCatalogData(
                                     }
                                 }
                             }
-                            item("pack-filters",span={GridItemSpan(maxLineSpan)}) {
+                            item("pack-filters",contentType="search",span={GridItemSpan(maxLineSpan)}) {
                                 CruiseThemeFilters(packQuery,{packQuery=it},packDifficulty,packFloor,
                                     allowAll=true,floorState=packFloorRow) { mode,n->packDifficulty=mode;packFloor=n }
                             }

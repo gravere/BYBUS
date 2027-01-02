@@ -91,6 +91,56 @@ class MirrorPicksTest {
     }
     private val observe=MirrorStrategy(themeRefreshLimit=0,floorThemes=mapOf("normal:1" to listOf(30)),
         picks=MirrorPicks(packBudget=20))
+    @Test fun lastFreeRefreshNeverConvertsMissingObservationDataIntoARandomPick() {
+        val plan=observe.copy(themeRefreshLimit=3,floorThemes=mapOf("normal:5" to listOf(1109)))
+        fun lastFloor(g:Long):CruiseFrame {
+            val f=frame(g,5390,target=1412)
+            val models=f.raw.getJSONArray("models")
+            models.getJSONObject(0).put("refreshCount","0/3")
+            models.getJSONObject(1).put("floor",4)
+            models.getJSONObject(3).put("theme",1130)
+            models.getJSONObject(4).put("ownedStarlight",5388).put("reservedStarlight",2)
+            models.put(card(6,1129)).put(card(7,1018)).put(card(8,1410))
+            return f.copy(controls=f.controls.map{if(it.id in 6..8)control(it.id,"mirror_theme") else it})
+        }
+        for(gap in listOf("button","mode","balance","unknown","open","review","transition","touch")) {
+            val s=JSONObject().put("themeRefreshUsed",3).put("themeRefreshVisit","17:0:5")
+            val first=lastFloor(1)
+            val models=first.raw.getJSONArray("models")
+            val panel=models.getJSONObject(0)
+            when(gap) {
+                "button"->panel.remove("detect")
+                "mode"->panel.remove("detecting")
+                "balance"->models.getJSONObject(4).remove("totalStarlight")
+                "unknown"->models.getJSONObject(4).put("totalStarlight",-1)
+                "open"->panel.put("detecting",true)
+                "review"->models.put(JSONObject().put("type",CruisePackObservation.REVIEW))
+                "transition"->first.raw.put("displayTransition",true)
+                "touch"->first.raw.put("touchActive",true)
+            }
+            assertNull(gap,next(s,first,plan))
+            for(key in listOf("packDraw","themeSelection","packFallback","packSpent",CruisePackObservation.KEY))
+                assertFalse("$gap $key",s.has(key))
+            val detail=CruiseDiagnostics.snapshot(s,first.raw,null,null,first.elapsed).getJSONObject("themeChoice")
+            assertFalse(detail.has("selected"))
+            assertEquals(20,detail.getInt("availableBudget"))
+            assertTrue(detail.getString("reason").startsWith("wait_"))
+            assertEquals(gap,3,next(s,lastFloor(2),plan)?.control?.id)
+            assertTrue(s.has(CruisePackObservation.KEY))
+            assertFalse(s.has("packDraw"))
+            assertFalse(s.has("packSpent"))
+        }
+    }
+
+    @Test fun exhaustedObservationBudgetDoesNotWaitForButtonOrCharge() {
+        val s=JSONObject().put("packSpent",20)
+        val f=frame()
+        f.raw.getJSONArray("models").getJSONObject(0).remove("detect")
+        assertTrue(next(s,f,observe)?.control?.id in 1..2)
+        assertFalse(s.has(CruisePackObservation.KEY))
+        assertEquals(20,s.optInt("packSpent"))
+    }
+
     @Test fun ignoredOpeningRequiresAReceiptAndTwoFreshFramesThenFallsBackOnce(){
         val s=JSONObject()
         assertEquals(3,next(s,frame(),observe)?.control?.id)
@@ -181,6 +231,42 @@ class MirrorPicksTest {
         CruisePlanRunner.clearRound(state)
         assertFalse(state.has("packPaidThrough"));assertFalse(state.has("packSpent"))
         for(id in listOf(1319,1301,1404,1116,1128,1031))assertTrue(RabbitThemes.avoid(id))
+    }
+
+    @Test fun aPartiallyMountedObservationListCannotSpendOnTheSecondChoice(){
+        val strategy=observe.copy(picks=observe.picks.copy(common=listOf(40)))
+        val backup=JSONObject().put("theme",40).put("available",true).put("choose",7)
+        val list=JSONObject().put("type",CruisePackObservation.LIST).put("change",true)
+            .put("scrollTop",100).put("scrollBottom",650).put("cancel",9)
+            .put("offers",JSONArray().put(backup))
+        val s=JSONObject()
+        assertEquals(3,next(s,frame(),strategy)?.control?.id)
+        assertEquals(4,next(s,frame(2,detect=true),strategy)?.control?.id)
+        assertNull(next(s,frame(3,detect=true,extra=list),strategy))
+        val noPreferred=JSONObject(s.toString())
+        assertEquals(7,next(noPreferred,frame(16,detect=true,extra=list),strategy)?.control?.id)
+        val target=JSONObject().put("theme",30)
+        list.getJSONArray("offers").put(target)
+        assertNull(next(s,frame(4,detect=true,extra=list),strategy))
+        target.put("available",true)
+        assertNull(next(s,frame(5,detect=true,extra=list),strategy))
+        target.put("choose",6)
+        assertEquals(6,next(s,frame(6,detect=true,extra=list),strategy)?.control?.id)
+        assertFalse(s.has("packFallback"))
+        assertFalse(s.has("packSpent"))
+    }
+
+    @Test fun invalidListIsRereadWithoutTouchThenClosedWithoutPayment(){
+        val s=JSONObject()
+        val list=JSONObject().put("type",CruisePackObservation.LIST).put("change",true)
+            .put("cancel",9).put("offers",JSONArray().put(JSONObject().put("theme",0)))
+        assertEquals(3,next(s,frame(),observe)?.control?.id)
+        assertEquals(4,next(s,frame(2,detect=true),observe)?.control?.id)
+        assertNull(next(s,frame(3,detect=true,extra=list),observe))
+        assertFalse(s.has("packFallback"))
+        assertEquals(9,next(s,frame(30,detect=true,extra=list),observe)?.control?.id)
+        assertFalse(s.has("packSpent"))
+        assertEquals("17:0:1",s.optString("packFallback"))
     }
 
     @Test fun confirmationUsesExactLivePriceAndSingleReceipt(){

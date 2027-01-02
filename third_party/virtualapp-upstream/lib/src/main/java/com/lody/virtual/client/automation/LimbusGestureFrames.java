@@ -114,6 +114,23 @@ public final class LimbusGestureFrames {
         return UP;
     }
 
+    // Deck sorting needs a stationary long press before the first MOVE.
+    // A regular scroll must never enter this path. Sample actual rendered frames.
+    public int nextFormationOrder(long now,long currentFrame) {
+        if(finished || !dragging || holdMillis!=0 || frame<0 || currentFrame<frame ||
+           now<at || now-started>=DRAG_TIMEOUT_MS) {
+            finished=true;
+            return CANCEL;
+        }
+        if(firstGamePress<0 && currentFrame>frame)firstGamePress=now;
+        if(firstGamePress<0 || now-firstGamePress<1050 || currentFrame==frame || now-at<36)return WAIT;
+        frame=currentFrame;
+        at=now;
+        if(++step<12)return MOVE;
+        finished=true;
+        return UP;
+    }
+
     // A battle link is not an inertial scroll. Let the game receive DOWN,
     // leave the source, enter the target and hold its centre for a frame.
     private float slotX,slotY;

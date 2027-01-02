@@ -30,6 +30,13 @@ class VirtualAppContainerRuntime(
     private val bridge = VirtualAppBridge(context)
     private val gameBuild = GameLaunchCompatibility(context)
 
+    // A status refresh must not start a dormant server or wait through Android's
+    // provider timeout. Launch and all mutations still use the full status().
+    internal fun displayStatus():ContainerStatus = fallback.status().let { local ->
+        if(bridge.available)local
+        else local.copy(available=false,message=bridge.unavailableReason)
+    }
+
     /**
      * 读取容器、游戏导入记录以及当前 APK 来源的综合状态。
      *
@@ -100,7 +107,7 @@ class VirtualAppContainerRuntime(
     override fun stopGame() = bridge.stopExistingGameProcess(LocalContainerRuntime.GAME_PACKAGE)
 
     override fun hasRunningGame(): Boolean = if (!bridge.available) false else runCatching {
-        VirtualAppSession(context).snapshot().resumableTasks.isNotEmpty()
+        VirtualAppSession(context).canResume()
     }.onFailure { Log.w(TAG, "Unable to inspect existing game session", it) }.getOrDefault(false)
 
     override fun resumeGameIfRunning(allowMove: () -> Boolean): Boolean {

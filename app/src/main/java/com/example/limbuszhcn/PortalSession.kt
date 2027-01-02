@@ -15,12 +15,29 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 
 internal class PortalViewModel(app:Application):AndroidViewModel(app) {
-    val session=PortalSession(viewModelScope,PortalStorage(app),PortalApi())
+    val session=PortalSession(viewModelScope,PortalStorage(app),PortalApi()) {
+        CommunityNotifications.clear(app)
+    }
+    val inbox=CommunityController(viewModelScope,session)
+    companion object {
+        // All BYBUS activities share one process-local inbox. Only the Application
+        // is held. Activity owners, UI subscriptions and polling are never retained.
+        @Volatile private var model:PortalViewModel?=null
+        fun shared(app:Application)=model?:synchronized(this){model?:PortalViewModel(app).also{model=it}}
+        fun existing()=model
+    }
 }
 
 /** One in-flight action per account, including when the sheet rotates. */
-internal class PortalSession(private val scope:CoroutineScope,private val store:PortalStorage,private val api:PortalApi) {
+internal class PortalSession(private val scope:CoroutineScope,private val store:PortalStorage,private val api:PortalApi,private val afterLogout:()->Unit={}) {
     private var token:String?=null
+    private var revision=store.revision
+    val outdated get()=revision!=store.revision
+    private fun invalidate() {
+        revision=store.revision
+        token=null;user=null;history=emptyList();next=null;focusedTicket=null;showHistory=false;sent=0;codeUntil=0
+        ready=false;notice("")
+    }
     var user by mutableStateOf<PortalUser?>(null)
         private set
     var ready by mutableStateOf(false)
@@ -32,6 +49,8 @@ internal class PortalSession(private val scope:CoroutineScope,private val store:
     var issue by mutableStateOf(false)
         private set
     var history by mutableStateOf<List<FeedbackRecord>>(emptyList())
+        private set
+    var focusedTicket by mutableStateOf<Long?>(null)
         private set
     var next by mutableStateOf<Long?>(null)
         private set
@@ -60,17 +79,31 @@ internal class PortalSession(private val scope:CoroutineScope,private val store:
             } finally {busy="";ready=true}
         }
     }
+    // Never deliver a late response into a new account.
+    internal suspend fun <T> authorized(id:String,request:(String)->T):T {
+        if(outdated)throw PortalError(401,"登录状态已更新，请重新打开社区")
+        val key=token?.takeIf{user?.id==id}?:throw PortalError(401,"请先登录 BYBUS")
+        val data=try { withContext(Dispatchers.IO) { request(key) } }
+        catch(e:PortalError) {
+            if(e.status==401 && key==token && user?.id==id)clear()
+            throw e
+        }
+        if(outdated || key!=token || user?.id!=id)throw CancellationException("会话已切换")
+        return data
+    }
     private suspend fun clear() {
-        token=null;user=null;history=emptyList();next=null;showHistory=false;sent=0;codeUntil=0
-        withContext(Dispatchers.IO){store.clear()}
+        if(!outdated) {
+            afterLogout()
+            withContext(Dispatchers.IO){if(!outdated)store.clear()}
+        }
+        invalidate()
     }
     fun enter(historyPage:Boolean) {
         if(!idle)return
+        if(outdated)invalidate()
         if(ready && user==null && token==null)return
         perform("核对登录状态",true) {
-            val saved=token?:withContext(Dispatchers.IO){
-                try {store.read()}catch(_:Exception){store.clear();null}
-            }?:return@perform
+            val saved=token?:withContext(Dispatchers.IO){store.read()}?:return@perform
             token=saved
             user=withContext(Dispatchers.IO){api.me(saved)}
             if(historyPage)refresh(saved,false)
@@ -80,9 +113,12 @@ internal class PortalSession(private val scope:CoroutineScope,private val store:
         if(codeUntil>SystemClock.elapsedRealtime())return
         if(!email.trim().matches(Regex("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")))return notice("请填写有效邮箱",true)
         perform("发送验证码") {
-            withContext(Dispatchers.IO){api.code(email)}
-            codeUntil=SystemClock.elapsedRealtime()+60_000
-            notice("验证码已发送，请查收邮件。")
+            val (wait,message)=try{withContext(Dispatchers.IO){api.code(email)}}catch(e:PortalError){
+                if(e.retrySeconds>0)codeUntil=SystemClock.elapsedRealtime()+e.retrySeconds*1000L
+                throw e
+            }
+            codeUntil=SystemClock.elapsedRealtime()+wait*1000L
+            notice(message)
         }
     }
     fun login(id:String,password:String,name:String?,code:String,historyPage:Boolean) {
@@ -94,6 +130,7 @@ internal class PortalSession(private val scope:CoroutineScope,private val store:
             val saved=withContext(Dispatchers.IO){
                 runCatching{store.write(reply.session)}.onFailure{store.clear()}.isSuccess
             }
+            revision=store.revision
             token=reply.session
             user=reply.user
             sent=0
@@ -114,12 +151,18 @@ internal class PortalSession(private val scope:CoroutineScope,private val store:
         val cursor=if(more)next?:return else null
         val now=SystemClock.elapsedRealtime()
         val result=withContext(Dispatchers.IO){api.history(key,cursor)}
-        val rows=result.items.map{row->row.copy(remainingMs=if(row.remainingMs>0L)row.remainingMs+now else 0)}
-        history=if(more)(history+rows).distinctBy{it.id} else rows
+        val ticket=focusedTicket
+        val items=if(!more && ticket!=null && result.next!=null && result.items.none{it.id==ticket}){
+            val match=withContext(Dispatchers.IO){api.history(key,ticket+1)}.items.firstOrNull{it.id==ticket}
+            listOfNotNull(match)+result.items
+        }else result.items
+        val rows=items.map{row->row.copy(remainingMs=if(row.remainingMs>0L)row.remainingMs+now else 0)}
+        history=if(more)(history+rows).distinctBy{it.id} else rows.sortedByDescending{it.id==ticket}
         next=result.next
     }
-    fun records(visible:Boolean,more:Boolean=false) {
+    fun records(visible:Boolean,more:Boolean=false,ticket:Long?=null) {
         if(!idle)return
+        if(!more)focusedTicket=ticket?.takeIf{it in 1L..9007199254740990L}
         showHistory=visible
         val key=token?:return
         if(visible)perform("读取反馈",true){refresh(key,more)}

@@ -21,10 +21,6 @@ import android.os.RemoteException;
 import android.os.UserHandle;
 import android.util.Log;
 import android.view.LayoutInflater;
-import android.view.View;
-import android.view.ViewGroup;
-import android.webkit.WebView;
-import android.webkit.WebSettings;
 
 import com.lody.virtual.client.VClient;
 import com.lody.virtual.client.core.InvocationStubManager;
@@ -239,87 +235,20 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         prepareMicrogLoginWebView(activity);
     }
 
-    /** A sign-in WebView may be attached after onCreate or replaced on resume.
-     * Never read its URL, cookies, credentials or DOM. Only correct an actual network
-     * block or cache-only policy. The provider owns navigation and consent. */
-    private static final class LoginPage {
-        final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-        final java.lang.ref.WeakReference<Activity> owner;
-        int checks;
-        LoginPage(Activity activity) { owner=new java.lang.ref.WeakReference<>(activity); }
-    }
-    private LoginPage currentLogin;
+    private MicrogLoginPage currentLogin;
     private void retireLoginPage(Activity activity) {
-        LoginPage check=currentLogin;
-        if(check==null || check.owner.get()!=activity)return;
-        currentLogin=null;
-        check.main.removeCallbacksAndMessages(null);
+        if (currentLogin!=null && currentLogin.owns(activity)) {
+            currentLogin.close();
+            currentLogin=null;
+        }
     }
 
     private void prepareMicrogLoginWebView(Activity activity) {
         if (activity==null || !MICROG_LOGIN_ACTIVITY.equals(activity.getClass().getName()) ||
                 !GMS_PACKAGE.equals(VClient.get().getCurrentPackage())) return;
-        if (currentLogin!=null) currentLogin.main.removeCallbacksAndMessages(null);
-        currentLogin=new LoginPage(activity);
-        checkLoginPage(currentLogin);
-    }
-
-    private void checkLoginPage(LoginPage check) {
-        Activity a=check.owner.get();
-        if(currentLogin!=check || a==null || a.isFinishing() || a.isDestroyed())return;
-        int attempt=check.checks++;
-        int flags=0;
-        try {
-            WebView web=findDescendantWebView(a.findViewById(android.R.id.content));
-            if(web!=null) {
-                WebSettings settings=web.getSettings();
-                flags=1;
-                if(settings.getCacheMode()==WebSettings.LOAD_CACHE_ONLY) {
-                    flags|=2;
-                    settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-                }
-                if(settings.getBlockNetworkLoads()) {
-                    flags|=4;
-                    settings.setBlockNetworkLoads(false);
-                }
-                if(!settings.getBlockNetworkLoads() && settings.getCacheMode()!=WebSettings.LOAD_CACHE_ONLY) flags|=8;
-            }
-        } catch (RuntimeException | LinkageError unavailable) { flags|=16; }
-        if(attempt==0 || attempt==3 || (flags & 22)!=0)
-            com.lody.virtual.helper.compat.GoogleAuthDiagnostics.record(
-                com.lody.virtual.helper.compat.GoogleAuthDiagnostics.Event.LOGIN_WEB_COMPONENT, flags, attempt>0);
-        if(com.lody.virtual.helper.compat.MicrogAuthUiPolicy.recheckLoginPage(attempt,flags)) {
-            long delay=attempt==0 ? 250 : attempt==1 ? 950 : 2500;
-            check.main.postDelayed(()->checkLoginPage(check),delay);
-        } else if (attempt==3 && (flags & 8)==0 && a.hasWindowFocus()) {
-            try {
-                android.widget.Toast.makeText(a, (flags & 1)==0 ? "Google 登录页还未就绪，可返回重试" :
-                        "Google 网页组件不可用，请检查系统 WebView 后重试", android.widget.Toast.LENGTH_LONG).show();
-            } catch (RuntimeException ignored) { }
-        }
-    }
-
-    /**
-     * 从 Activity 内容树中递归查找 microG 创建的登录 WebView。
-     *
-     * @param view 当前检查的视图节点
-     * @return 找到的首个 WebView；视图树中不存在时返回 {@code null}
-     */
-    private WebView findDescendantWebView(View view) {
-        if (view instanceof WebView) {
-            return (WebView) view;
-        }
-        if (!(view instanceof ViewGroup)) {
-            return null;
-        }
-        ViewGroup group = (ViewGroup) view;
-        for (int index = 0; index < group.getChildCount(); index++) {
-            WebView childWebView = findDescendantWebView(group.getChildAt(index));
-            if (childWebView != null) {
-                return childWebView;
-            }
-        }
-        return null;
+        if (currentLogin!=null) currentLogin.close();
+        currentLogin=new MicrogLoginPage(activity);
+        currentLogin.start();
     }
 
     /**

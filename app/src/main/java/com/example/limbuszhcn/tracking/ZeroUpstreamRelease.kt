@@ -29,11 +29,13 @@ internal class ZeroReleaseLookup(
             require(Files.size(retryFile) in 1..32)
             String(Files.readAllBytes(retryFile), Charsets.US_ASCII).toLong()
         }.getOrDefault(0L).also { apiRetryAt = it }
+        var retryRest=false
         if (retry <= now || retry - now > 86_401_000L) {
             try {
                 return validated(api(), now)
             } catch (e: Exception) {
                 checkActive(e)
+                retryRest=temporary(e)
                 if (e is ProjectFetchException && e.issue == ProjectIssue.RateLimited) {
                     val until = e.retryAtMillis?.takeIf { it in (now + 1)..(now + 86_401_000L) }
                         ?: (now + 60_000L)
@@ -46,11 +48,38 @@ internal class ZeroReleaseLookup(
             validated(page(), clock())
         } catch (e: Exception) {
             checkActive(e)
+            // Only transient failures on both transports get one extra request. Keep the
+            // same in-flight launch deadline, never retry quota/invalid data or cancellation.
+            if(retryRest && temporary(e) && clock()-now in 0L..9_000L) {
+                try {
+                    Thread.sleep(350)
+                    checkActive(e)
+                    return validated(api(),clock())
+                }catch(last:Exception) {
+                    checkActive(last)
+                    if(last is ProjectFetchException && last.issue==ProjectIssue.RateLimited){
+                        val until=last.retryAtMillis?.takeIf{it in (clock()+1)..(clock()+86_401_000L)}?:(clock()+60_000L)
+                        apiRetryAt=until
+                        runCatching { writeProjectCache(retryFile,until.toString()) }
+                    }
+                    if(last is IOException || last is UpdateHttpException)throw last
+                    throw ProjectFetchException(ProjectIssue.InvalidData)
+                }
+            }
             when (e) {
                 is IOException, is UpdateHttpException -> throw e
                 else -> throw ProjectFetchException(ProjectIssue.InvalidData)
             }
         }
+    }
+
+    private fun temporary(error:Exception):Boolean=when(error) {
+        is ProjectFetchException -> error.issue==ProjectIssue.Network
+        is UpdateHttpException -> error.retryAfterMillis==0L && (error.status==408 || error.status in 500..599)
+        is javax.net.ssl.SSLException -> false
+        is java.net.SocketTimeoutException -> true
+        is java.io.InterruptedIOException -> false
+        else -> error is IOException
     }
 
     private fun checkActive(error: Exception) {

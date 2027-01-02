@@ -619,10 +619,13 @@ public final class VirtualCore {
                 .asInterface(ServiceManagerNative.getService(ServiceManagerNative.APP));
     }
 
-    private interface AppQuery<T> { T run(IAppManager service) throws RemoteException; }
+    private <T> T withAppService(ServiceManagerNative.Call<IAppManager,T> call) throws RemoteException {
+        return ServiceManagerNative.connected(ServiceManagerNative.APP, this::getService,
+                IAppManager.Stub::asInterface, call);
+    }
 
-    private <T> T queryAppService(AppQuery<T> query) throws RemoteException {
-        return DeadServiceQuery.run(() -> query.run(DeadServiceQuery.requireService(getService())), () -> {
+    private <T> T queryAppService(ServiceManagerNative.Call<IAppManager,T> query) throws RemoteException {
+        return DeadServiceQuery.run(() -> withAppService(query), () -> {
             ServiceManagerNative.clearServerFetcher();
             synchronized (this) { mService = null; }
             // The next query calls getService() itself. An additional synchronous
@@ -706,11 +709,15 @@ public final class VirtualCore {
         } catch (IOException error) {
             throw new IllegalStateException("无法确认容器安装状态，请稍后重试", error);
         }
-        final IAppManager service;
-        try { service = DeadServiceQuery.requireService(getService()); }
-        catch (RemoteException unavailable) {
+        try {
+            // Do not use queryAppService here. A mutation must be dispatched at most once.
+            return withAppService(service -> installAndAwait(service, apkPath, options));
+        } catch (RemoteException unavailable) {
             throw new IllegalStateException("容器安装服务暂不可用，请重试；已有数据已保留", unavailable);
         }
+    }
+
+    private InstallResult installAndAwait(IAppManager service, String apkPath, InstallOptions options) {
         final IBinder binder = service.asBinder();
         final com.lody.virtual.helper.utils.PackageInstallGuard.Pending<InstallResult> pending =
                 new com.lody.virtual.helper.utils.PackageInstallGuard.Pending<>();

@@ -33,6 +33,11 @@ public class VPackageManager {
 
     private volatile IPackageManager mService;
 
+    private <T> T connected(ServiceManagerNative.Call<IPackageManager,T> call) throws RemoteException {
+        return ServiceManagerNative.connected(ServiceManagerNative.PACKAGE, this::getService,
+                IPackageManager.Stub::asInterface, call);
+    }
+
     public IPackageManager getService() {
         if (!IInterfaceUtils.isAlive(mService)) {
             synchronized (VPackageManager.class) {
@@ -87,7 +92,7 @@ public class VPackageManager {
 
     public PackageInfo getPackageInfo(String packageName, int flags, int userId) {
         try {
-            return getService().getPackageInfo(packageName, flags, userId);
+            return connected(service -> service.getPackageInfo(packageName, flags, userId));
         } catch (RemoteException e) {
             PackageInfo fallback = getCurrentLimbusPackageInfoFallback(packageName);
             if (fallback != null) {
@@ -206,8 +211,8 @@ public class VPackageManager {
 
     public ApplicationInfo getApplicationInfo(String packageName, int flags, int userId) {
         try {
-            return DeadServiceQuery.run(() -> DeadServiceQuery.requireService(getService())
-                    .getApplicationInfo(packageName, flags, userId), () -> mService = null);
+            return DeadServiceQuery.run(() -> connected(service -> service.getApplicationInfo(packageName, flags, userId)),
+                    () -> mService = null);
         } catch (RemoteException e) {
             return VirtualRuntime.crash(e);
         }

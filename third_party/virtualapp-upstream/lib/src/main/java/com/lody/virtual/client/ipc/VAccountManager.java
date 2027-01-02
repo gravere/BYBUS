@@ -35,6 +35,11 @@ public class VAccountManager {
 
     private volatile IAccountManager mService;
 
+    private <T> T connected(ServiceManagerNative.Call<IAccountManager,T> call) throws RemoteException {
+        return ServiceManagerNative.connected(ServiceManagerNative.ACCOUNT, this::getService,
+                IAccountManager.Stub::asInterface, call);
+    }
+
     public IAccountManager getService() {
         if (mService == null || !IInterfaceUtils.isAlive(mService)) {
             synchronized (VAccountManager.class) {
@@ -84,8 +89,8 @@ public class VAccountManager {
 
     public Account[] getAccounts(int userId, String type) {
         try {
-            return DeadServiceQuery.run(() -> DeadServiceQuery.requireService(getService())
-                    .getAccounts(userId, type), () -> mService = null);
+            return DeadServiceQuery.run(() -> connected(service -> service.getAccounts(userId, type)),
+                    () -> mService = null);
         } catch (RemoteException e) {
             return VirtualRuntime.crash(e);
         }
@@ -181,7 +186,7 @@ public class VAccountManager {
 
     public boolean removeAccountExplicitly(int userId, Account account) {
         try {
-            return getService().removeAccountExplicitly(userId, account);
+            return connected(service -> service.removeAccountExplicitly(userId, account));
         } catch (RemoteException e) {
             return VirtualRuntime.crash(e);
         }

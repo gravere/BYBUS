@@ -217,7 +217,11 @@ class HomePassTest {
         }
     }
     @Test fun inAppArtworkKeepsBrandOutsideOfCatalog() {
-        assertEquals(52,CraftIcon.entries.size)
+        val community=mapOf(Glyph.Community to CraftIcon.Letter,Glyph.Bell to CraftIcon.Bell,
+            Glyph.QuietBell to CraftIcon.QuietBell,Glyph.Heart to CraftIcon.Heart,Glyph.Send to CraftIcon.Send)
+        assertEquals(5,community.values.distinct().size)
+        community.forEach{(glyph,art)->assertEquals(art,glyph.art())}
+        assertEquals(52,CraftIcon.entries.count{it !in community.values})
         assertNull(Glyph.Mark.art())
         assertEquals(CraftIcon.Settings,Glyph.Settings.art())
         assertEquals(Tone.Amber,CraftIcon.Energy.tone)

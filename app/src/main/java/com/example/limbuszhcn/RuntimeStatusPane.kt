@@ -34,7 +34,7 @@ internal fun RuntimeStatusPane(state: LauncherUiState, onGameUpdates: () -> Unit
                 DetailRow("游戏同步", if (state.container?.importedVersionCode == state.installedVersion && state.installedVersion != null &&
                     state.container?.requiresInstalledGameResync == false) "已同步" else "启动时同步")
                 DetailRow("兼容性", when {
-                    state.installedVersion == null -> "等待安装"
+                    state.installedVersion == null -> state.installationHint()
                     state.compatibility == null -> "正在检测"
                     !state.compatibility.isSupported -> "设备暂不支持"
                     state.nativeCompatibilityIssue != null -> "当前构建待适配"

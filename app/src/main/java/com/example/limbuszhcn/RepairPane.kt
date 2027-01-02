@@ -48,7 +48,13 @@ internal fun RepairPane(state: LauncherUiState, onRepair: () -> Unit, onExport: 
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
         if (state.installedVersion == null && !state.busy)
-            Text("请先安装官方游戏。", style = MaterialTheme.typography.bodyMedium)
+            Text(when {
+                state.desktopDisabled -> "请在系统设置中启用边狱巴士。"
+                state.desktopCopyOnly -> "请在「游戏更新」从桌面创建独立副本。"
+                state.desktopArchived -> "请点桌面图标恢复已归档的游戏。"
+                state.desktopUnavailable -> "请确认原版已启用，再重新检测。"
+                else -> "请确认原版与 BYBUS 安装在同一系统空间。"
+            }, style = MaterialTheme.typography.bodyMedium)
         Button(onClick = onRepair, enabled = !state.busy && state.installedVersion != null,
             modifier = Modifier.fillMaxWidth().guideTarget("开始修复").heightIn(min = 52.dp)) {
             Text(when (repair.phase) {

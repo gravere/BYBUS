@@ -33,7 +33,8 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
         CruiseTeamDuplicates.TAKEN -> "编队与预期不一致" to detail.ifBlank {
             "游戏里的人格、E.G.O、顺序或名称有变。已保留这支队伍，可以改用其他空位。"
         }
-        CruiseTeamDuplicates.FULL -> "游戏编队已满" to "新队伍已留在本机。请先在游戏中留出空位。"
+        CruiseTeamDuplicates.RELEASE -> "使用游戏空栏？" to detail
+        CruiseTeamDuplicates.FULL -> "暂无可用空栏" to "队伍已保存在本机。可以重新读取游戏编队，已有阵容不会被覆盖。"
         else -> null
     }
     BybusDialog(guide="team-edit", onDismissRequest={if(!busy)dismiss()},title={Text(notice?.first?:if(full)"游戏编队已满" else if(game)"游戏已有相同编队" else "发现相同编队")},text={
@@ -57,6 +58,7 @@ import com.example.limbuszhcn.ui.theme.LauncherColors as C
             if(notice!=null) {
                 val action=when {
                     conflict==CruiseTeamDuplicates.SUBSTITUTE -> if(missingIdentities>0)"使用初始人格继续" else "使用替代配置继续"
+                    conflict==CruiseTeamDuplicates.RELEASE -> "保留旧队并使用空栏"
                     full -> "重新检查空位"
                     else -> "使用其他空位"
                 }
