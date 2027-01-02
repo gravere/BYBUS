@@ -18,6 +18,11 @@
 </p>
 
 <p align="center">
+  <img src="docs/assets/qq.svg" width="22" height="22" align="absmiddle" alt="QQ">
+  <strong>QQ 交流群</strong>　<code>1132200904</code>　·　<a href="https://bybus.org/#qq-group">去官网复制群号</a>
+</p>
+
+<p align="center">
   <a href="https://www.et001.com/mobile"><img src="app/src/main/res/drawable-nodpi/partner_et.png" width="20" height="20" alt=""></a> <a href="https://www.et001.com/mobile">外星仔加速器</a>现已支持 BYBUS。如遇游戏资源下载缓慢或连接超时，可<a href="docs/network-partner.md">查看手机端加速指南</a>。
 </p>
 
@@ -26,8 +31,9 @@
 </p>
 
 <p align="center">
-  <a href="https://www.bilibili.com/video/BV1Ej2KzUELM/"><img src="docs/assets/bybus-1.5-cover.jpg" width="620" alt="BYBUS 1.5 宣传片，竖屏玩游戏，下方管巡航"></a><br>
-  <strong><a href="https://www.bilibili.com/video/BV1Ej2KzUELM/">看 1.5 演示 · 1 分 10 秒</a></strong>　·　
+  <a href="https://www.bilibili.com/video/BV18G2UzHEyS/"><img src="docs/assets/bybus-et-mobile-cover.jpg" width="620" alt="BYBUS × 外星仔加速器手机端联动短片"></a><br>
+  <strong><a href="https://www.bilibili.com/video/BV18G2UzHEyS/">看联动短片 · 38 秒</a></strong>　·　
+  <a href="https://www.bilibili.com/video/BV1Ej2KzUELM/">看 1.5 功能演示</a>　·　
   <a href="docs/release-1.5.md">查看 1.5 完整更新</a>
 </p>
 
@@ -65,7 +71,7 @@
 ## 游戏账号与 BYBUS 账号
 
 - **换游戏账号**　结束游戏和巡航后，打开「账号与后台 → 切换游戏账号」。可以给 Google、Apple 或游客分别建档。登录状态、编队和任务各自保存，共用游戏资源、汉化和 Mod。删除档案前先确认能重新登录，尤其要先绑定游客账号。
-- **登录官网社区**　用「BYBUS 账号」注册或登录，用于提交反馈和查询记录。退出社区账号不会登出游戏。
+- **登录官网社区**　用「BYBUS 账号」登录后，可在应用里收发私信、查看点赞和评论，或提交反馈、跟进处理进度。退出社区账号不会登出游戏。
 
 <details>
 <summary>切换会丢数据吗？用了独立副本，还能切回去吗？</summary>
@@ -100,7 +106,7 @@
 
 巡航默认关闭。使用自动操作前，请了解游戏规则和账号风险。在「设置与工具 → 巡航与领航」开启后，先按下面三步试一轮。
 
-1. **配队。** 在「队伍」同步游戏编队，或点「新建队伍」。点罪人下方的「修改」选人格和 E.G.O，再排出战顺序。提示「没有可用的空编队栏」时，可复用匹配的队伍，或先在游戏里留一个空位再继续。
+1. **配队。** 在「队伍」同步游戏编队，或点「新建队伍」。点罪人下方的「修改」选人格和 E.G.O，再排出战顺序。在队伍菜单里可以调整整队位置，也能先排好顺序，稍后再同步到游戏。
 2. **排任务。** 在「任务」选择采光、镜牢等项目，检查执行顺序、次数和预算。常用方案可以保存到队伍，或在「我的任务配置」里保留多套。导入队伍后要另外确认「载入任务」才会替换当前计划。
 3. **核对后开始。** 在首页打开「巡航」纸条，再点「启动游戏」。已在游戏里时，从画面下方或悬浮窗点「开始巡航」。确认队伍和资源消耗后再开始。任务进度与实际读到的奖励在「状态」里查看。
 
@@ -124,7 +130,9 @@
 <details>
 <summary>导入、分享与备份队伍</summary>
 
-从「发现队伍」一键导入官网方案，也支持游戏编队码、AALC 配置和 BYBUS 分享码。导入前核对人格、替补和附带任务。只导入不会自动开跑。
+从「发现队伍」一键导入官网方案，也支持游戏编队码、AALC 配置和 BYBUS 分享码。导入后先核对人格、替补和附带任务。点队伍菜单里的「同步此队到游戏」，或直接用这支队伍启动巡航。若游戏空栏仍关联旧队，确认后可保留旧队并使用空栏，无需清空队伍库。
+
+想把自己的方案发给其他玩家，可以在「分享与导出」里预览编队、任务和领航规则，再分享到官网社区。
 
 缺少指定人格时，BYBUS 会列出受影响的罪人。选「使用初始人格继续」只调整游戏内阵容，保留原配置。也可以点「稍后选择」，之后从待处理事项继续。若原先的空栏已有队伍，选「使用其他空位」可保留该队。
 
